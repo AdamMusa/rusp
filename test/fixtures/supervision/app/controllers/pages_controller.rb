@@ -56,6 +56,21 @@ class PagesController < ApplicationController
     raise ArgumentError, "boom"
   end
 
+  # A request whose body fails after its head went out: the exception
+  # escapes the request's rescue (counted in the worker's error budget).
+  def escape
+    render plain: ""
+    @response.stream = SvFailingStream.new
+  end
+
+  # This worker's descriptor limit, lowered to its open descriptors plus
+  # `room` (the tests of a worker short of descriptors): answers its pid.
+  def nofile
+    open = Rusp::ElasticNative.rusp_fd_open
+    SvCrash.sv_set_nofile(open + params[:room].to_s.to_i)
+    render plain: Rusp::Native.rusp_getpid.to_s
+  end
+
   # Holds `mb` megabytes in this worker.
   def hog
     $sv_hog = "x" * (params[:mb].to_s.to_i * 1024 * 1024)

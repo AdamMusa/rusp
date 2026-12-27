@@ -817,6 +817,550 @@ pipelined page JSON, which is preemption on a machine running other agents'
 work (passes of tens of milliseconds with under a millisecond of CPU), and
 memory (Rust 5-33 MB against 51-77 MB).
 
+## Part 7: a starved loop, and what the tail is made of (2026-12-26)
+
+The machine was at load average 300-470 from other agents' builds for the
+whole round (8 cores), so no wall-clock final was possible under the
+bench lock's quiet rule; everything below is either a counter that load
+barely moves (instructions, syscalls and context switches per request,
+CPU per pass) or an interleaved A/B in the same minutes. Counters come
+from `proc_pid_rusage` (instructions, cycles, CPU) and `proc_pidinfo`
+(`PROC_PIDTASKINFO`: Unix syscalls, context switches), summed over every
+process of a server, divided by the requests the load generator counted.
+
+### Per request, against the rivals
+
+hello `/`, 64 keep-alive connections, `bench/loadgen`, 5 s after a 2 s
+warm-up, two rounds (ranges):
+
+| per request | Rusp, 8 active workers | Rusp, 1 active worker | Go fasthttp | Rust actix | C |
+|---|--:|--:|--:|--:|--:|
+| instructions | 50,100-51,100 | 24,500 | 50,400-51,100 | 54,500-55,200 | 37,100-37,500 |
+| cycles | 32,000-32,700 | 15,100 | 26,500-29,100 | 33,500-36,900 | 20,700-21,500 |
+| CPU µs (user) | 11.1-11.4 (2.0-2.2) | 5.2 (1.1) | 8.8-9.9 (1.8-2.1) | 11.6-13.0 (2.5-2.8) | 6.9-7.2 |
+| Unix syscalls | 2.44-2.55 | 1.21 | 3.23-3.27 | 2.44-2.55 | 2.17-2.18 |
+| context switches | 0.34-0.38 | 0.18 | 0.27-0.33 | 0.41-0.51 | 0.16 |
+
+Rusp does no more work per request than Go fasthttp (instructions within
+1%), fewer syscalls (one `read`, one `write` and a share of a `kevent`;
+fasthttp's netpoller adds a would-block `read` per request) and fewer
+instructions than Rust actix. What it pays more of is cycles in the
+kernel per wake-up: eight single-threaded processes each woken for two or
+three connections at a time switch more often (0.36 against 0.30 per
+request) and between address spaces. The same server with one active
+loop does half the work of every rival per request, C included: the
+elastic controller's reason to exist. Where the hello cells were lost was
+not the request path.
+
+### The first cell after a start: a starved loop that never looked saturated
+
+`RUSP_ELASTIC_LOG=1` on a freshly started hello server under that load:
+all 64 connections stayed on worker 0 for 7 s in one run and for the whole
+11 s (1 s warm-up and the 10 s cell) in another, at 7.7-11.3k req/s and a
+p99 of 125-199 ms, while a server with every worker active served 25k.
+The controller adds workers when every active loop has been saturated
+(850 permille of the wall clock outside the wait for events) for three
+ticks. A loop on a crowded machine is woken with work ready and then
+waits for a core -- inside `kevent`, where that time counts as idle.
+Sampled with `proc_pid_rusage` every 200 ms, worker 0 was runnable without
+a core 900-1,000 permille of the time and ran 0-37%: starved, never
+saturated. (The scoreboard's hello cell runs first on a fresh server; the
+JSON cell after it, on a server that had scaled, was a win.)
+
+Now every worker publishes on the board, next to its load and CPU, the
+share of the wall clock it was runnable with no core (`ri_runnable_time`
+from `proc_pid_rusage` on macOS, the run-queue wait in
+`/proc/self/schedstat` on Linux, read once per 100 ms tick). Active loops
+that have work and waited 300 permille or more for a core
+(`Elastic::STARVED`) count as saturated; a single starved loop steps
+straight to every worker (each process is one more share of the cores the
+other processes are taking), as a loop of heavy requests already did; the
+probe keeps the workers unless the rate fell (the existing rule for a
+starved probe); and no worker is retired while the active ones are
+starved (a loop waiting for a core inside its wait for events looks idle).
+On a quiet machine nothing changes: a loop that gets its core is not
+runnable without one, and a probe that does not raise the rate is undone
+as before.
+
+Fresh server, 10 s cells after a 1 s warm-up (the scoreboard's shape), 64
+connections, interleaved, load 330-400:
+
+| hello `/`, 64 clients | req/s (6 runs) | median | p99 median | 8 workers active after |
+|---|---|--:|--:|---|
+| before | 29.3-59.5k | 37.9k | 43.0 ms | 7 s / not in 11 s (2 logged runs) |
+| after | 33.9-60.3k | 49.4k | 35.2 ms | ~1 s (3 of 3) |
+| Go fasthttp, same rounds | 45.8-51.3k | 47.9k | 23.4 ms | |
+| Rust actix, same rounds | 31.6-45.9k | 41.1k | 44.4 ms | |
+
+### Where the p99 comes from: pass-time and GC histograms
+
+A scratch build that timed every pass of the event loop (from `kevent`'s
+return to the next wait; wall clock and the thread's CPU clock), with
+`SPINEL_GC_STATS=1`, 64 connections, 2-3 s of boot and warm-up plus a
+10 s load, load average 300-330. Passes by length (all workers):
+
+| | passes | wall <64 µs | 64-256 µs | 0.26-1 ms | 1-4 ms | 4-16 ms | 16-64 ms | 64-512 ms |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| hello, 1 worker pinned (`RUSP_ELASTIC_ACTIVE=1`, what the old controller often left) | 23,750 | 20,065 | 2,287 | 1,076 | 216 | 41 | 33 | 32 |
+| CPU of the same passes | | 20,232 | 2,295 | 1,100 | 123 | 0 | 0 | 0 |
+| hello, default (8 active) | 283,493 | 265,340 | 16,402 | 871 | 239 | 210 | 307 | 124 |
+| CPU of the same passes | | 269,526 | 13,770 | 190 | 7 | 0 | 0 | 0 |
+| SQLite page `/rooms/1`, default | 57,096 | 12,252 | 29,021 | 14,121 | 644 | 264 | 396 | 398 |
+| CPU of the same passes | | 12,716 | 30,370 | 13,918 | 87 | 5 | 0 | 0 |
+
+No pass of hello needed more than 4 ms of CPU and only 7 of 283,493 more
+than 1 ms; the passes that took 5 ms or more of wall clock (0.22% of
+hello's, 1.8% of the page's) used 168 µs (hello) and 659 µs (page) of CPU
+on average: the loop was preempted in the middle of them. GC: 0.12-0.22 ms
+per collection on hello and 0.08-0.37 ms on the page (55-130 a second
+per worker, 0.4-2.2% of the wall clock); a collection is never the long
+pass. With one loop pinned the same load gave 13.0k req/s at a p99 of
+145 ms, with eight 47.7k at 34 ms (the scratch build, same minutes).
+
+### Which requests wait together
+
+A second load generator (64 connections, closed loop, every request's
+start and latency recorded) counts, for each request at or above the
+p99, how many connections were inside a slow request at its midpoint. A
+stall of one Rusp worker holds its 8 connections; a stall of the load
+generator or of the whole machine holds all 64. Two to four runs each, load
+300-470:
+
+| | p50 | p99 | p99.9 | connections stalled together |
+|---|--:|--:|--:|--:|
+| hello, Rusp (default) | 0.13-0.14 ms | 28-37 ms | 158-187 ms | 50-51 |
+| hello, Go fasthttp | 0.37-0.38 ms | 15-17 ms | 98-120 ms | 52-54 |
+| hello, Rust actix (one run) | 0.13 ms | 28 ms | 172 ms | 51 |
+| page `/rooms/1`, Rusp | 0.30-0.35 ms | 84-109 ms | 250-291 ms | 36-39 |
+| page `/rooms/1`, Rust axum | 1.92-2.31 ms | 29-34 ms | 105-115 ms | 45-47 |
+
+On hello the slow requests are machine-wide stalls for every server
+alike (the load generator shares the cores): Rusp's p99 there is the
+same as Rust actix's, which also pins each connection to one thread, and
+Go fasthttp's lower p99 comes with a p50 three times higher. On the page
+fewer connections stall together for Rusp (36-39 against 45-47): part of
+its tail is one worker losing its core while 8 connections wait on it
+-- 50 µs requests keep a worker on the core longer than hello's, so it
+is preempted mid-pass more often (1.8% of passes against 0.22%). Tokio
+under axum hands a stalled thread's ready tasks to the threads that run
+(work stealing); Rust's page p50 is six times Rusp's, its p99 a third.
+Per request the page costs Rusp 377,000 instructions and 46-49 µs of CPU
+against Rust's 461,000 and 54-56 µs, at 17-23k req/s against 18-21k.
+
+### What would remove the rest: connections another worker can take
+
+Nothing in a pass is long; the tail on pages is a worker that has lost
+its core holding the connections it owns. The fix is for a running
+worker to serve a stalled worker's idle connections:
+
+* every keep-alive connection that has answered a request is also held,
+  as a duplicate descriptor passed over the elastic inbox (batched, 64
+  per datagram), by the other active workers, registered in their
+  pollers but disabled;
+* a slot per connection in the shared board holds its owner and a busy
+  bit: the owner sets it with one compare-and-swap before it reads and
+  clears it after a complete response with nothing pending; a worker
+  that sees another's heartbeat older than a few milliseconds enables
+  that worker's duplicates (`EV_ENABLE` with `EV_DISPATCH`, one `kevent`
+  call), takes each ready one whose slot is idle with a compare-and-swap,
+  and serves it as its own; the old owner, back on its core, finds the
+  slot taken before it reads and drops its descriptor;
+* closing becomes `shutdown()` plus a closed mark in the slot (every
+  holder closes its duplicate at its next tick), and elastic moves become
+  owner changes instead of `SCM_RIGHTS` hand-offs.
+
+Cost on the common path: two uncontended atomics per request; per
+connection, one descriptor and one disabled registration in each active
+worker (capped, e.g. below `Elastic::SPREAD_AT` connections per worker,
+since thousands of connections keep every loop busy anyway). WebSockets,
+parked requests and streams stay with their worker (busy). Not done in
+this round: it changes the ownership rules every connection path relies
+on (parking, streams, write batching, timeouts, elastic moves), and needs
+its own round with the fault-injection tests.
+
+## Part 8: connections another worker can serve (2026-12-26)
+
+Load average 250-500 from other agents' builds the whole time (8 cores):
+no quiet window, so every wall-clock number below is an interleaved A/B
+in the same minutes (a fresh server per run; a closed-loop load
+generator that records every request and counts a timeout or an EOF as
+a failure), and per-request costs are counters (Part 7's method).
+
+### The design, made smaller
+
+Part 7 proposed duplicates of every keep-alive connection in the other
+active workers, an owner/busy slot per connection on the board, and
+ownership that moves. What was built keeps the first two and drops the
+third:
+
+* **Ownership never moves.** A worker that serves a held-up worker's
+  request *borrows* the connection: it takes the slot (idle -> busy, one
+  compare-and-swap), serves the request through its own duplicate, and
+  hands it back (busy -> idle) as soon as nothing of it is left in that
+  process; the owner's poller still watches it and the next request goes
+  to the owner again. Timeouts, the sweep, write batching, parking and
+  streams stay the owner's (or the borrower's while it holds the
+  connection busy, exactly as for its own), and an elastic move stays an
+  `SCM_RIGHTS` hand-off of a connection first unshared (its slot freed,
+  the duplicates stale).
+* **The duplicates are never waited on.** Each worker keeps them in a
+  second poller that it only asks, without waiting, once it has seen a
+  held-up worker; the main poller and the request path do not change.
+* **All of it is C** (`lib/rusp/server/elastic.rb`): the slots and their
+  compare-and-swap, the duplicate table (indexed by descriptor, bounded),
+  the standby poller, the held-up test, the take, the reaping of
+  duplicates whose connection closed or whose holder died. Ruby gets the
+  (descriptor, slot, generation) triples to serve and serves them as it
+  serves its own.
+* **Only while short of cores.** A worker shares its connections only
+  while it waits for a core (the runnable-without-a-core share the board
+  already carries, 5% of its last tick or more), so on a quiet machine
+  nothing of this runs and nothing changes. `RUSP_SHARED_CONNECTIONS=1`
+  shares always, `=0` never.
+
+The simpler alternatives in the brief do not do it on their own:
+stealing only idle connections between requests is what this does (a
+busy connection is never taken), and it needs the duplicates anyway,
+because a worker that has lost its core cannot hand anything over; a
+shared accept-and-hand-off at the request boundary would put an
+`SCM_RIGHTS` round trip and two wake-ups on every request.
+
+### How a held-up worker is seen
+
+Every loop stores its clock on the board as it starts waiting for events
+and as the wait returns (in `rusp_wait`, which reads that clock anyway),
+and counts its socket reads and writes (`rusp_read`, `rusp_write`).
+After a pass, at most every 250 µs, a loop reads the others' words:
+
+* inside one pass with no read or write for 2 ms: held up (preempted, or
+  in one long request). The first version timed the pass alone, and a
+  loop busy serving other workers' requests looked held up in turn: 70%
+  of the page's requests went to a worker other than their owner and the
+  throughput fell. Counting reads and writes fixed it;
+* inside its wait for 2 ms while the kernel kept it from a core, or for
+  20 ms after a tick with work (a loop with work comes back from its wait
+  every 5 ms when it shares connections, so one that has not is stopped
+  or starved): maybe woken with requests ready and left waiting for a
+  core. Its readable duplicates are taken only if they are still readable
+  a millisecond later and its words did not move.
+
+### What it costs, what it gives
+
+hello, 64 connections, per request (summed over every process),
+interleaved, load 440-500:
+
+| | instructions | Unix syscalls | context switches | p50 | p99 | req/s |
+|---|--:|--:|--:|--:|--:|--:|
+| sharing off (= before) | 50,600-52,900 | 2.46-2.56 | 0.31-0.52 | 0.12-0.20 ms | 21-71 ms | 18-69k |
+| sharing on | 50,500-53,300 | 2.28-2.37 | 0.23-0.42 | 0.32-0.48 ms | 14-61 ms | 19-63k |
+| Go fasthttp | 52,600-53,700 | 3.30-3.34 | 0.41-0.49 | 0.60-0.71 ms | 39-40 ms | 22-25k |
+| Rust actix (one round) | 55,900 | 2.48 | 0.53 | 0.25 ms | 59 ms | 22.5k |
+
+The owner pays two atomic operations per request (take and release); a
+connection is shared once, after it has been open for half a second (one
+datagram per peer for up to 64); a steal costs the stealer one
+non-blocking `kevent` on its standby poller per look. Under this load
+the workers that run serve a quarter to a half of all requests, and
+wake less: the syscalls and context switches per request fall.
+
+The room page (`/rooms/1`, SQLite), 64 connections, p99 in ms per round
+(each round: the servers back to back, each started fresh), load
+250-480; these rounds ran the same algorithm with the duplicate table
+still in Ruby (rows 4-5: "before" is the same binary with sharing off):
+
+| round | before | sharing | Rust axum |
+|---|--:|--:|--:|
+| 1 | 95 | 53 | 45 |
+| 2 | 139 | 50 | 44 |
+| 3 | 90 | 35 | 24 |
+| 4 | 134 | 51 | 50 |
+| 5 | 97 | 41 | 55 |
+| 6 | 101 | 56 | 63 |
+| 7 | 101 | 61 | 62 |
+| 8 | 129 | 87 | 58 |
+| 9 | 142 | 71 | 55 |
+| 10 | 127 | 58 | 72 |
+
+req/s in the same rounds: before 13-21k, sharing 8.5-21k, axum 9.5-19.7k
+(the medians 18-19k, 13.9-17.4k, 10.3-13.6k).
+
+The C build, three more rounds an hour later, at load average 700-710
+(every server down to 2-4k req/s): before 216 / 262 / 229 ms, sharing
+235 / 242 / 228 ms, axum 107 / 130 / 177 ms. At that load sharing no
+longer helps and axum's p99 is half of Rusp's: with ~90 runnable
+threads per core, the workers that would serve a held-up one's
+requests are themselves off a core most of the time.
+
+The p99 halves; against axum it is level, ahead in some rounds and
+behind in others. The price is p50: requests that waited for their own
+worker's next turn now wait the 2-3 ms it takes another to see it held
+up and serve them (page 0.3 -> 1.4-1.7 ms, still under axum's 2.1-2.8;
+hello 0.12 -> 0.3-0.5 ms). On a quiet machine sharing is off and nothing
+of this applies.
+
+### Isolating it
+
+A build that registers the duplicates but never asks the standby poller,
+and one that does not register them, behave like sharing off (hello p99
+50-78 ms against 63-113 off, in the same minutes); spinning 20-50 µs on
+the loop's own poller before blocking, or a 30 µs sleep, does not
+reproduce the gain either. (One "no steals" variant measured on the way
+was in fact stealing -- its own log counted the borrowed requests; its
+knob had been lost from that build's source, not ignored by the
+compiler, which compiles `(ENV["X"] || "n").to_i` to a `getenv` at boot.)
+
+### Fault injection
+
+`test/shared_connections_feature_test.rb` (examples/ops, which gained a
+streamed endpoint, `/ops/ticks`), with sharing forced on:
+
+* a worker stopped (`SIGSTOP`) between requests: each request on its
+  connections is answered by another worker within a second; once it runs
+  again every connection answers each request exactly once;
+* stopped mid-stream: the stream waits for it and ends whole, in order,
+  from the worker that started it, while its other connections are served
+  elsewhere;
+* stopped with a write parked on the SQLite lock: its other connections
+  are served elsewhere; the write is done exactly once (the jobs table's
+  sequence moves by one) when it runs again;
+* killed (`SIGKILL`) in the middle of a request (its other connections
+  served elsewhere meanwhile): that connection and the worker's other
+  connections close, as when the dead worker held them alone; the others
+  go on; its successor starts empty and the survivors hand it some of
+  their shared connections (unshared, then `SCM_RIGHTS`), each of which
+  answers every request exactly once;
+* after every test, once the clients close, each worker holds no TCP
+  socket but the listener.
+
+### A descriptor in flight is not safe on macOS
+
+Counting EOFs showed connections lost while workers passed them to each
+other at startup, before any of this: 5 of 12 fresh hello servers lost
+5-56 of 64 connections when another process on the machine closed Unix
+sockets with descriptors in flight. A 60-line C program shows the
+kernel behaviour alone: TCP sockets passed over a Unix datagram socket
+and closed by the sender right after `sendmsg` arrived dead (667 of
+8,400) while another process closed Unix sockets carrying descriptors,
+and never otherwise. The fix (holding a passed descriptor until the
+receiver has drained its inbox) came from the WebSocket work on this
+branch's base; with it, 0 of 12. A shared connection's owner keeps its
+own descriptor, so duplicates never depend on the in-flight copy.
+
+### PostgreSQL
+
+Not measurable in this round: the local PostgreSQL's backends were
+starved of a core like everything else, a single `select 1` taking
+18-75 ms; Rusp, Go and Rust all fell to 40-85 req/s with requests timing
+out at 5 s. The page database is loaded (`bench/page/load_server.rb`)
+for a quieter hour.
+
+## Part 9: the tail of shared connections (2026-12-26, evening)
+
+Load average 160-620 from other agents' builds (8 cores), never below 10:
+no quiet-machine measurement was possible, and every number below is an
+A/B taken in the same minutes, either sequential (`ab.rb`: each server
+started fresh, one after the other, a round at a time) or concurrent (each
+server started fresh on its own port and loaded at the same time by its
+own load generator, so every server meets the same contention; a run
+with several Rusp servers compares them with each other, not with a
+rival). The load generator records every request and counts an EOF or a
+timeout as a failure. 64 keep-alive connections, 3 s of warm-up, 10 s
+measured.
+
+### What the board says under load
+
+`RUSP_ELASTIC_LOG=1` on hello at load ~230, with the per-worker numbers
+the leader logs once a second:
+
+* **Who serves whose requests:** each of the 8 workers served 12,000-15,000
+  requests on other workers' connections in one 10 s run (about half of
+  all requests went to a worker that does not own the connection), spread
+  evenly: no worker is the designated thief.
+* **Starved together:** every active worker was runnable with no core for
+  800-1,000 permille of each 100 ms tick, and on nearly every sampled
+  tick all 8 at once. A worker does not lose its core while the others
+  run; they all wait, and the one that runs next serves for the rest.
+
+### What did not help
+
+| change (hello unless said) | how measured | result |
+|---|---|---|
+| 8 connections taken per look instead of 32 | sequential, 5-6 rounds; concurrent, 8 | no consistent difference (p99 27 vs 32 ms in one run, 65 vs 65 in the next) |
+| 1 ms or 0.5 ms held-up thresholds instead of 2 ms | concurrent, 8 rounds, twice | no consistent difference |
+| the longest wait with shared connections at 1 or 2 ms instead of 5 ms (page) | sequential, 6 and 8 rounds | no consistent difference |
+| taking every readable duplicate at once (thresholds 0, no second look) (page) | sequential, 6 and 8 rounds | better in one run, worse in the next |
+| **fewer active workers while all are starved** (4 of 8, `RUSP_ELASTIC_ACTIVE=4`) | sequential, 5 rounds | worse: p99 43 vs 32 ms, 24k vs 33k req/s |
+
+The last is the idea of running fewer, busier loops when every loop
+waits for a core, as a runtime that parks idle threads does. It loses
+because the threads such a runtime parks are idle ones; with work for
+all of them it keeps them all runnable, and each runnable process is one
+more share of the cores the machine's other processes are taking.
+
+### What did: take a connection only when serving it
+
+A worker that saw a held-up peer took up to 32 of its readable
+connections at once (each slot idle -> busy) and then served them one by
+one. When it lost its own core in the middle of that list -- the usual
+case when every worker is starved -- the connections it had taken and not
+yet served were busy in its name: no other worker could take them, and
+their owner could not serve them either, until the thief ran again. A
+look now only offers the readable connections of held-up owners
+(`rusp_sh_look`), and each is taken just before it is served
+(`rusp_sh_borrow`); one the worker has not reached when it is preempted
+stays idle for its owner or another worker.
+
+A second change skips the second look for an owner that is starved
+(runnable with no core for `Elastic::STARVED`, 300 permille, of its last
+tick). The second look, a millisecond after the first, makes sure an owner
+that is merely about to read is not robbed; for a starved owner it only
+made the looking worker wait for a core once more before it could serve.
+
+hello, four Rusp servers loaded at the same time (8 rounds, load
+207-258), p99 in ms:
+
+| | median | rounds better than before |
+|---|--:|--:|
+| before | 135.7 | |
+| taken when served | 111.1 | 8 of 8 |
+| second look skipped for a starved owner | 135.2 | 4 of 8 |
+| both | 106.1 | 6 of 8 |
+
+The room page (`/rooms/1`, SQLite), sequential, three runs:
+
+| run | load | | p50 | p99 | req/s |
+|---|---|---|--:|--:|--:|
+| 1 (6 rounds) | 162-245 | sharing off | 0.56 ms | 186.5 ms | 7,209 |
+| | | before | 1.74 ms | 190.6 ms | 7,104 |
+| | | after | 2.62 ms | 116.4 ms | 8,125 |
+| | | Rust axum | 3.96 ms | 104.4 ms | 7,448 |
+| 2 (6 rounds) | 255-315 | before | 1.92 ms | 137.4 ms | 8,046 |
+| | | after | 2.62 ms | 90.7 ms | 8,942 |
+| | | Rust axum | 5.11 ms | 77.4 ms | 7,847 |
+| 3 (8 rounds) | 247-325 | after | 2.80 ms | 85.9 ms | 8,137 |
+| | | Rust axum | 5.62 ms | 79.6 ms | 6,052 |
+
+The page's p99 falls by a third against the eager take (in every round
+of the two runs that had it), the rate rises by 10-14%, and against axum Rusp is 8-17%
+behind on p99 (ahead in 1-2 rounds of each run) with half its p50 and
+9-34% more requests a second. On this tree (the WebSocket engine and
+the request path in C, merged since Part 8) the eager take was no better
+than no sharing at all on the page; Part 8's gain came back only with the
+take moved.
+
+hello against the rivals:
+
+| | load | p50 | p99 | req/s |
+|---|---|--:|--:|--:|
+| sequential, 6 rounds: Rusp | 171-220 | 0.75 ms | 44.8 ms | 20,556 |
+| sharing off | | 0.25 ms | 71.0 ms | 20,887 |
+| Go fasthttp | | 0.82 ms | 45.1 ms | 21,084 |
+| Rust actix | | 0.17 ms | 60.6 ms | 32,074 |
+| concurrent with fasthttp, 8 rounds: Rusp | 282-311 | 0.74 ms | 59.8 ms | 18,706 |
+| Go fasthttp | | 0.74 ms | 58.8 ms | 17,602 |
+
+Level with fasthttp on p99, rate and p50 (it led Rusp by 25-36% on p99
+before these changes in runs of the same kind), ahead of actix on p99,
+behind it on p50 and rate.
+
+### A connection closed under a live holder
+
+The load generator counted an EOF in about one run in fifteen with
+sharing on (never more than two connections, never in the first
+seconds): a request sent, the connection closed with no answer. A build
+that logged every close on a shared path showed, in exactly the runs
+with an EOF, a worker shutting down a connection because its holder
+looked dead while all eight were alive. The slot's word (generation,
+owner, holder, state) is taken with one compare-and-swap; the holder's
+pid was stored beside it after the swap. A worker reaping the slots of
+dead workers ten times a second that read the word in between saw the
+new holder with the previous holder's pid, took the live holder for a
+dead one, took the slot and shut the connection down. A holder now counts
+as dead by its live bit alone (cleared by the supervisor when the
+process exits); a successor, at its start, hands the slots it finds held
+in its name to the others to shut down.
+
+### Under heavier load, and against C
+
+Load average 395-679, sequential, the hand-written C servers included
+(`bench/c-kqueue`: one kqueue loop per core; `bench/page-c`: the same
+with SQLite; neither moves a connection between loops):
+
+| | load | p50 | p99 | req/s |
+|---|---|--:|--:|--:|
+| hello (6 rounds): Rusp | 395-622 | 1.54 ms | 63.3 ms | 12,850 |
+| Go fasthttp | | 1.64 ms | 55.7 ms | 12,442 |
+| Rust actix | | 0.46 ms | 79.6 ms | 14,164 |
+| C | | 2.84 ms | 151.9 ms | 5,521 |
+| page (5-6 rounds): Rusp | ~470 | 3.3 ms | 99 ms | 6,225 |
+| Rust axum | | 7.0 ms | 89 ms | 5,368 |
+| C | | 2.2 ms | 151 ms | 5,062 |
+| page (6 rounds): Rusp | 412-510 | 3.82 ms | 138.5 ms | 5,273 |
+| Rusp, 16 workers (`RUSP_WORKERS=16`) | | 1.51 ms | 94.2 ms | 10,867 |
+| Rust axum | | 6.08 ms | 93.5 ms | 5,507 |
+| page (5 rounds): Rusp | 597-679 | 5.43 ms | 139.3 ms | 4,707 |
+| sharing off | | 0.89 ms | 196.2 ms | 4,320 |
+| Rust axum | | 9.07 ms | 115.2 ms | 4,020 |
+| C | | 3.81 ms | 163.2 ms | 3,881 |
+
+Under this load the C servers have the longest tail of all: a loop that
+owns its connections and loses its core holds all of them, which is what
+Rusp did before Part 8. Rusp's p99 is a third to a half of C's, and its
+rate is higher. Against the rivals that hand ready work to whichever
+thread runs, Rusp trails on p99 by 10-20% (fasthttp on hello, axum on the
+page) with the higher rate and the lower p50; at load 600-680, where Part
+8 measured axum's page p99 at half of Rusp's, it is now 21% behind.
+
+Sixteen workers on eight cores tie axum's p99 at twice its rate and a
+quarter of its p50: each process is one more share of cores the machine's
+other processes are taking. That is a bigger slice of a shared machine,
+not a faster server -- on a machine of its own, or in a container whose
+CPU quota is counted per group, the extra workers buy nothing -- so the
+default pool stays one worker per core.
+
+### PostgreSQL: the database was the starved one
+
+Part 8 could not measure the PostgreSQL page: every server fell to 40-85
+req/s with requests timing out. The reason is the database's priority,
+not the machine's load alone: the local PostgreSQL, started by launchd,
+runs its postmaster and every backend at scheduler priority 20 where
+every other process (the servers, the load generator, other agents'
+compilers) runs at 31 (`ps -o pri`). At load 300 its backends got almost
+no core: the page fell to 85-147 req/s for every server again in this
+round. A second cluster on the same machine, started from a shell
+(priority 31, `fsync=off`, the campfire database copied over with
+`pg_dump`), gives a database that gets its share like everything else.
+
+Room page on PostgreSQL (two queries, 40 rows), 64 connections, 24
+database connections per server (Rusp: 3 single-connection workers per
+core; Go and Rust: `PAGE_POOL=24`), sequential:
+
+| run | load | | p50 | p99 | req/s |
+|---|---|---|--:|--:|--:|
+| 1 (5 rounds) | 203-263 | Rusp | 1.08 ms | 282.4 ms | 4,010 |
+| | | sharing off | 0.85 ms | 275.7 ms | 4,045 |
+| | | Go (pgx) | 12.70 ms | 231.0 ms | 1,670 |
+| | | Rust (sqlx) | 16.56 ms | 222.5 ms | 1,738 |
+| 2 (4 rounds) | 234-279 | Rusp | 1.06 ms | 329.6 ms | 4,460 |
+| | | 24 workers pinned active | 0.97 ms | 281.1 ms | 5,514 |
+| | | Go (pgx) | 22.75 ms | 237.6 ms | 1,513 |
+
+Rusp serves 2.3-2.9 times the requests of Go and Rust at a twelfth of
+their p50 or less, and is 20-40% behind them on p99. Shared connections do not
+change it: a parked request (waiting for its query) holds its connection
+in its worker, and its stack cannot move to another process; a request
+whose answer has arrived waits for its own worker's next turn, where Go
+and Rust resume it on whichever thread runs.
+
+The elastic controller stopped at 13 active workers of 24 in these runs.
+Its first step under load goes to every worker, but the on-demand workers
+it forks for that step were still booting under load (13 had joined), and
+the step stopped at the live ones; the active workers -- waiting on the
+database, not saturated -- never asked for another. With every worker
+active (pinned, run 2) the p99 fell by 15% and the rate rose by 24% in
+every round. The controller now remembers a step cut short and finishes
+it once the forked workers have booted, as a probe of its own.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
@@ -903,6 +1447,43 @@ the kernel's `read`/`sendto`/`kevent`, the same for every server) and
 72–88% on one core.
 
 ## Where Rusp still loses, and why
+
+As of 2026-12-26, evening (Part 9, load average 160-620, A/B in the same
+minutes only): against hand-written C (one loop per core, connections
+that never move) Rusp leads on p99 and req/s in every cell under
+contention, its p99 a third to a half of C's at load 400-600 (C keeps the
+lower p50 on the page). On hello Rusp is level with Go fasthttp
+on p99, rate and p50 at load 170-310 and 14% behind its p99 at 400-600,
+ahead of Rust actix on p99; on the SQLite room
+page it is 8-17% behind Rust axum on p99 with half axum's p50 and 9-34%
+more requests a second; on the PostgreSQL page (a database that gets its
+share of the cores) it serves 2.3-2.9 times Go's and Rust's requests at a
+twelfth of their p50 or less and is 20-40% behind them on p99. What is
+left of the tail is work that cannot change process: the request a
+worker was inside when it lost its core, and a parked request whose
+answer has arrived while its worker waits for a core. No quiet-machine
+measurement was possible (the load never fell below 10); with no
+worker short of a core none of Part 8's or Part 9's machinery runs.
+
+As of 2026-12-26 (Part 8, load average 250-500, interleaved A/B only):
+the page's p99 halved with shared connections and is level with Rust
+axum's -- ahead in some rounds, behind in others -- at a higher rate; the
+price is p50 under contention (0.3 -> 1.4-1.7 ms on the page, still under
+axum's; 0.12 -> 0.3-0.5 ms on hello, behind Rust actix's 0.25 ms). On
+hello under the heaviest load Go fasthttp's p99 (39-40 ms) stayed below
+Rusp's (40-61 ms) in the last rounds, and at load 700 axum's page p99
+was half of Rusp's with or without sharing. What remains of the tail is the
+request a worker was inside when it lost its core: nothing can take a
+request half done. PostgreSQL could not be measured (Part 8).
+
+As of 2026-12-26 (Part 7, load average 300-470, counters and interleaved
+A/B only): per request Rusp does no more work than Go fasthttp on hello
+and less than Rust on the page; the first hello cell after a start lost
+to a starved loop the controller did not see (fixed); what remains is the
+p99 -- machine-wide stalls on hello, the same for every server, and on
+the page a worker that loses its core holding its connections, which
+only connections another worker can take would remove (the design is in
+Part 7).
 
 As of 2026-12-24, round 3 (Part 4; two full runs: one before the merge
 of on-demand workers, from a foreground shell, load average 20-24; one

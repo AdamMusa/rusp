@@ -158,6 +158,21 @@ module Rusp
     # A request of this connection is parked (lib/rusp/server/park.rb):
     # what arrives waits behind it.
     attr_accessor :parked #: bool
+    # Shared with other workers (EventLoop, "Shared connections"): its slot
+    # on the elastic board (-1: not shared) and the slot's generation.
+    attr_accessor :sh_slot #: Integer
+    attr_accessor :sh_gen #: Integer
+    # Another worker's connection this loop is serving for it (one request
+    # while its owner is held up).
+    attr_accessor :borrowed #: bool
+    # Found held by another worker (on the loop's lent list until it is
+    # idle again); sh_paused: and found so twice, reads paused meanwhile.
+    attr_accessor :lent #: bool
+    attr_accessor :sh_paused #: bool
+    # A borrowed connection registered in this loop's poller (a request
+    # that did not finish in one go).
+    attr_accessor :sh_watch #: bool
+    attr_accessor :born_ms #: Integer
 
     KIND_HTTP = 0
     KIND_HUB = 2
@@ -185,6 +200,13 @@ module Rusp
       @corked = false
       @held = false
       @parked = false
+      @sh_slot = -1
+      @sh_gen = 0
+      @borrowed = false
+      @lent = false
+      @sh_paused = false
+      @sh_watch = false
+      @born_ms = now
     end
   end
 
@@ -329,6 +351,28 @@ module Rusp
     GC_HEADROOM_KB = (ENV["RUSP_GC_HEADROOM_KB"] || "2048").to_i
     NO_BYTES = "".b.freeze
     HUB_NO_INPUT = "".b.freeze # a hub ring with no partial record: shared, never written to
+    # Shared connections (see "Shared connections"). RUSP_SHARED_CONNECTIONS:
+    # unset, while the machine is short of cores; 1, always; 0, never.
+    SHARE = ENV["RUSP_SHARED_CONNECTIONS"] != "0"
+    SHARE_ALWAYS = ENV["RUSP_SHARED_CONNECTIONS"] == "1"
+    SH_PER = 256 # connections one worker shares at most (RUSP_SH_PER in elastic.rb)
+    SH_PEERS = 7 # workers that hold a duplicate of each
+    SH_AGE_MS = 500 # open this long before it is shared
+    SH_STUCK_US = 2000 # inside one pass this long: held up
+    SH_IDLE_US = 2000 # inside a wait this long, its connections' requests waiting: maybe held up
+    SH_RUN_MIN = 50 # ... when it was runnable with no core for this share of the last tick (permille)
+    SH_LOOK_US = 250 # at most one look at the other workers this often
+    SH_SILENT_MS = 20 # ... or inside a wait this long after a tick with work (SH_LOAD_MIN permille)
+    SH_LOAD_MIN = 5
+    SH_WAIT_MS = 5 # the longest wait for events in a worker with work that shares connections
+    SH_TAKE_MAX = 32 # connections offered per look
+    SH_DUPS_MAX = 4096 # duplicates one worker holds at most
+    # Descriptors a worker keeps free before it takes others' (one
+    # datagram's worth: rusp_el_recv_fds takes up to 64 at once), and what
+    # the loop itself holds besides its connections (poller, listener,
+    # hub, inbox, database, log), for the estimate that spares a count.
+    FD_MARGIN = 64
+    FD_BASE = 64
 
     # WebSocket state (see "WebSockets" below)
     # @rbs @streams: Hash[String, Integer]
@@ -383,13 +427,16 @@ module Rusp
       # This worker's heartbeat on the supervision board (a store per tick):
       # the master kills a worker whose loop stopped turning.
       @sv_slot = $rusp_sv_base != 0 && config.workers > 0 && slot >= 0 && slot < config.workers ? slot : -1
-      # The error budget: more than RUSP_WORKER_ERROR_BUDGET errors logged
-      # (requests' 500s, escaped exceptions) within RUSP_WORKER_ERROR_WINDOW_S
-      # and this worker is assumed poisoned: it retires gracefully and a
-      # fresh fork replaces it. Checked once a second, never per request.
+      # The error budget: more than RUSP_WORKER_ERROR_BUDGET exceptions that
+      # escaped a connection's handling or the event loop ($rusp_escapes)
+      # within RUSP_WORKER_ERROR_WINDOW_S and this worker is assumed
+      # poisoned: it retires gracefully and a fresh fork replaces it. A
+      # request that fails is answered 500 and does not count: clients can
+      # ask for those at will, and retiring a worker for them would drop
+      # its WebSockets. Checked once a second, never per request.
       @err_budget = @sv_slot >= 0 ? config.env_i("RUSP_WORKER_ERROR_BUDGET", 50) : 0
       @err_window = config.env_i("RUSP_WORKER_ERROR_WINDOW_S", 10) * 1000
-      @err_base = $rusp_errors # (what the master had logged before the fork is not this worker's)
+      @err_base = $rusp_escapes # (what the master counted before the fork is not this worker's)
       @err_until = 0
       # The hard memory cap (RUSP_WORKER_MAX_MB, 0: none): a worker whose
       # footprint passes it, busy or not, finishes its in-flight requests and
@@ -488,6 +535,7 @@ module Rusp
       @work = 0 # requests, WebSocket messages and deliveries so far
       @cpu_last = 0
       @cpu_used = 0 # this process's CPU time at the last tick (us)
+      @run_used = -1 # its time ready to run with no core, at the last tick (us; -1: not yet)
       @wall_last = 0
       @el_epoch = -1
       @el_quiet_until = 0
@@ -512,6 +560,25 @@ module Rusp
       @passed_ns = [0]
       @passed_ns.pop
       @passed_head = 0
+      # Shared connections (see "Shared connections" below).
+      @sh = @el && SHARE && !Native::INTERPRETED
+      @sh_pid = 0
+      @shbuf = IO::Buffer.new(192 * 4) # descriptors, slots, generations (rusp_el_send_shared)
+      @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) offered by rusp_sh_look
+      @dup_n = 0 # duplicates of other workers' connections held (the table is in C: rusp_sh_add)
+      @el_run = 0 # the share of the last tick this loop was runnable with no core (permille)
+      @sh_n = 0 # shared connections this worker owns
+      @sh_new = ConnList.new # connections to share at the end of this tick
+      @sh_tmp = ConnList.new
+      @lent = ConnList.new
+      @sh_served = 0 # requests served on other workers' connections
+      @sh_logged = 0
+      # Descriptor room (el_fd_room): what this worker can still take from
+      # other workers, published on the board; below 0 it stops reading its
+      # inbox (the senders keep their copies until it reads them).
+      @fd_limit = 0
+      @fd_room = 1 << 30
+      @inbox_paused = false
       # Where HTTP responses are built: one buffer per loop, lent to the
       # connection being answered and taken back once its write is done.
       # A connection keeps bytes of its own only when a write is partial.
@@ -576,7 +643,7 @@ module Rusp
             crashed(e)
             break
           end
-          Rusp.log_error(e, "event loop #{@id} crashed; restarting it (RUSP_LOOP_RESTART=1)")
+          Rusp.log_escape(e, "event loop #{@id} crashed; restarting it (RUSP_LOOP_RESTART=1)")
           close_all(true) # the hub socket pair survives: it cannot be reopened
           Native.rusp_close(@pfd) if @pfd >= 0
           @pfd = -1
@@ -589,7 +656,7 @@ module Rusp
 
     def crashed(e)
       how = @cfg.workers > 0 ? "the worker exits and the supervisor starts a fresh one" : "the server stops"
-      Rusp.log_error(e, "event loop #{@id} crashed; #{how}")
+      Rusp.log_escape(e, "event loop #{@id} crashed; #{how}")
       $rusp_exit_status = Memory::CRASH_STATUS
     end
 
@@ -649,10 +716,14 @@ module Rusp
           # requests would look unloaded and the active workers -- with them
           # the database connections in use -- would stay few.
           w0 = Native.rusp_waited_us
-          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @wait_ms)
+          t = @wait_ms
+          t = sh_wait_ms(t) if @dup_n > 0 || @sh_n > 0 || !@lent.empty?
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, t)
           @park_waited += Native.rusp_waited_us - w0
         else
-          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, @el_gated ? 2 : idle_wait_ms)
+          t = @el_gated ? 2 : idle_wait_ms
+          t = sh_wait_ms(t) if @dup_n > 0 || @sh_n > 0 || !@lent.empty?
+          n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, t)
         end
         @idle_waits = n == 0 ? @idle_waits + 1 : 0
         gc_asked = false
@@ -686,8 +757,12 @@ module Rusp
               else
                 c = fd >= 0 && fd < bf.size ? bf[fd] : nil
                 if c
-                  flush(c) if (kind & 2) != 0 && c.write_wait
-                  readable(c, now) if (kind & 5) != 0 && bf[fd].equal?(c)
+                  if c.sh_slot >= 0
+                    sh_event(c, kind, now)
+                  else
+                    flush(c) if (kind & 2) != 0 && c.write_wait
+                    readable(c, now) if (kind & 5) != 0 && bf[fd].equal?(c)
+                  end
                 elsif RUSP_WEBSOCKETS && @n_ws > 0
                   ws_event(fd, kind) # (no Ruby object: a WebSocket, or nothing)
                 end
@@ -697,7 +772,7 @@ module Rusp
           rescue => e
             # Fault isolation: one connection's failure is its own.
             $rusp_defer_broadcasts = false if RUSP_WEBSOCKETS # (see process)
-            Rusp.log_error(e, "connection #{fd}")
+            Rusp.log_escape(e, "connection #{fd}")
             if c
               close(c)
             elsif RUSP_WEBSOCKETS && fd >= 0 && WsNative.rusp_ws_has(@ws, fd) == 1
@@ -707,6 +782,10 @@ module Rusp
             i += 1
           end
         end
+        # Other workers held up with requests waiting on their connections:
+        # served here, within the pass.
+        sh_look(now) if @dup_n > 0 && @accepting
+        sh_lent_check unless @lent.empty?
         $rusp_in_pass = false
         $rusp_read_pass = false
         Rusp.read_end if $rusp_read_open
@@ -722,7 +801,7 @@ module Rusp
           @el_gate_next = now + 2
           if el_gate_ok
             @el_gated = false
-            listen(@el_mine)
+            listen(@el_mine && @fd_room >= 0)
           elsif Memory.rusp_fd_wait(@lfd, 0) == 1
             # Connections waiting in the listen queue while this worker is
             # off it: the workers on it are not keeping up (starved of a
@@ -1084,6 +1163,7 @@ module Rusp
         if live?(c)
           if ok
             flush(c) unless c.write_wait
+            sh_settle(c) if c.sh_slot >= 0 && live?(c)
           else
             close(c)
           end
@@ -1295,6 +1375,7 @@ module Rusp
       c.paused = false
       pending = c.inbuf
       process(c, pending) unless pending.empty?
+      sh_settle(c) if c.sh_slot >= 0 && live?(c)
     end
 
     # The connection closed under a stream: the producer stops (a
@@ -1401,6 +1482,8 @@ module Rusp
 
     def close(c)
       return unless live?(c)
+      # (shared: unless another worker holds it right now)
+      return if c.sh_slot >= 0 && !sh_closing(c)
       stream_gone(c) unless c.stream.nil?
       @conns.remove(c.fd)
       @by_fd[c.fd] = nil
@@ -1413,9 +1496,13 @@ module Rusp
       pass_release(true, false)
       hub = @hub
       inbox = @inbox
+      sh_drop_dups
       @conns.each_value do |c|
+        sh_closing(c) if c.sh_slot >= 0
         Native.rusp_close(c.fd) unless keep_hub && (c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX)
       end
+      @lent.clear
+      @sh_n = 0
       @conns.clear
       @by_fd.clear
       # WebSockets: closed without their callbacks, as the rest
@@ -1484,6 +1571,7 @@ module Rusp
       hub_tick unless @hub.nil?
       el_tick(now) if @el
       stream_tick(now) unless @stream_conns.empty?
+      sh_tick(now) if @dup_n > 0 || @sh_n > 0 || !@lent.empty?
       Rusp.cable_db_poll(self, now) if $rusp_cable_db && @id == 0 # broadcasts from other servers (database adapter)
       Telemetry.tick(now) if $rusp_telemetry # telemetry hook: process stats, heartbeat
       sec = Time.now.to_i
@@ -1522,6 +1610,11 @@ module Rusp
           Native.rusp_malloc_release
           # and the text pages the burst ran through
           Native.rusp_text_release if Native::TEXT_RELEASE && @cfg.threads <= 1
+        end
+        if @el_verbose && @sh_served != @sh_logged
+          @sh_logged = @sh_served
+          Rusp.log("elastic: worker #{$rusp_hub_slot} has served #{@sh_served} request(s) on other workers' connections " \
+                   "")
         end
         budget_check(now) if @err_budget > 0 && @accepting
         memory_cap_check(now) if @max_kb > 0 && @accepting
@@ -1648,6 +1741,7 @@ module Rusp
       from = slots * k / TICKS_PER_SWEEP
       to = slots * (k + 1) / TICKS_PER_SWEEP
       doomed = nil
+      share = sh_sharing?
       i = from
       while i < to
         c = t.slot(i)
@@ -1656,8 +1750,11 @@ module Rusp
         if sweep_check(c, now)
           doomed = ConnList.new if doomed.nil?
           doomed.push(c)
+        elsif share && c.sh_slot < 0 && now - c.born_ms >= SH_AGE_MS && sh_idle?(c)
+          @sh_new.push(c)
         end
       end
+      sh_share unless @sh_new.empty?
       return if doomed.nil?
       i = 0
       while i < doomed.size
@@ -1714,6 +1811,15 @@ module Rusp
     #: (Rusp::Connection, Integer) -> bool
     def sweep_check(c, now)
       return false if c.kind == Connection::KIND_HUB || c.kind == Connection::KIND_INBOX
+      if c.sh_slot >= 0 && !c.borrowed
+        # Shared: idle since its last request on any worker; not idle at
+        # all while another worker holds it.
+        st = ElasticNative.rusp_sh_state($rusp_el_base, c.sh_slot, c.sh_gen)
+        return true if st < 0
+        return false if (st & 0xff) == 2 && (st >> 8) != $rusp_hub_slot
+        last = ElasticNative.rusp_sh_last($rusp_el_base, c.sh_slot)
+        c.last_ms = last if last > c.last_ms
+      end
       idle = now - c.last_ms
       return idle > @cfg.write_timeout_ms if c.write_wait
       return false if c.parked # its request is waiting for the database, not for the client (park.rb)
@@ -1724,16 +1830,17 @@ module Rusp
         (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
     end
 
-    # More errors than the budget in the window: retire and be replaced.
+    # More escaped exceptions than the budget in the window: retire and be
+    # replaced.
     def budget_check(now)
       @err_until = now + @err_window if @err_until == 0
-      n = $rusp_errors - @err_base
+      n = $rusp_escapes - @err_base
       if n > @err_budget
         replace_self(now, Memory::POISONED_STATUS,
-                     "#{n} errors within #{@err_window / 1000}s (RUSP_WORKER_ERROR_BUDGET=#{@err_budget}): assumed poisoned")
+                     "#{n} escaped errors within #{@err_window / 1000}s (RUSP_WORKER_ERROR_BUDGET=#{@err_budget}): assumed poisoned")
       elsif now >= @err_until
         @err_until = now + @err_window
-        @err_base = $rusp_errors
+        @err_base = $rusp_escapes
       end
     end
 
@@ -2355,6 +2462,7 @@ module Rusp
       # Counted as available from the start (the board's heartbeat).
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, 0, @n_ws, 0, @work)
       ElasticNative.rusp_el_set_accepting($rusp_el_base, $rusp_hub_slot, 1)
+      sh_join
       fd = ElasticNative.rusp_el_inbox($rusp_el_base, $rusp_hub_slot)
       return if fd < 0
       ib = @inbox
@@ -2374,6 +2482,7 @@ module Rusp
       me = $rusp_hub_slot
       ElasticNative.rusp_el_set_accepting(base, me, 0)
       el_leave_epoch(me)
+      sh_drop_dups # (stops serving other workers' connections)
     end
 
     # This worker just became full of WebSockets: say so now (not at the
@@ -2415,8 +2524,15 @@ module Rusp
       used = ElasticNative.rusp_cpu_us
       cpu = dt > 0 && @wall_last > 0 ? (used - @cpu_used) / dt : 0
       @cpu_used = used
+      ran = ElasticNative.rusp_runnable_us
+      run = ran >= 0 && @run_used >= 0 && dt > 0 && @wall_last > 0 ? (ran - @run_used) / dt : 0
+      @run_used = ran
       @wall_last = now
       ElasticNative.rusp_el_set_cpu($rusp_el_base, $rusp_hub_slot, cpu > 1000 ? 1000 : cpu)
+      run = run > 1000 ? 1000 : (run < 0 ? 0 : run)
+      @el_run = run
+      ElasticNative.rusp_el_set_run($rusp_el_base, $rusp_hub_slot, run)
+      el_fd_room(now)
       http = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, load, @n_ws, http, @work)
       el_gate_ok # (publishes this worker's count: the accept gate, Elastic.acceptors)
@@ -2466,8 +2582,9 @@ module Rusp
       @el_acc_mask = m
       @el_acc_n = acc.size
       @el_mine = mine
+      sh_drop_dups unless mine # (an inactive worker serves no other worker's connections)
       @el_gated = false if !mine || acc.size < 2
-      listen(mine && !@el_gated)
+      listen(mine && !@el_gated && @fd_room >= 0) # (short of descriptors: no new connections, el_fd_room)
       # Alone on the listener, take the whole burst; shared, one per
       # wake-up so connections spread as they arrive.
       @accept_batch = acc.size == 1 ? 64 : 1
@@ -2517,7 +2634,7 @@ module Rusp
       idle = ConnList.new
       @conns.each_value do |c|
         if idle.size < count && c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && c.out_off == 0 &&
-           !c.closing && !c.paused && !c.parked && !c.write_wait
+           !c.closing && !c.paused && !c.parked && !c.write_wait && !c.borrowed && (c.sh_slot < 0 || sh_unshare(c))
           idle.push(c)
         end
       end
@@ -2530,8 +2647,12 @@ module Rusp
         next if a == me
         h = ElasticNative.rusp_el_http(base, a)
         next if h >= below
+        r = below - h
+        fr = ElasticNative.rusp_el_room(base, a) # (descriptors it can take: el_fd_room)
+        r = fr if fr < r
+        next if r <= 0
         targets << a
-        room << below - h
+        room << r
       end
       return if targets.empty?
       i = 0
@@ -2584,7 +2705,7 @@ module Rusp
       begin
         process(c, bytes)
       rescue => e
-        Rusp.log_error(e, "connection #{c.fd}")
+        Rusp.log_escape(e, "connection #{c.fd}")
         close(c)
       end
       @ws_handed = false
@@ -2599,7 +2720,7 @@ module Rusp
     # already carries channel state: placement happens before `connect`.
     #: (Rusp::Connection, String) -> bool
     def ws_hand_off(c, data)
-      return false if Native::INTERPRETED || @ws_handed # (one taken from another worker stays)
+      return false if Native::INTERPRETED || @ws_handed || c.sh_slot >= 0 # (one taken from another worker stays)
       t = ws_target
       return false if t < 0
       fd = c.fd
@@ -2703,7 +2824,7 @@ module Rusp
       fewest = 0
       j = 0
       while j < k
-        if j != me && Elastic.available?(base, j)
+        if j != me && Elastic.available?(base, j) && ElasticNative.rusp_el_room(base, j) > 0
           n = ElasticNative.rusp_el_ws(base, j)
           if n < Elastic::WS_FULL && (best < 0 || n < fewest)
             best = j
@@ -2732,7 +2853,15 @@ module Rusp
       end
       rounds = 0
       while rounds < 64
+        # Short of descriptors: what was passed waits in the inbox (its
+        # senders hold their copies until this worker has read it) instead of
+        # being dropped by the kernel for want of room.
+        if @fd_room < 0
+          el_inbox_pause
+          break
+        end
         n = ElasticNative.rusp_el_recv_fds(ib.fd, @fdbuf, 64)
+        el_fd_lost if n < 0 && ElasticNative.rusp_el_lost > 0
         if n == 0
           # Empty: whatever was passed before this look has arrived; the
           # senders may close their copies (pass_release).
@@ -2741,11 +2870,19 @@ module Rusp
         end
         rounds += 1
         next if n < 0
+        el_fd_lost if ElasticNative.rusp_el_lost > 0
+        @fd_room -= n
+        if ElasticNative.rusp_el_shared_len > 0
+          sh_received(n)
+          next
+        end
         k = 0
         while k < n
           fd = @fdbuf.get_value(:s32, k * 4)
           k += 1
           if @conns.size + @n_ws >= @cfg.max_connections
+            # (the room this worker publishes keeps senders below this)
+            Logging.write(Logging::WARN, "elastic: worker #{$rusp_hub_slot} closed a passed connection: at RUSP_MAX_CONNECTIONS (#{@cfg.max_connections})")
             Native.rusp_close(fd)
             next
           end
@@ -2763,6 +2900,442 @@ module Rusp
       # have grown (Elastic::SPREAD_AT) since this loop's last look; take
       # the listener now rather than at the next tick.
       el_check(now) if rounds > 0 && @accepting
+    end
+
+    # This worker's descriptor room, ten times a second: the descriptors it
+    # can still open less FD_MARGIN, and no more than RUSP_MAX_CONNECTIONS
+    # leaves, published for the workers that pass it connections (el_move,
+    # ws_target, sh_share). Far from the limit an estimate does (its
+    # connections, WebSockets and duplicates plus FD_BASE); near it the
+    # process's descriptors are counted. An inbox paused for want of room
+    # is read again once there is room.
+    #: (Integer) -> void
+    def el_fd_room(now)
+      @fd_limit = ElasticNative.rusp_fd_limit # (one getrlimit: the limit may be lowered while it runs)
+      est = @conns.size + @n_ws + @dup_n + FD_BASE
+      room = @fd_limit - est - FD_MARGIN
+      if est + 4 * FD_MARGIN >= @fd_limit
+        open = ElasticNative.rusp_fd_open
+        room = @fd_limit - open - FD_MARGIN if open >= 0
+      end
+      cap = @cfg.max_connections - @conns.size - @n_ws
+      room = cap if cap < room
+      short = room < 0
+      was = @fd_room < 0
+      @fd_room = room
+      ElasticNative.rusp_el_set_room($rusp_el_base, $rusp_hub_slot, room < 0 ? 0 : room)
+      el_check(now) if short != was && @accepting # (takes the listener off, or back)
+      return unless @inbox_paused && room >= 0
+      @inbox_paused = false
+      ib = @inbox
+      return if ib.nil?
+      Native.rusp_watch(@pfd, ib.fd, 6)
+      Logging.write(Logging::WARN, "elastic: worker #{$rusp_hub_slot} has descriptors again; reading its inbox")
+      el_receive(now)
+    end
+
+    # Within FD_MARGIN descriptors of the limit (or at
+    # RUSP_MAX_CONNECTIONS): the inbox is not read until there is room.
+    def el_inbox_pause
+      return if @inbox_paused
+      ib = @inbox
+      return if ib.nil?
+      @inbox_paused = true
+      Native.rusp_watch(@pfd, ib.fd, 5)
+      Logging.write(Logging::WARN, "elastic: worker #{$rusp_hub_slot} is within #{FD_MARGIN} descriptors of its limit " \
+                                   "(RLIMIT_NOFILE #{@fd_limit}) or at RUSP_MAX_CONNECTIONS: connections passed to it wait in its inbox")
+    end
+
+    # The kernel could not hand over every descriptor of a datagram (out
+    # of descriptors, or a truncated control message): said, never silent.
+    def el_fd_lost
+      Logging.write(Logging::ERROR, "elastic: worker #{$rusp_hub_slot} lost descriptors passed to it: out of descriptors " \
+                                    "(RLIMIT_NOFILE #{@fd_limit}); those connections are closed")
+    end
+
+    # ---- Shared connections ----------------------------------------------------
+    #
+    # A worker is one process with one event loop, and each keep-alive
+    # connection belongs to the worker that accepted it. On a crowded
+    # machine a worker loses its core now and then -- preempted in the
+    # middle of a pass, or woken with requests ready and left waiting for a
+    # core -- and every connection it owns waits with it, for as long as
+    # the kernel keeps it off (tens of milliseconds at a load of a few
+    # hundred): the tail of the latency, though no pass needs that long.
+    # So the active workers share their keep-alive connections, and one
+    # that runs serves the waiting requests of one that does not:
+    #
+    # * A connection open for SH_AGE_MS that has answered (idle: nothing of
+    #   it buffered here) gets a slot on the elastic board and a duplicate
+    #   descriptor in up to SH_PEERS other active workers (SCM_RIGHTS over
+    #   their inboxes, up to 64 a datagram). They register it in a standby
+    #   poller of their own that nothing waits on: no wake-up, no cost per
+    #   request.
+    # * The slot says who holds the connection. Before anything reads or
+    #   writes it, the worker takes it (idle -> busy, a compare-and-swap);
+    #   once nothing of it is left in that process (the answer written, no
+    #   partial request, no stream, nothing parked) it is idle again. The
+    #   owner pays these two atomic operations per request.
+    # * Every loop stores its clock on the board as it starts waiting for
+    #   events and as the wait returns (in rusp_wait, which reads that clock
+    #   anyway), and counts its socket reads and writes there (rusp_read,
+    #   rusp_write). After a pass (at most every SH_LOOK_US) a loop looks at
+    #   the others:
+    #   one inside the same pass for SH_STUCK_US without a read or a write
+    #   (preempted, or in one long request) is held up; so is one inside
+    #   its wait for SH_IDLE_US while the kernel keeps it from a core
+    #   (SH_RUN_MIN), or for SH_SILENT_MS though it had work (a loop with
+    #   work comes back from its wait at least every SH_WAIT_MS: it is
+    #   stopped or starved), if its connections' requests are ready and
+    #   still there a millisecond later (it has not run in between) or it
+    #   is starved (Elastic::STARVED of its last tick: the second look would
+    #   cost the looking loop one more wait for a core). The loop then asks
+    #   its standby poller which duplicates are readable and serves those
+    #   of held-up owners whose slot is idle as its own until they are idle
+    #   again, taking each just before it serves it (one not reached yet
+    #   when this loop loses its core in turn stays free for the others);
+    #   the owner keeps the connection.
+    # * An owner that finds its connection held by another pauses reads on
+    #   it until it is idle. Closing a shared connection shuts it down (the
+    #   peer sees the close at once; the duplicates are stale) and frees the
+    #   slot; the other holders close their duplicates at their next tick.
+    #   Handing one to another worker (Elastic) frees its slot first.
+    # * A worker that dies holding one (mid-request) or owning an idle one:
+    #   the first worker to notice shuts it down, as the kernel did when
+    #   the dead worker was its only holder. A holder counts as dead by its
+    #   live bit alone (the board's process ids are written after the
+    #   compare-and-swap that takes a slot, so one could be the previous
+    #   holder's for an instant); its successor, at its start, hands the
+    #   slots it finds held in its name to the others to shut down.
+    #
+    # WebSockets, the hub and the inbox are never shared, nor are more than
+    # SH_PER connections of one worker (thousands of connections keep every
+    # loop busy anyway). Connections are shared only while the sharing
+    # worker waits for a core (SH_RUN_MIN of its last tick): on a quiet
+    # machine nothing of this runs. RUSP_SHARED_CONNECTIONS=1 shares
+    # always, =0 never.
+
+    # This worker's pass word on the board, its pid, and its standby poller.
+    def sh_join
+      return unless @sh
+      base = $rusp_el_base
+      me = $rusp_hub_slot
+      @sh_pid = Native.rusp_getpid
+      ElasticNative.rusp_el_set_pid(base, me, @sh_pid)
+      Native.rusp_wait_beat(ElasticNative.rusp_el_pass_addr(base, me))
+      ElasticNative.rusp_sh_config(SH_STUCK_US, SH_IDLE_US, SHARE_ALWAYS ? 0 : SH_RUN_MIN, Elastic::STARVED, SH_SILENT_MS * 1000, SH_LOAD_MIN,
+                                   SH_LOOK_US, SH_DUPS_MAX)
+      # What a predecessor in this place left: its idle slots freed, its
+      # holds handed to the workers that can shut them down.
+      ElasticNative.rusp_sh_reclaim(base, me, @sh_pid, Elastic.alive_mask)
+    end
+
+    # How long the loop may wait for events while it shares connections:
+    # with work this second, SH_WAIT_MS at most (a held-up worker is seen
+    # that soon even with no traffic here, and its own pass word says it
+    # runs: rusp_sh_stuck); a millisecond while it waits for a connection
+    # another worker holds, or for a held-up worker to show it has not run.
+    #: (Integer) -> Integer
+    def sh_wait_ms(t)
+      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 ? 1 : (@worked ? SH_WAIT_MS : t)
+      t < 0 || t > w ? w : t
+    end
+
+    # An event on a shared connection: taken first (it may be held by the
+    # worker serving it while this one was held up), settled after.
+    #: (Rusp::Connection, Integer, Integer) -> void
+    def sh_event(c, kind, now)
+      r = ElasticNative.rusp_sh_take($rusp_el_base, c.sh_slot, c.sh_gen, $rusp_hub_slot, @sh_pid)
+      if r != 1
+        sh_lost(c, r)
+        return
+      end
+      c.lent = false # (sh_lent_check drops it)
+      fd = c.fd
+      bf = @by_fd
+      flush(c) if (kind & 2) != 0 && c.write_wait
+      readable(c, now) if (kind & 5) != 0 && bf[fd].equal?(c)
+      sh_settle(c) if bf[fd].equal?(c) && c.sh_slot >= 0
+    end
+
+    # Another worker holds the connection (0): usually it has read what
+    # woke this loop already (this loop was held up with the event in
+    # hand), so nothing is done but to watch for it to be idle again
+    # (sh_lent_check); found held a second time (more arrived meanwhile),
+    # reads pause here until then. Gone (-1): closed there, or by this
+    # worker's own hand-off: this descriptor goes.
+    #: (Rusp::Connection, Integer) -> void
+    def sh_lost(c, r)
+      if r < 0
+        c.sh_slot = -1
+        @sh_n -= 1 unless c.borrowed
+        if c.borrowed
+          @dup_n = ElasticNative.rusp_sh_forget(c.fd)
+          c.borrowed = false
+        end
+        close(c)
+        return
+      end
+      if c.lent
+        unless c.sh_paused
+          c.sh_paused = true
+          Native.rusp_watch(@pfd, c.fd, 5)
+        end
+        return
+      end
+      c.lent = true
+      @lent.push(c)
+    end
+
+    # Share this tick's idle connections? Only while this loop waits for
+    # a core (the kernel's runnable time, SH_RUN_MIN of the last tick):
+    # on a quiet machine nothing is shared and nothing changes.
+    #: () -> bool
+    def sh_sharing?
+      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @el_run >= SH_RUN_MIN)
+    end
+
+    # Nothing of the connection left in this process?
+    #: (Rusp::Connection) -> bool
+    def sh_idle?(c)
+      c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out_off == 0 && c.out.empty? && !c.write_wait &&
+        !c.paused && !c.parked && c.stream.nil? && !c.closing && !c.held
+    end
+
+    # Idle again: the slot says so. A borrowed connection goes back to
+    # being a duplicate (out of this loop's poller and tables).
+    #: (Rusp::Connection) -> void
+    def sh_settle(c)
+      return unless sh_idle?(c)
+      base = $rusp_el_base
+      if c.borrowed && ElasticNative.rusp_sh_owner_gone(base, c.sh_slot, @el_mask) == 1
+        close(c) # its owner died: closed, as its death closed the rest
+        return
+      end
+      return if ElasticNative.rusp_sh_release(base, c.sh_slot, c.sh_gen, $rusp_hub_slot, c.last_ms) != 0
+      return unless c.borrowed
+      fd = c.fd
+      ElasticNative.rusp_sh_done(fd)
+      Native.rusp_watch(@pfd, fd, 4) if c.sh_watch
+      @conns.remove(fd)
+      @by_fd[fd] = nil
+    end
+
+    # Serves the waiting requests of held-up workers (see above). Called
+    # after every pass; looks at most every SH_LOOK_US.
+    #: (Integer) -> void
+    def sh_look(now)
+      out = @shout
+      n = ElasticNative.rusp_sh_look($rusp_el_base, $rusp_hub_slot, @sh_pid, now, out, SH_TAKE_MAX)
+      @dup_n = ElasticNative.rusp_sh_dups
+      i = 0
+      while i < n
+        fd = out.get_value(:s32, i * 12)
+        # (each taken only now: one this loop has not reached when it loses
+        # its core stays free for its owner or another worker)
+        if ElasticNative.rusp_sh_borrow($rusp_el_base, fd, $rusp_hub_slot, @sh_pid) == 1
+          sh_borrow(fd, out.get_value(:s32, i * 12 + 4), out.get_value(:s32, i * 12 + 8), now)
+        end
+        i += 1
+      end
+    end
+
+    # One request (or more, pipelined) of another worker's connection,
+    # served here; the connection stays registered here only while it is
+    # not idle.
+    #: (Integer, Integer, Integer, Integer) -> void
+    def sh_borrow(fd, s, g, now)
+      c = Connection.new(fd, now)
+      c.sh_slot = s
+      c.sh_gen = g
+      c.borrowed = true
+      track(c)
+      @sh_served += 1
+      begin
+        readable(c, now)
+        sh_settle(c) if live?(c)
+      rescue => e
+        $rusp_defer_broadcasts = false if RUSP_WEBSOCKETS
+        Rusp.log_escape(e, "connection #{fd}")
+        close(c)
+      end
+      return unless live?(c)
+      # Not done in one go (a partial request, a blocked write, a stream,
+      # a parked request): this loop's poller watches it until it is idle.
+      # (A blocked write found it unregistered: watched for writes too.)
+      c.sh_watch = true
+      ok = Native.rusp_watch(@pfd, fd, 0) >= 0
+      ok = Native.rusp_watch(@pfd, fd, 1) >= 0 if ok && c.write_wait
+      close(c) unless ok
+    end
+
+    # Connections another worker held: reads resume once idle; closed if
+    # it closed them, or if it died holding them (sh_tick).
+    def sh_lent_check
+      list = @lent
+      base = $rusp_el_base
+      i = 0
+      keep = 0
+      while i < list.size
+        c = list.at(i)
+        i += 1
+        next unless live?(c) && c.lent && c.sh_slot >= 0
+        st = ElasticNative.rusp_sh_state(base, c.sh_slot, c.sh_gen)
+        if st < 0
+          c.lent = false
+          sh_lost(c, -1)
+          next
+        end
+        if (st & 0xff) == 1 || (st >> 8) == $rusp_hub_slot
+          c.lent = false
+          if c.sh_paused
+            c.sh_paused = false
+            Native.rusp_watch(@pfd, c.fd, 6)
+          end
+          next
+        end
+        list.put(keep, c)
+        keep += 1
+      end
+      list.truncate(keep)
+    end
+
+    # Before closing a shared connection: taken (or already held), shut
+    # down for every holder, its slot freed. False when another worker
+    # holds it right now (it stays open, served there).
+    #: (Rusp::Connection) -> bool
+    def sh_closing(c)
+      base = $rusp_el_base
+      r = ElasticNative.rusp_sh_take(base, c.sh_slot, c.sh_gen, $rusp_hub_slot, @sh_pid)
+      return false if r == 0
+      if r == 1
+        Native.rusp_shutdown(c.fd)
+        ElasticNative.rusp_sh_free(base, c.sh_slot, c.sh_gen, $rusp_hub_slot)
+      end
+      @dup_n = ElasticNative.rusp_sh_forget(c.fd) if c.borrowed
+      @sh_n -= 1 unless c.borrowed
+      c.sh_slot = -1
+      c.borrowed = false
+      c.lent = false
+      true
+    end
+
+    # Before handing a shared connection to another worker (Elastic): no
+    # longer shared (the other holders drop their duplicates). False when
+    # another worker holds it right now.
+    #: (Rusp::Connection) -> bool
+    def sh_unshare(c)
+      base = $rusp_el_base
+      r = ElasticNative.rusp_sh_take(base, c.sh_slot, c.sh_gen, $rusp_hub_slot, @sh_pid)
+      return false if r == 0
+      ElasticNative.rusp_sh_free(base, c.sh_slot, c.sh_gen, $rusp_hub_slot) if r == 1
+      c.sh_slot = -1
+      @sh_n -= 1
+      # (reads paused while another worker held it: on again, whether it
+      # goes or, the others having no room, stays)
+      c.lent = false
+      if c.sh_paused
+        c.sh_paused = false
+        Native.rusp_watch(@pfd, c.fd, 6)
+      end
+      true
+    end
+
+    # The workers that get duplicates of this worker's connections: the
+    # next SH_PEERS accepting ones after it, in turn.
+    #: () -> Array[Integer]
+    def sh_peers
+      out = [0]
+      out.pop
+      n = $rusp_el_workers
+      me = $rusp_hub_slot
+      k = 1
+      while k < n && out.size < SH_PEERS
+        j = (me + k) % n
+        out << j if (@el_acc_mask >> j) & 1 == 1
+        k += 1
+      end
+      out
+    end
+
+    # Shares the connections the sweep found (sweep_slice): a slot each,
+    # and their duplicates to the peers, 64 to a datagram.
+    def sh_share
+      list = @sh_new
+      peers = sh_peers
+      base = $rusp_el_base
+      me = $rusp_hub_slot
+      i = 0
+      full = peers.empty?
+      while i < list.size && !full
+        tmp = @sh_tmp
+        tmp.clear
+        while i < list.size && tmp.size < 64 && !full
+          c = list.at(i)
+          i += 1
+          next unless live?(c) && c.sh_slot < 0 && sh_idle?(c) && @sh_n < SH_PER
+          s = ElasticNative.rusp_sh_alloc(base, me, @sh_pid)
+          if s < 0
+            full = true
+            next
+          end
+          g = ElasticNative.rusp_sh_gen(base, s)
+          c.sh_slot = s
+          c.sh_gen = g
+          @sh_n += 1
+          k = tmp.size
+          @shbuf.set_value(:s32, k * 4, c.fd)
+          @shbuf.set_value(:s32, (64 + k) * 4, s)
+          @shbuf.set_value(:s32, (128 + k) * 4, g)
+          tmp.push(c)
+        end
+        next if tmp.empty?
+        # (not to a peer without the descriptors for them: el_fd_room)
+        peers.each { |p| ElasticNative.rusp_el_send_shared(base, p, @shbuf, tmp.size) if ElasticNative.rusp_el_room(base, p) >= tmp.size }
+        # (taken busy when allocated: no peer serves it before this)
+        k = 0
+        while k < tmp.size
+          c = tmp.at(k)
+          k += 1
+          ElasticNative.rusp_sh_release(base, c.sh_slot, c.sh_gen, me, c.last_ms)
+        end
+        tmp.clear
+      end
+      list.clear
+    end
+
+    # Duplicates another worker shared (el_receive): into the standby
+    # poller.
+    #: (Integer) -> void
+    def sh_received(n)
+      ok = @sh && @accepting && @el_mine
+      @dup_n = ElasticNative.rusp_sh_add($rusp_el_base, @fdbuf, n, ok ? 1 : 0)
+    end
+
+    # Ten times a second: duplicates of connections closed or handed on
+    # elsewhere are closed here; a connection whose holder died mid-request
+    # (its answer is lost), or whose owner died while nobody held it, is
+    # shut down.
+    #: (Integer) -> void
+    def sh_tick(now)
+      base = $rusp_el_base
+      me = $rusp_hub_slot
+      alive = @el_mask
+      @dup_n = ElasticNative.rusp_sh_reap_dups(base, me, @sh_pid, alive) if @dup_n > 0
+      list = @lent
+      i = 0
+      while i < list.size
+        c = list.at(i)
+        i += 1
+        next unless live?(c) && c.lent && c.sh_slot >= 0
+        close(c) if ElasticNative.rusp_sh_reap(base, c.sh_slot, c.sh_gen, me, @sh_pid, alive) == 1
+      end
+    end
+
+    # Every duplicate closed (this worker stops serving other workers'
+    # connections: draining, retiring, a restarted loop).
+    def sh_drop_dups
+      @dup_n = ElasticNative.rusp_sh_drop_all if @dup_n > 0
     end
 
     # The HTTP/1.1 -> WebSocket handshake (RFC 6455 4.2), then the

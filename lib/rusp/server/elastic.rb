@@ -26,9 +26,12 @@
 #   every active worker still saturated); if it did not (the load generator, the
 #   network or the kernel is the limit, not the loop) it goes back and
 #   waits before trying again (5 s, doubling to 30 s; at once when the rate
-#   moves by a third, a different load). When the active
-#   workers could carry their load with one fewer for two seconds, it
-#   removes one.
+#   moves by a third, a different load). A loop that waited for a core
+#   for 30% of the wall clock with work to do (the machine's other
+#   processes have the cores) counts as saturated, and a single such loop
+#   steps straight to every worker: each process is one more share of
+#   the cores. When the active workers could carry their load with one
+#   fewer for two seconds (and are not starved), it removes one.
 # * Only active workers accept connections (the others take their
 #   listener out of their poller). A worker whose loop has not turned for
 #   half a second (one long request, a blocking call) does not count: the
@@ -68,6 +71,11 @@ module Rusp
       #include <string.h>
       #include <stdint.h>
       #include <time.h>
+      #ifdef __APPLE__
+      #include <sys/event.h>
+      #elif defined(__linux__)
+      #include <sys/epoll.h>
+      #endif
 
       /* want: the workers the controller is about to use (on-demand workers
          are forked up to it ahead of the probe that activates them). */
@@ -76,14 +84,39 @@ module Rusp
       #define RUSP_EL_WS_MAX 2000
       typedef struct { int32_t active, epoch, nworkers, want; uint32_t pad[12]; } rusp_el_hdr;
       /* cpu: the share of the wall clock the worker ran on a core (permille);
-         load - cpu is time it was ready to run but had none (starved). */
+         run: the share it was ready to run and had no core (the kernel's
+         runnable time, waking from kevent/epoll included). */
       /* drained: when the worker last found its inbox empty (rusp_el_now_ns
          taken just before the receive that came back empty). idle: the
          worker holds nothing and blocks until a connection (rusp_el_fresh). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; int32_t idle; int64_t drained; } rusp_el_w;
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening, run; int32_t idle; int64_t drained;
+        /* pass: the loop's own clock word, stored by rusp_wait (native.rb)
+           around every wait for events: (monotonic microseconds << 1) | 1
+           while it waits, | 0 from the moment the wait returns. prog: its
+           reads and writes of sockets so far (rusp_read, rusp_write). pid:
+           the process in this slot now (a successor has another). room:
+           the descriptors it can still take from others, plus one (0: not
+           published yet), rusp_el_set_room. */
+        int64_t pass, prog; int32_t pid; int32_t room; } rusp_el_w;
+      /* Shared keep-alive connections (EventLoop "Connections another
+         worker can serve"): RUSP_SH_PER slots per worker, after the
+         workers. word: gen << 32 | owner << 16 | holder << 8 | state;
+         state 0 free, 1 idle (nobody is reading or writing it, nothing of
+         it is buffered in any process), 2 busy (holder reads, answers or
+         writes it). opid: the owner's pid. A holder is told dead by its
+         live bit alone: a pid stored beside the word would be written after
+         the compare-and-swap that takes the slot, and a reaper reading the
+         previous holder's pid in between took the live holder for dead. */
+      #define RUSP_SH_PER 256
+      #define RUSP_SH_NONE 0xff
+      typedef struct { uint64_t word; int64_t last_ms; int32_t opid, pad1; int64_t pad; } rusp_sh_slot;
+      static size_t rusp_el_sh_off(long nworkers) {
+        return (sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers + 63) & ~(size_t)63;
+      }
+
 
       long rusp_el_create(long nworkers, long active) {
-        size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
+        size_t total = rusp_el_sh_off(nworkers) + sizeof(rusp_sh_slot) * RUSP_SH_PER * (size_t)nworkers;
         void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
         if (p == MAP_FAILED) return 0;
         memset(p, 0, total);
@@ -145,6 +178,8 @@ module Rusp
       long rusp_el_load(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->load, __ATOMIC_RELAXED); }
       long rusp_el_set_cpu(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
       long rusp_el_cpu(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
+      long rusp_el_set_run(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->run, (int32_t)v, __ATOMIC_RELAXED); return 0; }
+      long rusp_el_run(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->run, __ATOMIC_RELAXED); }
       long rusp_el_ws(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
       long rusp_el_http(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
       /* Accept balance: publishes worker me's open connections (HTTP and
@@ -213,6 +248,224 @@ module Rusp
         return beat != 0 && now - beat <= ms;
       }
 
+      long rusp_el_set_pid(long b, long i, long pid) { __atomic_store_n(&rusp_el_wk(b, i)->pid, (int32_t)pid, __ATOMIC_RELEASE); return 0; }
+      /* Where rusp_wait stores worker i's pass word (Native.rusp_wait_beat). */
+      long rusp_el_pass_addr(long b, long i) { return (long)(intptr_t)&rusp_el_wk(b, i)->pass; }
+      long rusp_el_set_room(long b, long i, long v) {
+        if (v < 0) v = 0;
+        if (v > 0x3fffffff) v = 0x3fffffff;
+        __atomic_store_n(&rusp_el_wk(b, i)->room, (int32_t)(v + 1), __ATOMIC_RELAXED); return 0;
+      }
+      long rusp_el_room(long b, long i) {
+        int32_t v = __atomic_load_n(&rusp_el_wk(b, i)->room, __ATOMIC_RELAXED);
+        return v == 0 ? 0x3fffffff : (long)v - 1;
+      }
+
+      /* ---- shared connections ---- */
+      static rusp_sh_slot *rusp_sh(long b, long s) {
+        return (rusp_sh_slot *)((char *)(intptr_t)b + rusp_el_sh_off(rusp_el_h(b)->nworkers)) + s;
+      }
+      #define RUSP_SH_GEN(w) ((uint32_t)((w) >> 32))
+      #define RUSP_SH_OWNER(w) ((long)(((w) >> 16) & 0xff))
+      #define RUSP_SH_HOLDER(w) ((long)(((w) >> 8) & 0xff))
+      #define RUSP_SH_STATE(w) ((long)((w) & 0xff))
+      #define RUSP_SH_WORD(g, o, h, st) (((uint64_t)(uint32_t)(g) << 32) | ((uint64_t)(o) << 16) | ((uint64_t)(h) << 8) | (uint64_t)(st))
+      static int64_t rusp_sh_now_ms(void) {
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+        return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+      }
+      static uint64_t rusp_sh_now_us(void) {
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+        return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000;
+      }
+      /* A free slot in worker me's range, taken busy by me as its owner
+         (-1: all in use). Only worker me allocates in its range. */
+      static long rusp_sh_cursor = 0;
+      long rusp_sh_alloc(long b, long me, long pid) {
+        for (long k = 0; k < RUSP_SH_PER; k++) {
+          long s = me * RUSP_SH_PER + (rusp_sh_cursor + k) % RUSP_SH_PER;
+          rusp_sh_slot *x = rusp_sh(b, s);
+          uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
+          if (RUSP_SH_STATE(w) != 0) continue;
+          uint64_t nw = RUSP_SH_WORD(RUSP_SH_GEN(w) + 1, me, me, 2);
+          x->opid = (int32_t)pid;
+          x->last_ms = rusp_sh_now_ms();
+          if (!__atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
+          rusp_sh_cursor = (rusp_sh_cursor + k + 1) % RUSP_SH_PER;
+          return s;
+        }
+        return -1;
+      }
+      long rusp_sh_gen(long b, long s) { return (long)RUSP_SH_GEN(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
+      long rusp_sh_owner(long b, long s) { return RUSP_SH_OWNER(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
+      /* Before anything reads or writes the connection: 1 it is ours (it
+         was idle, or we hold it already), 0 another worker holds it, -1 it
+         is gone (closed, or handed on unshared). */
+      long rusp_sh_take(long b, long s, long gen, long me, long pid) {
+        rusp_sh_slot *x = rusp_sh(b, s);
+        uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
+        for (;;) {
+          if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) == 0) return -1;
+          if (RUSP_SH_STATE(w) == 2) return RUSP_SH_HOLDER(w) == me ? 1 : 0;
+          uint64_t nw = RUSP_SH_WORD(gen, RUSP_SH_OWNER(w), me, 2);
+          if (__atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+        }
+      }
+      /* Nothing of it is left in this process (no partial request, no
+         pending output): idle again, with the time of its last request
+         for the owner's keep-alive timeout. 0 done, -1 not held by me. */
+      long rusp_sh_release(long b, long s, long gen, long me, long now) {
+        rusp_sh_slot *x = rusp_sh(b, s);
+        uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
+        if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) != 2 || RUSP_SH_HOLDER(w) != me) return -1;
+        __atomic_store_n(&x->last_ms, (int64_t)now, __ATOMIC_RELAXED);
+        uint64_t nw = RUSP_SH_WORD(gen, RUSP_SH_OWNER(w), RUSP_SH_NONE, 1);
+        return __atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 0 : -1;
+      }
+      /* The connection is closed (or handed on unshared) by its holder:
+         every other descriptor of it is stale from now on. */
+      long rusp_sh_free(long b, long s, long gen, long me) {
+        rusp_sh_slot *x = rusp_sh(b, s);
+        uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
+        if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) != 2 || RUSP_SH_HOLDER(w) != me) return -1;
+        uint64_t nw = RUSP_SH_WORD(gen, RUSP_SH_OWNER(w), RUSP_SH_NONE, 0);
+        return __atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 0 : -1;
+      }
+      /* -1 gone, 1 idle, 2 busy (holder << 8 added). */
+      long rusp_sh_state(long b, long s, long gen) {
+        uint64_t w = __atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE);
+        if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) == 0) return -1;
+        return RUSP_SH_STATE(w) | (RUSP_SH_HOLDER(w) << 8);
+      }
+      long rusp_sh_last(long b, long s) { return (long)__atomic_load_n(&rusp_sh(b, s)->last_ms, __ATOMIC_RELAXED); }
+      /* Worker i's process is not the one with pid (it died; alive: bit i
+         of the live workers). */
+      static int rusp_sh_gone(long b, long i, int32_t pid, long alive) {
+        if (i < 0 || i >= 62 || i >= rusp_el_h(b)->nworkers) return 1;
+        return !((alive >> i) & 1) || __atomic_load_n(&rusp_el_wk(b, i)->pid, __ATOMIC_ACQUIRE) != pid;
+      }
+      /* Worker i, holding a slot, is dead (or the slot's holder was
+         cleared by its successor: RUSP_SH_NONE). */
+      static int rusp_sh_holder_gone(long b, long i, long alive) {
+        return i < 0 || i >= 62 || i >= rusp_el_h(b)->nworkers || !((alive >> i) & 1);
+      }
+      long rusp_sh_owner_gone(long b, long s, long alive) {
+        rusp_sh_slot *x = rusp_sh(b, s);
+        uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
+        return rusp_sh_gone(b, RUSP_SH_OWNER(w), x->opid, alive);
+      }
+      /* A worker died holding the connection (mid-request: the answer is
+         lost), or its owner died and nobody holds it: takes it, busy, for
+         the caller to shut down and free (1). 0 nothing to do, -1 gone. */
+      long rusp_sh_reap(long b, long s, long gen, long me, long pid, long alive) {
+        rusp_sh_slot *x = rusp_sh(b, s);
+        uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
+        if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) == 0) return -1;
+        if (RUSP_SH_STATE(w) == 2) {
+          if (RUSP_SH_HOLDER(w) == me || !rusp_sh_holder_gone(b, RUSP_SH_HOLDER(w), alive)) return 0;
+        } else if (!rusp_sh_gone(b, RUSP_SH_OWNER(w), x->opid, alive)) {
+          return 0;
+        }
+        uint64_t nw = RUSP_SH_WORD(gen, RUSP_SH_OWNER(w), me, 2);
+        return __atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
+      }
+      /* At a worker's start, before it takes any slot: slots of its range
+         that a predecessor in its place left (another pid) and no live
+         worker holds are freed; slots anywhere still held by that
+         predecessor (it died mid-request: the answer is lost) lose their
+         holder, and a worker with a descriptor of the connection shuts it
+         down (rusp_sh_reap). */
+      long rusp_sh_reclaim(long b, long me, long pid, long alive) {
+        long n = (long)rusp_el_h(b)->nworkers * RUSP_SH_PER;
+        for (long s = 0; s < n; s++) {
+          rusp_sh_slot *x = rusp_sh(b, s);
+          uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
+          if (RUSP_SH_STATE(w) == 0) continue;
+          uint64_t nw;
+          if (RUSP_SH_STATE(w) == 2 && RUSP_SH_HOLDER(w) == me) {
+            nw = RUSP_SH_WORD(RUSP_SH_GEN(w), RUSP_SH_OWNER(w), RUSP_SH_NONE, 2);
+          } else {
+            if (s / RUSP_SH_PER != me || x->opid == (int32_t)pid) continue;
+            if (RUSP_SH_STATE(w) == 2 && !rusp_sh_holder_gone(b, RUSP_SH_HOLDER(w), alive)) continue;
+            nw = RUSP_SH_WORD(RUSP_SH_GEN(w), RUSP_SH_OWNER(w), RUSP_SH_NONE, 0);
+          }
+          __atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        }
+        return 0;
+      }
+      /* Workers among mask (bit j) whose loop has been inside one pass,
+         reading and writing nothing, for stuck_us or more (preempted, or
+         in one long request: a pass that serves many requests is not
+         stuck), or inside its wait for events for idle_us or more while
+         the kernel has been keeping it from a core (run, the share of the
+         last tick it was runnable with no core, at least run_min permille:
+         idle, or woken with work and still waiting for a core), or for
+         silent_us or more after a tick with work (load at least load_min
+         permille): a loop with work comes back from its wait every few
+         milliseconds (EventLoop#sh_wait_ms), so one that has not is not
+         running (stopped, or starved of a core). waiting: those of the
+         last two kinds. Progress is seen across this worker's looks: the
+         last value of each one's counter, and since when. -1: the last
+         look was less than look_us ago. */
+      static long rusp_sh_waiting_mask = 0;
+      static int64_t rusp_sh_prog[62], rusp_sh_prog_us[62], rusp_sh_last_look_us = 0;
+      long rusp_sh_stuck(long b, long me, long stuck_us, long idle_us, long run_min, long silent_us, long load_min, long mask,
+                         long look_us) {
+        rusp_el_hdr *h = rusp_el_h(b);
+        long n = h->nworkers, m = 0, wm = 0;
+        if (n > 62) n = 62;
+        int64_t now = (int64_t)rusp_sh_now_us();
+        if (now - rusp_sh_last_look_us < look_us) return -1;
+        rusp_sh_last_look_us = now;
+        for (long j = 0; j < n; j++) {
+          if (j == me || !((mask >> j) & 1)) continue;
+          rusp_el_w *w = rusp_el_wk(b, j);
+          int64_t p = __atomic_load_n(&w->pass, __ATOMIC_RELAXED);
+          int64_t g = __atomic_load_n(&w->prog, __ATOMIC_RELAXED);
+          if (g != rusp_sh_prog[j]) { rusp_sh_prog[j] = g; rusp_sh_prog_us[j] = now; }
+          if (p == 0) continue;
+          int64_t age = now - (p >> 1);
+          if (p & 1) {
+            if (age >= idle_us && (__atomic_load_n(&w->run, __ATOMIC_RELAXED) >= run_min ||
+                                   (age >= silent_us && __atomic_load_n(&w->load, __ATOMIC_RELAXED) >= load_min))) {
+              m |= 1L << j;
+              wm |= 1L << j;
+            }
+          } else if (age >= stuck_us && now - rusp_sh_prog_us[j] >= stuck_us) {
+            m |= 1L << j;
+          }
+        }
+        rusp_sh_waiting_mask = wm;
+        return m;
+      }
+      long rusp_sh_waiting(void) { return rusp_sh_waiting_mask; }
+      /* Worker j's pass word now (two looks at a waiting worker: it has not
+         run in between if the word did not change). */
+      long rusp_sh_pass(long b, long j) { return (long)__atomic_load_n(&rusp_el_wk(b, j)->pass, __ATOMIC_RELAXED); }
+
+      /* Duplicates of n shared connections to worker i, in one datagram:
+         'S', then the n slots and the n generations (int32 each, after the
+         n descriptors in buf); answers how many were sent (0: no room). */
+      long rusp_el_send_shared(long b, long i, void *buf, long n) {
+        int s = rusp_el_wk(b, i)->in_w;
+        if (s < 0 || n <= 0) return 0;
+        if (n > 64) n = 64;
+        int32_t *v = buf;
+        char ctl[CMSG_SPACE(sizeof(int) * 64)];
+        memset(ctl, 0, sizeof ctl);
+        char tag = 'S';
+        int32_t meta[128];
+        for (long k = 0; k < n; k++) { meta[k] = v[64 + k]; meta[n + k] = v[128 + k]; }
+        struct iovec iov[2] = { { &tag, 1 }, { meta, sizeof(int32_t) * 2 * (size_t)n } };
+        struct msghdr m; memset(&m, 0, sizeof m);
+        m.msg_iov = iov; m.msg_iovlen = 2;
+        m.msg_control = ctl; m.msg_controllen = CMSG_SPACE(sizeof(int) * n);
+        struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+        c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int) * n);
+        memcpy(CMSG_DATA(c), v, sizeof(int) * n);
+        return sendmsg(s, &m, 0) < 0 ? 0 : n;
+      }
+
       /* Passes up to n descriptors (int32 each, in fds) to worker i's inbox
          in one datagram; answers how many were sent (0: no room, try later). */
       /* Wakes worker i: a datagram without descriptors in its inbox (it
@@ -272,6 +525,14 @@ module Rusp
         if (rusp_el_wlen > 0) memcpy(out, rusp_el_wbytes, (size_t)rusp_el_wlen);
         return rusp_el_wlen;
       }
+      /* The last datagram was shared connections ('S'): their slots and
+         generations, int32 each (n slots, then n generations); -1 if not. */
+      static long rusp_el_slen = -1;
+      long rusp_el_shared_meta(long k) {
+        if (rusp_el_slen <= 0 || k < 0 || (k + 1) * (long)sizeof(int32_t) > rusp_el_slen) return -1;
+        return (long)((int32_t *)rusp_el_wbytes)[k];
+      }
+      long rusp_el_shared_len(void) { return rusp_el_slen; }
 
       /* When the last receive began (rusp_el_drained publishes it once a
          receive comes back empty). */
@@ -281,6 +542,10 @@ module Rusp
         return 0;
       }
 
+      /* Receives that lost descriptors (out of descriptors, or a truncated
+         control message): rusp_el_lost answers and clears the count. */
+      static long rusp_el_lost_n = 0;
+      long rusp_el_lost(void) { long n = rusp_el_lost_n; rusp_el_lost_n = 0; return n; }
       long rusp_el_recv_fds(long s, void *out, long max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
@@ -291,11 +556,20 @@ module Rusp
         m.msg_control = ctl; m.msg_controllen = sizeof ctl;
         rusp_el_wlen = -1;
         rusp_el_try_ns = rusp_el_now_ns();
+        rusp_el_slen = -1;
         ssize_t got = recvmsg((int)s, &m, 0);
-        if (got < 0) return 0;
+        if (got < 0) {
+          /* Out of descriptors: the kernel dropped the datagram's. */
+          if (errno == EMFILE || errno == ENFILE || errno == EMSGSIZE) { rusp_el_lost_n++; return -1; }
+          return 0;
+        }
+        if (m.msg_flags & MSG_CTRUNC) rusp_el_lost_n++; /* some descriptors did not fit (or were refused) */
         if (got >= 1 && buf[0] == 'W') {
           rusp_el_wlen = (long)got - 1;
           memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_wlen);
+        } else if (got >= 1 && buf[0] == 'S') {
+          rusp_el_slen = (long)got - 1;
+          memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_slen);
         }
         long n = 0;
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
@@ -317,12 +591,230 @@ module Rusp
         return n == 0 ? -1 : n; /* -1: a datagram without descriptors */
       }
 
+      /* ---- this worker's duplicates of other workers' connections ----
+         Indexed by descriptor (below RUSP_SH_FDS; a higher one is not
+         kept). slot + 1 (0: none), its generation, and -- for an owner
+         seen waiting -- its pass word when the duplicate was first seen
+         readable, and when. busy: served here right now (borrowed). They
+         sit in a standby poller of this process that nothing waits on. */
+      #define RUSP_SH_FDS 65536
+      #define RUSP_SH_LOOK_MAX 256
+      static int32_t rusp_dup_slot[RUSP_SH_FDS], rusp_dup_gen[RUSP_SH_FDS];
+      static int64_t rusp_dup_seen[RUSP_SH_FDS], rusp_dup_seen_ms[RUSP_SH_FDS];
+      static uint8_t rusp_dup_busy[RUSP_SH_FDS];
+      static long rusp_dup_n = 0, rusp_dup_top = 0, rusp_dup_mask = 0, rusp_sh_soon_v = 0;
+      static int32_t rusp_dup_owner_n[62];
+      static int rusp_sh_spfd = -1;
+      /* look parameters (rusp_sh_config) */
+      static long rusp_sh_stuck_us = 2000, rusp_sh_idle_us = 2000, rusp_sh_run_min = 50, rusp_sh_run_hi = 300, rusp_sh_silent_us = 20000,
+                  rusp_sh_load_min = 5, rusp_sh_look_us = 250, rusp_sh_dups_max = 4096;
+      long rusp_sh_config(long stuck_us, long idle_us, long run_min, long run_hi, long silent_us, long load_min, long look_us,
+                          long dups_max) {
+        rusp_sh_stuck_us = stuck_us; rusp_sh_idle_us = idle_us; rusp_sh_run_min = run_min; rusp_sh_run_hi = run_hi;
+        rusp_sh_silent_us = silent_us;
+        rusp_sh_load_min = load_min; rusp_sh_look_us = look_us; rusp_sh_dups_max = dups_max;
+        return 0;
+      }
+      long rusp_sh_dups(void) { return rusp_dup_n; }
+      long rusp_sh_soon(void) { return rusp_sh_soon_v; }
+      static int rusp_sh_standby(void) {
+      #ifdef __APPLE__
+        if (rusp_sh_spfd < 0) rusp_sh_spfd = kqueue();
+      #elif defined(__linux__)
+        if (rusp_sh_spfd < 0) rusp_sh_spfd = epoll_create1(EPOLL_CLOEXEC);
+      #endif
+        return rusp_sh_spfd;
+      }
+      static int rusp_sh_watch(int fd, int add) {
+        int pfd = rusp_sh_standby();
+        if (pfd < 0) return -1;
+      #ifdef __APPLE__
+        struct kevent ev;
+        EV_SET(&ev, fd, EVFILT_READ, add ? EV_ADD : EV_DELETE, 0, 0, NULL);
+        return kevent(pfd, &ev, 1, NULL, 0, NULL);
+      #elif defined(__linux__)
+        struct epoll_event ev; memset(&ev, 0, sizeof ev); ev.events = EPOLLIN | EPOLLRDHUP; ev.data.fd = fd;
+        return epoll_ctl(pfd, add ? EPOLL_CTL_ADD : EPOLL_CTL_DEL, fd, &ev);
+      #else
+        return -1;
+      #endif
+      }
+      /* Forgets duplicate fd (its descriptor is closed elsewhere, or now). */
+      static void rusp_dup_forget(long fd) {
+        if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0) return;
+        long o = (rusp_dup_slot[fd] - 1) / RUSP_SH_PER;
+        rusp_dup_slot[fd] = 0; rusp_dup_busy[fd] = 0;
+        rusp_dup_n--;
+        if (o >= 0 && o < 62 && --rusp_dup_owner_n[o] <= 0) { rusp_dup_owner_n[o] = 0; rusp_dup_mask &= ~(1L << o); }
+      }
+      long rusp_sh_forget(long fd) { rusp_dup_forget(fd); return rusp_dup_n; }
+      static void rusp_dup_drop(long fd) { rusp_dup_forget(fd); close((int)fd); }
+      /* The duplicates of the last 'S' datagram (n descriptors in fds):
+         kept when ok, else (or when they cannot be) closed. Answers how
+         many this worker holds. */
+      long rusp_sh_add(long b, void *fds, long n, long ok) {
+        int32_t *f = fds;
+        long nslots = (long)rusp_el_h(b)->nworkers * RUSP_SH_PER;
+        if (n > 64) n = 64;
+        for (long k = 0; k < n; k++) {
+          long fd = f[k], s = rusp_el_shared_meta(k), g = rusp_el_shared_meta(n + k);
+          if (!ok || fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] != 0 || s < 0 || s >= nslots || rusp_dup_n >= rusp_sh_dups_max ||
+              rusp_sh_state(b, s, g) < 0 || rusp_sh_watch((int)fd, 1) < 0) {
+            if (fd >= 0) close((int)fd);
+            continue;
+          }
+          long o = s / RUSP_SH_PER;
+          rusp_dup_slot[fd] = (int32_t)(s + 1); rusp_dup_gen[fd] = (int32_t)g; rusp_dup_seen[fd] = 0; rusp_dup_busy[fd] = 0;
+          rusp_dup_n++;
+          if (fd >= rusp_dup_top) rusp_dup_top = fd + 1;
+          if (o < 62) { rusp_dup_owner_n[o]++; rusp_dup_mask |= 1L << o; }
+        }
+        return rusp_dup_n;
+      }
+      /* Every duplicate not being served here closed. */
+      long rusp_sh_drop_all(void) {
+        for (long fd = 0; fd < rusp_dup_top; fd++) if (rusp_dup_slot[fd] != 0 && !rusp_dup_busy[fd]) rusp_dup_drop(fd);
+        return rusp_dup_n;
+      }
+      /* A borrowed connection is idle again: back to being a duplicate. */
+      long rusp_sh_done(long fd) { if (fd >= 0 && fd < RUSP_SH_FDS) rusp_dup_busy[fd] = 0; return 0; }
+      /* Looks at the other workers (at most every look_us) and offers the
+         readable duplicates of held-up ones whose slot is idle (see
+         rusp_sh_stuck; a waiting owner's only if it has not run since the
+         last look, a millisecond or more ago, unless it was runnable with
+         no core for run_hi permille of its last tick: then the second look
+         would only cost this worker another wait for a core): up to max of
+         them, as (fd, slot, generation) int32 triples in out. None is taken
+         here: the caller takes each just before serving it
+         (rusp_sh_borrow), so the ones it has not reached when it loses its
+         own core stay free for their owner or another worker. Answers how
+         many; -1 when it was too soon to look. */
+      long rusp_sh_look(long b, long me, long pid, long now_ms, void *out, long max) {
+        int32_t *o = out;
+        if (rusp_dup_n == 0) return 0;
+        long m = rusp_sh_stuck(b, me, rusp_sh_stuck_us, rusp_sh_idle_us, rusp_sh_run_min, rusp_sh_silent_us, rusp_sh_load_min,
+                               rusp_dup_mask, rusp_sh_look_us);
+        if (m < 0) return -1;
+        rusp_sh_soon_v = 0;
+        if (m == 0) return 0;
+        long wm = rusp_sh_waiting_mask, taken = 0;
+        if (max > RUSP_SH_LOOK_MAX) max = RUSP_SH_LOOK_MAX;
+        int fds[RUSP_SH_LOOK_MAX], n = 0, pfd = rusp_sh_standby();
+        if (pfd < 0) return 0;
+      #ifdef __APPLE__
+        struct kevent evs[RUSP_SH_LOOK_MAX]; struct timespec z = { 0, 0 };
+        n = kevent(pfd, NULL, 0, evs, RUSP_SH_LOOK_MAX, &z);
+        for (int i = 0; i < n; i++) fds[i] = (int)evs[i].ident;
+      #elif defined(__linux__)
+        struct epoll_event evs[RUSP_SH_LOOK_MAX];
+        n = epoll_wait(pfd, evs, RUSP_SH_LOOK_MAX, 0);
+        for (int i = 0; i < n; i++) fds[i] = evs[i].data.fd;
+      #endif
+        for (int i = 0; i < n && taken < max; i++) {
+          long fd = fds[i];
+          if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) continue;
+          long s = rusp_dup_slot[fd] - 1, g = rusp_dup_gen[fd], ow = s / RUSP_SH_PER;
+          if (ow >= 62 || !((m >> ow) & 1)) continue;
+          if (((wm >> ow) & 1) && __atomic_load_n(&rusp_el_wk(b, ow)->run, __ATOMIC_RELAXED) < rusp_sh_run_hi) {
+            int64_t p = __atomic_load_n(&rusp_el_wk(b, ow)->pass, __ATOMIC_RELAXED);
+            if (rusp_dup_seen[fd] != p) { rusp_dup_seen[fd] = p; rusp_dup_seen_ms[fd] = now_ms; rusp_sh_soon_v = 1; continue; }
+            if (now_ms - rusp_dup_seen_ms[fd] < 2) { rusp_sh_soon_v = 1; continue; }
+          }
+          long st = rusp_sh_state(b, s, g);
+          if (st < 0) { rusp_dup_drop(fd); continue; }
+          if ((st & 0xff) != 1) continue;
+          o[3 * taken] = (int32_t)fd; o[3 * taken + 1] = (int32_t)s; o[3 * taken + 2] = (int32_t)g;
+          taken++;
+        }
+        return taken;
+      }
+      /* Takes duplicate fd (one rusp_sh_look offered) to serve it now: 1
+         taken (busy here until rusp_sh_done), 0 another worker holds it
+         (or it is no longer a duplicate here), -1 gone (closed here). */
+      long rusp_sh_borrow(long b, long fd, long me, long pid) {
+        if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) return 0;
+        long r = rusp_sh_take(b, rusp_dup_slot[fd] - 1, rusp_dup_gen[fd], me, pid);
+        if (r < 0) { rusp_dup_drop(fd); return -1; }
+        if (r == 1) rusp_dup_busy[fd] = 1;
+        return r;
+      }
+      /* Ten times a second: duplicates of connections closed or handed on
+         elsewhere are closed; a connection whose holder died mid-request,
+         or whose owner died while nobody held it, is shut down. */
+      long rusp_sh_reap_dups(long b, long me, long pid, long alive) {
+        for (long fd = 0; fd < rusp_dup_top; fd++) {
+          if (rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) continue;
+          long s = rusp_dup_slot[fd] - 1, g = rusp_dup_gen[fd];
+          long r = rusp_sh_reap(b, s, g, me, pid, alive);
+          if (r == 0) continue;
+          if (r == 1) { shutdown((int)fd, SHUT_RDWR); rusp_sh_free(b, s, g, me); }
+          rusp_dup_drop(fd);
+        }
+        while (rusp_dup_top > 0 && rusp_dup_slot[rusp_dup_top - 1] == 0) rusp_dup_top--;
+        return rusp_dup_n;
+      }
+
+      /* This process's descriptor limit (RLIMIT_NOFILE) and how many it has
+         open (on macOS proc_pidinfo, which may answer a little more; on
+         Linux /proc/self/fd; -1: not known). */
+      #include <sys/resource.h>
+      #include <dirent.h>
+      #ifdef __APPLE__
+      #include <libproc.h>
+      #endif
+      long rusp_fd_limit(void) {
+        struct rlimit r;
+        if (getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_cur == RLIM_INFINITY || r.rlim_cur > 0x3fffffff) return 0x3fffffff;
+        return (long)r.rlim_cur;
+      }
+      long rusp_fd_open(void) {
+      #ifdef __APPLE__
+        int n = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+        return n > 0 ? (long)(n / PROC_PIDLISTFD_SIZE) : -1;
+      #else
+        DIR *d = opendir("/proc/self/fd");
+        if (!d) return -1;
+        long n = 0;
+        while (readdir(d)) n++;
+        closedir(d);
+        return n > 3 ? n - 3 : 0; /* ., .. and the directory's own */
+      #endif
+      }
+
       /* CPU time this process has used (user + system), in microseconds. */
       long rusp_cpu_us(void) {
         struct rusage ru;
         if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
         return (long)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000L + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
       }
+      /* Time this process has been ready to run with no core to run on, in
+         microseconds (-1: not known here). Unlike the time outside
+         kevent/epoll it includes the wait for a core after a wake-up, which
+         on a crowded machine is most of it. */
+      #ifdef __APPLE__
+      #include <libproc.h>
+      #include <mach/mach_time.h>
+      long rusp_runnable_us(void) {
+        static mach_timebase_info_data_t tb;
+        struct rusage_info_v4 ri;
+        if (tb.denom == 0) mach_timebase_info(&tb);
+        if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ri) != 0) return -1;
+        return (long)(ri.ri_runnable_time * tb.numer / tb.denom / 1000);
+      }
+      #elif defined(__linux__)
+      #include <stdio.h>
+      long rusp_runnable_us(void) {
+        /* (cpu ns, run-queue wait ns, timeslices) of the main thread */
+        FILE *f = fopen("/proc/self/schedstat", "r");
+        unsigned long long on = 0, wait = 0;
+        if (!f) return -1;
+        int got = fscanf(f, "%llu %llu", &on, &wait);
+        fclose(f);
+        return got == 2 ? (long)(wait / 1000) : -1;
+      }
+      #else
+      long rusp_runnable_us(void) { return -1; }
+      #endif
     C
 
     ffi_func :rusp_el_create, [:long, :long], :long
@@ -346,6 +838,8 @@ module Rusp
     ffi_func :rusp_el_others_listening, [:long, :long, :long], :long
     ffi_func :rusp_el_conns, [:long, :long], :long
     ffi_func :rusp_el_cpu, [:long, :long], :long
+    ffi_func :rusp_el_set_run, [:long, :long, :long], :long
+    ffi_func :rusp_el_run, [:long, :long], :long
     ffi_func :rusp_el_ws, [:long, :long], :long
     ffi_func :rusp_el_http, [:long, :long], :long
     ffi_func :rusp_el_work, [:long, :long], :long
@@ -359,7 +853,42 @@ module Rusp
     ffi_func :rusp_el_send_ws, [:long, :long, :long, :str, :long], :long
     ffi_func :rusp_el_ws_len, [], :long
     ffi_func :rusp_el_ws_take, [:ptr], :long
+    ffi_func :rusp_el_set_pid, [:long, :long, :long], :long
+    ffi_func :rusp_el_set_room, [:long, :long, :long], :long
+    ffi_func :rusp_el_room, [:long, :long], :long
+    ffi_func :rusp_el_lost, [], :long
+    ffi_func :rusp_fd_limit, [], :long
+    ffi_func :rusp_fd_open, [], :long
+    ffi_func :rusp_el_pass_addr, [:long, :long], :long
+    ffi_func :rusp_sh_alloc, [:long, :long, :long], :long
+    ffi_func :rusp_sh_gen, [:long, :long], :long
+    ffi_func :rusp_sh_owner, [:long, :long], :long
+    ffi_func :rusp_sh_take, [:long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sh_release, [:long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sh_free, [:long, :long, :long, :long], :long
+    ffi_func :rusp_sh_state, [:long, :long, :long], :long
+    ffi_func :rusp_sh_last, [:long, :long], :long
+    ffi_func :rusp_sh_owner_gone, [:long, :long, :long], :long
+    ffi_func :rusp_sh_reap, [:long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sh_reclaim, [:long, :long, :long, :long], :long
+    ffi_func :rusp_sh_stuck, [:long, :long, :long, :long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sh_waiting, [], :long
+    ffi_func :rusp_sh_pass, [:long, :long], :long
+    ffi_func :rusp_el_send_shared, [:long, :long, :ptr, :long], :long
+    ffi_func :rusp_el_shared_meta, [:long], :long
+    ffi_func :rusp_el_shared_len, [], :long
+    ffi_func :rusp_sh_config, [:long, :long, :long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sh_dups, [], :long
+    ffi_func :rusp_sh_soon, [], :long
+    ffi_func :rusp_sh_forget, [:long], :long
+    ffi_func :rusp_sh_add, [:long, :ptr, :long, :long], :long
+    ffi_func :rusp_sh_drop_all, [], :long
+    ffi_func :rusp_sh_done, [:long], :long
+    ffi_func :rusp_sh_look, [:long, :long, :long, :long, :ptr, :long], :long
+    ffi_func :rusp_sh_borrow, [:long, :long, :long, :long], :long
+    ffi_func :rusp_sh_reap_dups, [:long, :long, :long, :long], :long
     ffi_func :rusp_cpu_us, [], :long
+    ffi_func :rusp_runnable_us, [], :long
   end
 
   $rusp_el_base = 0 # the board (0: elastic workers off)
@@ -369,6 +898,11 @@ module Rusp
 
   module Elastic
     SATURATED = 850 # permille of a core: a loop with no headroom left
+    # Permille of the wall clock a loop waited for a core while it had
+    # work: the machine's other processes are taking the cores, and one
+    # loop is one share of them (a runtime with a thread per core takes
+    # one share per core). More workers then, whatever the loop's load.
+    STARVED = 300
     # WebSockets per worker before the next one accepts (RUSP_WORKER_SOCKETS).
     WS_FULL = (ENV["RUSP_WORKER_SOCKETS"] || "16384").to_i
     # HTTP connections per worker before the next one accepts
@@ -548,6 +1082,9 @@ module Rusp
       @backoff_until = 0
       @fail_rate = 0.0 # the work rate when a probe last failed
       @starved = false # the active workers were short of cores when the probe began
+      # The workers the last step meant to activate when some of them were not
+      # running yet (forked on demand, still booting): 0 when none are owed.
+      @short = 0
       @verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
     end
 
@@ -586,14 +1123,22 @@ module Rusp
       ws = 0
       http = 0
       cpu = 0
+      run = 0
       acc.each do |a|
         l = ElasticNative.rusp_el_load(base, a)
         sum += l
         cpu += ElasticNative.rusp_el_cpu(base, a)
+        run += ElasticNative.rusp_el_run(base, a)
         sat = false if l < Elastic::SATURATED
         ws += ElasticNative.rusp_el_ws(base, a)
         http += ElasticNative.rusp_el_http(base, a)
       end
+      # Starved: the active loops, with work to do, spent a good part of the
+      # wall clock waiting for a core. Their load (time outside the wait for
+      # events) does not show it -- a loop woken with work ready and no core
+      # to run on is still inside the wait -- so it counts as saturated.
+      starving = !acc.empty? && rate > 0 && run >= Elastic::STARVED * acc.size
+      sat = true if starving
       if @probing
         return if now < @probe_until
         @probing = false
@@ -623,6 +1168,7 @@ module Rusp
           @sat_ticks = sat ? 2 : 0 # still saturated: the next step comes at once
         else
           set(@k_before)
+          @short = 0
           @backoff_until = now + @backoff_ms
           @backoff_ms = [@backoff_ms * 2, 30_000].min
           @fail_rate = @rate_before
@@ -639,10 +1185,29 @@ module Rusp
         @backoff_until = 0
         @backoff_ms = 5000
       end
+      if @short > k && live > k
+        # The last step stopped at the workers that were running: the
+        # others it meant to add were forked with it and have booted since
+        # (24 database workers under load: 13 of them in time). They join
+        # now, as a probe of their own, without waiting for the active ones
+        # to look saturated again -- loops that wait on a database or for a
+        # core seldom do.
+        n = @short < live ? @short : live
+        @short = 0 if n >= @short
+        @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
+        @rate_before = rate
+        @k_before = k
+        @probing = true
+        @probe_until = now + 400
+        @sat_ticks = 0
+        set(n)
+        return
+      end
       if @sat_ticks >= 3 && k < live && now >= @backoff_until
         # Starved: the active loops were ready to run for a fifth of the
-        # wall clock longer than they ran (another process had the core).
-        @starved = !acc.empty? && sum - cpu > 200 * acc.size
+        # wall clock longer than they ran (another process had the core),
+        # or waited that long for one after a wake-up.
+        @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
         @rate_before = rate
         @k_before = k
         @probing = true
@@ -654,20 +1219,26 @@ module Rusp
         # worker, not two (the probe still takes them back if the rate
         # does not follow).
         cost = rate > 0 ? sum * 1000.0 / rate : 0.0
-        @step = @workers - 1 if k == 1 && @step == 1 && (cost >= 20.0 || http >= 512)
+        # So is a loop starved of a core: each worker is one more share of
+        # the cores the machine's other processes are taking.
+        @step = @workers - 1 if k == 1 && @step == 1 && (cost >= 20.0 || http >= 512 || starving)
         n = k + @step
         n = @workers if n > @workers
         target = n
         n = live if n > live
+        @short = target > n ? target : 0
         set(n)
         # On-demand workers not running yet are forked up to the target
         # now (Supervisor#on_demand_tick), not after the probe.
         ElasticNative.rusp_el_set_want(base, target)
         return
       end
-      @low_ticks = k > 1 && sum < (k - 1) * 500 ? @low_ticks + 1 : 0
+      # (Not while starved: a loop waiting for a core inside its wait for
+      # events looks idle.)
+      @low_ticks = k > 1 && sum < (k - 1) * 500 && !starving ? @low_ticks + 1 : 0
       if @low_ticks >= 20
         @low_ticks = 0
+        @short = 0
         set(k - 1)
       end
     end

@@ -553,6 +553,7 @@ module Rusp
         process(c, pending)
       end
       Rusp.deliver_deferred_broadcasts if RUSP_WEBSOCKETS && !$rusp_deferred_streams.empty?
+      sh_settle(c) if c.sh_slot >= 0 && live?(c) # (shared: idle again unless more is pending)
     end
 
     # The database socket a parked request waits on is readable.

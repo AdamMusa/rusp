@@ -52,7 +52,12 @@ $rusp_qc_on = false # the database layer's query cache is on (a controller actio
 $rusp_park_ticket = -1
 $rusp_jobs_waiting = false
 $rusp_reload = false
-$rusp_errors = 0 # errors logged by this process (a worker's error budget)
+$rusp_errors = 0 # errors logged by this process
+# Exceptions that escaped a connection's handling or the event loop (a
+# worker's error budget, EventLoop#budget_check). A request's own failure
+# (its 500) is not one: it is the client's answer, and a client can ask for
+# as many as it likes.
+$rusp_escapes = 0
 $rusp_hub_fd = -1
 $rusp_loop = nil
 
@@ -295,6 +300,13 @@ module Rusp
   # flight on it are cut off.
   def self.crash!(reason)
     raise Crash, reason.to_s
+  end
+
+  # An exception that got past the handling of its connection, or out of
+  # the event loop: logged, and counted against the worker's error budget.
+  def self.log_escape(e, context)
+    $rusp_escapes += 1
+    log_error(e, context)
   end
 
   def self.log_error(e, context)
