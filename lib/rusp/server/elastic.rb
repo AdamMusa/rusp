@@ -98,7 +98,7 @@ module Rusp
            the descriptors it can still take from others, plus one (0: not
            published yet), rusp_el_set_room. parked: its requests parked
            right now (waiting on the database or a timer), rusp_el_set_parked. */
-        int64_t pass, prog; int32_t pid; int32_t room; int32_t parked; int32_t pad3;
+        int64_t pass, prog; int32_t pid; int32_t room; int32_t parked; int32_t inflight;
         /* ph: the loop's pass times, RUSP_EL_PH buckets (native.rb's
            rusp_pass_count), counted only for a database app that grows
            past one worker per core (ElasticControl). */
@@ -292,6 +292,35 @@ module Rusp
       long rusp_el_fd_room(long b, long i) {
         int32_t v = __atomic_load_n(&rusp_el_wk(b, i)->room, __ATOMIC_RELAXED);
         return v == 0 ? 0x3fffffff : (long)v - 1;
+      }
+      /* Takes up to want descriptors of worker i's room before sending it
+         that many (a compare-and-swap: two senders never promise the same
+         room); answers how many it may send. Its own accepts take from it
+         too, so the room stays true between the ticks that publish it. */
+      long rusp_el_fd_take(long b, long i, long want) {
+        int32_t *p = &rusp_el_wk(b, i)->room;
+        int32_t v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        for (;;) {
+          if (v == 0) return want; /* not published yet */
+          long have = (long)v - 1, got = want < have ? want : have;
+          if (got <= 0) return 0;
+          if (__atomic_compare_exchange_n(p, &v, (int32_t)(have - got + 1), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return got;
+        }
+      }
+      /* Room taken and not used (fewer sent than taken). */
+      long rusp_el_fd_give(long b, long i, long n) {
+        int32_t *p = &rusp_el_wk(b, i)->room;
+        int32_t v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        while (v != 0 && n > 0 && !__atomic_compare_exchange_n(p, &v, v + (int32_t)n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
+        return 0;
+      }
+      /* Descriptors sent to worker i and not yet received there (n < 0:
+         received): what its next published room leaves out. */
+      long rusp_el_inflight_add(long b, long i, long n) {
+        int32_t *p = &rusp_el_wk(b, i)->inflight;
+        int32_t v = __atomic_add_fetch(p, (int32_t)n, __ATOMIC_ACQ_REL);
+        if (v < 0) { __atomic_store_n(p, 0, __ATOMIC_RELAXED); v = 0; }
+        return v;
       }
 
       /* ---- shared connections ---- */
@@ -917,6 +946,9 @@ module Rusp
     ffi_func :rusp_el_ph_window, [:long], :long
     ffi_func :rusp_el_parked, [:long, :long], :long
     ffi_func :rusp_el_fd_room, [:long, :long], :long
+    ffi_func :rusp_el_fd_take, [:long, :long, :long], :long
+    ffi_func :rusp_el_fd_give, [:long, :long, :long], :long
+    ffi_func :rusp_el_inflight_add, [:long, :long, :long], :long
     ffi_func :rusp_el_lost, [], :long
     ffi_func :rusp_fd_limit, [], :long
     ffi_func :rusp_fd_open, [], :long
