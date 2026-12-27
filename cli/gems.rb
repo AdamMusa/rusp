@@ -265,6 +265,7 @@ module RuspCLI
     out = gems_include_roots
     out << "-c" if ENV["RUSP_GEMS_PROBE"] == "1"
     $rusp_cli_cext_links.each { |a| out << "--link" << a } unless ENV["RUSP_GEMS_PROBE"] == "1"
+    $rusp_cli_gem_defines.each { |d| out << "-D" << d }
     $rusp_cli_spinel_extra.each { |a| out << a }
     out
   end
@@ -785,6 +786,27 @@ module RuspCLI
 
   # The archives of the C extensions the build links (spinel_compile).
   $rusp_cli_cext_links = [""].first(0)
+  # -D switches the gems ask for (gems_stdlib_defines).
+  $rusp_cli_gem_defines = [""].first(0)
+
+  # Spinel's own libraries a gem requires whose names Rusp otherwise gives
+  # its own implementation (lib/rusp.rb): the -D switch that leaves the name
+  # to the library. openssl requires digest.
+  #: (Array[RuspCLI::GemFound]) -> Array[String]
+  def self.gems_stdlib_defines(found)
+    out = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      files = g.paths.empty? ? g.require_paths.flat_map { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")) } : g.paths
+      files.each do |f|
+        next unless File.file?(f)
+        src = File.read(f)
+        out << "RUSP_STDLIB_DIGEST=true" if src.match?(/\brequire\s*\(?\s*["'](digest|openssl)["']/) && !out.include?("RUSP_STDLIB_DIGEST=true")
+        out << "RUSP_STDLIB_SECURERANDOM=true" if src.match?(/\brequire\s*\(?\s*["']securerandom["']/) && !out.include?("RUSP_STDLIB_SECURERANDOM=true")
+      end
+    end
+    out
+  end
 
   # Is this gem's API provided by Rusp (GEMS_RUSP_PROVIDED)?
   #: (String) -> bool
@@ -1610,11 +1632,13 @@ module RuspCLI
     say "     probing  #{g.name} #{g.version} with Spinel (cached after the first time)"
     ENV["RUSP_GEMS_PROBE"] = "1"
     ENV["RUSP_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
+    ENV["RUSP_GEMS_PROBE_DEFINES"] = gems_stdlib_defines(found).join(" ")
     ENV["RUSP_WEBSOCKETS"] = "1"
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
     out = capture([RUSP_CLI, "build", app, "-o", out_c])
     ENV.delete("RUSP_GEMS_PROBE")
     ENV.delete("RUSP_GEMS_PROBE_DIRS")
+    ENV.delete("RUSP_GEMS_PROBE_DEFINES")
     ok = File.exist?(out_c)
     File.write(File.join(dir, "probe.log"), out)
     refusals = gems_spinel_refusals(out)
@@ -1770,6 +1794,7 @@ module RuspCLI
     probe_dirs = ENV["RUSP_GEMS_PROBE_DIRS"].to_s
     if ENV["RUSP_GEMS_PROBE"] == "1"
       probe_dirs.split("\n").each { |d| $rusp_cli_gem_dirs << d unless d.empty? }
+      $rusp_cli_gem_defines = ENV["RUSP_GEMS_PROBE_DEFINES"].to_s.split(" ").reject { |d| d.empty? }
       return ""
     end
     $rusp_cli_forced_int = [""].first(0)
@@ -1790,6 +1815,7 @@ module RuspCLI
     $rusp_cli_cext_links = [""].first(0)
     found.each { |g| g.cext_links.each { |a| $rusp_cli_cext_links << a } }
     gems_scan(found, gems_app_sources(root))
+    $rusp_cli_gem_defines = gems_stdlib_defines(found)
     found.each do |g|
       next if g.bundled || g.dir.empty? || !g.cext.empty? || g.wanted_by != "Gemfile"
       gems_probe_cached(g, found, gems_probe_key(g, found))
@@ -1829,7 +1855,7 @@ module RuspCLI
       lines << "$LOAD_PATH.unshift(#{d.dump})\n" unless compile
     end
     # (gems on the provided API find the framework loaded, as in the apps
-    # they were written for: `require "x/railtie" if defined?(Rails)`)
+    # they were written for: a guarded `require "x/railtie"`)
     lines << "require \"rails\"\n" if gems_provided_used?(found)
     found.each do |g|
       r = gems_autorequire(g)

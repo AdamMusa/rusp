@@ -258,7 +258,7 @@ class GemsTest < Minitest::Test
     assert File.exist?(File.join(dir, "build/provided/active_support/core_ext/object/blank.rb")), "the generated feature file"
     out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
     assert st.success?, out
-    assert_match "initializer ran, hook ran on Rusp::Controller", out
+    assert_match "initializer ran, hook ran on the controller base", out
   end
 
   # Lines the source scan read as mixins or run-time loading that are not:
