@@ -126,7 +126,6 @@ class RailsCommandsTest < Minitest::Test
     refute File.exist?(File.join(mdb, "app/javascript"))
     refute File.exist?(File.join(mdb, "config/importmap.rb"))
     refute_match "javascript_importmap_tags", read("app/views/layouts/application.html.erb", dir: mdb)
-    refute_match "data-controller", read("app/views/pages/home.html.erb", dir: mdb)
 
     rusp!("new", "nodb", "-O", dir: WORK)
     nodb = File.join(WORK, "nodb")

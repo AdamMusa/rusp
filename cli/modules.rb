@@ -330,7 +330,7 @@ module RuspCLI
   # config/routes.rb of a new app: the tools mounted, each on one line.
   #: (Array[String]) -> String
   def self.new_app_routes(skipped)
-    r = +"Rusp.routes do\n  root \"pages#home\"\n\n"
+    r = +"Rusp.routes do\n  # The page at \"/\". Until the app has one, development shows Rusp's welcome page there.\n  # root \"posts#index\"\n\n"
     r << "  # 200 when the app boots and serves, for load balancers and uptime monitors (and the\n"
     r << "  # Dockerfile's HEALTHCHECK). Delete the line to turn it off; Rusp.health_check \"/up\",\n"
     r << "  # database: true in config/application.rb also checks the database (docs/modules.md).\n"

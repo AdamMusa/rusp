@@ -184,6 +184,7 @@ elsif SKIP_REASON.nil?
       end
     end
   RUBY
+  write("app/views/pages/home.html.erb", "<h1>Home</h1>\n") # (rusp new writes no start page: development shows the welcome page)
   # app-code authorization: a policy, authorize, policy_scope, allowed_to?
   write("app/policies/post_policy.rb", <<~RUBY)
     class PostPolicy < Rusp::Policy
@@ -218,7 +219,7 @@ elsif SKIP_REASON.nil?
      .sub(/(def update\n)/, "\\1    authorize Post.find(params[:id])\n")
   end
   edit("config/routes.rb") do |s|
-    s.sub("  root \"pages#home\"\n", "  root \"pages#home\"\n  get \"/send_mail\", to: \"pages#send_mail\"\n  get \"/enqueue\", to: \"pages#enqueue\"\n" \
+    s.sub("  # root \"posts#index\"\n", "  root \"pages#home\"\n  get \"/send_mail\", to: \"pages#send_mail\"\n  get \"/enqueue\", to: \"pages#enqueue\"\n" \
                                     "  get \"/posts_visible\", to: \"posts#visible\"\n  get \"/boom\", to: \"pages#boom\"\n")
   end
   t0 = Time.now

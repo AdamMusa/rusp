@@ -403,7 +403,7 @@ class GemsTest < Minitest::Test
     File.write(File.join(dir, "app/controllers/gems_controller.rb"),
                "class GemsController < ApplicationController\n  def index\n" \
                "    render plain: Shouty.shout(\"hi\") + \" \" + Rusp::Hello::Greeter.new(\"!\").greet(\"Ada\")\n  end\nend\n")
-    File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/gems\", to: \"gems#index\"\nend\n")
+    File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  get \"/gems\", to: \"gems#index\"\nend\n")
     out, st = rusp(dir, "build", "--report")
     assert st.success?, out
     assert_match(/telemetry  time per gem: \d+ class(es)? of shouty, .*rusp_hello/, out)

@@ -271,15 +271,14 @@ are left out; each one is read when the app writes it.
 ```
 app/
   assets/stylesheets/application.css                  served at /assets/<name>, fingerprinted
-  controllers/application_controller.rb  pages_controller.rb
+  controllers/application_controller.rb                the base class of the app's controllers
   javascript/application.js  javascript/controllers/  import maps; Stimulus, vendored with Rusp
   models/application_record.rb                        the base class of the app's models
-  views/layouts/application.html.erb  views/pages/home.html.erb
+  views/layouts/application.html.erb                  the layout of every page
 bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
 config/application.rb  routes.rb  importmap.rb       settings and boot code, routes, the import map
 config/credentials.yml.enc  master.key               encrypted secrets (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
-test/controllers/pages_controller_test.rb
 Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
                                                     the development gems: rusp_linter, rusp_console, rusp_lsp
 rusp.lock                                           the Spinel the app is built with (and its gems' versions)
@@ -299,6 +298,17 @@ the app writes them: `config/environments/<env>.rb`,
 test/fixtures/conventional_app_paths.txt records every path of the
 conventional layout and what `rusp new` does with it.
 
+* **The welcome page.** A new app's `config/routes.rb` has no root route,
+  so `rusp server` shows Rusp's welcome page at `/`: the versions in use
+  (Rusp, the Spinel of `rusp.lock`, Ruby), the environment, port and
+  database, the scaffold command, the guides, and links to the built-in
+  tools the routes mount (admin, dashboard, jobs, mail). It disappears as
+  soon as `/` has a route (`root "posts#index"`, or a `get "/"`). It lives
+  in `lib/rusp/support/welcome.rb`, which only development builds load
+  (`rusp server`, `rusp build --dev`), and only in the development
+  environment (`RUSP_WELCOME=0` turns it off there too); a release build
+  (`rusp build`) does not contain it, so `/` without a root answers 404 in
+  production.
 * **bin/**: `bin/rusp` runs the rusp command the app was created with
   (`RUSP=/path/to/bin/rusp` picks another), `bin/dev` is `rusp server`,
   `bin/setup` checks the toolchain and migrates the database (its comments

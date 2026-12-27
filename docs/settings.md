@@ -85,6 +85,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_DASHBOARD_PATH` | `/rusp/dashboard`, or the mount line's path | where the dashboard is mounted (also `Rusp.dashboard path:`, `config.dashboard.path`); its pages, links and live socket follow it |
 | `RUSP_DASHBOARD_PUBLIC` | | `1`: the mounted dashboard is open to everyone (`config.dashboard.public = true`; warned about at boot and by `rusp check` in production) ([modules.md](modules.md)) |
 | `RUSP_JOBS_DASHBOARD`, `RUSP_JOBS_PASSWORD` | | the job monitor's JSON API (`/rusp/jobs`) outside development, and its password |
+| `RUSP_WELCOME` | on in development | `0`: no welcome page at `/` while `config/routes.rb` has no root route (development builds only; release builds never have it, [tooling.md](tooling.md#the-apps-layout)) |
 
 [telemetry-and-dashboard.md](telemetry-and-dashboard.md)
 

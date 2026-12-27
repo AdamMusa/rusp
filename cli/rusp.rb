@@ -4319,6 +4319,7 @@ module RuspCLI
     end
     m << "require_relative #{File.join(root, "build/schema").dump}\n" if uses_db && File.exist?("build/schema.rb")
     m << "require_relative #{compile_routes(root, tools).dump}\n" # config/routes.rb, mount lines compiled (cli/modules.rb)
+    m << welcome_code(lib) if dev && mode == "app" # the welcome page at / (development builds only)
     m << "require_relative #{File.join(root, "build/credentials").dump}\n" if compile_credentials
     if uses_db
       compile_db_tasks
@@ -4381,6 +4382,41 @@ module RuspCLI
     status("built", "#{out} (#{human_size(File.size(out))}) in #{elapsed(t0.to_f)}")
     build_summary(out, t_all) unless dev # cli/ui.rb
     out
+  end
+
+  # The welcome page (lib/rusp/support/welcome.rb), loaded after the app's
+  # routes: a development build routes GET / to it while config/routes.rb
+  # has no root route. Release builds never load it.
+  #: (String) -> String
+  def self.welcome_code(lib)
+    spinel = lock_spinel(Dir.pwd)
+    spinel = pinned_spinel if spinel.empty?
+    "require_relative #{File.join(lib, "rusp/support/welcome").dump}\n" \
+      "Rusp::Welcome.mount!(#{camelize(app_name).dump}, #{spinel.dump}, #{welcome_database.dump})\n"
+  end
+
+  # The database the welcome page names: config/database.yml's development
+  # adapter, else the adapter gem the Gemfile names; "" without either.
+  #: () -> String
+  def self.welcome_database
+    fam = ""
+    if File.exist?("config/database.yml")
+      data = yml_read("config/database.yml")
+      cfg = data.is_a?(Hash) ? data["development"] : nil
+      fam = db_adapter_family(cfg["adapter"].to_s) if cfg.is_a?(Hash) && !cfg["adapter"].to_s.empty?
+      fam = gems_adapter_families(Dir.pwd).first.to_s if fam.empty?
+    end
+    if fam.empty?
+      names = gems_gemfile_names(Dir.pwd)
+      ADAPTER_GEMS.each { |a| fam = a[0].to_s if fam.empty? && names.include?(a[1].to_s) }
+    end
+    fam = gems_adapter_families(Dir.pwd).first.to_s if fam.empty?
+    case fam
+    when "postgresql" then "PostgreSQL"
+    when "mysql2" then "MySQL"
+    when "sqlite3" then "SQLite"
+    else ""
+    end
   end
 
   # ---- generators ----------------------------------------------------------------
@@ -4540,35 +4576,55 @@ module RuspCLI
     end.join
     write("app/views/#{plural}/_form.html.erb",
           "<%= form_with model: form do |f| %>\n  <%= f.errors %>\n#{fields_html}  <div class=\"actions\"><%= f.submit %></div>\n<% end %>\n")
-    cells = attrs.map { |a| "      <td><%= #{sing}.#{a} %></td>\n" }.join
-    heads = attrs.map { |a| "      <th>#{humanize(a)}</th>\n" }.join
+    title = humanize(sing).downcase
+    list = humanize(plural).downcase
+    cells = attrs.map { |a| "            <td><%= #{sing}.#{a} %></td>\n" }.join
+    heads = attrs.map { |a| "          <th scope=\"col\">#{humanize(a)}</th>\n" }.join
     write("app/views/#{plural}/index.html.erb", <<~ERB)
-      <h1>#{camelize(plural)}</h1>
-      <p><%= link_to "New #{sing.tr("_", " ")}", new_#{sing}_path, class: "button" %></p>
-      <table>
-        <thead><tr>
-      #{heads}      <th></th>
-        </tr></thead>
-        <tbody>
-        <% @#{plural}.each do |#{sing}| %>
-          <tr>
-      #{cells}      <td><%= link_to "Show", #{sing} %> · <%= link_to "Edit", edit_#{sing}_path(#{sing}) %></td>
-          </tr>
-        <% end %>
-        </tbody>
-      </table>
+      <div class="header">
+        <h1>#{humanize(plural)}</h1>
+        <%= link_to "New #{title}", new_#{sing}_path, class: "button" %>
+      </div>
+
+      <% if @#{plural}.empty? %>
+        <p class="empty">No #{list} yet.</p>
+      <% else %>
+        <div class="table">
+          <table>
+            <thead>
+              <tr>
+      #{heads}          <th scope="col"></th>
+              </tr>
+            </thead>
+            <tbody>
+              <% @#{plural}.each do |#{sing}| %>
+                <tr>
+      #{cells}            <td class="row-actions"><%= link_to "Show", #{sing} %> <%= link_to "Edit", edit_#{sing}_path(#{sing}) %></td>
+                </tr>
+              <% end %>
+            </tbody>
+          </table>
+        </div>
+      <% end %>
     ERB
-    details = attrs.map { |a| "<p><strong>#{humanize(a)}:</strong> <%= @#{sing}.#{a} %></p>\n" }.join
+    details = attrs.map { |a| "  <div>\n    <dt>#{humanize(a)}</dt>\n    <dd><%= @#{sing}.#{a} %></dd>\n  </div>\n" }.join
     write("app/views/#{plural}/show.html.erb", <<~ERB)
-      #{details}
-      <p>
-        <%= link_to "Edit", edit_#{sing}_path(@#{sing}) %> ·
-        <%= link_to "Back", #{plural}_path %>
-      </p>
-      <%= button_to "Destroy", @#{sing}, method: :delete, confirm: "Are you sure?" %>
+      <h1>#{humanize(sing)}</h1>
+
+      <dl class="record">
+      #{details}</dl>
+
+      <div class="actions">
+        <%= link_to "Edit this #{title}", edit_#{sing}_path(@#{sing}), class: "button" %>
+        <%= button_to "Destroy this #{title}", @#{sing}, method: :delete, confirm: "Are you sure?" %>
+        <%= link_to "Back to #{list}", #{plural}_path %>
+      </div>
     ERB
-    write("app/views/#{plural}/new.html.erb", "<h1>New #{sing.tr("_", " ")}</h1>\n<%= render \"#{plural}/form\", form: @#{sing} %>\n<p><%= link_to \"Back\", #{plural}_path %></p>\n")
-    write("app/views/#{plural}/edit.html.erb", "<h1>Editing #{sing.tr("_", " ")}</h1>\n<%= render \"#{plural}/form\", form: @#{sing} %>\n<p><%= link_to \"Show\", @#{sing} %> · <%= link_to \"Back\", #{plural}_path %></p>\n")
+    write("app/views/#{plural}/new.html.erb",
+          "<h1>New #{title}</h1>\n\n<%= render \"#{plural}/form\", form: @#{sing} %>\n\n<p><%= link_to \"Back to #{list}\", #{plural}_path %></p>\n")
+    write("app/views/#{plural}/edit.html.erb",
+          "<h1>Editing #{title}</h1>\n\n<%= render \"#{plural}/form\", form: @#{sing} %>\n\n" \
+          "<div class=\"actions\">\n  <%= link_to \"Show this #{title}\", @#{sing} %>\n  <%= link_to \"Back to #{list}\", #{plural}_path %>\n</div>\n")
     add_route("  resources :#{plural}\n")
     gen_scaffold_test(cls, sing, plural, fields)
   end
@@ -4992,7 +5048,9 @@ module RuspCLI
     Dir.chdir(name)
     write_skeleton(name, false) # cli/environments.rb: the folders, config files and scripts
     write_new_lock
-    write("config/routes.rb", new_app_routes($rusp_new_skip_tools)) # the mounted tools (cli/modules.rb)
+    # No root route yet: development shows Rusp's welcome page at / until
+    # the app routes it (lib/rusp/support/welcome.rb); the tools are mounted.
+    write("config/routes.rb", new_app_routes($rusp_new_skip_tools)) # (cli/modules.rb)
     write("config/application.rb", application_rb(name, "\n# Rusp::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE))
     write("config/importmap.rb", "# JavaScript modules for the browser, no bundler (javascript_importmap_tags).\npin \"application\"\n" \
                                  "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"          # vendored with Rusp\n" \
@@ -5001,10 +5059,8 @@ module RuspCLI
     write("app/javascript/application.js", "// Loaded by every page (config/importmap.rb, javascript_importmap_tags).\nimport \"controllers\"\n")
     write("app/javascript/controllers/index.js", "// Registers every controllers/*_controller module of the import map\n// (data-controller=\"hello\" -> hello_controller.js).\nimport { application } from \"controllers/application\"\nimport { eagerLoadControllersFrom } from \"@hotwired/stimulus-loading\"\neagerLoadControllersFrom(\"controllers\", application)\n")
     write("app/javascript/controllers/application.js", "import { Application } from \"@hotwired/stimulus\"\n\nconst application = Application.start()\n\napplication.debug = false\nwindow.Stimulus = application\n\nexport { application }\n")
-    write("app/javascript/controllers/hello_controller.js", "// data-controller=\"hello\" (app/views/pages/home.html.erb)\nimport { Controller } from \"@hotwired/stimulus\"\n\nexport default class extends Controller {\n  connect() {\n    this.element.textContent = \"Hello from Stimulus\"\n  }\n}\n")
     write("app/controllers/application_controller.rb",
           "class ApplicationController < ActionController::Base\n  protect_from_forgery\nend\n")
-    write("app/controllers/pages_controller.rb", "class PagesController < ApplicationController\n  def home\n  end\nend\n")
     write("app/views/layouts/application.html.erb", <<~ERB)
       <!doctype html>
       <html lang="en">
@@ -5026,40 +5082,153 @@ module RuspCLI
       </body>
       </html>
     ERB
-    write("app/views/pages/home.html.erb", "<h1>Welcome to #{camelize(name)}</h1>\n<p>Edit app/views/pages/home.html.erb, or try <code>bin/rusp generate scaffold Post title:string body:text</code>.</p>\n<p data-controller=\"hello\"></p>\n")
-    write("app/assets/stylesheets/application.css", <<~CSS)
-      body { font: 16px/1.5 system-ui, sans-serif; margin: 0; color: #1d1d1f; background: #fafafa; }
-      main { max-width: 760px; margin: 0 auto; padding: 32px 20px; }
-      a { color: #0b5cad; }
-      table { border-collapse: collapse; width: 100%; }
-      th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e5e5e5; }
-      .notice { background: #e8f5e9; padding: 8px 12px; border-radius: 6px; }
-      .alert, .errors { background: #fdecea; padding: 8px 12px; border-radius: 6px; }
-      .field { margin-bottom: 12px; } .field label { display: block; font-weight: 600; }
-      input[type=text], input[type=email], input[type=password], input[type=number], textarea { width: 100%; padding: 8px; box-sizing: border-box; }
-      button, .button { padding: 8px 14px; border-radius: 6px; border: 0; background: #0b5cad; color: #fff; text-decoration: none; cursor: pointer; }
-      .button_to { display: inline; }
-    CSS
-    write("test/controllers/pages_controller_test.rb", <<~RUBY)
-      # Run with `bin/rusp test`. See docs/tooling.md in Rusp for the full DSL.
-      class PagesControllerTest < Rusp::IntegrationTest
-        def test_home
-          get "/"
-          assert_response :success
-          assert_select_text "Welcome to #{camelize(name)}"
-        end
-
-        def test_health_check
-          get "/up"
-          assert_response :success
-        end
-      end
-    RUBY
+    write("app/assets/stylesheets/application.css", APP_CSS)
     new_app_tools(name, $rusp_new_skip_tools) # authentication, config/admin.rb, app/admin (cli/modules.rb)
     steps = ["cd #{name}", "bin/setup", "bin/rusp generate scaffold Post title:string body:text"]
     steps << "bin/rusp admin:create you@example.com   # the first admin, for /admin" unless $rusp_new_skip_tools.include?("admin") || $rusp_new_skip_tools.include?("auth")
     new_summary(name, "", steps + ["bin/dev"])
   end
+
+  # app/assets/stylesheets/application.css of a new app: the layout, flash
+  # messages, tables, forms and buttons the generators' views use, in light
+  # and dark (prefers-color-scheme).
+  APP_CSS = <<~CSS
+    /* The app's styles, linked by app/views/layouts/application.html.erb. */
+    :root {
+      color-scheme: light dark;
+      --bg: #fafaf9;
+      --surface: #ffffff;
+      --text: #1c1917;
+      --muted: #57534e;
+      --border: #e7e5e4;
+      --accent: #be123c;
+      --on-accent: #ffffff;
+      --focus: rgba(225, 29, 72, 0.25);
+      --notice-bg: #ecfdf3;
+      --notice: #166534;
+      --alert-bg: #fef2f2;
+      --alert: #b91c1c;
+      --radius: 10px;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0f0d0c;
+        --surface: #1a1716;
+        --text: #f5f5f4;
+        --muted: #a8a29e;
+        --border: #302a28;
+        --accent: #fb7185;
+        --on-accent: #1f0710;
+        --focus: rgba(251, 113, 133, 0.3);
+        --notice-bg: #0d2a1a;
+        --notice: #86efac;
+        --alert-bg: #3a1010;
+        --alert: #fca5a5;
+      }
+    }
+
+    *, *::before, *::after { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    main { max-width: 880px; margin: 0 auto; padding: 48px 24px 64px; }
+
+    h1 { margin: 0 0 24px; font-size: 1.875rem; line-height: 1.2; letter-spacing: -0.02em; }
+    h2 { margin: 32px 0 12px; font-size: 1.25rem; letter-spacing: -0.01em; }
+
+    a { color: var(--accent); text-underline-offset: 3px; }
+
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.9em; }
+
+    a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* Flash messages and form errors */
+    .notice, .alert, .errors { margin: 0 0 24px; padding: 12px 16px; border-radius: var(--radius); }
+    .notice { background: var(--notice-bg); color: var(--notice); }
+    .alert, .errors { background: var(--alert-bg); color: var(--alert); }
+    .errors ul { margin: 0; padding-left: 20px; }
+    .field-error { margin-top: 6px; color: var(--alert); font-size: 14px; }
+
+    /* A page's title with its main action */
+    .header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 24px; margin-bottom: 24px; }
+    .header h1 { margin: 0; }
+
+    /* Tables */
+    .table { overflow-x: auto; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { padding: 12px 16px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; }
+    td { overflow-wrap: anywhere; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr:hover { background: color-mix(in srgb, var(--accent) 4%, transparent); }
+    td.row-actions { width: 1%; white-space: nowrap; overflow-wrap: normal; text-align: right; }
+    td.row-actions a + a { margin-left: 8px; }
+    .empty { padding: 40px 16px; border: 1px dashed var(--border); border-radius: 12px; color: var(--muted); text-align: center; }
+
+    /* One record */
+    .record { margin: 0 0 24px; padding: 4px 24px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+    .record div { display: grid; grid-template-columns: minmax(120px, 1fr) 3fr; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+    .record div:last-child { border-bottom: 0; }
+    .record dt { color: var(--muted); font-weight: 600; }
+    .record dd { margin: 0; overflow-wrap: anywhere; white-space: pre-line; }
+
+    /* Forms */
+    .field { margin-bottom: 20px; }
+    .field label { display: block; margin-bottom: 6px; font-size: 14px; font-weight: 600; }
+    input[type=text], input[type=email], input[type=password], input[type=number], input[type=search], input[type=url],
+    input[type=tel], input[type=date], input[type=datetime-local], input[type=time], select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--text);
+      font: inherit;
+    }
+    textarea { min-height: 140px; resize: vertical; }
+    input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--focus); outline: none; }
+    input[aria-invalid=true], textarea[aria-invalid=true], select[aria-invalid=true] { border-color: var(--alert); }
+    input[type=checkbox], input[type=radio] { width: 18px; height: 18px; accent-color: var(--accent); vertical-align: middle; }
+
+    /* Buttons and the row of actions under a form or a record */
+    .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; margin-top: 24px; }
+    button, .button, input[type=submit] {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 9px 16px;
+      border: 1px solid var(--accent);
+      border-radius: 8px;
+      background: var(--accent);
+      color: var(--on-accent);
+      font-family: inherit;
+      font-size: 15px;
+      font-weight: 600;
+      line-height: 1.25;
+      text-decoration: none;
+      cursor: pointer;
+    }
+    button:hover, .button:hover, input[type=submit]:hover { filter: brightness(1.08); }
+    .button_to { display: inline; margin: 0; }
+    .button_to button { border-color: var(--border); background: var(--surface); color: var(--text); }
+    .button_to button:hover { border-color: var(--accent); filter: none; }
+
+    @media (max-width: 600px) {
+      main { padding: 32px 16px 48px; }
+      h1 { font-size: 1.5rem; }
+      .record div { grid-template-columns: 1fr; gap: 2px; }
+    }
+  CSS
 
   DASHBOARD_CONFIG_TEMPLATE = "\n# The operations dashboard (/rusp/dashboard) is on in development. In\n" \
                               "# production it is off until you say who may see it (and set\n" \

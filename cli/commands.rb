@@ -235,12 +235,12 @@ module RuspCLI
     ["new", name] + out
   end
 
-  # After rusp new: --skip-javascript also takes the import map tag and the
-  # Stimulus greeting out of the layout and the start page.
+  # After rusp new: --skip-javascript also takes the import map tag out of
+  # the layout.
   #: () -> void
   def self.new_finish
     return unless $rusp_new_skip_js
-    [["app/views/layouts/application.html.erb", "javascript_importmap_tags"], ["app/views/pages/home.html.erb", "data-controller=\"hello\""]].each do |f|
+    [["app/views/layouts/application.html.erb", "javascript_importmap_tags"]].each do |f|
       next unless File.exist?(f[0].to_s)
       src = File.read(f[0].to_s)
       kept = src.lines.reject { |l| l.include?(f[1].to_s) }.join

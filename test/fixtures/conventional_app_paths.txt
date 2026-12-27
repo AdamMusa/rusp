@@ -80,7 +80,7 @@ public/icon.svg	kept	the icon the layout links
 public/robots.txt	left-out	empty (only a comment) in a fresh app
 script/.keep	left-out	empty folder
 storage/.keep	left-out	Rusp creates storage/ when it first stores a file
-test/controllers/.keep	left-out	the folder holds the generated pages_controller_test.rb
+test/controllers/.keep	left-out	empty folder; rusp generate scaffold writes the first controller test
 test/fixtures/files/.keep	left-out	empty folder
 test/helpers/.keep	left-out	empty folder
 test/integration/.keep	left-out	empty folder
@@ -93,7 +93,7 @@ tmp/storage/.keep	left-out	Rusp creates the folders it stores into
 vendor/.keep	left-out	empty folder
 app/javascript/application.js	kept	installer; the import map's entry module
 app/javascript/controllers/application.js	kept	installer; starts Stimulus (vendored with Rusp)
-app/javascript/controllers/hello_controller.js	kept	installer; the Stimulus controller the start page uses
+app/javascript/controllers/hello_controller.js	left-out	installer; an example controller no page of a fresh app uses (the welcome page at / is Rusp's own, in development)
 app/javascript/controllers/index.js	kept	installer; registers the controllers
 config/importmap.rb	kept	installer; the import map rusp build compiles in
 vendor/javascript/.keep	left-out	installer; empty folder (Turbo and Stimulus are vendored with Rusp)
@@ -110,9 +110,6 @@ test/system/.keep	left-out	installer; empty folder
 .dockerignore	rusp	with the Dockerfile
 Dockerfile	rusp	builds the binary and a small image to deploy it
 rusp.lock	rusp	the Spinel revision the app is built with (and its gems' versions), committed like a lockfile
-app/controllers/pages_controller.rb	rusp	the start page
-app/views/pages/home.html.erb	rusp	the start page
-test/controllers/pages_controller_test.rb	rusp	a first test for rusp test
 app/models/user.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
 app/models/session.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
 app/controllers/concerns/authentication.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
