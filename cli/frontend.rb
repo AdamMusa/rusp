@@ -147,7 +147,7 @@ module RuspCLI
   # tab-separated lines Rusp reads (rusp-manifest.tsv).
   VITE_WRAPPER = <<~'JS'
     // Written by `rusp build` / `rusp server`. Do not edit.
-    import { loadConfigFromFile, mergeConfig } from "vite"
+    import { loadConfigFromFile, mergeConfig, version as viteVersion } from "vite"
     import { existsSync, readFileSync, writeFileSync } from "node:fs"
     import { join } from "node:path"
 
@@ -171,7 +171,10 @@ module RuspCLI
         config() {
           const port = Number(e.RUSP_VITE_PORT || 5173)
           if (env.command === "build") return { base, build: { manifest: true, outDir: e.RUSP_VITE_OUT_DIR, emptyOutDir: true } }
-          return { base, server: { port, strictPort: true, origin: e.RUSP_VITE_ORIGIN, cors: true, hmr: { clientPort: port }, ws: { clientPort: port } } }
+          // the client's socket port: server.ws from Vite 8.1, server.hmr before
+          const [major, minor] = String(viteVersion || "0.0").split(".").map(Number)
+          const sock = major > 8 || (major === 8 && minor >= 1) ? { ws: { clientPort: port } } : { hmr: { clientPort: port } }
+          return { base, server: { port, strictPort: true, origin: e.RUSP_VITE_ORIGIN, cors: true, ...sock } }
         },
       }
     }
