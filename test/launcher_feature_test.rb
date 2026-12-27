@@ -56,4 +56,36 @@ class LauncherTest < Minitest::Test
     launch(cache)
     assert_equal 0o700, File.stat(cache).mode & 0o777
   end
+
+  # `rusp upgrade` to a version whose framework ships the development gems
+  # adds those an app's Gemfile does not name (an app made before then has
+  # no development group, and `rusp console` / `rusp lint` ask for the
+  # line); going back before that version takes them out again. The
+  # launcher's own edit (upgrade_edits), run on Gemfiles of each shape.
+  def gemfile_after(text, v)
+    File.write(File.join(@dir, "Gemfile"), text)
+    script = <<~'RUBY'
+      launcher = ARGV[0]
+      src = File.read(launcher, encoding: "UTF-8").sub(/^RuspLauncher\.main\(ARGV\)\s*\z/, "")
+      eval(src, TOPLEVEL_BINDING, launcher)
+      e = RuspLauncher.upgrade_edits(ARGV[1], "0" * 40, "").find { |f, _, _| f == "Gemfile" }
+      print(e ? e[2] : File.read("Gemfile"))
+    RUBY
+    out, st = Open3.capture2e(RbConfig.ruby, "-e", script, File.join(ROOT, "exe/rusp"), v, chdir: @dir)
+    assert st.success?, out
+    out
+  end
+
+  def test_d_upgrade_adds_the_development_gems
+    old = "gem \"rusp\", \"0.1.0.alpha2\"\ngem \"rusp_sqlite\"\n"
+    assert_equal "gem \"rusp\", \"0.1.0.alpha3\"\ngem \"rusp_sqlite\", \"0.1.0.alpha3\"\n\n" \
+                 "group :development do\n  gem \"rusp_linter\"\n  gem \"rusp_console\"\nend\n", gemfile_after(old, "0.1.0.alpha3")
+    # into the development group there is, and only what it lacks
+    grouped = "gem \"rusp_sqlite\"\n\ngroup :development do\n  gem \"rusp_console\"\n  gem \"web\"\nend\n"
+    assert_equal "gem \"rusp_sqlite\", \"0.1.0.alpha3\"\n\ngroup :development do\n  gem \"rusp_linter\"\n" \
+                 "  gem \"rusp_console\", \"0.1.0.alpha3\"\n  gem \"web\"\nend\n", gemfile_after(grouped, "0.1.0.alpha3")
+    # back before the development gems: their lines go
+    assert_equal "gem \"rusp_sqlite\", \"0.1.0.alpha2\"\n\ngroup :development do\n  gem \"web\"\nend\n",
+                 gemfile_after(grouped, "0.1.0.alpha2")
+  end
 end

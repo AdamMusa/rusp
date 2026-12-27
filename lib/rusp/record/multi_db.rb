@@ -651,6 +651,7 @@ module Rusp
       end
     end
     Record.ensure_search_indexes! if migrate
+    after_boot_database
     n
   end
 end

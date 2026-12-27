@@ -164,6 +164,90 @@ module Rusp
       Testing.page_text(inner_html(tag))
     end
 
+    # The tags a CSS selector matches, in document order: groups (a, b) of
+    # compound selectors (matches?) joined by descendant (space) or child
+    # (>) combinators. assert_select's engine.
+    #: (String) -> Array[Rusp::HTMLTag]
+    def select_css(selector)
+      hit = {}
+      selector.split(",").each do |group|
+        steps = HTMLDoc.css_steps(group)
+        next if steps.empty?
+        @tags.each_index { |i| hit[i] = true if !hit.key?(i) && css_match_at(steps, steps.size - 1, i) }
+      end
+      out = [HTMLTag.new("", Params.table, 0, 0)].first(0)
+      @tags.each_index { |i| out << @tags[i] if hit.key?(i) }
+      out
+    end
+
+    # [[combinator ("", " " or ">"), compound selector], ...]
+    #: (String) -> Array[Array[String]]
+    def self.css_steps(group)
+      toks = [""].first(0) # compound selectors and ">" marks
+      cur = +""
+      depth = 0
+      quote = ""
+      group.strip.each_char do |c|
+        if !quote.empty?
+          quote = "" if c == quote
+          cur << c
+        elsif c == "\"" || c == "'"
+          quote = c
+          cur << c
+        elsif c == "["
+          depth += 1
+          cur << c
+        elsif c == "]"
+          depth -= 1
+          cur << c
+        elsif depth == 0 && (c == " " || c == "\t" || c == ">")
+          toks << cur.dup unless cur.empty?
+          cur = +""
+          toks << ">" if c == ">"
+        else
+          cur << c
+        end
+      end
+      toks << cur.dup unless cur.empty?
+      steps = [["", ""]].first(0)
+      comb = ""
+      toks.each do |t|
+        if t == ">"
+          comb = ">"
+        else
+          steps << [steps.empty? ? "" : comb, t]
+          comb = " "
+        end
+      end
+      steps
+    end
+
+    # The indices of the tags that contain tag i, the nearest first.
+    #: (Integer) -> Array[Integer]
+    def css_ancestors(i)
+      out = [0].first(0)
+      at = @tags[i].tag_open
+      j = i - 1
+      while j >= 0
+        t = @tags[j]
+        out << j if t.tag_open < at && at < content_end(t)
+        j -= 1
+      end
+      out
+    end
+
+    #: (Array[Array[String]], Integer, Integer) -> bool
+    def css_match_at(steps, k, i)
+      return false unless HTMLDoc.matches?(@tags[i], steps[k][1].to_s)
+      return true if k == 0
+      anc = css_ancestors(i)
+      if steps[k][0] == ">"
+        return false if anc.empty?
+        return css_match_at(steps, k - 1, anc[0])
+      end
+      anc.any? { |a| css_match_at(steps, k - 1, a) }
+    end
+
     # Does `tag` match a simple selector: tag, #id, .class, [attr] or
     # [attr="v"], combined (input.big[name="q"]); no combinators.
     #: (Rusp::HTMLTag, String) -> bool
@@ -190,8 +274,19 @@ module Rusp
           end
           i = j
         elsif c == "["
-          e = s.index("]", i)
-          return false if e.nil?
+          # the closing ], past any quoted value ([name='post[title]'])
+          e = i + 1
+          q = ""
+          while e < n && !(q.empty? && s[e].to_s == "]")
+            ch = s[e].to_s
+            if !q.empty?
+              q = "" if ch == q
+            elsif ch == "'" || ch == "\""
+              q = ch
+            end
+            e += 1
+          end
+          return false if e >= n
           inner = s[i + 1, e - i - 1].to_s
           eq = inner.index("=")
           if eq.nil?

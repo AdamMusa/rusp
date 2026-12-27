@@ -78,8 +78,9 @@ module Rusp
       /* cpu: the share of the wall clock the worker ran on a core (permille);
          load - cpu is time it was ready to run but had none (starved). */
       /* drained: when the worker last found its inbox empty (rusp_el_now_ns
-         taken just before the receive that came back empty). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; uint32_t pad0; int64_t drained; } rusp_el_w;
+         taken just before the receive that came back empty). idle: the
+         worker holds nothing and blocks until a connection (rusp_el_fresh). */
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; int32_t idle; int64_t drained; } rusp_el_w;
 
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
@@ -199,10 +200,16 @@ module Rusp
       long rusp_el_inbox(long b, long i) { return rusp_el_wk(b, i)->in_r; }
       /* Is worker i's loop turning? (It published within the last `ms`.) A
          worker stuck in a long request or a blocking call is not. */
+      long rusp_el_set_idle(long b, long i, long v) {
+        __atomic_store_n(&rusp_el_wk(b, i)->idle, (int32_t)v, __ATOMIC_RELEASE); return 0;
+      }
       long rusp_el_fresh(long b, long i, long ms) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         int64_t now = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
         int64_t beat = __atomic_load_n(&rusp_el_wk(b, i)->beat, __ATOMIC_ACQUIRE);
+        /* An idle worker (no connection, nothing to do) blocks until one
+           comes and stops beating: it is waiting, not stuck. */
+        if (beat != 0 && __atomic_load_n(&rusp_el_wk(b, i)->idle, __ATOMIC_ACQUIRE)) return 1;
         return beat != 0 && now - beat <= ms;
       }
 
@@ -310,6 +317,19 @@ module Rusp
         return n == 0 ? -1 : n; /* -1: a datagram without descriptors */
       }
 
+      /* The same send and receive for an interpreter (rusp server on
+         Fluxpinel), whose FFI passes no buffer to C: the descriptors stay
+         in this array, set and read one at a time. The compiled build
+         passes its IO::Buffer as before. */
+      static int32_t rusp_el_fd_io[64];
+      long rusp_el_fd_at(long k) { return k >= 0 && k < 64 ? rusp_el_fd_io[k] : -1; }
+      long rusp_el_fd_put(long k, long fd) {
+        if (k >= 0 && k < 64) rusp_el_fd_io[k] = (int32_t)fd;
+        return 0;
+      }
+      long rusp_el_send_fds_c(long b, long i, long n) { return rusp_el_send_fds(b, i, rusp_el_fd_io, n); }
+      long rusp_el_recv_fds_c(long s, long max) { return rusp_el_recv_fds(s, rusp_el_fd_io, max); }
+
       /* CPU time this process has used (user + system), in microseconds. */
       long rusp_cpu_us(void) {
         struct rusage ru;
@@ -346,11 +366,16 @@ module Rusp
     ffi_func :rusp_el_accepting, [:long, :long], :long
     ffi_func :rusp_el_inbox, [:long, :long], :long
     ffi_func :rusp_el_fresh, [:long, :long, :long], :long
+    ffi_func :rusp_el_set_idle, [:long, :long, :long], :long
     ffi_func :rusp_el_send_fds, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_recv_fds, [:long, :ptr, :long], :long
     ffi_func :rusp_el_send_ws, [:long, :long, :long, :str, :long], :long
     ffi_func :rusp_el_ws_len, [], :long
     ffi_func :rusp_el_ws_take, [:ptr], :long
+    ffi_func :rusp_el_fd_at, [:long], :long
+    ffi_func :rusp_el_fd_put, [:long, :long], :long
+    ffi_func :rusp_el_send_fds_c, [:long, :long, :long], :long
+    ffi_func :rusp_el_recv_fds_c, [:long, :long], :long
     ffi_func :rusp_cpu_us, [], :long
   end
 

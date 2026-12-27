@@ -587,8 +587,11 @@ Migrations are the Rails classes (`class CreateBooks <
 ActiveRecord::Migration`, one per file named `<version>_<name>.rb`); a
 version tag such as `[8.0]` is accepted and ignored. They are compiled into
 the binary: `rusp build` registers each class with the version from its
-file name, and compiles `db/schema.rb` (written by `db:schema:dump`) in for
-`db:schema:load`. Changes SQLite cannot make with `ALTER TABLE` (defaults,
+file name, and compiles `db/schema.rb` in for `db:schema:load`. As in
+Rails, `db/schema.rb` (`ActiveRecord::Schema[8.1].define(version: ...)`,
+one `create_table` block per table) is written in development after
+`rusp db:migrate`, a rollback, or `rusp server` applying a new migration,
+and by `db:schema:dump`. `rusp generate migration` writes the class form. Changes SQLite cannot make with `ALTER TABLE` (defaults,
 NULL, type, foreign keys, dropping a referenced column) rebuild the table,
 keeping its rows, indexes and triggers. Each migration runs in its own
 transaction, with foreign keys checked before the commit.

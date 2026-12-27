@@ -10,6 +10,10 @@
 #     in order;
 #   * a write that waits longer than the busy timeout (5 s) fails as
 #     before (500), and the worker keeps serving.
+# And the read snapshot an event loop's pass shares (Rusp::DB.pass_scoped?):
+# with two workers, a write answered on one is seen by reads pipelined on
+# every connection afterwards, while other connections keep both workers'
+# passes busy with reads of their own.
 #   RUSP_TEST_PORT=8600 ruby test/park_feature_test.rb [bench/crud-rusp/bin/crud-rusp]
 require "minitest/autorun"
 require "socket"
@@ -129,6 +133,59 @@ class ParkTest < Minitest::Test
   ensure
     w&.close
     r&.close
+  end
+
+  def test_reads_on_another_worker_see_a_write_answered_before_them
+    port = PORT + 1
+    log = File.join(DIR, "server2.log")
+    pid = Process.spawn({ "PORT" => port.to_s, "CRUD_DB" => DB_PATH, "RUSP_WORKERS" => "2" }, [BIN, BIN],
+                        out: log, err: log, pgroup: true)
+    Timeout.timeout(20) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    conns = Array.new(6) { TCPSocket.new("127.0.0.1", port) }
+    # Other clients keep reading (pipelined) all along, so a worker is
+    # often in the middle of a pass, its snapshot open, when the reads
+    # below arrive.
+    stop = false
+    noise = Array.new(4) do |k|
+      Thread.new do
+        n = TCPSocket.new("127.0.0.1", port)
+        until stop
+          n.write(request("GET", "/articles/#{10 + k}") * 8)
+          8.times { response(n) }
+        end
+        n.close
+      end
+    end
+    40.times do |round|
+      w = conns[round % conns.size]
+      title = "snapshot #{round}"
+      w.write(request("PATCH", "/articles/7", JSON.generate({ "article" => { "title" => title } })))
+      st, body = response(w)
+      assert_equal 200, st, body
+      readers = conns.reject { |c| c.equal?(w) }
+      readers.each { |r| r.write(request("GET", "/articles/8") + request("GET", "/articles/7")) }
+      readers.each do |r|
+        assert_equal 200, response(r)[0]
+        st, body = response(r)
+        assert_equal 200, st
+        assert_equal title, JSON.parse(body)["title"], "a read sent after the write was answered ran on an older snapshot"
+      end
+    end
+  ensure
+    stop = true
+    noise&.each(&:join)
+    conns&.each(&:close)
+    if pid
+      Process.kill("-TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
   end
 
   def test_a_write_past_the_busy_timeout_fails_and_the_worker_goes_on

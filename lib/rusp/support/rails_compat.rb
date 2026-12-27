@@ -25,7 +25,7 @@ require_relative "../crypto/digest"
 
 module Rusp
   module RailsCompat
-    KEYS = {} #: Hash[String, String]
+    KEYS = {} # String => String (a constant's type comes from its value)
     $rusp_rails_app = ""
 
     #: (String) -> void

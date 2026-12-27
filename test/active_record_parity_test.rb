@@ -605,7 +605,7 @@ class ActiveRecordParityTest < Minitest::Test
     status = app_command("db:migrate:status", db: db, dir: dir)
     assert_match(/up\s+20261222101000/, status)
     out = app_command("db:migrate:redo", db: db, dir: dir)
-    assert_match(/rolled back 20261222101000/, out)
+    assert_match(/^== 20261222101000 \w+: reverted /, out)
     app_command("db:migrate", "VERSION=20261222100800", db: db, dir: dir)
     assert_match(/down\s+20261222100900/, app_command("db:migrate:status", db: db, dir: dir))
     app_command("db:migrate:up", "VERSION=20261222100900", db: db, dir: dir)

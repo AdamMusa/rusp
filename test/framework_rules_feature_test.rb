@@ -25,6 +25,8 @@
 require "minitest/autorun"
 
 ROOT = File.expand_path("..", __dir__)
+# the source reader and the query names `rusp lint` uses on apps
+require_relative "../gems/rusp_linter/rules"
 
 module FrameworkSource
   # [path, line number, code] for every Ruby line of lib/, without comments
@@ -38,20 +40,7 @@ module FrameworkSource
     # do, and it is not framework code any other app compiles)
     @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
-      out = []
-      heredoc = nil
-      File.read(f, encoding: "UTF-8").each_line.with_index(1) do |line, n|
-        if heredoc
-          heredoc = nil if line.strip == heredoc
-          next
-        end
-        code = strip_comment(line)
-        next if code.strip.empty?
-        m = code.match(/<<[~-]?(["']?)([A-Z_][A-Z0-9_]*)\1/)
-        heredoc = m[2] if m
-        out << [rel, n, code]
-      end
-      out
+      RuspLint.code_lines(File.read(f, encoding: "UTF-8")).map { |n, code, _raw| [rel, n, code] }
     end
   end
 
@@ -76,21 +65,9 @@ module FrameworkSource
     end
   end
 
-  # Drops a trailing `# ...` that is outside string literals.
+  # Drops a trailing `# ...` that is outside string literals (the linter's reader).
   def self.strip_comment(line)
-    quote = nil
-    prev = ""
-    line.each_char.with_index do |ch, i|
-      if quote
-        quote = nil if ch == quote && prev != "\\"
-      elsif ch == '"' || ch == "'"
-        quote = ch
-      elsif ch == "#" && line[i + 1] != "{"
-        return line[0, i]
-      end
-      prev = ch
-    end
-    line
+    RuspLint.strip_comment(line)
   end
 
   def self.offenders(pattern, allow: [])
@@ -234,13 +211,8 @@ class FrameworkRulesTest < Minitest::Test
   # define, the query builders and finders (QUERY_CHAIN, each defined in
   # lib/rusp/record/), and what app code calls on the Arrays and Hashes
   # results come back as (QUERY_RESULT, each an Array/Hash/Enumerable method).
-  QUERY_CHAIN = %w[where order group select limit offset joins includes left_joins distinct having
-                   reorder rewhere reselect unscope not or none page per from lock readonly references
-                   only extending merge in_order_of pluck pick ids find_by find_each average
-                   minimum maximum exists? many? sole].freeze
-  QUERY_RESULT = %w[map flat_map sort sort_by values keys group_by uniq compact reverse reject filter
-                    min max min_by max_by sum each_with_object inject reduce partition zip tally
-                    include? dig to_h first last count size].freeze
+  QUERY_CHAIN = RuspLint::QUERY_CHAIN # (gems/rusp_linter/rules.rb: rusp lint checks apps with them)
+  QUERY_RESULT = RuspLint::QUERY_RESULT
 
   # "path:name" (path under lib/rusp/; self.name for a class method) => why a call meant for the query method can never reach it
   # (or reaching it cannot change the dispatch's type). Grouped by reason.
@@ -256,7 +228,7 @@ class FrameworkRulesTest < Minitest::Test
   CLASS_LEVEL = "a class method (a finder or a DSL declaration read by `rusp build`) called on its own " \
                 "constant, which Spinel types"
   QUERY_NAME_ALLOWED = {
-    SAME_KIND => %w[cable/cable.rb:size controller/uploads.rb:size controller/web.rb:empty? controller/web.rb:any?
+    SAME_KIND => %w[controller/uploads.rb:size controller/web.rb:empty? controller/web.rb:any?
                     crypto/rsa.rb:size integrations/azure/service.rb:exists? integrations/gcs/service.rb:exists?
                     integrations/s3/service.rb:exists? integrations/redis/redis.rb:exists? mailer/mailer.rb:empty?
                     mailer/mailer.rb:size net/x509.rb:size net/x509.rb:count net/x509.rb:include?
