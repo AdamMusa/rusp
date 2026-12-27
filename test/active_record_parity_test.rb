@@ -582,7 +582,7 @@ class ActiveRecordParityTest < Minitest::Test
     app_command("db:migrate", db: db, dir: dir)
     app_command("db:schema:dump", db: db, dir: dir)
     rb = File.read(File.join(dir, "db/schema.rb"))
-    assert_match(/ActiveRecord::Schema\[8\.0\]\.define\(version: 2026_12_22_101000\) do/, rb)
+    assert_match(/ActiveRecord::Schema\[8\.1\]\.define\(version: 2026_12_22_101000\) do/, rb)
     assert_match(/create_table "posts", force: :cascade do \|t\|/, rb)
     assert_match(/t\.string "title", limit: 120, null: false/, rb)
     assert_match(/t\.virtual "total", type: :integer, as: "price \* quantity", stored: true/, rb)
