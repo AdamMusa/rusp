@@ -200,6 +200,7 @@ gem's launcher ([tooling.md](tooling.md#installing-the-cli)):
 |---|---|---|
 | `RUSP_TOOLCHAIN_URL` | the GitHub release of the version | where the assets are downloaded from instead (an https mirror, or `file:///dir`); `{version}` in it is the version; the checksums still come from the gem |
 | `RUSP_SPINEL_REPO` | the pinned repository (`SPINEL_VERSION`, `rusp.lock`) | where Spinel is cloned from when it is built from source (a mirror, a local checkout); the pin still names the repository recorded |
+| `RUSP_DOWNLOAD_RATE` | | the most bytes a second a download takes (a shared link) |
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
 

@@ -32,6 +32,7 @@ require "digest"
 require "fileutils"
 require "json"
 require "rbconfig"
+require "open3"
 
 module RuspLauncher
   ROOT = File.realpath(File.expand_path("..", __dir__))
@@ -213,15 +214,132 @@ module RuspLauncher
 
   # Builds a Spinel revision (and Fluxpinel) from source into spinel_root.
   def self.build_spinel(rev)
+    script = File.join(home, "cli/spinel_install.sh")
+    unless File.exist?(script)
+      error "could not build Spinel #{rev[0, 12]}: #{script} is missing"
+      exit(1)
+    end
+    build_spinel_staged(rev, script)
+    installed(rev)
+  end
+
+  SOURCE_BUILD = "~10 min, needs gcc, make, libffi-dev, pkg-config"
+
+  # The Spinel download failed after its retries. On a terminal: retry it
+  # (returns, the caller downloads again), build from source (returns with
+  # @build_spinel set) or quit; else both commands, and exit.
+  def self.download_failed(what, why)
+    error "could not download #{what}: #{why}\n#{paint(fix_hint(why), "dim", $stderr)}"
+    if $stdin.tty? && $stdout.tty?
+      print "#{paint("[r]", "bold")}etry download / #{paint("[b]", "bold")}uild Spinel from source (#{SOURCE_BUILD}) / #{paint("[q]", "bold")}uit [R/b/q] "
+      $stdout.flush
+      a = $stdin.gets.to_s.strip.downcase
+      return if a.empty? || a.start_with?("r")
+      if a.start_with?("b")
+        @build_spinel = true
+        return
+      end
+      exit(1)
+    end
+    say "\nRetry the download:\n\n  rusp check --fix\n\nor build Spinel from source (#{SOURCE_BUILD}):\n\n  rusp check --fix --build-spinel"
+    exit(1)
+  end
+
+  # The build tools a source build of Spinel needs, and the command that
+  # installs the missing ones ("" when nothing is missing).
+  def self.build_tools_missing
+    missing = %w[git make].reject { |t| on_path(t) }
+    missing << "a C compiler" unless cc
+    linux = RUBY_PLATFORM.include?("linux")
+    if linux
+      missing << "pkg-config" unless on_path("pkg-config")
+      missing << "libffi" if on_path("pkg-config") && !system("pkg-config", "--exists", "libffi", out: File::NULL, err: File::NULL)
+    end
+    return ["", ""] if missing.empty?
+    cmd = if RUBY_PLATFORM.include?("darwin") then "xcode-select --install"
+          elsif on_path("apt-get") then "sudo apt install git make gcc pkg-config libffi-dev"
+          elsif on_path("dnf") then "sudo dnf install git make gcc pkgconf-pkg-config libffi-devel"
+          elsif on_path("pacman") then "sudo pacman -S --needed git make gcc pkgconf libffi"
+          elsif on_path("apk") then "sudo apk add git make gcc musl-dev pkgconf libffi-dev"
+          elsif on_path("brew") then "brew install git make gcc pkg-config libffi"
+          else "install git, make, a C compiler, pkg-config and libffi's development files"
+          end
+    [missing.join(", "), cmd]
+  end
+
+  STAGES = { "clone" => "Cloning %s", "deps" => "Building the runtime (make deps)", "spinel" => "Building Spinel (make)",
+             "fluxpinel" => "Building Fluxpinel (make fluxpinel)", "build" => "Building Spinel" }.freeze
+
+  # Builds Spinel `rev` from source with cli/spinel_install.sh, one line per
+  # stage with its elapsed time (git's own progress while cloning); the
+  # compiler output goes to a log, shown when a stage fails.
+  def self.build_spinel_staged(rev, script)
+    gone, cmd = build_tools_missing
+    unless gone.empty?
+      error "building Spinel from source needs #{gone}\n#{paint("Install them: #{cmd}  (then run the command again)", "dim", $stderr)}"
+      exit(1)
+    end
     root = spinel_root
     FileUtils.mkdir_p(root, mode: 0o700) unless File.directory?(root)
     private!(root, true)
-    script = File.join(home, "cli/spinel_install.sh")
-    unless File.exist?(script) && system("sh", script, rev, root, repo, "fluxpinel", wanted_repo, out: File::NULL)
-      error "could not build Spinel #{rev[0, 12]} (see above); `rusp check --fix` again resumes"
+    log = File.join(root, "build-#{rev[0, 12]}.log")
+    say "#{paint("Building Spinel #{rev[0, 12]} from source", "bold")} #{paint("(the log: #{log})", "dim")}"
+    tty = $stdout.tty?
+    stage = ""
+    t0 = now
+    t_all = now
+    extra = ""
+    finish = lambda do |ok|
+      next if stage.empty?
+      $stdout.print "\r\e[2K" if tty
+      mark = utf8? ? (ok ? paint("✓", "green") : paint("✗", "red")) : (ok ? "ok  " : "FAIL")
+      say "  #{mark} #{label_for(stage)} #{paint("(#{(now - t0).round}s)", "dim")}"
+    end
+    ok = false
+    File.open(log, "w") do |lf|
+      Open3.popen2e({ "RUSP_STAGES" => "1" }, "sh", script, rev, root, repo, "fluxpinel", wanted_repo) do |_in, io, th|
+        buf = +""
+        loop do
+          ready = IO.select([io], nil, nil, 0.5)
+          if ready
+            chunk = begin
+              io.readpartial(4096)
+            rescue EOFError
+              break
+            end
+            lf.write(chunk)
+            buf << chunk
+            while (i = buf.index(/[\r\n]/))
+              line = buf.slice!(0, i + 1).strip
+              if (m = line.match(/\A::rusp-stage (\w+)\z/))
+                finish.call(true)
+                stage = m[1]
+                t0 = now
+                extra = ""
+                say "  #{paint("-", "dim")} #{label_for(stage)}" unless tty
+              elsif stage == "clone" && line.match?(/\A(Receiving|Resolving|remote:|Counting|Compressing)/)
+                extra = line.sub(/\Aremote: /, "")
+              end
+            end
+          end
+          $stdout.print "\r\e[2K  #{paint(utf8? ? "…" : "...", "cyan")} #{label_for(stage.empty? ? "build" : stage)}  #{(now - t0).round}s  #{paint(extra[0, 60], "dim")}" if tty
+          $stdout.flush
+        end
+        ok = th.value.success?
+      end
+    end
+    finish.call(ok)
+    unless ok
+      tail = File.readlines(log).last(15).join
+      $stderr.puts tail
+      error "the build of Spinel #{rev[0, 12]} failed (its log: #{log})\n#{paint("Fix what the log names, then run `rusp check --fix --build-spinel` again.", "dim", $stderr)}"
       exit(1)
     end
-    installed(rev)
+    say "  Spinel built in #{((now - t_all) / 60).floor}m #{((now - t_all) % 60).round}s"
+  end
+
+  def self.label_for(stage)
+    format(STAGES[stage] || stage, repo.sub(%r{\Ahttps://github\.com/}, "").sub(/\.git\z/, ""))
   end
 
   # `rusp spinel:install [REV]`: REV, else the app's lock, else the pinned one.
@@ -311,15 +429,22 @@ module RuspLauncher
     cli = File.join(dir, "cli")
     mb = ->(a) { a ? " (#{(a["size"].to_i / 1048576.0).round(1)} MB)" : "" }
     private_dir(dir) unless dry
+    @fetched_bytes = 0
+    @setup_t0 = now
+    unless dry
+      bytes = setup_bytes
+      say "#{paint("Downloading", "bold")} #{installer.size_text(bytes)} into #{dir} and #{spinel_root}" if bytes > 0
+    end
     notes = []
     if File.exist?(fw)
       item "ok", "framework #{v}: installed already (#{fw})"
     elsif dry
       say "  would download  #{tc.framework ? tc.framework["name"] : "(no framework asset!)"}#{mb.call(tc.framework)}"
-    elsif tc.framework && inst.get(tc.framework, from, fw, notes, v)
-      item "ok", "framework #{v}: downloaded, sha256 verified, installed in #{fw}"
+    elsif tc.framework && inst.get(tc.framework, from, fw, notes, v, "framework #{v}")
+      item "ok", "framework #{v}: downloaded, sha256 verified, installed in #{fw}#{took}"
     else
-      error "could not install the Rusp #{v} framework: #{notes.last || "toolchain.json lists no framework asset"}"
+      why = notes.last || "toolchain.json lists no framework asset"
+      error "could not install the Rusp #{v} framework: #{why}\n#{paint(fix_hint(why), "dim", $stderr)}"
       exit(1)
     end
     if !ENV["SPINEL"].to_s.empty?
@@ -331,20 +456,23 @@ module RuspLauncher
       notes.clear
       if dry
         say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would build     Spinel #{rev[0, 12]} from source (no asset for #{plat})")
-      elsif asset && inst.get(asset, from, File.join(spinel_root, full), notes, v)
-        mark = File.join(spinel_root, full, ".rusp-repository")
-        File.write(mark, "#{tc.data["spinel_repo"] || pinned_repo}\n") unless File.exist?(mark) # (an asset from before the pin named its repository)
-        item "ok", "Spinel #{full[0, 12]} with Fluxpinel: downloaded, sha256 verified, installed in #{File.join(spinel_root, full)}"
       else
-        why = asset ? notes.last : "no Spinel #{rev[0, 12]} asset for #{plat.empty? ? RUBY_PLATFORM : plat}"
-        item "note", "#{why}: building Spinel from source (several minutes, once)"
-        home_was = File.join(fw, "cli/spinel_install.sh")
-        script_home = File.exist?(home_was) ? fw : home
-        unless system("sh", File.join(script_home, "cli/spinel_install.sh"), rev, spinel_root, repo, "fluxpinel", wanted_repo, out: File::NULL)
-          error "could not build Spinel #{rev[0, 12]} (see above); run it again to resume"
-          exit(1)
+        got = false
+        while asset && !@build_spinel && !got
+          notes.clear
+          got = inst.get(asset, from, File.join(spinel_root, full), notes, v, "Spinel #{full[0, 12]}")
+          download_failed("Spinel #{full[0, 12]}", notes.last.to_s) unless got # retry (loops) or build, or exits
         end
-        item "ok", "Spinel #{rev[0, 12]} with Fluxpinel: built from source in #{spinel_root}"
+        if got
+          mark = File.join(spinel_root, full, ".rusp-repository")
+          File.write(mark, "#{tc.data["spinel_repo"] || pinned_repo}\n") unless File.exist?(mark) # (an asset from before the pin named its repository)
+          item "ok", "Spinel #{full[0, 12]} with Fluxpinel: downloaded, sha256 verified, installed in #{File.join(spinel_root, full)}#{took}"
+        else
+          item "note", "no Spinel #{rev[0, 12]} asset for #{plat.empty? ? RUBY_PLATFORM : plat}: building it from source" unless asset
+          script_home = File.exist?(File.join(fw, "cli/spinel_install.sh")) ? fw : home
+          build_spinel_staged(rev, File.join(script_home, "cli/spinel_install.sh"))
+          item "ok", "Spinel #{rev[0, 12]} with Fluxpinel: built from source in #{spinel_root}"
+        end
       end
     end
     sq = File.join(dir, "sqlite")
@@ -358,8 +486,8 @@ module RuspLauncher
         item "note", "the prebuilt SQLite was compiled from another vendor/sqlite (#{key}, this Rusp has #{have}): it is compiled here instead"
       elsif dry
         say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would compile   SQLite (no asset for #{plat})")
-      elsif asset && inst.get(asset, from, sq, notes, v)
-        item "ok", "SQLite: downloaded, sha256 verified (no compile)"
+      elsif asset && inst.get(asset, from, sq, notes, v, "SQLite")
+        item "ok", "SQLite: downloaded, sha256 verified (no compile)#{took}"
       else
         item "note", "#{asset ? notes.last : "no prebuilt SQLite for #{plat.empty? ? RUBY_PLATFORM : plat}"}: compiled from source once (a few minutes)"
       end
@@ -371,8 +499,8 @@ module RuspLauncher
       notes.clear
       if dry
         say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would compile   the rusp command (no asset for #{plat})")
-      elsif asset && inst.get(asset, from, cli, notes, v)
-        item "ok", "rusp command #{v}: downloaded, sha256 verified (no compile)"
+      elsif asset && inst.get(asset, from, cli, notes, v, "rusp command #{v}")
+        item "ok", "rusp command #{v}: downloaded, sha256 verified (no compile)#{took}"
       else
         why = asset ? notes.last : "no prebuilt rusp command for #{plat.empty? ? RUBY_PLATFORM : plat}"
         item "note", "#{why}: compiling it from the framework with Spinel (about a minute, once)"
@@ -380,6 +508,79 @@ module RuspLauncher
     end
     keep = File.join(dir, "toolchain.json")
     FileUtils.cp(tc_path, keep) if !dry && File.expand_path(tc_path) != keep && !File.exist?(keep)
+    return if dry || @fetched_bytes.zero?
+    say "\n#{utf8? ? paint("✓", "green") + " " : ""}Rusp #{v} is set up: #{inst.size_text(@fetched_bytes)} downloaded and verified in #{(now - @setup_t0).round(1)}s"
+  end
+
+  def self.now
+    Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  end
+
+  # " (12.3 MB in 2.1s)" for the download just made; counts it in the total.
+  def self.took
+    bytes, secs = installer.last_fetch
+    @fetched_bytes += bytes
+    " (#{installer.size_text(bytes)} in #{secs.round(1)}s)"
+  end
+
+  # What to do about a failed download, in one line.
+  def self.fix_hint(why)
+    if why.match?(/No space left|ENOSPC|Disk quota/i)
+      "Free some disk space in #{cache_base} (the toolchain takes about #{installer.size_text(setup_bytes)}), then run `rusp check --fix` again."
+    elsif why.match?(/sha256|bytes, but/)
+      "The file is not the one this gem expects (a cut download or a wrong mirror): run `rusp check --fix` again; " \
+        "if it keeps failing, report it."
+    elsif why.match?(/HTTP|getaddrinfo|resolve|Timeout|timed out|SSL|refused|unreachable|reset|EOF|connect/i)
+      "Check the network connection (or HTTPS_PROXY), then run `rusp check --fix` again: what is installed stays."
+    else
+      "Run `rusp check --fix` again: it resumes where it stopped."
+    end
+  end
+
+  # The bytes `rusp check --fix` would download now (the gem's toolchain.json).
+  def self.setup_bytes
+    inst = installer
+    tc = inst::Toolchain.new(toolchain_file)
+    plat = inst.platform
+    total = 0
+    total += tc.framework["size"].to_i if tc.framework && !File.exist?(File.join(cache_dir, "framework"))
+    _full, sp = tc.spinel_asset(wanted_revision, plat)
+    total += sp["size"].to_i if sp && ENV["SPINEL"].to_s.empty? && installed(wanted_revision).nil?
+    _key, sq = tc.sqlite(plat)
+    total += sq["size"].to_i if sq && !File.exist?(File.join(cache_dir, "sqlite"))
+    c = tc.cli(plat)
+    total += c["size"].to_i if c && !executable?(prebuilt_cli)
+    total
+  rescue StandardError
+    0
+  end
+
+  # Rusp is not set up: what it needs and how big. On a terminal, offers to
+  # download it now and returns once it is (the command then runs); else
+  # says how to set it up and exits.
+  def self.offer_setup
+    where = cache_base.sub(/\A#{Regexp.escape(Dir.home)}/, "~") + "/rusp"
+    need = "Rusp #{version} needs its toolchain (Spinel compiler, framework, rusp command, SQLite: " \
+           "#{installer.size_text(setup_bytes)}, downloaded once into #{where})."
+    if $stdin.tty? && $stdout.tty?
+      say need
+      print "Download now? [Y/n] "
+      $stdout.flush
+      answer = $stdin.gets.to_s.strip.downcase
+      if answer.empty? || answer.start_with?("y")
+        if cc.nil?
+          error "no C compiler (#{ENV["CC"].to_s.empty? ? "cc" : ENV["CC"]} is not on PATH)\n#{paint("Install one (#{cc_command}), then run the command again.", "dim", $stderr)}"
+          exit(1)
+        end
+        say ""
+        fix_toolchain("")
+        say ""
+        return
+      end
+    end
+    error "#{need}\nSet it up with:\n\n  rusp check --fix\n\nIt downloads the framework, the rusp command and Spinel for this version " \
+          "(checked against the gem's toolchain.json), then every command works."
+    exit(1)
   end
 
   # ---- rusp upgrade ------------------------------------------------------------------
@@ -622,6 +823,7 @@ module RuspLauncher
         exit(1)
       end
       from = ""
+      @build_spinel = !argv.delete("--build-spinel").nil?
       if (i = argv.index("--from"))
         from = File.expand_path(argv[i + 1].to_s)
         argv = argv[0...i] + argv[(i + 2)..].to_a
@@ -633,10 +835,7 @@ module RuspLauncher
       return usage if cmd.empty? || cmd == "help" || argv.include?("--help")
       spin, problem = spinel
       report(spin, problem, cc) if %w[check doctor].include?(cmd)
-      error "Rusp #{version} is not set up yet. Run:\n\n  rusp check --fix\n\n" \
-           "It downloads the framework, the rusp command and Spinel for this version (checked against the gem's " \
-           "toolchain.json) into ~/.cache/rusp."
-      exit(1)
+      offer_setup # (returns once it is set up)
     end
     spin, problem = spinel
     compiler = cc

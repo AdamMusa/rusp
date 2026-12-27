@@ -151,7 +151,9 @@ class GemInstallTest < Minitest::Test
   def test_c_check_fix_installs_the_assets
     out, st = rusp("check", "--fix")
     assert st.success?, out
-    assert_match "framework #{VERSION}: downloaded, sha256 verified", out
+    assert_match(/^  downloading framework #{Regexp.escape(VERSION)} \([\d.]+ (MB|KB)\)$/, out)
+    assert_match(/framework #{Regexp.escape(VERSION)}: downloaded, sha256 verified, installed in .* \([\d.]+ (MB|KB) in [\d.]+s\)/, out)
+    assert_match(/Rusp #{Regexp.escape(VERSION)} is set up: [\d.]+ MB downloaded and verified in [\d.]+s/, out)
     assert_match(/Spinel #{PINNED[0, 12]} with Fluxpinel: downloaded, sha256 verified/, out)
     assert_match "rusp command #{VERSION}: downloaded, sha256 verified (no compile)", out
     assert_match "SQLite: downloaded, sha256 verified (no compile)", out
@@ -250,6 +252,8 @@ class GemInstallTest < Minitest::Test
     out, st = rusp("check", "--fix", n: "3", url: tampered)
     refute st.success?
     assert_match(/sha256 \h+ does not match the gem's toolchain\.json/, out)
+    assert_match "The file is not the one this gem expects", out
+    refute File.exist?(File.join(GemInstall.cache("3"), "framework")), "nothing half installed"
   end
 
   def test_f_a_platform_with_no_assets_builds_instead
@@ -278,7 +282,8 @@ class GemInstallTest < Minitest::Test
       assert_match "no prebuilt SQLite for", out
       assert_match "SQLite: compiled into", out # by the command's own check --fix
       if ENV["RUSP_TEST_FULL"] == "1"
-        assert_match "building Spinel from source", out
+        assert_match "Building Spinel #{PINNED[0, 12]} from source", out
+        assert_match(/Building Spinel \(make\) \(\d+s\)/, out)
       else
         assert_match "Spinel #{PINNED[0, 12]}: installed already", out
       end

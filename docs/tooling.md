@@ -324,12 +324,23 @@ app, the release's).
 size and sha256, and it comes with the gem: what RubyGems installed is the
 only source of the checksums, so a download is accepted only if it matches
 a sha256 the gem already had, never one fetched next to the file.
-Downloads are `https://` only (redirects too). An archive is unpacked into
+Downloads are `https://` only (redirects too; a mirror on the machine
+itself, `http://127.0.0.1` or `localhost`, may be plain HTTP). An archive is unpacked into
 a scratch directory beside its destination, refusing an absolute path, an
 entry with `..` that leaves the directory, or a link that points outside,
 and then renamed into place: an interrupted install leaves nothing behind,
 and a second `--fix` finds what is there and skips it. A size or checksum
 that does not match is refused and named.
+
+**What a download shows.** Each asset has its progress line: on a terminal
+one line redrawn with the name, size, a bar, the percentage and the speed;
+in a log a line when it starts. Then the asset's line says it was verified
+and installed, with its size and time, and the last line the total. A
+dropped connection, a timeout, a failed TLS handshake or a 5xx answer is
+tried again, three attempts per asset, resuming from the bytes already
+received (GitHub's release assets take Range requests), and says
+`retrying (2/3)...`. A failure says what failed and what to do, in one
+line. (`RUSP_DOWNLOAD_RATE` caps the speed, in bytes a second.)
 
 The SQLite asset's key is a hash of `vendor/sqlite` (the source and
 `build.sh`, whose flags decide the library): `--fix` installs it only when
@@ -341,9 +352,16 @@ the first `rusp server` and `rusp build` compile no SQLite.
 **When there is no asset, or it is refused.** No `rusp-cli` for the
 platform, or one that fails: the command is compiled from the framework's
 sources with the installed Spinel (about a minute, once). No `spinel` for
-the platform or revision, or one that fails: Spinel is cloned and built
-from source with Fluxpinel (`cli/spinel_install.sh`, several minutes,
-once). No SQLite asset, or one for another key: it is compiled from source
+the platform or revision: Spinel is cloned and built from source with
+Fluxpinel (`cli/spinel_install.sh`, about ten minutes, once), each stage on
+its own line with its time (the clone with git's progress, the runtime,
+Spinel, Fluxpinel), the build tools checked first (git, make, a C compiler,
+and on Linux pkg-config and libffi; a missing one is named with the
+command that installs it: apt, dnf, pacman, apk or brew). A Spinel download
+that still fails after its retries is never followed by a build unasked: on
+a terminal `--fix` offers `[r]etry download / [b]uild Spinel from source /
+[q]uit`; elsewhere it prints both commands, `rusp check --fix` and `rusp
+check --fix --build-spinel`, and stops. No SQLite asset, or one for another key: it is compiled from source
 once, by `--fix` itself. The framework has no fallback: without it `--fix` stops and says
 why. `SPINEL`, when set, wins: nothing is installed for Spinel.
 
@@ -353,9 +371,13 @@ check --fix --from DIR` installs from a directory of downloaded assets. The
 checksums still come from the gem.
 
 **Before `--fix`.** `rusp --version`, `rusp help` and `rusp check` (a
-report of what is missing) work; every other command says to run `rusp
-check --fix`. (`rusp new` does not run the fix itself: a download of tens
-of megabytes is better asked for once, explicitly.)
+report of what is missing) work. Every other command says what Rusp needs
+and how big it is ("Rusp 0.1.0 needs its toolchain (Spinel compiler,
+framework, rusp command, SQLite: 55 MB, downloaded once into
+~/.cache/rusp)"); on a terminal it asks `Download now? [Y/n]`, sets Rusp
+up as `rusp check --fix` does, then runs the command (`rusp new demo`
+goes on to make the app). Without a terminal it says to run `rusp check
+--fix` and stops.
 
 **From a checkout.** `exe/rusp` run from a git clone uses the clone's own
 `lib/` and `cli/`, compiles the command from them with Spinel (cached per
