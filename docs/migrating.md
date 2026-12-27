@@ -45,9 +45,10 @@ empty; `--force` writes over the files of a directory that has some.
    Jbuilder templates, `app/views/pwa`, `public/assets` (precompiled),
    `node_modules`, `vendor/bundle`, and the contents of `tmp/`, `log/`
    and `storage/` (copy `storage/` yourself to keep the data). The
-   credentials file is left out too: Rails encrypts it with a 128-bit key
-   and Marshal, Rusp with a 256-bit key and YAML, so the values move by
-   hand (`bin/rails credentials:show`, then `rusp credentials:edit`).
+   credentials are copied as they are (`config/credentials.yml.enc`,
+   `config/master.key`, `config/credentials/*`): Rusp reads Rails' format,
+   so `rusp credentials:show` prints them in the new app. Without a
+   `config/master.key` in the old app, put the key in `RAILS_MASTER_KEY`.
 4. **Mechanical rewrites, never application logic:**
 
    | File | Rewrite |
@@ -239,7 +240,7 @@ end
 
 Also: `Rails.application.config` and `Rails.application.credentials`
 (Rusp's settings object and encrypted credentials: `config/credentials.yml.enc`
-and `config/master.key` in Rusp's format, see step 3 above), `Rails.env`
+and `config/master.key` as Rails writes them, see step 3 above), `Rails.env`
 (`Rails.env.production?`), `Rails.root` (`Rails.root.join("storage")` is
 a path String), `Rails.logger`; `ActiveRecord::Migration[8.0]`
 migrations and `db/schema.rb`; `ActiveRecord::RecordNotFound` and the

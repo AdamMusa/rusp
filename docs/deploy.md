@@ -57,7 +57,7 @@ Environment (all optional except the secret):
 | `PORT`, `HOST` | `3000`, `127.0.0.1` | keep `127.0.0.1` behind a proxy on the same host; `0.0.0.0` in a container |
 | `RUSP_WORKERS` | one per core | worker processes; `0` = no supervisor (no reload, no restarts) |
 | `SECRET_KEY_BASE` | | 64+ random hex chars (`openssl rand -hex 64`), or `Rusp.credentials[:secret_key_base]` copied into the environment |
-| `RUSP_MASTER_KEY` | | the credentials key, if the app has `config/credentials.yml.enc` |
+| `RUSP_MASTER_KEY` (or `RAILS_MASTER_KEY`) | | the credentials key, if the app has `config/credentials.yml.enc` (or the environment's own `config/credentials/<env>.yml.enc`) |
 | `DATABASE_PATH` | `db/<env>.sqlite3` | |
 | `RUSP_LOG`, `RUSP_LOG_FORMAT=json`, `RUSP_LOG_LEVEL` | | JSON lines suit journald / Loki / CloudWatch; `RUSP_LOG=0` turns request logs off in development too |
 | `RUSP_SHOW_EXCEPTIONS=1` | | exception details in error pages outside development (`0` hides them in development) |

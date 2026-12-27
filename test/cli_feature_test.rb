@@ -135,7 +135,7 @@ class CliTest < Minitest::Test
     assert st.success?, out
     assert_match "n=0 key=sk_123 pw=pw argv=x-y", out
     out, = rusp("credentials:show", env: { "RUSP_MASTER_KEY" => "0" * 64 })
-    assert_match "wrong master key", out
+    assert_match "Perhaps you passed the wrong key?", out
   end
 
   # rusp console: IRB on Fluxpinel with the app's models (skipped where

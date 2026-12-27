@@ -628,10 +628,17 @@ costs a bcrypt too. Generated login actions are rate limited.
 
 ### Credentials
 
-`config/credentials.yml.enc` is AES-256-GCM with a random 12-byte IV under
-`RUSP_MASTER_KEY` or `config/master.key` (64 hex characters, written mode
-600 by `rusp credentials:edit`); `credentials[:secret_key_base]` backs
-`Rusp.secret`. Keep the master key out of the repository and the image.
+`config/credentials.yml.enc` (and `config/credentials/<env>.yml.enc`) is
+AES-128-GCM with a random 12-byte IV and a 16-byte tag, Rails' credentials
+format, under `RUSP_MASTER_KEY` / `RAILS_MASTER_KEY` or `config/master.key`
+(`config/credentials/<env>.key`): 32 hex characters, written mode 600 by
+`rusp credentials:edit`, which never prints a key and adds the key files
+to `.gitignore`; `rusp new` leaves `config/master.key` and
+`config/credentials/*.key` out of the Docker image. A wrong key or a
+modified file is refused (the tag). `credentials[:secret_key_base]` backs
+`Rusp.secret`. Files of earlier Rusp versions (AES-256-GCM, 64-character
+key) still open, and the next `rusp credentials:edit` rewrites them under
+a new 128-bit key. Keep the master key out of the repository and the image.
 
 ### Denial of service, summary
 

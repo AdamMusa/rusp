@@ -311,6 +311,11 @@ module Rusp
     def cable_origins=(list)
       knob("cable_origins", "RUSP_CABLE_ORIGINS", list.map(&:to_s).join(","))
     end
+
+    # no boot without the credentials' key (config/master.key or the variable)
+    def require_master_key=(v)
+      knob("require_master_key", "RUSP_REQUIRE_MASTER_KEY", v ? "1" : "0")
+    end
   end
 
   # config/application.rb:

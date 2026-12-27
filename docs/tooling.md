@@ -274,7 +274,7 @@ app/
   views/layouts/application.html.erb  views/pages/home.html.erb
 bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
 config/application.rb  routes.rb  importmap.rb       settings and boot code, routes, the import map
-config/credentials.yml.enc  master.key               (master.key is git-ignored)
+config/credentials.yml.enc  master.key               encrypted secrets (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
 test/controllers/pages_controller_test.rb
 Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
@@ -572,7 +572,7 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp generate task NAME [action...]` | `lib/tasks/NAME.rake` (the folder too), a namespace with one task per action |
 | `rusp runner [-e ENV] 'puts Note.count'` / `rusp runner script.rb args` / `rusp runner -` | compiles the app's code with the script (or standard input) and runs it once |
 | `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, compile them with the app and run one ([migrating.md](migrating.md#tasks-libtasksrake)) |
-| `rusp credentials:edit`, `credentials:show`, `credentials:fetch PATH`, `credentials:keys` | encrypted secrets, below (one file for every environment) |
+| `rusp credentials:edit [-e ENV]`, `credentials:show`, `credentials:fetch PATH`, `credentials:keys`, `credentials:diff --enroll` | encrypted secrets, below (per environment with `-e`) |
 | `rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `rusp up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
@@ -1619,25 +1619,76 @@ lock) warn when the compiler in use is another revision
 
 ## Encrypted credentials
 
-`rusp credentials:edit` creates `config/master.key` (32 random bytes, hex;
-git-ignored) on first use and opens the decrypted
-`config/credentials.yml.enc` in `$VISUAL`/`$EDITOR`. The file is AES-256-GCM
-(Rusp::Crypto, no OpenSSL): `base64(ciphertext)--base64(iv)--base64(tag)`,
-the layout earlier OpenSSL-based Rusp versions
-wrote, so existing files open unchanged (`test/unit/crypto_test.rb` opens
-one OpenSSL wrote); a wrong key or a modified file is refused. `rusp
-build` embeds the encrypted file in the binary; at run time the key comes
-from `RUSP_MASTER_KEY` (or `config/master.key`, or the file named by
-`RUSP_MASTER_KEY_FILE`). The plaintext is `key: value` lines with one level
-of nesting:
+The files and commands are Rails' own, so an existing app's files and a
+Rails developer's habits work unchanged:
 
-```ruby
-Rusp.credentials[:api_key]
-Rusp.credentials.dig(:smtp, :password)
-Rusp.credentials.fetch(:stripe_key)   # raises if missing
+```sh
+rusp credentials:edit                  # config/credentials.yml.enc in $VISUAL (else $EDITOR)
+rusp credentials:edit -e production    # config/credentials/production.yml.enc, key config/credentials/production.key
+rusp credentials:show [-e ENV]         # the decrypted text the app reads in ENV
+rusp credentials:fetch aws.access_key_id
+rusp credentials:keys                  # every value's path
+rusp credentials:diff --enroll         # `git diff` shows the files decrypted (--disenroll undoes it)
 ```
 
-Only apps with credentials load `rusp/credentials`.
+* **Format:** ActiveSupport::EncryptedFile's: AES-128-GCM (Rusp::Crypto,
+  no OpenSSL) of the YAML text serialized as a Marshal String, written
+  `base64(ciphertext)--base64(iv)--base64(tag)`. A file
+  `bin/rails credentials:edit` wrote opens here and the other way round
+  (`test/credentials_feature_test.rb` checks both directions against
+  files ActiveSupport wrote). A wrong key or a modified file is refused:
+  "Couldn't decrypt config/credentials.yml.enc. Perhaps you passed the
+  wrong key?"
+* **Keys:** 16 random bytes as 32 hex characters, created (mode 600, never
+  printed) on the first `credentials:edit`, with `/config/*.key` or
+  `/config/credentials/*.key` added to `.gitignore` when it does not
+  already leave the file out. `RUSP_MASTER_KEY`, then `RAILS_MASTER_KEY`,
+  win over any key file; `RUSP_MASTER_KEY_FILE` names another file.
+* **Per environment:** in environment X the app reads
+  `config/credentials/X.yml.enc` when it exists (key:
+  `config/credentials/X.key`, else `config/master.key`), else
+  `config/credentials.yml.enc`. The commands' `-e X` (`--environment X`,
+  a prefix such as `prod` expands) picks X; without it, `RUSP_ENV`
+  (development when unset).
+* **Editing:** the decrypted text goes to a mode-600 file in `tmp/` that
+  is deleted afterwards; an editor that exits non-zero saves nothing.
+  Invalid YAML is saved with a warning, as the app could not read it.
+  Without `$VISUAL` or `$EDITOR` the command says how to set one.
+* **Earlier Rusp files** (AES-256-GCM, a 64-character key) still open; the
+  next `credentials:edit` rewrites them in the current format under a new
+  key in the key file (deploy with the new key). With the old key in
+  `RUSP_MASTER_KEY` it asks you to move it to the key file first.
+* **In the app** (`Rails.application.credentials` is the same object):
+
+  ```ruby
+  Rusp.credentials[:api_key]                   # nil when not set
+  Rusp.credentials[:aws][:access_key_id]       # a nested mapping indexes like a Hash
+  Rusp.credentials.dig(:aws, :access_key_id)   # dig(:hosts, 0) into a list
+  Rusp.credentials.fetch(:stripe_key)          # KeyError if missing; fetch(:k, "default")
+  Rusp.credentials.aws.access_key_id
+  Rusp.credentials.api_key!                    # KeyError if blank; api_key? -> true/false
+  Rusp.credentials.keys                        # [:api_key, :aws, ...]; to_h -> nested Hash
+  ```
+
+  The YAML may nest to any depth and use quoted, block (`|`, `>`) and
+  list values, typed as the YAML loader types them: `port: 5432` is an
+  Integer, `ratio: 0.5` a Float, `yes`/`true` true, `~` nil, `:fast` a
+  Symbol, `[a, b]` an Array (timestamps and dates stay Strings).
+
+  The methods (`credentials.aws`) are generated by `rusp build` for the
+  names the app's code calls on `Rusp.credentials`,
+  `Rails.application.credentials` or a variable assigned from them.
+  Where the build can decrypt every file and a name's values are all of
+  one type, its method has that type (`credentials.port` an Integer the
+  compiler sees as one); `credentials[:x]` and the other methods answer
+  a value typed at run time. Without a key the credentials are empty, unless
+  `config.require_master_key = true` (`RUSP_REQUIRE_MASTER_KEY=1`), which
+  stops the boot (and `rusp runner`) with "Missing encryption key to
+  decrypt file with."
+* `rusp build` embeds every encrypted file in the binary; the key is read
+  at run time, so a deploy is still one file plus the key.
+
+Only apps with credentials (or that read them) load `rusp/credentials`.
 
 ## Logging, health check, .env
 

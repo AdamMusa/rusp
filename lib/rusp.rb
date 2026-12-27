@@ -398,6 +398,7 @@ module Rusp
     # RUSP_LOG / RUSP_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default
     APP.log_requests = ENV["RUSP_LOG"] == "1" || (dev && ENV["RUSP_LOG"] != "0")
     APP.show_exceptions = ENV["RUSP_SHOW_EXCEPTIONS"] == "1" || (dev && ENV["RUSP_SHOW_EXCEPTIONS"] != "0")
+    Rusp.credentials_boot_check # config.require_master_key: no key, no boot
     APP.boot!
     if !RUSP_WEBSOCKETS && APP.cable_enabled
       # (rusp build found no `cable` route in the program's sources)

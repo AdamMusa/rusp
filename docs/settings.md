@@ -16,7 +16,8 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_ENV` | `production` for a release binary; `development` under `rusp server` | `development`, `test`, `production` or any `config/environments/<name>.rb`: request logs and exception pages in development, `.env` only there ([deploy.md](deploy.md#production-settings)) |
 | `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from; required in production |
 | `SECRET_KEY_BASE_FALLBACKS` | | old secrets, comma-separated, still accepted (key rotation) |
-| `RUSP_MASTER_KEY`, `RUSP_MASTER_KEY_FILE` | `config/master.key` | the credentials key, or the file holding it |
+| `RUSP_MASTER_KEY` (or `RAILS_MASTER_KEY`), `RUSP_MASTER_KEY_FILE` | `config/credentials/<env>.key` for `config/credentials/<env>.yml.enc`, else `config/master.key` | the credentials key (32 hex characters; it wins over any key file), or the file holding it ([tooling.md](tooling.md#encrypted-credentials)) |
+| `RUSP_REQUIRE_MASTER_KEY` | | `1` (`config.require_master_key = true`): the app does not boot without the credentials key |
 | `RUSP_DOTENV` | `1` | `0`: do not load `.env` in development |
 | `RUSP_HOST` | `localhost` | host for `*_url` helpers outside a request (mail, broadcasts) |
 | `RUSP_KEEP_TZ` | | `1`: leave the `TZ` variable alone (otherwise a zone name is turned into its POSIX rule at startup, so time conversion reads no zone file) |
