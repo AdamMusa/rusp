@@ -254,7 +254,7 @@ module RuspCLI
         out << "# #{site[3]}: on a class the run names, each class with its own class methods\n"
         kinds.keys.sort.each do |k|
           body = +"    case name.to_s\n"
-          cls[k].to_a.each { |c| body << "    when #{c.dump} then #{c}(*args, &blk)\n" }
+          cls[k].to_a.each { |c| body << "    when #{c.dump} then #{RuspCLI.self_call(c + "(*args, &blk)")}\n" }
           body << "    else\n      raise NoMethodError, \"undefined method '\#{name}' for \#{inspect}\"\n    end\n"
           out << "#{kinds[k]} #{k}\n  def self.#{name}(name, *args, &blk)\n#{body}  end\nend\n\n"
         end
@@ -275,7 +275,7 @@ module RuspCLI
       end
       columns = table.empty? ? [""].first(0) : cols[table].to_a
       body = +"    case name.to_s\n"
-      cands.each { |c| body << "    when #{c.dump} then #{c}(*args, &blk)\n" }
+      cands.each { |c| body << "    when #{c.dump} then #{RuspCLI.self_call(c + "(*args, &blk)")}\n" }
       columns.each do |c|
         body << "    when #{c.dump} then #{c}\n" unless cands.include?(c)
         body << "    when #{(c + "=").dump} then self.#{c} = args[0]\n" unless cands.include?(c + "=")
@@ -298,7 +298,7 @@ module RuspCLI
         models = kinds.keys.select { |k| rt_model?(k, supers) }
         unless models.empty?
           rbody = +"    case name.to_s\n"
-          models.flat_map { |k| inst[k].to_a }.uniq.sort.each { |c| rbody << "    when #{c.dump} then #{c}(*args, &blk)\n" }
+          models.flat_map { |k| inst[k].to_a }.uniq.sort.each { |c| rbody << "    when #{c.dump} then #{RuspCLI.self_call(c + "(*args, &blk)")}\n" }
           out << "class Rusp::Record\n  def #{name}(name, *args, &blk)\n#{rbody}    else\n#{attrs}#{raise_line}  end\nend\n\n"
         end
       end

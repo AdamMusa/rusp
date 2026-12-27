@@ -98,7 +98,7 @@ module ParityChecks
       "sanitize_named" => Post.sanitize_sql_array(["views > :min", { min: 3 }]),
       "sanitize_conditions" => [Post.sanitize_sql_for_conditions(["views = ?", 5]), Post.sanitize_sql("views = 1"), Post.sanitize_sql(nil)],
       "preventing_writes" => begin
-                               Post.while_preventing_writes { Post.create!(title: "never #{u}", views: 1) }
+                               Post.while_preventing_writes { Post.create!(title: "never #{u}", views: 1, author: a) }
                                "wrote"
                              rescue ActiveRecord::ReadOnlyError
                                "refused"

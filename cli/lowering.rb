@@ -370,9 +370,7 @@ module RuspCLI
     out = "Rails.rusp_callbacks_mark\n" + lower_mixin_lines + "Rails.rusp_boot\n"
     $rusp_cli_hook_mixins.uniq.each do |l|
       next unless l.start_with?("after:")
-      x = l.delete_prefix("after:")
-      on = x[/\A[\w:]+/].to_s
-      out << (on == "ActionController::Base" ? "#{x}\n" : "#{x} if defined?(#{on})\n")
+      out << lower_placement(l.delete_prefix("after:"))
     end
     out << "Rails.rusp_callbacks_to_app\n"
     out
@@ -391,11 +389,26 @@ module RuspCLI
       out << "    rusp_request_begin_own(get)\n  end\nend\n"
     end
     $rusp_cli_hook_mixins.uniq.each do |l|
-      next if l.start_with?("after:")
-      on = l[/\A[\w:]+/].to_s
-      out << (on == "ActionController::Base" ? "#{l}\n" : "#{l} if defined?(#{on})\n")
+      out << lower_placement(l) unless l.start_with?("after:")
     end
     out
+  end
+
+  # The framework classes the API's names stand for: a mixin statement
+  # names the class itself (Spinel reopens a class it is given by name, not
+  # through a constant that holds it).
+  LOWER_CLASS_NAMES = { "ActionController::Base" => "Rusp::Controller", "ActionController::API" => "Rusp::Controller",
+                        "ActiveRecord::Base" => "Rusp::Record", "ActionMailer::Base" => "Rusp::Mailer",
+                        "ActiveJob::Base" => "Rusp::Job" }
+
+  # One placement `K.include M` as the program runs it: on the class K
+  # stands for, guarded where K may not be in the app.
+  #: (String) -> String
+  def self.lower_placement(l)
+    on = l[/\A[\w:]+/].to_s
+    real = LOWER_CLASS_NAMES[on.delete_prefix("::")]
+    line = real.nil? ? l : real + l[on.length..].to_s
+    on == "ActionController::Base" ? "#{line}\n" : "#{line} if defined?(#{on})\n"
   end
 end
 

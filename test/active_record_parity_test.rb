@@ -636,10 +636,11 @@ class ActiveRecordParityTest < Minitest::Test
     FileUtils.mkdir_p(File.join(dir, "config"))
     File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\nend\n")
     File.write(File.join(dir, "app/models/application_record.rb"), "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
-    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def run(name)\n    send(name)\n  end\nend\n")
+    # (a computed send compiles as a table of the program's names: test/runtime_names_feature_test.rb)
+    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def run(name)\n    instance_variable_get(name)\n  end\nend\n")
     out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?
-    assert_match(%r{app/models/post\.rb:3: send/public_send with a computed method name is runtime metaprogramming}, out)
+    assert_match(%r{app/models/post\.rb:3: instance_variable_get/set is runtime metaprogramming}, out)
     File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  has_many :comments do\n    def x; end\n  end\nend\n")
     out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?
