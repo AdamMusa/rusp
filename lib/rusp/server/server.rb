@@ -2664,7 +2664,7 @@ module Rusp
         parts << ElasticNative.rusp_el_conns(base, j).to_s
         j += 1
       end
-      Rusp.log("elastic: connections per worker #{parts.join(" ")}")
+      Rusp.log("elastic: connections per worker #{parts.join(" ")}; shared slots in use #{ElasticNative.rusp_sh_used(base)}")
     end
 
     def el_check(now)
@@ -3157,7 +3157,8 @@ module Rusp
     #   holder's for an instant); its successor, at its start, hands the
     #   slots it finds held in its name to the others to shut down.
     #
-    # WebSockets, the hub and the inbox are never shared, nor are more than
+    # WebSockets, the hub and the inbox are never shared (an upgrade takes
+    # its connection out of sharing first, sh_detach), nor are more than
     # SH_PER connections of one worker (thousands of connections keep every
     # loop busy anyway). Connections are shared only while the sharing
     # worker waits for a core (SH_RUN_MIN of its last tick): on a quiet
@@ -3481,6 +3482,31 @@ module Rusp
       end
     end
 
+    # A shared connection becomes this worker's WebSocket (upgrade): out of
+    # sharing for good. Its slot is freed, so the other holders drop their
+    # duplicates (and an owner whose connection a borrower upgraded closes
+    # its own descriptor the next time it looks, sh_lost); a borrowed one
+    # stops being a duplicate here and is watched by this loop's poller.
+    #: (Rusp::Connection) -> void
+    def sh_detach(c)
+      base = $rusp_el_base
+      if ElasticNative.rusp_sh_take(base, c.sh_slot, c.sh_gen, $rusp_hub_slot, @sh_pid) == 1
+        ElasticNative.rusp_sh_free(base, c.sh_slot, c.sh_gen, $rusp_hub_slot)
+      end
+      if c.borrowed
+        @dup_n = ElasticNative.rusp_sh_keep(c.fd)
+        Native.rusp_watch(@pfd, c.fd, 0) unless c.sh_watch
+        c.borrowed = false
+      else
+        @sh_n -= 1
+      end
+      c.sh_slot = -1
+      c.lent = false
+      return unless c.sh_paused
+      c.sh_paused = false
+      Native.rusp_watch(@pfd, c.fd, 6)
+    end
+
     # Every duplicate closed (this worker stops serving other workers'
     # connections: draining, retiring, a restarted loop).
     def sh_drop_dups
@@ -3523,6 +3549,7 @@ module Rusp
         closing = 1
       end
       conn.rusp_connected
+      sh_detach(c) if c.sh_slot >= 0
       @conns.remove(fd)
       @by_fd[fd] = nil
       cc = @cc_by_fd

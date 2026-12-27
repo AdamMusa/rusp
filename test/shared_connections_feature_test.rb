@@ -16,6 +16,9 @@
 #     replaces it is handed shared connections by the survivors (the
 #     elastic evening-out), and every one of them answers each request
 #     exactly once;
+#   * a WebSocket upgrade on a shared connection frees its slot (the
+#     board's slots in use go back to zero) and the socket works as a
+#     WebSocket of the worker that upgraded it;
 #   * no descriptor is left behind: once the clients close, every worker
 #     holds no TCP socket but the listener.
 #   RUSP_TEST_PORT=8600 ruby test/shared_connections_feature_test.rb [examples/ops/bin/ops]
@@ -24,6 +27,8 @@ require "socket"
 require "timeout"
 require "tmpdir"
 require "sqlite3"
+require "base64"
+require "json"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/ops")
@@ -357,6 +362,73 @@ class SharedConnectionsTest < Minitest::Test
       end
       assert_equal 3, seen.size, "connections handed to the new worker: #{seen}"
       all_answer_once(live, "after the hand-off")
+      conns.each(&:close)
+      assert_no_leaks(pid)
+    ensure
+      stop(pid)
+    end
+  end
+  # The slots in use on the board, as the elastic leader last logged them.
+  def slots_in_use(log)
+    File.read(log).scan(/shared slots in use (\d+)/).last&.first&.to_i
+  end
+
+  # One WebSocket text message (server frames are unmasked; control frames
+  # skipped).
+  def ws_text(sock)
+    Timeout.timeout(5) do
+      loop do
+        b0, b1 = sock.read(2).bytes
+        len = b1 & 0x7f
+        len = sock.read(2).unpack1("n") if len == 126
+        len = sock.read(8).unpack1("Q>") if len == 127
+        payload = len > 0 ? sock.read(len) : ""
+        return payload if (b0 & 0x0f) == 1
+      end
+    end
+  end
+
+  def ws_send(sock, text)
+    mask = Random.bytes(4)
+    data = text.b
+    head = [0x81].pack("C") + (data.bytesize < 126 ? [0x80 | data.bytesize].pack("C") : [0x80 | 126, data.bytesize].pack("Cn"))
+    sock.write(head + mask + data.bytes.each_with_index.map { |x, i| (x ^ mask.getbyte(i % 4)).chr }.join)
+  end
+
+  # Upgrades on shared connections: the general handshake (the C one
+  # declines a shared connection) takes each out of sharing, so the
+  # board's slots in use return to zero, and every socket then subscribes
+  # and is confirmed -- served by the worker that upgraded it, whichever
+  # worker owned the connection before.
+  def test_upgrades_free_their_shared_slots
+    port = BASE + 4
+    pid, log = start(port, "RUSP_WORKERS" => "3", "RUSP_ELASTIC_ACTIVE" => "3")
+    begin
+      conns = Array.new(30) { KeepAlive.new(port) }
+      warm(conns, 2.5)
+      t = Time.now + 5
+      sleep 0.2 until (slots_in_use(log) || 0) >= 20 || Time.now > t
+      assert_operator slots_in_use(log) || 0, :>=, 20, "the connections were shared"
+      conns.each_with_index do |c, i|
+        key = Base64.strict_encode64(Random.bytes(16))
+        c.s.write("GET /cable HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+                  "Sec-WebSocket-Key: #{key}\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: actioncable-v1-json\r\n\r\n")
+        head = Timeout.timeout(5) { c.read_head }
+        assert_equal "101", head[9, 3], "connection #{i} upgraded"
+      end
+      conns.each_with_index do |c, i|
+        assert_equal "welcome", JSON.parse(ws_text(c.s))["type"], "connection #{i}: welcome"
+      end
+      ident = JSON.generate(channel: "RoomChannel", id: "s")
+      conns.each_with_index do |c, i|
+        ws_send(c.s, JSON.generate(command: "subscribe", identifier: ident))
+        m = nil
+        m = JSON.parse(ws_text(c.s)) until m && m["type"] != "ping"
+        assert_equal "confirm_subscription", m["type"], "connection #{i}: subscribed"
+      end
+      t = Time.now + 6
+      sleep 0.2 until slots_in_use(log) == 0 || Time.now > t
+      assert_equal 0, slots_in_use(log), "every slot freed: #{File.read(log).scan(/shared slots in use \d+/).last(3)}"
       conns.each(&:close)
       assert_no_leaks(pid)
     ensure

@@ -301,6 +301,12 @@ module Rusp
       }
       long rusp_sh_gen(long b, long s) { return (long)RUSP_SH_GEN(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
       long rusp_sh_owner(long b, long s) { return RUSP_SH_OWNER(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
+      /* Slots in use on the whole board (the elastic log). */
+      long rusp_sh_used(long b) {
+        long n = (long)rusp_el_h(b)->nworkers * RUSP_SH_PER, used = 0;
+        for (long s = 0; s < n; s++) if (RUSP_SH_STATE(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_RELAXED)) != 0) used++;
+        return used;
+      }
       /* Before anything reads or writes the connection: 1 it is ours (it
          was idle, or we hold it already), 0 another worker holds it, -1 it
          is gone (closed, or handed on unshared). */
@@ -651,6 +657,10 @@ module Rusp
         if (o >= 0 && o < 62 && --rusp_dup_owner_n[o] <= 0) { rusp_dup_owner_n[o] = 0; rusp_dup_mask &= ~(1L << o); }
       }
       long rusp_sh_forget(long fd) { rusp_dup_forget(fd); return rusp_dup_n; }
+      /* Duplicate fd stays open here but is no longer one (a borrowed
+         connection this worker upgraded): out of the table and of the
+         standby poller. */
+      long rusp_sh_keep(long fd) { rusp_dup_forget(fd); rusp_sh_watch((int)fd, 0); return rusp_dup_n; }
       static void rusp_dup_drop(long fd) { rusp_dup_forget(fd); close((int)fd); }
       /* The duplicates of the last 'S' datagram (n descriptors in fds):
          kept when ok, else (or when they cannot be) closed. Answers how
@@ -866,6 +876,7 @@ module Rusp
     ffi_func :rusp_sh_alloc, [:long, :long, :long], :long
     ffi_func :rusp_sh_gen, [:long, :long], :long
     ffi_func :rusp_sh_owner, [:long, :long], :long
+    ffi_func :rusp_sh_used, [:long], :long
     ffi_func :rusp_sh_take, [:long, :long, :long, :long, :long], :long
     ffi_func :rusp_sh_release, [:long, :long, :long, :long, :long], :long
     ffi_func :rusp_sh_free, [:long, :long, :long, :long], :long
@@ -884,6 +895,7 @@ module Rusp
     ffi_func :rusp_sh_dups, [], :long
     ffi_func :rusp_sh_soon, [], :long
     ffi_func :rusp_sh_forget, [:long], :long
+    ffi_func :rusp_sh_keep, [:long], :long
     ffi_func :rusp_sh_add, [:long, :ptr, :long, :long], :long
     ffi_func :rusp_sh_drop_all, [], :long
     ffi_func :rusp_sh_done, [:long], :long
