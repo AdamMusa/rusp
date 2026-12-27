@@ -1231,9 +1231,97 @@ module Rusp
     end
   end
 
+  # ---- migrating safely beside live traffic (PostgreSQL, MySQL) ---------------
+  #
+  # Every server of a fleet runs pending migrations at boot, so several may
+  # try at once: a session lock serializes them (PostgreSQL advisory lock,
+  # MySQL GET_LOCK, both per database), and whoever waited finds them applied.
+  # While migrating, a DDL statement waits at most RUSP_MIGRATION_LOCK_TIMEOUT_MS
+  # (5 s) for its table lock: ALTER TABLE queues behind a long transaction and
+  # every query on that table queues behind the ALTER, so an unbounded wait
+  # is an outage. On PostgreSQL (transactional DDL) a migration that timed out
+  # is rolled back and retried RUSP_MIGRATION_LOCK_RETRIES times (3), after
+  # 1, 2, 4 ... s; then it fails, and the boot with it.
+  MIGRATION_LOCK_KEY = 7_365_412_906_183_512 # PostgreSQL advisory lock id ("rusp migrations")
+  $rusp_migration_depth = 0
+
+  #: (String, Integer) -> Integer
+  def self.migration_env_i(name, default)
+    v = ENV[name].to_s
+    return default if v.empty?
+    raise BootError, "#{name}=#{v.inspect} is not a whole number" unless v.match?(/\A\d+\z/)
+    v.to_i
+  end
+
+  # Runs the block holding the migration lock, with the lock timeout set.
+  def self.with_migration_lock
+    if DB.kind == 0 || $rusp_migration_depth > 0
+      return yield
+    end
+    wait_s = migration_env_i("RUSP_MIGRATION_LOCK_WAIT_S", 600)
+    timeout_ms = migration_env_i("RUSP_MIGRATION_LOCK_TIMEOUT_MS", 5000)
+    acquire_migration_lock(wait_s)
+    $rusp_migration_depth += 1
+    begin
+      if timeout_ms > 0
+        if DB.kind == 1
+          DB.execute("SET lock_timeout = '#{timeout_ms}ms'")
+        else
+          DB.execute("SET SESSION lock_wait_timeout = #{(timeout_ms + 999) / 1000}")
+        end
+      end
+      yield
+    ensure
+      $rusp_migration_depth -= 1
+      begin
+        if timeout_ms > 0
+          DB.execute(DB.kind == 1 ? "RESET lock_timeout" : "SET SESSION lock_wait_timeout = DEFAULT")
+        end
+      ensure
+        release_migration_lock
+      end
+    end
+  end
+
+  #: (Integer) -> void
+  def self.acquire_migration_lock(wait_s)
+    if DB.kind == 2
+      got = DB.value("SELECT GET_LOCK(CONCAT('rusp_migrations:', DATABASE()), #{wait_s})")
+      raise Error, "another server held the migration lock for #{wait_s} s (RUSP_MIGRATION_LOCK_WAIT_S)" unless got.to_s == "1"
+      return nil
+    end
+    deadline = Time.now.to_f + wait_s
+    said = false
+    while true
+      got = DB.value("SELECT CASE WHEN pg_try_advisory_lock(#{MIGRATION_LOCK_KEY}) THEN 1 ELSE 0 END")
+      return nil if got.to_s == "1"
+      if Time.now.to_f >= deadline
+        raise Error, "another server held the migration lock for #{wait_s} s (RUSP_MIGRATION_LOCK_WAIT_S)"
+      end
+      unless said
+        Rusp.log("another server is migrating this database; waiting for it")
+        said = true
+      end
+      Kernel.sleep(0.25)
+    end
+  end
+
+  def self.release_migration_lock
+    if DB.kind == 2
+      DB.value("SELECT RELEASE_LOCK(CONCAT('rusp_migrations:', DATABASE()))")
+    else
+      DB.value("SELECT pg_advisory_unlock(#{MIGRATION_LOCK_KEY})")
+    end
+    nil
+  end
+
   # Applies the pending migrations (up to `target` when given; with a
   # target below the current version, rolls back to it -- VERSION=).
   def self.migrate!(target = -1)
+    with_migration_lock { migrate_locked(target) }
+  end
+
+  def self.migrate_locked(target)
     check_versions
     done = applied_versions
     ran = 0
@@ -1260,6 +1348,10 @@ module Rusp
 
   # Reverts the last `steps` applied migrations, newest first.
   def self.rollback!(steps = 1)
+    with_migration_lock { rollback_locked(steps) }
+  end
+
+  def self.rollback_locked(steps)
     done = applied_versions.reverse
     n = 0
     done.each do |v|
@@ -1276,6 +1368,10 @@ module Rusp
 
   # db:migrate:up / db:migrate:down VERSION=x: one migration.
   def self.migrate_one!(version, up)
+    with_migration_lock { migrate_one_locked(version, up) }
+  end
+
+  def self.migrate_one_locked(version, up)
     m = MIGRATIONS.find { |x| x.version == version }
     raise Error, "no migration with version #{version}" if m.nil?
     done = applied_versions.include?(version)
@@ -1295,8 +1391,26 @@ module Rusp
   end
 
   # One migration in one transaction, foreign keys off (as SQLite's table
-  # rebuilds require) and checked before the commit.
+  # rebuilds require) and checked before the commit. On PostgreSQL, one that
+  # waited past the lock timeout is rolled back and tried again (see
+  # with_migration_lock).
   def self.run_migration(m, up)
+    tries = DB.kind == 1 ? migration_env_i("RUSP_MIGRATION_LOCK_RETRIES", 3) : 0
+    wait = 1
+    while true
+      begin
+        return run_migration_once(m, up)
+      rescue LockWaitTimeout => e
+        raise e if tries <= 0
+        Rusp.log("migration #{m.version} #{m.name} waited too long for a lock (#{e.message.to_s.split("\n").first.to_s.strip}); retrying in #{wait} s")
+        tries -= 1
+        Kernel.sleep(wait)
+        wait *= 2
+      end
+    end
+  end
+
+  def self.run_migration_once(m, up)
     DB.execute("PRAGMA foreign_keys = OFF")
     begin
       DB.transaction do

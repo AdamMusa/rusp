@@ -469,6 +469,68 @@ class DatabaseAdaptersTest < Minitest::Test
     assert File.exist?(File.join(WORK, "db/schema.sql"))
   end
 
+  # Migrating beside live traffic: servers booting together migrate one at
+  # a time (the migration lock), and a DDL statement stuck behind another
+  # session's table lock gives up after RUSP_MIGRATION_LOCK_TIMEOUT_MS
+  # instead of queueing every query on the table behind it.
+  def run_migration_locks(kind)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    app_cmd(kind, "db:rollback")
+    holder = spawn_locker(kind, kind == :pg ? "SELECT pg_advisory_lock(7365412906183512); SELECT pg_sleep(3)" :
+                                             "SELECT GET_LOCK(CONCAT('rusp_migrations:', DATABASE()), 0); SELECT SLEEP(3)")
+    begin
+      sleep 0.8 # the locker holds the migration lock
+      out, ok = app_cmd(kind, "db:migrate", env: { "RUSP_MIGRATION_LOCK_WAIT_S" => "1" }, ok: false)
+      refute ok, out
+      assert_match(/another server held the migration lock for 1 s/, out)
+      t0 = Time.now
+      out, = app_cmd(kind, "db:migrate") # waits for the locker, then migrates
+      assert_operator Time.now - t0, :>, 0.5
+      assert_match(/1 migration\(s\) applied/, out)
+    ensure
+      Process.wait(holder) rescue nil
+    end
+    return unless kind == :pg
+    app_cmd(kind, "db:rollback")
+    holder = spawn_locker(kind, "BEGIN; LOCK TABLE books IN ACCESS SHARE MODE; SELECT pg_sleep(4); COMMIT")
+    begin
+      sleep 0.8
+      t0 = Time.now
+      out, ok = app_cmd(kind, "db:migrate", env: { "RUSP_MIGRATION_LOCK_TIMEOUT_MS" => "200", "RUSP_MIGRATION_LOCK_RETRIES" => "1" }, ok: false)
+      refute ok, out
+      assert_operator Time.now - t0, :<, 3.5 # gave up, did not wait for the holder's 4 s
+      assert_match(/waited too long for a lock.*retrying in 1 s/, out)
+      assert_match(/lock timeout/, out)
+      status, = app_cmd(kind, "db:migrate:status")
+      assert_match(/down\s+20261223000300/, status) # rolled back whole
+    ensure
+      Process.wait(holder) rescue nil
+    end
+    out, = app_cmd(kind, "db:migrate")
+    assert_match(/1 migration\(s\) applied/, out)
+  end
+
+  def spawn_locker(kind, sql)
+    if kind == :pg
+      Process.spawn(LOCALE.merge("PGPASSWORD" => "pgpw"), File.join(PG_BIN, "psql"), "-h", "127.0.0.1", "-p", PG_PORT.to_s, "-U", "rusp",
+                    "-d", "rusp_adapters", "-qAtc", sql, out: File::NULL, err: File::NULL)
+    else
+      Process.spawn(File.join(MY_BIN, "mysql"), "--no-defaults", "-uroot", "--socket=#{MyServer::SOCKET}", "-N", "rusp_adapters", "-e", sql,
+                    out: File::NULL, err: File::NULL)
+    end
+  end
+
+  def test_postgresql_migration_locks
+    need(:pg)
+    run_migration_locks(:pg)
+  end
+
+  def test_mysql_migration_locks
+    need(:mysql)
+    run_migration_locks(:mysql)
+  end
+
   def test_sqlite
     run_checks(:sqlite, BASE + 1)
     run_migrations(:sqlite)

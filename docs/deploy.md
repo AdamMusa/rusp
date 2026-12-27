@@ -167,6 +167,39 @@ a restart intensity: a group that keeps crashing is marked failed (logged,
 `/up` answers 503) and retried after a cool-down. `bin/shop supervisor`
 prints the tree. See docs/fault-tolerance.md.
 
+## Migrations beside live traffic
+
+Every server runs pending migrations when it boots, so on PostgreSQL or
+MySQL a fleet that deploys at once would migrate several times over. A
+migration takes the **migration lock** (a PostgreSQL advisory lock, or
+MySQL `GET_LOCK`, per database) and reads the applied versions only once
+it holds it. The other servers wait (at most `RUSP_MIGRATION_LOCK_WAIT_S`,
+600 s) and then find nothing left to do.
+
+While a migration runs, its DDL waits at most
+`RUSP_MIGRATION_LOCK_TIMEOUT_MS` (5 s) for a table lock. An `ALTER TABLE`
+queued behind a long transaction makes every later query on that table
+queue behind it, so an unbounded wait takes the site down. On PostgreSQL
+the migration is rolled back whole (DDL is transactional there) and tried
+again `RUSP_MIGRATION_LOCK_RETRIES` times (3), after 1, 2 and 4 s. If it
+still cannot get the lock, the migration fails, the new release does not
+boot, and the running one keeps serving. MySQL commits DDL statement by
+statement, so a MySQL migration is not retried.
+
+What the lock cannot make safe is up to the migration itself:
+
+* add columns as nullable (or with a constant default) and backfill them
+  in batches from a job, not in the migration;
+* add a column before the code that uses it ships, and remove it a
+  release after the code stops using it (both releases serve during a
+  reload);
+* PostgreSQL: rewriting a large table (changing a column's type) holds
+  its lock for the whole rewrite. Do it as a new column and a backfill.
+
+Rusp does not yet build indexes with `CREATE INDEX CONCURRENTLY`. Until it
+does, use maintenance mode or a quiet hour to index a large table
+(docs/production.md).
+
 ## Maintenance mode
 
 ```sh

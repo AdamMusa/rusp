@@ -120,6 +120,9 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WRITE_QUEUE` | | `1`: SQLite writers queue in arrival order |
 | `RUSP_QUERY_CACHE` | `1` | `0`: no query cache in controller actions (identical model SELECTs of one action are otherwise read once; any write empties it) |
 | `RUSP_WRITE_BATCH`, `RUSP_WRITE_BATCH_MAX` | , `64` | `1`: group commit of a loop's transactions; most per batch |
+| `RUSP_MIGRATION_LOCK_TIMEOUT_MS` | `5000` | PostgreSQL/MySQL: how long a migration's DDL waits for a table lock before giving up (`lock_timeout`, MySQL `lock_wait_timeout` in whole seconds); `0` = the server's own setting ([deploy.md](deploy.md#migrations-beside-live-traffic)) |
+| `RUSP_MIGRATION_LOCK_RETRIES` | `3` | PostgreSQL: a migration that timed out is rolled back and retried this many times, after 1, 2, 4 ... s |
+| `RUSP_MIGRATION_LOCK_WAIT_S` | `600` | how long a server waits for another one that is migrating the same database (the migration lock) before its boot fails |
 
 [data-layer.md](data-layer.md)
 
