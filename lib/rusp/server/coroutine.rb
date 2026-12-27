@@ -172,7 +172,7 @@ module Rusp
         int queued;                 /* on the ready queue */
         int cancel;                 /* cancel requested: its park answers CO_CANCELLED */
         int external;               /* resumed by its owner (a parked request's loop), not rusp_co_run */
-        const char *err;            /* class of an exception that escaped it */
+        char err[96];               /* class of an exception that escaped it ("": none) */
       } rusp_co;
 
       static rusp_co **rusp_co_tab;           /* by handle */
@@ -297,7 +297,8 @@ module Rusp
         } else {
           /* an exception no rescue in it took (SystemStackError, an
              Exception that is not a StandardError, a raise in an ensure) */
-          c->err = sp_exc_cur_cls();
+          const char *cls = sp_exc_cur_cls();
+          snprintf(c->err, sizeof c->err, "%s", cls ? cls : "an exception");
           c->state = CO_FAILED;
         }
         rusp_co *r = c->resumer;
@@ -351,7 +352,7 @@ module Rusp
         }
         if (!c->map && !rusp_co_map(c)) { c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++; return -1; }
         c->slot = slot; c->state = CO_FRESH; c->resumer = NULL; c->next_free = NULL;
-        c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->err = NULL; c->external = 0;
+        c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->err[0] = 0; c->external = 0;
         rusp_co_live++; rusp_co_spawns++;
         if (rusp_co_live > rusp_co_peak) rusp_co_peak = rusp_co_live;
         return c->id;
@@ -419,7 +420,7 @@ module Rusp
 
       const char *rusp_co_error(long h) {
         rusp_co *c = rusp_co_get(h);
-        return c && c->err ? c->err : "";
+        return c ? c->err : "";
       }
 
       /* Parks the running coroutine: back to its resumer until resumed.
