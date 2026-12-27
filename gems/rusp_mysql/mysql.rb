@@ -730,7 +730,7 @@ module Rusp
             flags |= CLIENT_SSL
             write_packet(Wire.le(flags, 4) + Wire.le(16777216, 4) + 255.chr + ("\0" * 23).b)
             name = c.host.empty? ? "localhost" : c.host
-            @sock = Rusp.db_tls_wrap(@sock, name, verify, rootcert, c.connect_timeout * 1000)
+            @sock = Rusp.db_tls_wrap(@sock, name, verify, rootcert, c.connect_timeout * 1000, "")
             @tls = @sock.tls?
             @pipe_max = 0 if @tls # (see rusp/db_tls: no pipelining over TLS)
           elsif mode != "preferred" && mode != "prefer"

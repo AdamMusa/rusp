@@ -565,8 +565,8 @@ class DatabaseAdaptersTest < Minitest::Test
     out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=verify-full&sslrootcert=#{ca}") }, ok: false)
     refute ok, out
     assert_match(/certificate is for localhost, not 127\.0\.0\.1/, out)
-    # not signed by a root the client trusts
-    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full"), "SSL_CERT_FILE" => File.join(dir, "server.crt") }, ok: false)
+    # not signed by a root the client trusts (the system's roots)
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full") }, ok: false)
     refute ok, out
     assert_match(/TLS with the database at localhost failed: certificate verify failed/, out)
     # a server running the app's queries over TLS (no pipelining there)

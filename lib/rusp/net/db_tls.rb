@@ -103,8 +103,9 @@ module Rusp
 
   # The TLS handshake on a connected socket, as `verify` asks (see
   # db_tls_verify); answers the socket to use from now on.
-  #: (Rusp::DBSocket, String, Integer, String, Integer) -> Rusp::DBSocket
-  def self.db_tls_wrap(sock, host, verify, rootcert, timeout_ms)
+  # alpn: the protocol name offered ("postgresql"; "" for MySQL).
+  #: (Rusp::DBSocket, String, Integer, String, Integer, String) -> Rusp::DBSocket
+  def self.db_tls_wrap(sock, host, verify, rootcert, timeout_ms, alpn)
     # Nothing may come before the handshake: bytes that did were sent by
     # someone in the middle, to be read as if they had come over TLS.
     if sock.available > 0
@@ -129,7 +130,7 @@ module Rusp
         end
       end
       tcp = TCPClient.new(sock.fd, timeout_ms)
-      tls = TLS::Connection.handshake_verify(tcp, host, store, verify)
+      tls = TLS::Connection.handshake_verify(tcp, host, store, verify, alpn)
       TLSDBSocket.new(sock.fd, timeout_ms, tls, tcp)
     rescue TLS::Error, Net::Error => e
       sock.shut
@@ -142,7 +143,7 @@ module Rusp
   #: (Rusp::DBSocket, String, String, String, Integer) -> Rusp::DBSocket
   def self.db_tls_start(sock, host, mode, rootcert, timeout_ms)
     verify = Rusp.db_tls_verify(mode, rootcert)
-    sock.send_bytes(DBSocket.be32(8) + DBSocket.be32(80_877_103)) # SSLRequest
+    sock.send_bytes(Wire.be32(8) + Wire.be32(80_877_103)) # SSLRequest
     sock.fill_to(1)
     answer = sock.read_u8
     if answer != 83 # 'S'
@@ -150,6 +151,6 @@ module Rusp
       sock.shut
       raise ConnectionNotEstablished, "sslmode=#{mode}: the database server does not accept TLS connections"
     end
-    Rusp.db_tls_wrap(sock, host, verify, rootcert, timeout_ms)
+    Rusp.db_tls_wrap(sock, host, verify, rootcert, timeout_ms, "postgresql")
   end
 end
