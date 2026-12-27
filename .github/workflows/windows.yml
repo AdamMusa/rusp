@@ -19,7 +19,7 @@ name: windows
 on:
   workflow_dispatch:
   push:
-    branches: [main, windows]
+    branches: [main]
 
 permissions:
   contents: read
@@ -111,7 +111,7 @@ jobs:
         with:
           distribution: Ubuntu-24.04
           wsl-version: 2
-          additional-packages: ruby build-essential curl ca-certificates git libffi-dev libssl-dev zlib1g-dev pkg-config
+          additional-packages: ruby ruby-dev build-essential curl ca-certificates git libffi-dev libssl-dev zlib1g-dev pkg-config
       - name: WSL
         run: |
           uname -a
@@ -143,7 +143,9 @@ jobs:
       # directories it was built in (the release runner's), so `rusp
       # server` from the downloaded toolchain cannot load them on any
       # machine (the linux job below shows it). Without the Spinel asset,
-      # `rusp check --fix` builds Spinel and Fluxpinel here, in place.
+      # `rusp check --fix` builds Spinel and Fluxpinel here, in place
+      # (Ubuntu 24.04's Ruby is 3.2: the build installs the prism gem,
+      # which compiles against ruby-dev).
       - name: "rusp server and a reload on save, with Spinel built in WSL2 by rusp check --fix"
         if: always()
         run: |
