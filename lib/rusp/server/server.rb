@@ -365,7 +365,7 @@ module Rusp
     SH_SILENT_MS = 20 # ... or inside a wait this long after a tick with work (SH_LOAD_MIN permille)
     SH_LOAD_MIN = 5
     SH_WAIT_MS = 5 # the longest wait for events in a worker with work that shares connections
-    SH_TAKE_MAX = 32 # connections taken per look
+    SH_TAKE_MAX = 32 # connections offered per look
     SH_DUPS_MAX = 4096 # duplicates one worker holds at most
 
     # WebSocket state (see "WebSockets" below)
@@ -555,7 +555,7 @@ module Rusp
       @sh = @el && SHARE && !Native::INTERPRETED
       @sh_pid = 0
       @shbuf = IO::Buffer.new(192 * 4) # descriptors, slots, generations (rusp_el_send_shared)
-      @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) taken by rusp_sh_look
+      @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) offered by rusp_sh_look
       @dup_n = 0 # duplicates of other workers' connections held (the table is in C: rusp_sh_add)
       @el_run = 0 # the share of the last tick this loop was runnable with no core (permille)
       @sh_n = 0 # shared connections this worker owns
@@ -2903,10 +2903,14 @@ module Rusp
     #   (SH_RUN_MIN), or for SH_SILENT_MS though it had work (a loop with
     #   work comes back from its wait at least every SH_WAIT_MS: it is
     #   stopped or starved), if its connections' requests are ready and
-    #   still there a millisecond later (it has not run in between). The loop
-    #   then asks its standby poller which duplicates are readable, takes
-    #   those of held-up owners whose slot is idle, and serves them as its
-    #   own until they are idle again; the owner keeps the connection.
+    #   still there a millisecond later (it has not run in between) or it
+    #   is starved (Elastic::STARVED of its last tick: the second look would
+    #   cost the looking loop one more wait for a core). The loop then asks
+    #   its standby poller which duplicates are readable and serves those
+    #   of held-up owners whose slot is idle as its own until they are idle
+    #   again, taking each just before it serves it (one not reached yet
+    #   when this loop loses its core in turn stays free for the others);
+    #   the owner keeps the connection.
     # * An owner that finds its connection held by another pauses reads on
     #   it until it is idle. Closing a shared connection shuts it down (the
     #   peer sees the close at once; the duplicates are stale) and frees the
@@ -2914,7 +2918,11 @@ module Rusp
     #   Handing one to another worker (Elastic) frees its slot first.
     # * A worker that dies holding one (mid-request) or owning an idle one:
     #   the first worker to notice shuts it down, as the kernel did when
-    #   the dead worker was its only holder.
+    #   the dead worker was its only holder. A holder counts as dead by its
+    #   live bit alone (the board's process ids are written after the
+    #   compare-and-swap that takes a slot, so one could be the previous
+    #   holder's for an instant); its successor, at its start, hands the
+    #   slots it finds held in its name to the others to shut down.
     #
     # WebSockets, the hub and the inbox are never shared, nor are more than
     # SH_PER connections of one worker (thousands of connections keep every
@@ -2931,9 +2939,10 @@ module Rusp
       @sh_pid = Native.rusp_getpid
       ElasticNative.rusp_el_set_pid(base, me, @sh_pid)
       Native.rusp_wait_beat(ElasticNative.rusp_el_pass_addr(base, me))
-      ElasticNative.rusp_sh_config(SH_STUCK_US, SH_IDLE_US, SHARE_ALWAYS ? 0 : SH_RUN_MIN, SH_SILENT_MS * 1000, SH_LOAD_MIN, SH_LOOK_US,
-                                   SH_DUPS_MAX)
-      # Slots of a predecessor in this place that nobody holds: free.
+      ElasticNative.rusp_sh_config(SH_STUCK_US, SH_IDLE_US, SHARE_ALWAYS ? 0 : SH_RUN_MIN, Elastic::STARVED, SH_SILENT_MS * 1000, SH_LOAD_MIN,
+                                   SH_LOOK_US, SH_DUPS_MAX)
+      # What a predecessor in this place left: its idle slots freed, its
+      # holds handed to the workers that can shut them down.
       ElasticNative.rusp_sh_reclaim(base, me, @sh_pid, Elastic.alive_mask)
     end
 
@@ -3037,7 +3046,12 @@ module Rusp
       @dup_n = ElasticNative.rusp_sh_dups
       i = 0
       while i < n
-        sh_borrow(out.get_value(:s32, i * 12), out.get_value(:s32, i * 12 + 4), out.get_value(:s32, i * 12 + 8), now)
+        fd = out.get_value(:s32, i * 12)
+        # (each taken only now: one this loop has not reached when it loses
+        # its core stays free for its owner or another worker)
+        if ElasticNative.rusp_sh_borrow($rusp_el_base, fd, $rusp_hub_slot, @sh_pid) == 1
+          sh_borrow(fd, out.get_value(:s32, i * 12 + 4), out.get_value(:s32, i * 12 + 8), now)
+        end
         i += 1
       end
     end

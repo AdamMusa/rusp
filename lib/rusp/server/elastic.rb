@@ -101,10 +101,13 @@ module Rusp
          workers. word: gen << 32 | owner << 16 | holder << 8 | state;
          state 0 free, 1 idle (nobody is reading or writing it, nothing of
          it is buffered in any process), 2 busy (holder reads, answers or
-         writes it). opid / hpid: the owner's and the holder's pid. */
+         writes it). opid: the owner's pid. A holder is told dead by its
+         live bit alone: a pid stored beside the word would be written after
+         the compare-and-swap that takes the slot, and a reaper reading the
+         previous holder's pid in between took the live holder for dead. */
       #define RUSP_SH_PER 256
       #define RUSP_SH_NONE 0xff
-      typedef struct { uint64_t word; int64_t last_ms; int32_t opid, hpid; int64_t pad; } rusp_sh_slot;
+      typedef struct { uint64_t word; int64_t last_ms; int32_t opid, pad1; int64_t pad; } rusp_sh_slot;
       static size_t rusp_el_sh_off(long nworkers) {
         return (sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers + 63) & ~(size_t)63;
       }
@@ -274,7 +277,7 @@ module Rusp
           uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
           if (RUSP_SH_STATE(w) != 0) continue;
           uint64_t nw = RUSP_SH_WORD(RUSP_SH_GEN(w) + 1, me, me, 2);
-          x->opid = (int32_t)pid; x->hpid = (int32_t)pid;
+          x->opid = (int32_t)pid;
           x->last_ms = rusp_sh_now_ms();
           if (!__atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) continue;
           rusp_sh_cursor = (rusp_sh_cursor + k + 1) % RUSP_SH_PER;
@@ -294,10 +297,7 @@ module Rusp
           if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) == 0) return -1;
           if (RUSP_SH_STATE(w) == 2) return RUSP_SH_HOLDER(w) == me ? 1 : 0;
           uint64_t nw = RUSP_SH_WORD(gen, RUSP_SH_OWNER(w), me, 2);
-          if (__atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            x->hpid = (int32_t)pid;
-            return 1;
-          }
+          if (__atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
         }
       }
       /* Nothing of it is left in this process (no partial request, no
@@ -333,6 +333,11 @@ module Rusp
         if (i < 0 || i >= 62 || i >= rusp_el_h(b)->nworkers) return 1;
         return !((alive >> i) & 1) || __atomic_load_n(&rusp_el_wk(b, i)->pid, __ATOMIC_ACQUIRE) != pid;
       }
+      /* Worker i, holding a slot, is dead (or the slot's holder was
+         cleared by its successor: RUSP_SH_NONE). */
+      static int rusp_sh_holder_gone(long b, long i, long alive) {
+        return i < 0 || i >= 62 || i >= rusp_el_h(b)->nworkers || !((alive >> i) & 1);
+      }
       long rusp_sh_owner_gone(long b, long s, long alive) {
         rusp_sh_slot *x = rusp_sh(b, s);
         uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
@@ -346,24 +351,33 @@ module Rusp
         uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
         if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) == 0) return -1;
         if (RUSP_SH_STATE(w) == 2) {
-          if (RUSP_SH_HOLDER(w) == me || !rusp_sh_gone(b, RUSP_SH_HOLDER(w), x->hpid, alive)) return 0;
+          if (RUSP_SH_HOLDER(w) == me || !rusp_sh_holder_gone(b, RUSP_SH_HOLDER(w), alive)) return 0;
         } else if (!rusp_sh_gone(b, RUSP_SH_OWNER(w), x->opid, alive)) {
           return 0;
         }
         uint64_t nw = RUSP_SH_WORD(gen, RUSP_SH_OWNER(w), me, 2);
-        if (!__atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 0;
-        x->hpid = (int32_t)pid;
-        return 1;
+        return __atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
       }
-      /* At a worker's start: slots of its range that a predecessor in its
-         place left (another pid) and nobody holds now are freed. */
+      /* At a worker's start, before it takes any slot: slots of its range
+         that a predecessor in its place left (another pid) and no live
+         worker holds are freed; slots anywhere still held by that
+         predecessor (it died mid-request: the answer is lost) lose their
+         holder, and a worker with a descriptor of the connection shuts it
+         down (rusp_sh_reap). */
       long rusp_sh_reclaim(long b, long me, long pid, long alive) {
-        for (long k = 0; k < RUSP_SH_PER; k++) {
-          rusp_sh_slot *x = rusp_sh(b, me * RUSP_SH_PER + k);
+        long n = (long)rusp_el_h(b)->nworkers * RUSP_SH_PER;
+        for (long s = 0; s < n; s++) {
+          rusp_sh_slot *x = rusp_sh(b, s);
           uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
-          if (RUSP_SH_STATE(w) == 0 || x->opid == (int32_t)pid) continue;
-          if (RUSP_SH_STATE(w) == 2 && !rusp_sh_gone(b, RUSP_SH_HOLDER(w), x->hpid, alive)) continue;
-          uint64_t nw = RUSP_SH_WORD(RUSP_SH_GEN(w), RUSP_SH_OWNER(w), RUSP_SH_NONE, 0);
+          if (RUSP_SH_STATE(w) == 0) continue;
+          uint64_t nw;
+          if (RUSP_SH_STATE(w) == 2 && RUSP_SH_HOLDER(w) == me) {
+            nw = RUSP_SH_WORD(RUSP_SH_GEN(w), RUSP_SH_OWNER(w), RUSP_SH_NONE, 2);
+          } else {
+            if (s / RUSP_SH_PER != me || x->opid == (int32_t)pid) continue;
+            if (RUSP_SH_STATE(w) == 2 && !rusp_sh_holder_gone(b, RUSP_SH_HOLDER(w), alive)) continue;
+            nw = RUSP_SH_WORD(RUSP_SH_GEN(w), RUSP_SH_OWNER(w), RUSP_SH_NONE, 0);
+          }
           __atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         }
         return 0;
@@ -572,10 +586,12 @@ module Rusp
       static int32_t rusp_dup_owner_n[62];
       static int rusp_sh_spfd = -1;
       /* look parameters (rusp_sh_config) */
-      static long rusp_sh_stuck_us = 2000, rusp_sh_idle_us = 2000, rusp_sh_run_min = 50, rusp_sh_silent_us = 20000,
+      static long rusp_sh_stuck_us = 2000, rusp_sh_idle_us = 2000, rusp_sh_run_min = 50, rusp_sh_run_hi = 300, rusp_sh_silent_us = 20000,
                   rusp_sh_load_min = 5, rusp_sh_look_us = 250, rusp_sh_dups_max = 4096;
-      long rusp_sh_config(long stuck_us, long idle_us, long run_min, long silent_us, long load_min, long look_us, long dups_max) {
-        rusp_sh_stuck_us = stuck_us; rusp_sh_idle_us = idle_us; rusp_sh_run_min = run_min; rusp_sh_silent_us = silent_us;
+      long rusp_sh_config(long stuck_us, long idle_us, long run_min, long run_hi, long silent_us, long load_min, long look_us,
+                          long dups_max) {
+        rusp_sh_stuck_us = stuck_us; rusp_sh_idle_us = idle_us; rusp_sh_run_min = run_min; rusp_sh_run_hi = run_hi;
+        rusp_sh_silent_us = silent_us;
         rusp_sh_load_min = load_min; rusp_sh_look_us = look_us; rusp_sh_dups_max = dups_max;
         return 0;
       }
@@ -642,13 +658,17 @@ module Rusp
       }
       /* A borrowed connection is idle again: back to being a duplicate. */
       long rusp_sh_done(long fd) { if (fd >= 0 && fd < RUSP_SH_FDS) rusp_dup_busy[fd] = 0; return 0; }
-      /* Looks at the other workers (at most every look_us) and takes the
+      /* Looks at the other workers (at most every look_us) and offers the
          readable duplicates of held-up ones whose slot is idle (see
          rusp_sh_stuck; a waiting owner's only if it has not run since the
-         last look, a millisecond or more ago): up to max of them, as
-         (fd, slot, generation) int32 triples in out, busy here from now on
-         (rusp_sh_done when idle again). Answers how many; -1 when it was
-         too soon to look. */
+         last look, a millisecond or more ago, unless it was runnable with
+         no core for run_hi permille of its last tick: then the second look
+         would only cost this worker another wait for a core): up to max of
+         them, as (fd, slot, generation) int32 triples in out. None is taken
+         here: the caller takes each just before serving it
+         (rusp_sh_borrow), so the ones it has not reached when it loses its
+         own core stay free for their owner or another worker. Answers how
+         many; -1 when it was too soon to look. */
       long rusp_sh_look(long b, long me, long pid, long now_ms, void *out, long max) {
         int32_t *o = out;
         if (rusp_dup_n == 0) return 0;
@@ -675,19 +695,28 @@ module Rusp
           if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) continue;
           long s = rusp_dup_slot[fd] - 1, g = rusp_dup_gen[fd], ow = s / RUSP_SH_PER;
           if (ow >= 62 || !((m >> ow) & 1)) continue;
-          if ((wm >> ow) & 1) {
+          if (((wm >> ow) & 1) && __atomic_load_n(&rusp_el_wk(b, ow)->run, __ATOMIC_RELAXED) < rusp_sh_run_hi) {
             int64_t p = __atomic_load_n(&rusp_el_wk(b, ow)->pass, __ATOMIC_RELAXED);
             if (rusp_dup_seen[fd] != p) { rusp_dup_seen[fd] = p; rusp_dup_seen_ms[fd] = now_ms; rusp_sh_soon_v = 1; continue; }
             if (now_ms - rusp_dup_seen_ms[fd] < 2) { rusp_sh_soon_v = 1; continue; }
           }
-          long r = rusp_sh_take(b, s, g, me, pid);
-          if (r < 0) { rusp_dup_drop(fd); continue; }
-          if (r == 0) continue;
-          rusp_dup_busy[fd] = 1;
+          long st = rusp_sh_state(b, s, g);
+          if (st < 0) { rusp_dup_drop(fd); continue; }
+          if ((st & 0xff) != 1) continue;
           o[3 * taken] = (int32_t)fd; o[3 * taken + 1] = (int32_t)s; o[3 * taken + 2] = (int32_t)g;
           taken++;
         }
         return taken;
+      }
+      /* Takes duplicate fd (one rusp_sh_look offered) to serve it now: 1
+         taken (busy here until rusp_sh_done), 0 another worker holds it
+         (or it is no longer a duplicate here), -1 gone (closed here). */
+      long rusp_sh_borrow(long b, long fd, long me, long pid) {
+        if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) return 0;
+        long r = rusp_sh_take(b, rusp_dup_slot[fd] - 1, rusp_dup_gen[fd], me, pid);
+        if (r < 0) { rusp_dup_drop(fd); return -1; }
+        if (r == 1) rusp_dup_busy[fd] = 1;
+        return r;
       }
       /* Ten times a second: duplicates of connections closed or handed on
          elsewhere are closed; a connection whose holder died mid-request,
@@ -796,7 +825,7 @@ module Rusp
     ffi_func :rusp_el_send_shared, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_shared_meta, [:long], :long
     ffi_func :rusp_el_shared_len, [], :long
-    ffi_func :rusp_sh_config, [:long, :long, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_sh_config, [:long, :long, :long, :long, :long, :long, :long, :long], :long
     ffi_func :rusp_sh_dups, [], :long
     ffi_func :rusp_sh_soon, [], :long
     ffi_func :rusp_sh_forget, [:long], :long
@@ -804,6 +833,7 @@ module Rusp
     ffi_func :rusp_sh_drop_all, [], :long
     ffi_func :rusp_sh_done, [:long], :long
     ffi_func :rusp_sh_look, [:long, :long, :long, :long, :ptr, :long], :long
+    ffi_func :rusp_sh_borrow, [:long, :long, :long, :long], :long
     ffi_func :rusp_sh_reap_dups, [:long, :long, :long, :long], :long
     ffi_func :rusp_cpu_us, [], :long
     ffi_func :rusp_runnable_us, [], :long
@@ -1000,6 +1030,9 @@ module Rusp
       @backoff_until = 0
       @fail_rate = 0.0 # the work rate when a probe last failed
       @starved = false # the active workers were short of cores when the probe began
+      # The workers the last step meant to activate when some of them were not
+      # running yet (forked on demand, still booting): 0 when none are owed.
+      @short = 0
       @verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
     end
 
@@ -1083,6 +1116,7 @@ module Rusp
           @sat_ticks = sat ? 2 : 0 # still saturated: the next step comes at once
         else
           set(@k_before)
+          @short = 0
           @backoff_until = now + @backoff_ms
           @backoff_ms = [@backoff_ms * 2, 30_000].min
           @fail_rate = @rate_before
@@ -1098,6 +1132,24 @@ module Rusp
       if @backoff_until > now && @fail_rate > 0 && (rate > @fail_rate * 1.33 || rate < @fail_rate * 0.67)
         @backoff_until = 0
         @backoff_ms = 5000
+      end
+      if @short > k && live > k
+        # The last step stopped at the workers that were running: the
+        # others it meant to add were forked with it and have booted since
+        # (24 database workers under load: 13 of them in time). They join
+        # now, as a probe of their own, without waiting for the active ones
+        # to look saturated again -- loops that wait on a database or for a
+        # core seldom do.
+        n = @short < live ? @short : live
+        @short = 0 if n >= @short
+        @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
+        @rate_before = rate
+        @k_before = k
+        @probing = true
+        @probe_until = now + 400
+        @sat_ticks = 0
+        set(n)
+        return
       end
       if @sat_ticks >= 3 && k < live && now >= @backoff_until
         # Starved: the active loops were ready to run for a fifth of the
@@ -1122,6 +1174,7 @@ module Rusp
         n = @workers if n > @workers
         target = n
         n = live if n > live
+        @short = target > n ? target : 0
         set(n)
         # On-demand workers not running yet are forked up to the target
         # now (Supervisor#on_demand_tick), not after the probe.
@@ -1133,6 +1186,7 @@ module Rusp
       @low_ticks = k > 1 && sum < (k - 1) * 500 && !starving ? @low_ticks + 1 : 0
       if @low_ticks >= 20
         @low_ticks = 0
+        @short = 0
         set(k - 1)
       end
     end
