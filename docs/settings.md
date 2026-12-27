@@ -56,6 +56,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WS_IDLE_TIMEOUT_MS` | `60000` | a WebSocket silent for half of this is pinged, and closed when all of it passes (`0` = off) |
 | `RUSP_WRITE_TIMEOUT_MS` | `30000` | a client that reads nothing for this long is dropped |
 | `RUSP_SHUTDOWN_GRACE_MS` | `10000` | time in-flight requests get on shutdown or reload |
+| `RUSP_DRAIN_DELAY_MS` | `0` | on SIGTERM, keep serving this long first, with the health check answering 503 `DRAINING` and every response closing its connection, so a load balancer or Kubernetes takes the instance out of rotation before it stops listening (`5000` behind one; [deploy.md](deploy.md#load-balancers-and-kubernetes)) |
 | `RUSP_MAX_PARAMS`, `RUSP_MAX_JSON_KEYS` | `1000`, `10000` | parameters and JSON keys per request |
 | `RUSP_MAX_MULTIPART_PARTS`, `RUSP_UPLOAD_MEMORY_BYTES` | `128`, 1 MiB | multipart parts; uploads larger than this go to a temp file |
 | `RUSP_PAGE_CACHE_MB` | `16` | memory for cached pages per worker |

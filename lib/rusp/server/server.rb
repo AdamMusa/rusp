@@ -69,7 +69,7 @@ module Rusp
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms, :ws_idle_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
                   :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s,
-                  :min_workers, :worker_idle_s, :worker0_idle_s
+                  :min_workers, :worker_idle_s, :worker0_idle_s, :drain_delay_ms
 
     def initialize
       @host = ENV["HOST"] || "127.0.0.1"
@@ -95,6 +95,11 @@ module Rusp
       @max_body_bytes = env_i("RUSP_MAX_BODY_BYTES", 8 * 1024 * 1024)
       @max_connections = env_i("RUSP_MAX_CONNECTIONS", 100_000)
       @shutdown_grace_ms = env_i("RUSP_SHUTDOWN_GRACE_MS", 10_000)
+      # On SIGTERM, keep accepting and serving this long first, with the
+      # health check answering 503 and responses asking clients to close
+      # their connections: a load balancer or Kubernetes takes the instance
+      # out of rotation before it stops listening. Then the drain as usual.
+      @drain_delay_ms = env_i("RUSP_DRAIN_DELAY_MS", 0)
       # Memory release (docs/performance-memory.md): a supervised worker
       # that has answered nothing for RUSP_RECYCLE_IDLE_S seconds, holds
       # no connection, and whose footprint has grown RUSP_RECYCLE_MB past
@@ -461,6 +466,7 @@ module Rusp
       @ping_riders_head = 0
       @accepting = true
       @drain_deadline = 0
+      @drain_at = 0 # when a SIGTERM's drain delay (RUSP_DRAIN_DELAY_MS) ends
       @streams = CableStream.table # stream name -> its subscribers on this loop
       @idents = CableIdent.table # identifier -> Rusp::CableIdent, while subscribed
       @idents_raw = CableIdent.table # the same by the identifier as JSON escapes it (CableIdent#raw)
@@ -951,7 +957,7 @@ module Rusp
         c.out = out
       end
       len = data.bytesize
-      draining = !@accepting
+      draining = !@accepting || $rusp_draining
       while off < len
         start = off
         req = @parser.parse(data, off)
@@ -1457,7 +1463,14 @@ module Rusp
         recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
         retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
       end
-      if @accepting && Rusp.stopping?
+      if @accepting && Rusp.stopping? && @drain_at == 0
+        @drain_at = now + @cfg.drain_delay_ms
+        if @cfg.drain_delay_ms > 0
+          $rusp_draining = true
+          Rusp.log("stopping in #{@cfg.drain_delay_ms} ms (RUSP_DRAIN_DELAY_MS); the health check answers 503 meanwhile") if @id == 0 && $rusp_hub_slot <= 0
+        end
+      end
+      if @accepting && @drain_at > 0 && now >= @drain_at
         @accepting = false
         el_leave if @el
         watch_listeners(4)
@@ -3780,12 +3793,12 @@ module Rusp
                                           Supervision::PERMANENT, 5000, 0, -1)
         end
       when "jobs"
-        SupervisionNative.rusp_sv_c_add(g, "jobs", Supervision::JOBS, JOBS_IDX, Supervision::PERMANENT, @cfg.shutdown_grace_ms + 5000, 0, -1) if Rusp.jobs_enabled?
+        SupervisionNative.rusp_sv_c_add(g, "jobs", Supervision::JOBS, JOBS_IDX, Supervision::PERMANENT, @cfg.shutdown_grace_ms + @cfg.drain_delay_ms + 5000, 0, -1) if Rusp.jobs_enabled?
       when "web"
         w = 0
         while w < n
           # (a worker enforces RUSP_SHUTDOWN_GRACE_MS itself; the kill is the backstop)
-          SupervisionNative.rusp_sv_c_add(g, "", Supervision::WORKER, w, Supervision::PERMANENT, @cfg.shutdown_grace_ms + 2000, 0, -1)
+          SupervisionNative.rusp_sv_c_add(g, "", Supervision::WORKER, w, Supervision::PERMANENT, @cfg.shutdown_grace_ms + @cfg.drain_delay_ms + 2000, 0, -1)
           w += 1
         end
       end

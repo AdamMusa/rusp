@@ -40,6 +40,9 @@ Digest = Rusp::Digest
 SecureRandom = Rusp::SecureRandom
 
 $rusp_stopping = false
+# Stopping, but still serving for RUSP_DRAIN_DELAY_MS: the health check
+# answers 503 so load balancers stop sending (lib/rusp/server/server.rb).
+$rusp_draining = false
 # Set by the event loop for the request it dispatches when it can retry
 # it: a write that meets SQLite's lock waits for it at most this many ms
 # (0: not at all), then unwinds the request (Rusp::WriteBusy,

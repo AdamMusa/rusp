@@ -167,6 +167,34 @@ a restart intensity: a group that keeps crashing is marked failed (logged,
 `/up` answers 503) and retried after a cool-down. `bin/shop supervisor`
 prints the tree. See docs/fault-tolerance.md.
 
+## Load balancers and Kubernetes
+
+A load balancer finds out that an instance is going away from its health
+check, so its traffic keeps arriving for a few seconds after SIGTERM. In
+Kubernetes the endpoint removal also races the signal. Set
+`RUSP_DRAIN_DELAY_MS=5000`. On SIGTERM the server then keeps accepting
+and serving for 5 s while `/up` answers **503 `DRAINING`** and every
+response carries `Connection: close`, so clients reconnect elsewhere.
+After that comes the usual drain: stop accepting, finish in-flight
+requests within `RUSP_SHUTDOWN_GRACE_MS`, exit. Give the platform's stop
+timeout room for both (`terminationGracePeriodSeconds`, `docker stop -t`,
+systemd's `TimeoutStopSec`): delay + grace + a few seconds.
+
+```yaml
+# Kubernetes container spec
+env:
+  - { name: RUSP_DRAIN_DELAY_MS, value: "5000" }
+  - { name: HOST, value: "0.0.0.0" }
+readinessProbe: { httpGet: { path: /up, port: 3000 }, periodSeconds: 2, failureThreshold: 1 }
+livenessProbe:  { httpGet: { path: /up, port: 3000 }, periodSeconds: 10, failureThreshold: 3 }
+terminationGracePeriodSeconds: 20
+```
+
+(The liveness probe tolerates the drain: three failures at 10 s
+intervals take longer than the delay.) Behind a proxy on the same host
+with SIGHUP reloads (systemd above, Kamal's proxy), the listening socket
+is never closed, so no delay is needed.
+
 ## Migrations beside live traffic
 
 Every server runs pending migrations when it boots, so on PostgreSQL or

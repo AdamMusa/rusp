@@ -180,6 +180,29 @@ class OpsTest < Minitest::Test
     assert_match "SIGHUP: reloading", File.read(log)
   end
 
+  # RUSP_DRAIN_DELAY_MS: after SIGTERM the server keeps serving for the
+  # delay, the health check answers 503 (out of rotation) and responses
+  # close their connections; then it drains and exits.
+  def test_sigterm_drain_delay
+    port = BASE + 7
+    master, log = start({ "RUSP_WORKERS" => "2", "RUSP_DRAIN_DELAY_MS" => "1500" }, port)
+    assert_equal "200", get(port, "/up").code
+    t0 = Time.now
+    Process.kill("TERM", master)
+    Timeout.timeout(5) { sleep 0.05 until File.read(log).include?("RUSP_DRAIN_DELAY_MS") }
+    sleep 0.2
+    up = get(port, "/up")
+    assert_equal "503", up.code
+    assert_equal "DRAINING", up.body
+    page = get(port, "/notes")
+    assert_equal "200", page.code # still serving
+    assert_equal "close", page["connection"]
+    Timeout.timeout(15) { Process.wait(master) }
+    @pids.delete(master)
+    assert_operator Time.now - t0, :>=, 1.4
+    assert_raises(Errno::ECONNREFUSED) { TCPSocket.new("127.0.0.1", port).close }
+  end
+
   def test_sighup_with_a_broken_binary_keeps_serving
     port = BASE + 6
     bin = File.join(@dir, "app")
