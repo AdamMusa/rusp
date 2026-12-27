@@ -70,10 +70,17 @@ module Rusp
                   :max_header_bytes, :max_body_bytes, :max_connections,
                   :shutdown_grace_ms, :header_total_ms, :recycle_mb, :recycle_idle_s,
                   :min_workers, :worker_idle_s, :worker0_idle_s, :drain_delay_ms
+    # Settings that do not parse ("PORT=80a", "RUSP_WORKERS=four"): the
+    # server refuses to start and names each one (Rusp.run). A typo used
+    # to read as 0 -- RUSP_WORKERS=four ran one process, no supervisor.
+    attr_reader :errors #: Array[String]
 
     def initialize
+      @errors = [""]
+      @errors.clear
       @host = ENV["HOST"] || "127.0.0.1"
-      @port = (ENV["PORT"] || "3000").to_i
+      @port = env_i("PORT", 3000)
+      @errors << "PORT=#{@port} is not a TCP port (1-65535)" if @port < 0 || @port > 65_535
       # Default: one single-loop worker process per core. Each has its own
       # heap and GC, and a crash takes down one core's connections, not all.
       # RUSP_WORKERS=1 RUSP_THREADS=N keeps state in one shared process.
@@ -134,7 +141,13 @@ module Rusp
     #: (String, Integer) -> Integer
     def env_i(name, default)
       v = ENV[name]
-      v.nil? || v.empty? ? default : v.to_i
+      return default if v.nil? || v.empty?
+      t = v.strip
+      unless t.match?(/\A-?\d+\z/)
+        @errors << "#{name}=#{v.inspect} is not a whole number"
+        return default
+      end
+      t.to_i
     end
   end
 

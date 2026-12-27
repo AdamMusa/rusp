@@ -366,6 +366,12 @@ module Rusp
     end
     cfg.port = port unless port.nil?
     cfg.host = host unless host.nil?
+    unless cfg.errors.empty?
+      # (before anything starts: a reload's --check fails too, and the
+      # running version keeps serving)
+      cfg.errors.each { |e| log("cannot start: #{e}") }
+      exit(1)
+    end
     return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
     dev = ENV["RUSP_ENV"] == "development"
     # RUSP_LOG / RUSP_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default

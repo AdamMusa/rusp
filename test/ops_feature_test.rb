@@ -203,6 +203,24 @@ class OpsTest < Minitest::Test
     assert_raises(Errno::ECONNREFUSED) { TCPSocket.new("127.0.0.1", port).close }
   end
 
+  # A setting that does not parse stops the boot with its name, instead of
+  # reading as 0 (RUSP_WORKERS=four used to mean "no supervisor").
+  def test_unparseable_settings_refuse_to_start
+    log = File.join(@dir, "bad.log")
+    env = { "PORT" => (BASE + 8).to_s, "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "RUSP_ENV" => "production",
+            "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "four", "RUSP_SHUTDOWN_GRACE_MS" => "10s" }
+    pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: @dir)
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    refute st.success?
+    out = File.read(log)
+    assert_match(/cannot start: RUSP_WORKERS="four" is not a whole number/, out)
+    assert_match(/cannot start: RUSP_SHUTDOWN_GRACE_MS="10s" is not a whole number/, out)
+    pid = Process.spawn(env.merge("RUSP_WORKERS" => "1", "RUSP_SHUTDOWN_GRACE_MS" => "", "PORT" => "70000"), [BIN, BIN], out: log, err: log, chdir: @dir)
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    refute st.success?
+    assert_match(/PORT=70000 is not a TCP port/, File.read(log))
+  end
+
   def test_sighup_with_a_broken_binary_keeps_serving
     port = BASE + 6
     bin = File.join(@dir, "app")
