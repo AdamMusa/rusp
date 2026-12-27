@@ -68,6 +68,10 @@ before it is published. When a downloaded program does not start anyway,
 `rusp check` names the library that is missing and the package that
 provides it on your distribution.
 
+On openSUSE, RubyGems names a gem's command after the Ruby it was installed
+with (`rusp.ruby4.0`); install with `gem install --no-format-executable rusp
+--pre` to get `rusp`.
+
 ### Alpine and musl
 
 The Linux toolchain is built for glibc, so on a musl system such as Alpine
