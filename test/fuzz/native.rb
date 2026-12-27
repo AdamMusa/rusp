@@ -243,7 +243,9 @@ SEEDS["wshs"] = [
   "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}\r\n\x81\x85abcd" + "hello",
   "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}" + (1..130).map { |i| "X-#{i}: #{i}\r\n" }.join + "\r\n",
   "GET /cable HTTP/1.0\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}\r\n",
-  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY} x: folded\r\n\r\n"
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY} x: folded\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nHost: x\r\nX-Forwarded-Proto: https, http\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}Origin: https://x\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nHost: x\r\nX-Forwarded-Proto: http\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}Origin: https://x\r\n\r\n"
 ]
 SEEDS["wsdata"] = SEEDS["cable"] + [
   "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\",\"data\":\"{\\\"action\\\":\\\"echo\\\",\\\"body\\\":\\\"<b>&amp;\\\",\\\"id\\\":-0,\\\"t\\\":9223372036854775807,\\\"id\\\":2}\"}",

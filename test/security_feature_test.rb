@@ -243,10 +243,11 @@ end
 class WebSocketOriginTest < Minitest::Test
   include Http
 
-  def handshake(origin, host = nil)
+  def handshake(origin, host = nil, extra = "")
     h = host || "127.0.0.1:#{port}"
     req = +"GET /cable HTTP/1.1\r\nHost: #{h}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+    req << extra
     req << "Origin: #{origin}\r\n" if origin
     req << "\r\n"
     raw(req, default_env, 1.5)
@@ -262,6 +263,17 @@ class WebSocketOriginTest < Minitest::Test
   def test_same_origin_and_non_browser_clients_are_accepted
     assert_match(/\AHTTP\/1.1 101/, handshake("http://127.0.0.1:#{port}"))
     assert_match(/\AHTTP\/1.1 101/, handshake(nil))
+  end
+
+  # The scheme was ignored: a page on http://host (which a network
+  # attacker can write) passed for the origin of the https app on host.
+  def test_the_other_scheme_on_the_same_host_is_refused
+    host = "127.0.0.1:#{port}"
+    assert_match(/\AHTTP\/1.1 403/, handshake("https://#{host}"))
+    tls = "X-Forwarded-Proto: https\r\n"
+    assert_match(/\AHTTP\/1.1 101/, handshake("https://#{host}", nil, tls))
+    assert_match(/\AHTTP\/1.1 403/, handshake("http://#{host}", nil, tls))
+    assert_match(/\AHTTP\/1.1 101/, handshake("https://#{host}", nil, "X-Forwarded-Proto: https, http\r\n"))
   end
 
   def test_listed_origins_are_accepted
@@ -535,6 +547,27 @@ class CableLimitsTest < Minitest::Test
     n = data.bytesize
     head = [0x81].pack("C") + (n < 126 ? [0x80 | n].pack("C") : n < 65_536 ? [0x80 | 126, n].pack("Cn") : [0x80 | 127, n].pack("CQ>"))
     head + mask + data
+  end
+
+  # A close with a code no endpoint may send, one byte of code, or a
+  # reason that is not UTF-8 was echoed back; it is a protocol error
+  # (RFC 6455 7.4): 1002, and 1007 for the reason.
+  def test_an_invalid_close_frame_is_a_protocol_error
+    [["\x03\xe7", 1002], ["\x03\xed", 1002], ["\x07\xd0", 1002], ["\x03", 1002],
+     ["\x03\xe8\xff\xfe".b, 1007], ["\x03\xe8bye", 1000], ["\x0f\xa0", 4000]].each do |payload, want|
+      s, = cable(default_env)
+      mask = Random.bytes(4)
+      body = payload.b.bytes.each_with_index.map { |b, i| b ^ mask.getbyte(i % 4) }.pack("C*")
+      s.write([0x88, 0x80 | body.bytesize].pack("CC") + mask + body)
+      buf = +""
+      f = nil
+      while (f = next_frame(s, buf, 5))
+        break if f[0] == 8
+      end
+      s.close
+      assert f, "no close answered #{payload.unpack1("H*")}"
+      assert_equal want, f[1].unpack1("n"), "close #{payload.unpack1("H*")}"
+    end
   end
 
   # Endless distinct subscriptions on one socket grew memory without bound.

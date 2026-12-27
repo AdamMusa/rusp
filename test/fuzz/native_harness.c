@@ -690,15 +690,79 @@ static void t_rsa(const uint8_t *d, size_t n0) {
 }
 
 /* ---- wshs ------------------------------------------------------------------ */
+/* A close frame (payload p[0, n), masked with a zero key) to a fresh socket:
+   what the socket writes back must be want[0, wn). */
+static void close_case(long h, const char *p, int n, const char *want, int wn) {
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) return;
+  CHECK(rusp_ws_open(h, sv[0], 0, "", 0, 0) == 0);
+  char f[64] = { (char)0x88, (char)(0x80 | n), 0, 0, 0, 0 };
+  memcpy(f + 6, p, (size_t)n);
+  CHECK(rusp_ws_begin_s(h, sv[0], f, 6 + n, 0) == 0);
+  while (rusp_ws_next(h) > 0) {}
+  rusp_ws_end(h);
+  rusp_ws_flush_now(h, sv[0]);
+  char out[64];
+  long got = (long)read(sv[1], out, sizeof out);
+  CHECK(got == wn && memcmp(out, want, (size_t)wn) == 0);
+  CHECK(rusp_ws_free(h, sv[0]) == 0);
+  close(sv[1]);
+}
+static void close_cases(long h) {
+  close_case(h, "", 0, "\x88\x00", 2);                         /* nothing: nothing back */
+  close_case(h, "\x03\xe8ok", 4, "\x88\x02\x03\xe8", 4);         /* 1000 and a reason: 1000 */
+  close_case(h, "\x0f\xa0", 2, "\x88\x02\x0f\xa0", 4);           /* 4000 (private use): 4000 */
+  close_case(h, "\x03\xe7", 2, "\x88\x02\x03\xea", 4);           /* 999: 1002 */
+  close_case(h, "\x03\xed", 2, "\x88\x02\x03\xea", 4);           /* 1005 (never sent): 1002 */
+  close_case(h, "\x0b\xb8", 2, "\x88\x02\x0b\xb8", 4);           /* 3000: 3000 */
+  close_case(h, "\x07\xd0", 2, "\x88\x02\x03\xea", 4);           /* 2000 (reserved): 1002 */
+  close_case(h, "\x03", 1, "\x88\x02\x03\xea", 4);               /* one byte: 1002 */
+  close_case(h, "\x03\xe8\xff", 3, "\x88\x02\x03\xef", 4);       /* a reason not UTF-8: 1007 */
+  close_case(h, "\x03\xe8\xed\xa0\x80", 5, "\x88\x02\x03\xef", 4); /* a surrogate: 1007 */
+  close_case(h, "\x03\xe8\xc3\xa9", 4, "\x88\x02\x03\xe8", 4);  /* UTF-8: 1000 */
+}
+
+/* The idle timeout (rusp_ws_sweep, 2,000 ms): half way a probe, closed only
+   once probed and still silent, kept by a pong. */
+static void idle_cases(long h) {
+  int a[2], b[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, a) != 0 || socketpair(AF_UNIX, SOCK_STREAM, 0, b) != 0) return;
+  CHECK(rusp_ws_open(h, a[0], 0, "", 0, 0) == 0);
+  CHECK(rusp_ws_open(h, b[0], 0, "", 0, 0) == 0);
+  long top = (a[0] > b[0] ? a[0] : b[0]) + 1;
+  char out[16];
+  rusp_ws_pass(h, 900);
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 0);  /* not half way yet */
+  rusp_ws_pass(h, 2600);                               /* a late visit, past the limit: */
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 0);  /* probed, not closed */
+  CHECK(rusp_ws_has(h, a[0]) == 1 && rusp_ws_has(h, b[0]) == 1);
+  rusp_ws_uncork(h, 0);
+  CHECK(read(a[1], out, sizeof out) == 2 && memcmp(out, "\x89\x00", 2) == 0);
+  CHECK(read(b[1], out, sizeof out) == 2 && memcmp(out, "\x89\x00", 2) == 0);
+  /* b answers with a (masked, empty) pong */
+  CHECK(rusp_ws_begin_s(h, b[0], "\x8a\x80\x01\x02\x03\x04", 6, 2700) == 0);
+  while (rusp_ws_next(h) > 0) {}
+  rusp_ws_end(h);
+  rusp_ws_pass(h, 3700);
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 1);  /* a, probed and silent: closed */
+  CHECK(rusp_ws_has(h, a[0]) == 2 && rusp_ws_has(h, b[0]) == 1);
+  rusp_ws_pass(h, 5000);                               /* b: half way again, probed again */
+  CHECK(rusp_ws_sweep(h, 0, top, 60000, 2000) == 0 && rusp_ws_has(h, b[0]) == 1);
+  CHECK(rusp_ws_free(h, a[0]) == 0 && rusp_ws_free(h, b[0]) == 0);
+  close(a[1]); close(b[1]);
+}
+
 static long hs_h;
 static void t_wshs(const uint8_t *d, size_t n0) {
   if (!hs_h) {
     hs_h = rusp_ws_loop(-1, 1 << 20);
     CHECK(rusp_ws_cable_path(hs_h, "/cable", 6) == 0);
     CHECK(rusp_ws_cable_path(hs_h, "/c2", 3) == 0);
+    close_cases(hs_h);
+    idle_cases(hs_h);
   }
   long h = hs_h;
-  rusp_ws_hs_flags(h, rnd() % 8 == 0 ? 1 : 0);
+  rusp_ws_hs_flags(h, (rnd() % 8 == 0 ? 1 : 0) | (rnd() % 4 == 0 ? 2 : 0));
   long n = (long)n0;
   uint8_t *b = dup_exact(d, n0);
   int sv[2];

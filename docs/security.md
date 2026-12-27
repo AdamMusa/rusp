@@ -117,14 +117,22 @@ Content-Type is kept only when it is a plain media type
 ### WebSockets (cable)
 
 * **Origin** (cross-site WebSocket hijacking): the handshake is refused
-  with 403 when the browser's `Origin` is not the request's own host, an
-  origin in `RUSP_CABLE_ORIGINS` / `Rusp.cable_allowed_origins`, or one
-  of an explicit CORS allow-list. No `Origin` (a non-browser client) is
-  allowed; `Origin: null` is not. Before this audit any page could open
+  with 403 when the browser's `Origin` is not the request's own scheme and
+  host, an origin in `RUSP_CABLE_ORIGINS` / `Rusp.cable_allowed_origins`,
+  or one of an explicit CORS allow-list. No `Origin` (a non-browser client)
+  is allowed; `Origin: null` is not. Before this audit any page could open
   the cable with the visitor's cookies (`lib/rusp/security/origin.rb`).
+  The scheme was ignored until a later audit, so a page on `http://host`
+  -- which a network attacker can write -- passed for the origin of the
+  HTTPS app on `host`: the request's scheme is https when TLS is
+  terminated in front of the app (`RUSP_FORCE_SSL=1`) or X-Forwarded-Proto
+  says so (its first value; a browser cannot set that header on a
+  WebSocket, so this check does not need `RUSP_TRUST_PROXY`), and the
+  Origin's scheme must match it. Behind a proxy that terminates TLS and
+  sends no X-Forwarded-Proto, set `RUSP_FORCE_SSL=1` (or list the origin).
   The handshake an app with no `connect` gets in C (`WsNative.rusp_ws_hs`)
   answers only a request with no Origin, an empty one, or one naming the
-  request's own Host (any, with `RUSP_CABLE_ORIGINS=*`); any other Origin,
+  request's own scheme and Host (any, with `RUSP_CABLE_ORIGINS=*`); any other Origin,
   and any request it does not take whole -- field lines as strict as
   `HttpGuard`'s, every handshake header once, no body framing, nothing
   pipelined behind it -- goes to the Ruby path, which applies the full
@@ -135,7 +143,17 @@ Content-Type is kept only when it is a plain media type
   frames are at most 125 bytes and never fragmented; a new data frame
   inside a fragmented message, or a continuation of nothing, is a 1002;
   messages are capped at 1 MiB (frame and reassembled, 1009); text that
-  is not UTF-8 is a 1007 on the generic path.
+  is not UTF-8 is a 1007 on the generic path. A close frame carries
+  nothing, or a code an endpoint may send (1000-1003, 1007-1014,
+  3000-4999) and a UTF-8 reason, and is answered with that code; any
+  other close (one byte, 1004-1006, 1015, a reserved or out-of-range code)
+  is a 1002 and a reason that is not UTF-8 a 1007 (RFC 6455 7.4). They
+  were echoed back until a later audit.
+* Idle sockets (`RUSP_WS_IDLE_TIMEOUT_MS`): silent for half the timeout, a
+  socket gets a protocol ping; it is closed only once it was pinged and
+  stayed silent past the whole timeout (a loop that visited it late used
+  to close it unasked), and the loop looks at its sockets four times
+  within a short timeout.
 * Slow consumers: a socket whose queue passes 8 MB, or that does not drain
   for `RUSP_WRITE_TIMEOUT_MS`, is closed (also bounds ping floods: each
   ping's pong is queued like any frame).

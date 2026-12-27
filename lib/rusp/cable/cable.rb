@@ -983,13 +983,13 @@ module Rusp
         $rusp_hub_pid = pid
         CableNative.rusp_hub_resync(base, me, -1)
       end
-      mask = CableNative.rusp_hub_targets(base, me, Hub.bit(stream))
-      return if mask == 0
+      bit = Hub.bit(stream)
+      return if CableNative.rusp_hub_targets(base, me, bit) == 0
       rec = record(stream, payload)
       len = rec.bytesize
       j = 0
       while j < $rusp_hub_workers
-        if j < 62 && (mask >> j) & 1 == 1
+        if CableNative.rusp_hub_wants(base, me, j, bit) == 1
           off = 0
           tries = 0
           while off < len && tries <= 2000
@@ -1135,21 +1135,23 @@ module Rusp
         return 0;
       }
 
-      /* The live consumers other than `me` that want a record of a stream
-         with bit `bit` (bit < 0: a framework record, for every live one),
-         as a bit mask over the consumer slots (at most 62). */
-      long rusp_hub_targets(long base, long me, long bit) {
+      /* Does consumer j, live and not `me`, want a record of a stream with
+         bit `bit` (bit < 0: a framework record, which every live one takes)? */
+      long rusp_hub_wants(long base, long me, long j, long bit) {
         rusp_hub_hdr *h = rusp_hub_h(base);
-        long n = (long)h->ncons, m = 0;
-        if (n > 62) n = 62;
-        for (long j = 0; j < n; j++) {
-          if (j == me) continue;
-          rusp_hub_cons *c = rusp_hub_c(base, j);
-          if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) continue;
-          if (bit >= 0 && !(__atomic_load_n(&c->bloom[(bit >> 6) & 3], __ATOMIC_SEQ_CST) & (1ULL << (bit & 63)))) continue;
-          m |= 1L << j;
-        }
-        return m;
+        if (j < 0 || j >= (long)h->ncons || j == me) return 0;
+        rusp_hub_cons *c = rusp_hub_c(base, j);
+        if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) return 0;
+        if (bit >= 0 && !(__atomic_load_n(&c->bloom[(bit >> 6) & 3], __ATOMIC_SEQ_CST) & (1ULL << (bit & 63)))) return 0;
+        return 1;
+      }
+
+      /* How many consumers want it (rusp_hub_wants), over every consumer
+         slot: a count, not a bit mask, so no slot past the 62nd is left out. */
+      long rusp_hub_targets(long base, long me, long bit) {
+        long n = (long)rusp_hub_h(base)->ncons, k = 0;
+        for (long j = 0; j < n; j++) k += rusp_hub_wants(base, me, j, bit);
+        return k;
       }
 
       /* Backpressure (EventLoop#bp_update): pad[0] of a consumer is 1 while
@@ -1163,10 +1165,9 @@ module Rusp
       /* 1 if a live consumer (other than `me`) that wants records of the
          stream with bit `bit` is backlogged. */
       long rusp_hub_backlogged(long base, long me, long bit) {
-        long m = rusp_hub_targets(base, me, bit);
-        if (m == 0) return 0;
-        for (long j = 0; j < 62; j++)
-          if (((m >> j) & 1) && __atomic_load_n(&rusp_hub_c(base, j)->pad[0], __ATOMIC_ACQUIRE)) return 1;
+        long n = (long)rusp_hub_h(base)->ncons;
+        for (long j = 0; j < n; j++)
+          if (rusp_hub_wants(base, me, j, bit) && __atomic_load_n(&rusp_hub_c(base, j)->pad[0], __ATOMIC_ACQUIRE)) return 1;
         return 0;
       }
 
@@ -1643,6 +1644,7 @@ module Rusp
     ffi_func :rusp_hub_sub_stage, [:long], :long
     ffi_func :rusp_hub_sub_commit, [:long, :long], :long
     ffi_func :rusp_hub_targets, [:long, :long, :long], :long
+    ffi_func :rusp_hub_wants, [:long, :long, :long, :long], :long
     ffi_func :rusp_hub_set_backlog, [:long, :long, :long], :long
     ffi_func :rusp_hub_backlogged, [:long, :long, :long], :long
     ffi_func :rusp_pipe, [:ptr], :long

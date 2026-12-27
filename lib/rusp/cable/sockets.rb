@@ -53,6 +53,7 @@ module Rusp
       #define WSK_SEEN 128u
       #define WSK_FRAG 256u
       #define WSK_FRESH 512u /* opened since its slot's last heartbeat round */
+      #define WSK_PROBED 1024u /* sent the idle probe since it was last heard from */
 
       /* A frame (or a socket's own bytes). Shared frames (own 0) are never
          written to once built; own 1 is a socket's buffer still being added to,
@@ -578,6 +579,37 @@ module Rusp
 
       #define WSK_CARRY_MAX (WSK_MAX_FRAME + 2 * 65536)
 
+      /* A close code an endpoint may send (RFC 6455 7.4.1-2, IANA): 1000-1003,
+         1007-1014, 3000-4999. 1004-1006 and 1015 are never sent, the rest of
+         0-2999 is reserved. */
+      static int wsk_close_code_ok(int c) {
+        return (c >= 1000 && c <= 1003) || (c >= 1007 && c <= 1014) || (c >= 3000 && c <= 4999);
+      }
+
+      /* Is s[0, n) UTF-8 (no overlong form, surrogate, or code point past U+10FFFF)? */
+      static int wsk_utf8(const unsigned char *s, long n) {
+        long i = 0;
+        while (i < n) {
+          unsigned char c = s[i];
+          if (c < 0x80) { i++; continue; }
+          long k;
+          unsigned int cp, min;
+          if (c >= 0xC2 && c <= 0xDF) { k = 1; cp = c & 0x1F; min = 0x80; }
+          else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0F; min = 0x800; }
+          else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07; min = 0x10000; }
+          else return 0;
+          if (n - i <= k) return 0;
+          for (long j = 1; j <= k; j++) {
+            unsigned char d = s[i + j];
+            if ((d & 0xC0) != 0x80) return 0;
+            cp = (cp << 6) | (d & 0x3F);
+          }
+          if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return 0;
+          i += k + 1;
+        }
+        return 1;
+      }
+
       /* Bytes read from socket fd: r in rb (the loop's read buffer), or, with
          rb NULL, r in s. They follow what the socket carried from earlier
          reads; parsing starts in rb itself when nothing was carried, in wb
@@ -589,6 +621,7 @@ module Rusp
         wsk *k = wsk_get(l, fd);
         if (!k || r < 0) return -1;
         if (!(k->flags & WSK_WWAIT)) k->last_ms = now; /* a socket waiting to write is timed from its last progress */
+        k->flags &= ~WSK_PROBED;
         if (k->flags & (WSK_CLOSING | WSK_DEAD)) { /* closing: what it sends is not read */
           if (k->x && k->x->inlen) { k->x->inlen = 0; wsk_x_trim(k); }
           return -1;
@@ -690,7 +723,21 @@ module Rusp
               return 3;
             }
           } else if (op == 8) {
-            wsk_frame_own(l, k, 8, b + p, plen >= 2 ? 2 : 0);
+            /* RFC 6455 5.5.1, 7.4: a close carries nothing, or a code an
+               endpoint may send and a UTF-8 reason. That is answered with
+               the same code; anything else is a protocol error (1002; 1007
+               for a reason that is not UTF-8), not echoed. */
+            if (plen == 0) {
+              wsk_frame_own(l, k, 8, b + p, 0);
+            } else if (plen == 1 || !wsk_close_code_ok(((int)b[p] << 8) | b[p + 1])) {
+              wsk_fail(l, k, 1002);
+              return -1;
+            } else if (!wsk_utf8(b + p + 2, plen - 2)) {
+              wsk_fail(l, k, 1007);
+              return -1;
+            } else {
+              wsk_frame_own(l, k, 8, b + p, 2);
+            }
             k->flags |= WSK_CLOSING;
             return -1;
           } else if (op == 9) {
@@ -1417,8 +1464,11 @@ module Rusp
           int64_t idle = l->now - k->last_ms;
           if ((k->flags & WSK_WWAIT) && (idle > write_ms || wsk_queued(k) > l->max_queue)) { wsk_kill(l, k); cut++; continue; }
           if (idle_ms <= 0 || idle <= idle_ms / 2) continue;
-          if (idle > idle_ms) { wsk_kill(l, k); cut++; }
-          else if (!(k->flags & WSK_CLOSING) && l->probe) wsk_share(l, k, l->probe);
+          /* Closed only once it was probed and still said nothing: a visit
+             that came late (a loop that slept through a busy second) found
+             a socket already past the limit and closed it unasked. */
+          if (idle > idle_ms && (k->flags & WSK_PROBED)) { wsk_kill(l, k); cut++; }
+          else if (!(k->flags & WSK_CLOSING) && l->probe) { wsk_share(l, k, l->probe); k->flags |= WSK_PROBED; }
         }
         return cut;
       }
@@ -1579,6 +1629,7 @@ module Rusp
       /* ---- the upgrade handshake --------------------------------------------------------- */
 
       #define WSK_HS_ANY_ORIGIN 1u
+      #define WSK_HS_HTTPS 2u /* TLS is terminated in front of the app (RUSP_FORCE_SSL) */
       #define WSK_HS_MAX 16384 /* a longer upgrade request goes the general way */
       #define WSK_HS_LINES 128
 
@@ -1657,7 +1708,7 @@ module Rusp
         if (!pathok) return 0;
         i += 11;
         /* the field lines: name ":" value CRLF, up to the blank line at n - 2 */
-        long hv[7][2] = {{0}};  /* host, origin, upgrade, connection, key, version, protocol */
+        long hv[8][2] = {{0}};  /* host, origin, upgrade, connection, key, version, protocol, x-forwarded-proto */
         long ks[WSK_HS_LINES], kl[WSK_HS_LINES]; /* the lines kept with the head */
         int seen = 0, nf = 0, nk = 0;
         while (i < n - 2) {
@@ -1685,6 +1736,8 @@ module Rusp
             if (wsk_ieq(nm, nl, "sec-websocket-key")) which = 4;
             else if (wsk_ieq(nm, nl, "sec-websocket-version")) which = 5;
             else if (wsk_ieq(nm, nl, "sec-websocket-protocol")) which = 6;
+          } else if (wsk_ieq(nm, nl, "x-forwarded-proto")) {
+            which = 7;
           } else if (wsk_ieq(nm, nl, "content-length") || wsk_ieq(nm, nl, "transfer-encoding")) {
             return 0; /* a body on an upgrade: the general way */
           }
@@ -1705,12 +1758,22 @@ module Rusp
         if (kn < 1 || kn > 256) return 0;
         int proto = (seen & 0x40) && wsk_has(b + hv[6][0], hv[6][1], "actioncable-v1-json", 0);
         /* the Origin (Rusp.cable_origin_allowed?): none, empty, or the
-           request's own Host; any other the general way decides */
+           request's own scheme and Host; any other the general way decides.
+           The scheme is https when TLS is terminated in front of the app or
+           X-Forwarded-Proto's first value says so (Rusp.cable_https?). */
         if ((seen & 2) && hv[1][1] > 0 && !(l->hsflags & WSK_HS_ANY_ORIGIN)) {
+          int https = (l->hsflags & WSK_HS_HTTPS) != 0;
+          if (!https && (seen & 0x80)) {
+            long ps = hv[7][0], pe = ps;
+            for (long q = ps; q < ps + hv[7][1]; q++) if (b[q] >= 128) return 0; /* (only ASCII is read the same on both paths) */
+            while (pe < hv[7][0] + hv[7][1] && b[pe] != ',') pe++;
+            while (pe > ps && (b[pe - 1] == 32 || b[pe - 1] == 9)) pe--;
+            https = wsk_ieq(b + ps, pe - ps, "https");
+          }
           const unsigned char *o = b + hv[1][0];
           long on = hv[1][1];
           if (o[on - 1] == '/') on--;
-          long sk = on >= 8 && wsk_ieq(o, 8, "https://") ? 8 : on >= 7 && wsk_ieq(o, 7, "http://") ? 7 : 0;
+          long sk = https ? (on >= 8 && wsk_ieq(o, 8, "https://") ? 8 : 0) : (on >= 7 && wsk_ieq(o, 7, "http://") ? 7 : 0);
           long hn = hv[0][1];
           if (!sk || !(seen & 1) || hn == 0 || on - sk != hn) return 0;
           const unsigned char *hs = b + hv[0][0];

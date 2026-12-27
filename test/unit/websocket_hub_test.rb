@@ -255,6 +255,32 @@ class HubRingTest < Rusp::TestCase
     assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
   end
 
+  # Broadcasts went to the workers in a 64-bit mask of consumer slots, so
+  # a worker past the 62nd never heard one. Each slot is asked on its own.
+  def test_every_consumer_slot_is_a_target_past_the_62nd
+    base = Rusp::CableNative.rusp_hub_create(2, 70, 4096)
+    refute_equal 0, base
+    bit = Rusp::CableNative.rusp_hub_bit("room:1")
+    [5, 62, 63, 69].each do |j|
+      Rusp::CableNative.rusp_hub_set_alive(base, j, 1)
+      Rusp::CableNative.rusp_hub_sub_begin
+      Rusp::CableNative.rusp_hub_sub_stage(bit)
+      Rusp::CableNative.rusp_hub_sub_commit(base, j)
+    end
+    Rusp::CableNative.rusp_hub_set_alive(base, 64, 1) # live, not subscribed
+    assert_equal 4, Rusp::CableNative.rusp_hub_targets(base, 0, bit)
+    assert_equal 1, Rusp::CableNative.rusp_hub_wants(base, 0, 69, bit)
+    assert_equal 1, Rusp::CableNative.rusp_hub_wants(base, 0, 63, bit)
+    assert_equal 0, Rusp::CableNative.rusp_hub_wants(base, 0, 64, bit)
+    assert_equal 1, Rusp::CableNative.rusp_hub_wants(base, 0, 64, -1) # a framework record: every live one
+    assert_equal 0, Rusp::CableNative.rusp_hub_wants(base, 69, 69, bit) # never itself
+    assert_equal 0, Rusp::CableNative.rusp_hub_wants(base, 0, 70, bit) # no such slot
+    assert_equal 3, Rusp::CableNative.rusp_hub_targets(base, 62, bit)
+    assert_equal 0, Rusp::CableNative.rusp_hub_backlogged(base, 0, bit)
+    Rusp::CableNative.rusp_hub_set_backlog(base, 69, 1)
+    assert_equal 1, Rusp::CableNative.rusp_hub_backlogged(base, 0, bit)
+  end
+
   def test_a_full_ring_takes_what_fits
     base = Rusp::CableNative.rusp_hub_create(2, 2, 4096)
     big = "y" * 5000

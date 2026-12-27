@@ -450,7 +450,7 @@ module Rusp
       @ws_fast = false
       if RUSP_WEBSOCKETS && !Native::INTERPRETED && app.cable_enabled && !Rusp.cable_connects?
         app.cable_paths.each { |cp| WsNative.rusp_ws_cable_path(@ws, cp, cp.bytesize) }
-        WsNative.rusp_ws_hs_flags(@ws, $rusp_cable_origins.include?("*") ? 1 : 0)
+        WsNative.rusp_ws_hs_flags(@ws, ($rusp_cable_origins.include?("*") ? 1 : 0) | (ENV["RUSP_FORCE_SSL"] == "1" ? 2 : 0))
         @ws_fast = true
       end
       # The last stream looked up by name, and its id (cable_sid): a
@@ -978,7 +978,7 @@ module Rusp
         req.rusp_view_scratch = @view_scratch
         @work += 1
         if RUSP_WEBSOCKETS && @app.cable_enabled && @app.cable_path?(req.path)
-          unless Rusp.cable_origin_allowed?(req.header("origin"), req.header("host"))
+          unless Rusp.cable_origin_allowed?(req.header("origin"), req.header("host"), Rusp.cable_https?(req.header("x-forwarded-proto")))
             error_to(out, 403) # cross-site WebSocket hijacking (lib/rusp/security/origin.rb)
             c.closing = true
             off = len
@@ -1638,7 +1638,12 @@ module Rusp
       # (with elastic workers the board's heartbeat stays within
       # Elastic::STUCK_MS, or a loop holding idle keep-alive connections
       # would look stuck to the supervisor)
-      @el ? 400 : 1000
+      most = @el ? 400 : 1000
+      # A short WebSocket idle timeout is looked at four times within it: an
+      # idle socket gets its probe, then its close, on time.
+      lim = @cfg.ws_idle_timeout_ms
+      most = lim / 4 if RUSP_WEBSOCKETS && @n_ws > 0 && lim > 0 && lim / 4 < most
+      most < w ? w : most
     end
 
     # The cable heartbeat interval (default 3 s; the stock client calls a
@@ -2103,13 +2108,14 @@ module Rusp
       # Only the workers with subscribers for this stream (their filters
       # in the hub): an app whose sockets all live on this worker writes
       # no ring and wakes nobody.
-      mask = CableNative.rusp_hub_targets(base, me, Hub.bit(stream))
-      return if mask == 0
+      bit = Hub.bit(stream)
+      return if CableNative.rusp_hub_targets(base, me, bit) == 0
       rec = Hub.record(stream, payload).force_encoding(Encoding::BINARY)
       j = 0
       n = @hub_out.size
       while j < n
-        if j < 62 && (mask >> j) & 1 == 1
+        # (every worker's slot: a mask of them stopped at the 62nd)
+        if CableNative.rusp_hub_wants(base, me, j, bit) == 1
           o = @hub_out[j]
           if o.bytesize - @hub_off[j] > Hub::MAX_BACKLOG
             Rusp.log("broadcast hub: dropping a message for stalled worker #{j}")
