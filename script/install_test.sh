@@ -31,10 +31,13 @@ elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 trap cleanup EXIT
 
 step "gem install $(basename "$GEM") (scratch HOME $HOME)"
-# (--no-format-executable: the command is `rusp` even where RubyGems would
-# name it after the Ruby, as openSUSE's does)
-gem install --local --no-document --no-format-executable "$GEM"
-command -v rusp >/dev/null || { ls -la "$WORK/gems/bin"; echo "FAIL: gem install made no rusp command"; exit 1; }
+gem install --local --no-document "$GEM"
+# openSUSE's RubyGems names the command after the Ruby (rusp.ruby4.0), as
+# docs/installation.md says; the steps below call it rusp
+if ! command -v rusp >/dev/null; then
+  for f in "$WORK"/gems/bin/rusp.*; do [ -x "$f" ] && ln -s "$f" "$WORK/gems/bin/rusp" && echo "(the command is $(basename "$f"))" && break; done
+fi
+command -v rusp >/dev/null || { ls -la "$WORK/gems/bin" || true; echo "FAIL: gem install made no rusp command"; exit 1; }
 rusp --version
 
 step "rusp check --fix${ASSETS:+ --from $ASSETS}"
