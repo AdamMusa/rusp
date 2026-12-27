@@ -463,8 +463,12 @@ that version is released with:
    Spinel with Fluxpinel, as `rusp check --fix` does, into
    `~/.cache/rusp/<version>/` and `~/.cache/rusp/spinel/<rev>/`.
 2. In the app it moves `rusp.lock` (`spinel` and `rusp`) and the Gemfile's
-   `gem "rusp"` and `gem "rusp_*"` lines to that version. It never touches
-   the app's code.
+   `gem "rusp"` and `gem "rusp_*"` lines to that version. Moving to
+   0.1.0.alpha3 or later, it adds `gem "rusp_linter"` and
+   `gem "rusp_console"` to the development group when the Gemfile lacks
+   them (`rusp lint` and `rusp console` need the line; both ship with the
+   framework), and moving back before that version takes them out. It
+   never touches the app's code.
 3. It shows the CHANGELOG entries between the two versions, breaking
    changes first, and runs `rusp check --fix` (which also compiles the new
    version's SQLite; it changes no app code), listing what it finds.
