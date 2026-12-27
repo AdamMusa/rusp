@@ -142,21 +142,26 @@ module Rusp
       static int64_t tm_nslots = 0, tm_nworkers = 0;
       static double tm_rate = 0.1;
       static int64_t tm_slow_us = 500000;
-      static uint64_t tm_rng = 0x9E3779B97F4A7C15ULL;
-      static tm_trace tm_cur;
-      static int tm_active = 0, tm_sampled = 0;
-      static int64_t tm_t0 = 0;
-      static int tm_stack[TM_STACK];
-      static int tm_depth = 0;
-      static int tm_route_idx = -1;
-      static int64_t tm_last_dur = 0;
+      static _Thread_local uint64_t tm_rng = 0x9E3779B97F4A7C15ULL;
+      /* The request being traced and the filter's output: per thread, since
+         a process's event loops run in parallel threads (RUSP_THREADS), and
+         a shared tm_out let one thread's log line overwrite -- or realloc
+         from under -- another's (a heap use-after-free in tm_redact). The
+         shared-memory slot and rings above stay per process. */
+      static _Thread_local tm_trace tm_cur;
+      static _Thread_local int tm_active = 0, tm_sampled = 0;
+      static _Thread_local int64_t tm_t0 = 0;
+      static _Thread_local int tm_stack[TM_STACK];
+      static _Thread_local int tm_depth = 0;
+      static _Thread_local int tm_route_idx = -1;
+      static _Thread_local int64_t tm_last_dur = 0;
       static int64_t tm_wall_off = 0; /* wall clock = monotonic + this (refreshed every second) */
-      static int tm_hdr_done = 0;      /* the request's header block was read (traceparent, X-Request-Id) */
-      static int tm_ids = 0;           /* trace and span ids drawn (lazily: only kept traces need them) */
+      static _Thread_local int tm_hdr_done = 0;      /* the request's header block was read (traceparent, X-Request-Id) */
+      static _Thread_local int tm_ids = 0;           /* trace and span ids drawn (lazily: only kept traces need them) */
       static int tm_unmatched = -1;    /* route-table index of "(unmatched)" */
       static tm_tick *tm_sec_tick(int64_t sec);
-      static char *tm_out = 0;
-      static size_t tm_out_len = 0, tm_out_cap = 0;
+      static _Thread_local char *tm_out = 0;
+      static _Thread_local size_t tm_out_len = 0, tm_out_cap = 0;
 
       /* Monotonic microseconds. On macOS mach_absolute_time is a register
          read (clock_gettime costs several times more), and the hot path
@@ -178,11 +183,15 @@ module Rusp
         struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
         return (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
       }
+      static void tm_seed(void);
+      static _Thread_local int tm_rng_seeded = 0; /* (a thread other than the one that ran tm_seed) */
       static uint64_t tm_rand(void) {
+        if (!tm_rng_seeded) { tm_rng_seeded = 1; tm_seed(); }
         uint64_t x = tm_rng; x ^= x >> 12; x ^= x << 25; x ^= x >> 27; tm_rng = x;
         return x * 0x2545F4914F6CDD1DULL;
       }
       static void tm_seed(void) {
+        tm_rng_seeded = 1;
         tm_rng ^= (uint64_t)tm_wall_us() * 0x9E3779B97F4A7C15ULL ^ ((uint64_t)getpid() << 32);
         if (!tm_rng) tm_rng = 1;
         int fd = open("/dev/urandom", O_RDONLY);
@@ -1053,7 +1062,7 @@ module Rusp
       long rusp_tm_active(void) { return tm_active; }
 
       const char *rusp_tm_traceparent(void) {
-        static char tp[64];
+        static _Thread_local char tp[64];
         if (!tm_active) return "";
         tm_need_ids();
         char tid[33]; tm_hex(tm_cur.tid, 16, tid);
@@ -1183,7 +1192,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static uint64_t seen[TM_ROUTES * 4]; int nseen = 0;
+        static _Thread_local uint64_t seen[TM_ROUTES * 4]; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1232,7 +1241,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static uint64_t seen[TM_SQLS * 8]; int nseen = 0;
+        static _Thread_local uint64_t seen[TM_SQLS * 8]; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1266,7 +1275,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static uint64_t seen[TM_SERIES * 8]; int nseen = 0;
+        static _Thread_local uint64_t seen[TM_SERIES * 8]; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1385,7 +1394,7 @@ module Rusp
         }
         qsort(refs, n, sizeof(tm_ref), tm_ref_cmp);
         long out = 0;
-        static tm_trace t;
+        static _Thread_local tm_trace t;
         for (size_t k = 0; k < n && out < limit; k++) {
           tm_slot *s = tm_slot_at(refs[k].slot);
           tm_trace *src = refs[k].ring ? &s->keep[refs[k].idx] : &s->traces[refs[k].idx];
@@ -1419,7 +1428,7 @@ module Rusp
         uint8_t want[16];
         if (!tm_unhex(hex, 16, want)) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static tm_trace t;
+        static _Thread_local tm_trace t;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1486,8 +1495,8 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static uint64_t seen[TM_ERRS * 8]; int nseen = 0;
-        static tm_err e, x;
+        static _Thread_local uint64_t seen[TM_ERRS * 8]; int nseen = 0;
+        static _Thread_local tm_err e, x;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1523,7 +1532,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static uint64_t seen[TM_STREAMS * 8]; int nseen = 0;
+        static _Thread_local uint64_t seen[TM_STREAMS * 8]; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;

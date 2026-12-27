@@ -12,6 +12,8 @@
 #   escape  Escape's in-place writers (html, JSON strings, Escape.int_into)
 #   rsa     RSA's private operation (rusp_rsa_private: CRT, blinding, the
 #           check) on mutated keys, messages and blinding pairs
+#   filter  Telemetry's secret filter (rusp_tm_filter: every log line goes
+#           through it), also from four threads at once
 #
 #   ruby test/fuzz/native.rb                        # every target, FUZZ_NATIVE_ITERS each
 #   FUZZ_NATIVE_ITERS=5000000 FUZZ_SEED=7 ruby test/fuzz/native.rb pg mysql
@@ -27,7 +29,7 @@ ITERS = (ENV["FUZZ_NATIVE_ITERS"] || 300_000).to_i
 # (each RSA input is a few private-key operations under ASan)
 RSA_ITERS = (ENV["FUZZ_NATIVE_RSA_ITERS"] || 1500).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa filter] : ARGV.dup
 $stdout.sync = true
 FileUtils.mkdir_p(DIR)
 
@@ -53,6 +55,7 @@ write_frag("frag_pg.c", fragment("gems/rusp_pg/postgresql.rb", "module PGNative"
 write_frag("frag_my.c", fragment("gems/rusp_mysql/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
+write_frag("frag_tm.c", fragment("lib/rusp/telemetry/native.rb"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
@@ -170,6 +173,16 @@ SEEDS["escape"] = [
   "<script>alert('x')</script> & \"quoted\" \u2028 line \u2029 sep",
   "\x00\x01\x1f\x7f\\\"\n\r\t\b\f\xe2\x80\xa8\xe2\x80\xe2\x80\xa9\xe2", "&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&<<<<<<<<<<",
   "caf\u00e9 \u2603 \xff\xfe invalid utf-8 \xc3", ("a" * 15) + "<" + ("b" * 17) + "'"
+]
+
+SEEDS["filter"] = [
+  "GET /users?user[password]=hunter2&user[name]=ann&token=abc -> 302 (3ms) [rid]",
+  "POST /login?user%5Bpassword%5D=pw&remember=1 -> 200",
+  "{\"accessToken\":\"abc\",\"clientSecret\":\"x\",\"api_key\": \"k\"}",
+  "Authorization: Bearer abc.def\r\nCookie: _rusp_session=xyz; theme=dark\r\nX-Api-Key: k\r\n",
+  "ActiveRecord error: password_digest can't be blank (secret=\"s3\", passwd='p')",
+  "tokenizer=1 AuthorizationNotPerformed: isPasswordValid=true signature=ab%2F",
+  "q=x\u0000y&otp: 123456, private_key=-----BEGIN"
 ]
 
 # rsa seeds: real keys packed as RSA::PrivateKey packs them, a message < n

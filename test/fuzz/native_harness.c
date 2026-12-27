@@ -15,7 +15,11 @@
              drives them, then every cell and name read back;
      escape  Escape's in-place writers (html, JSON string, integer, the
              streamed-row html) against reference escapers, over a stand-in
-             for Spinel's String runtime whose growth moves the buffer.
+             for Spinel's String runtime whose growth moves the buffer;
+     filter  Telemetry's secret filter (rusp_tm_filter, every log line):
+             bounds, no NUL before the end, idempotent; first from four
+             threads at once against single-threaded answers (event loops
+             of one process run in parallel threads).
 
    usage: native_harness TARGET ITERS SEED FILE... */
 #include <stdio.h>
@@ -55,6 +59,8 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_my.c"      /* gems/rusp_mysql/mysql.rb (MyNative) */
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 #include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
+#include "frag_tm.c"      /* lib/rusp/telemetry/native.rb */
+#include <pthread.h>
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -415,14 +421,73 @@ static void t_rsa(const uint8_t *d, size_t n0) {
   free(key); free(msg); free(rb); free(m); free(r);
 }
 
+/* ---- filter --------------------------------------------------------------- */
+static void t_filter(const uint8_t *d, size_t n) {
+  uint8_t *src = dup_exact(d, n);
+  const char *out = rusp_tm_filter((const char *)src, (long)n);
+  size_t k = strlen(out);
+  CHECK(k < tm_out_cap); /* (the output is cut at the buffer, never past it) */
+  /* all of it is readable as a C string (a NUL in the text cut the line) */
+  char *ref = malloc(tm_out_cap);
+  CHECK(tm_redact((const char *)src, n, ref, tm_out_cap) == k);
+  free(ref);
+  char *once = malloc(k + 1); memcpy(once, out, k + 1);
+  if (k == n && memcmp(once, src, n) == 0) {
+    /* nothing filtered */
+  } else {
+    deep++;
+  }
+  /* filtering what was filtered changes nothing (the marker is no secret) */
+  const char *twice = rusp_tm_filter(once, (long)k);
+  CHECK(strlen(twice) == k && memcmp(twice, once, k) == 0);
+  free(once); free(src);
+}
+
+/* Four threads filter lines of many sizes at once; each answer must be the
+   one a single thread computed (a shared output buffer was overwritten,
+   or reallocated from under another thread's tm_redact). */
+#define FT_N 24
+static char *ft_in[FT_N], *ft_want[FT_N]; static size_t ft_len[FT_N];
+static long ft_bad = 0;
+static void *ft_run(void *arg) {
+  long id = (long)arg;
+  for (int r = 0; r < 400; r++) {
+    int i = (int)((r * 7 + id * 5) % FT_N);
+    const char *got = rusp_tm_filter(ft_in[i], (long)ft_len[i]);
+    if (strcmp(got, ft_want[i]) != 0) __atomic_fetch_add(&ft_bad, 1, __ATOMIC_SEQ_CST);
+  }
+  return NULL;
+}
+static void filter_threads(void) {
+  for (int i = 0; i < FT_N; i++) {
+    size_t n = 64 + ((size_t)i * i * 211) % 70000;
+    char *s = malloc(n + 1);
+    for (size_t j = 0; j < n; j++) s[j] = (char)('a' + (j * 31 + i) % 26);
+    memcpy(s, "GET /x?password=", 16);
+    if (n > 40) memcpy(s + n - 20, "&token=abcdef ", 14);
+    s[n] = 0;
+    ft_in[i] = s; ft_len[i] = n;
+    const char *w = rusp_tm_filter(s, (long)n);
+    ft_want[i] = strdup(w);
+  }
+  pthread_t th[4];
+  for (long t = 0; t < 4; t++) pthread_create(&th[t], NULL, ft_run, (void *)t);
+  for (int t = 0; t < 4; t++) pthread_join(th[t], NULL);
+  cur = (uint8_t *)"threads"; curn = 7;
+  CHECK(ft_bad == 0);
+  for (int i = 0; i < FT_N; i++) { free(ft_in[i]); free(ft_want[i]); }
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) { fprintf(stderr, "usage: native_harness TARGET ITERS SEED FILE...\n"); return 2; }
   target = argv[1];
   long iters = atol(argv[2]); rs ^= (uint64_t)atol(argv[3]) * 0x9e3779b97f4a7c15ull;
   void (*fn)(const uint8_t *, size_t) =
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
-    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : NULL;
+    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa :
+    !strcmp(target, "filter") ? t_filter : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
+  if (fn == t_filter) filter_threads();
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {
     FILE *f = fopen(argv[i], "rb"); if (!f) continue;
