@@ -26,6 +26,7 @@
 # byte-identical to one of a Rusp without this file.
 $rusp_tls_lib = "" # the OpenSSL library loaded
 $rusp_tls_server = false # the server terminates TLS (set by TLSServer.setup)
+$rusp_tls_built = true # (Rusp.run refuses RUSP_TLS_CERT in a binary without this file)
 
 module Rusp
   module TLSServer

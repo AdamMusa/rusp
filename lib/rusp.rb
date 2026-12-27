@@ -43,6 +43,8 @@ $rusp_stopping = false
 # Stopping, but still serving for RUSP_DRAIN_DELAY_MS: the health check
 # answers 503 so load balancers stop sending (lib/rusp/server/server.rb).
 $rusp_draining = false
+# This binary carries TLS termination (lib/rusp/server/tls_server.rb sets it).
+$rusp_tls_built = false
 # Set by the event loop for the request it dispatches when it can retry
 # it: a write that meets SQLite's lock waits for it at most this many ms
 # (0: not at all), then unwinds the request (Rusp::WriteBusy,
@@ -373,6 +375,13 @@ module Rusp
     end
     cfg.port = port unless port.nil?
     cfg.host = host unless host.nil?
+    # A certificate given to a binary without TLS would be served as plain
+    # HTTP by an operator who believes TLS is on. (db: commands run in the
+    # tasks binary with the server's environment: not refused there.)
+    if !$rusp_tls_built && (!ENV["RUSP_TLS_CERT"].to_s.empty? || !ENV["RUSP_TLS_KEY"].to_s.empty?) &&
+       ARGV.none? { |a| a.to_s.start_with?("db:") }
+      cfg.errors << "this binary was built without TLS; rebuild with RUSP_TLS=1 (or config.tls_certificate), or unset RUSP_TLS_CERT"
+    end
     unless cfg.errors.empty?
       # (before anything starts: a reload's --check fails too, and the
       # running version keeps serving)

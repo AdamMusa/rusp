@@ -271,5 +271,16 @@ class TLSServerTest < Minitest::Test
     refute_includes bytes, "RUSP_TLS_LIB"
     assert_includes File.read(BIN + ".main.rb"), "tls_server"
     assert_includes File.binread(BIN), "libssl.so.3"
+    # ...and refuses a certificate rather than serve plain HTTP with it
+    %w[RUSP_TLS_CERT RUSP_TLS_KEY].each do |var|
+      log = File.join(WORK, "plain.log")
+      env = { "PORT" => (BASE + 5).to_s, "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "1",
+              var => Certs::CERT }
+      pid = Process.spawn(env, [PLAIN_BIN, PLAIN_BIN], out: log, err: log)
+      _, st = Timeout.timeout(20) { Process.wait2(pid) }
+      assert_equal 78, st.exitstatus, File.read(log)
+      assert_match(/cannot start: this binary was built without TLS; rebuild with RUSP_TLS=1 \(or config\.tls_certificate\), or unset RUSP_TLS_CERT/,
+                   File.read(log))
+    end
   end
 end
