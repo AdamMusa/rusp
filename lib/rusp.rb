@@ -12,7 +12,6 @@ require_relative "rusp/server/params"
 require_relative "rusp/controller/uploads"
 require_relative "rusp/crypto/aes_gcm"
 require_relative "rusp/server/request"
-require_relative "rusp/server/peer" # is a client on this machine (development's open pages)
 require_relative "rusp/server/response"
 require_relative "rusp/routing/router"
 require_relative "rusp/controller/controller"

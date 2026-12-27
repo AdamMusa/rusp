@@ -10,7 +10,9 @@
 #   RUSP_DEV_NETWORKS=*                    any client (a trusted network only)
 #
 # Other clients get what production shows: the plain error page, and the
-# tools' own access rules.
+# tools' own access rules. `rusp build` loads this file into development
+# builds (and the files that use it require it), so a release build of an
+# app without those pages has none of it.
 module Rusp
   module Peer
     ffi_source <<~C
@@ -50,6 +52,21 @@ module Rusp
     return true if nets.strip == "*"
     ip = request.remote_ip
     nets.split(",").any? { |p| !p.strip.empty? && ip.start_with?(p.strip) }
+  end
+
+  class App
+    # The detailed 500 (development's show_exceptions) only for a client on
+    # this machine; any other gets what production shows. (This file is
+    # loaded by development builds and the pages above, not by every app.)
+    alias_method :rusp_error_response_detailed, :error_response
+
+    def error_response(code, message, request)
+      return rusp_error_response_detailed(code, message, request) if code != 500 || !@show_exceptions || Rusp.dev_client?(request)
+      @show_exceptions = false
+      r = rusp_error_response_detailed(code, "Internal Server Error", request)
+      @show_exceptions = true
+      r
+    end
   end
 
   class Request

@@ -4075,10 +4075,13 @@ module RuspCLI
     has_config = compile_environments
     # the settings object only for apps with config files (or the alias names, which reopen it)
     m << "require_relative #{File.join(lib, "rusp/support/configuration").dump}\n" if has_config || compat_names_used?(".")
+    m << "require_relative #{File.join(lib, "rusp/support/tool_settings").dump}\n" if has_config && tool_settings_used? # config.admin... (cli/modules.rb)
     m << "require_relative #{File.join(root, "build/environments").dump}\n" if has_config
     m << "require_relative #{File.join(lib, "rusp").dump}\n"
     # (before anything draws routes: config/routes.rb has no /up line, cli/modules.rb)
     m << "Rusp.health_check(false)\n" if health_check_off?
+    # development builds: their detailed error pages answer only this machine (lib/rusp/server/peer.rb)
+    m << "require_relative #{File.join(lib, "rusp/server/peer").dump}\n" if dev
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)

@@ -129,45 +129,13 @@ module Rusp
       end
     end
 
-    # config.admin / config.dashboard / config.jobs / config.mailbox: the
-    # tools config/routes.rb mounts (docs/modules.md). path= moves one,
-    # enabled = false turns it off at run time (deleting its mount line
-    # leaves it out of the binary), public = true opens the dashboard or
-    # the job monitor to everyone (the admin has no such setting).
-    class Tool
-      def initialize(c, name, path_var, on_var, public_var)
-        @c = c
-        @name = name
-        @path_var = path_var
-        @on_var = on_var
-        @public_var = public_var
-      end
-
-      def path=(v)
-        @c.knob(@name + ".path", @path_var, v.to_s)
-      end
-
-      def enabled=(v)
-        @c.knob(@name + ".enabled", @on_var, v ? "1" : "0")
-      end
-
-      def public=(v)
-        raise ArgumentError, "config.#{@name}.public is not a setting (the admin is always behind its login; the mailbox is for development only)" if @public_var.empty?
-        @c.knob(@name + ".public", @public_var, v ? "1" : "0")
-      end
-    end
-
-    attr_reader :action_mailer, :active_storage, :public_file_server, :admin, :dashboard, :jobs, :mailbox
+    attr_reader :action_mailer, :active_storage, :public_file_server
 
     def initialize(source)
       @source = source
       @action_mailer = Mailer.new(self)
       @active_storage = Storage.new(self)
       @public_file_server = PublicFiles.new(self)
-      @admin = Tool.new(self, "admin", "RUSP_ADMIN_PATH", "RUSP_ADMIN", "")
-      @dashboard = Tool.new(self, "dashboard", "RUSP_DASHBOARD_PATH", "RUSP_DASHBOARD", "RUSP_DASHBOARD_PUBLIC")
-      @jobs = Tool.new(self, "jobs", "RUSP_JOBS_PATH", "RUSP_JOBS_MONITOR", "RUSP_JOBS_PUBLIC")
-      @mailbox = Tool.new(self, "mailbox", "RUSP_MAIL_INBOX_PATH", "RUSP_MAIL_INBOX", "")
       @hosts = [""]
       @hosts.pop
     end

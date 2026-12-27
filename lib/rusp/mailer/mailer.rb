@@ -41,6 +41,7 @@
 # api_token: ...` in config/app.rb compiles one in and makes it the default.
 require_relative "../net/tcp_client"
 require_relative "../net/tls"
+require_relative "../server/peer" # development's previews: clients on this machine only
 
 module Rusp
   MAILER_DEFAULTS = {}

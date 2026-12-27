@@ -665,6 +665,57 @@ class ModulesNewOptionsTest < Minitest::Test
     refute_match(/mount Rusp::(Admin|Jobs|Mailbox)/, File.read(File.join(app, "config/routes.rb")))
   end
 
+  MODULE_FILES = %w[lib/rusp/admin/ lib/rusp/auth/authorization.rb lib/rusp/jobs/monitor.rb lib/rusp/mailer/inbox.rb
+                    lib/rusp/routing/mounts.rb lib/rusp/server/peer.rb lib/rusp/support/tool_settings.rb
+                    lib/rusp/telemetry/os_data.rb lib/rusp/telemetry/dashboard].freeze
+
+  # The files a program loads (Spinel's load graph), relative to ROOT.
+  def program_files(main)
+    spinel = ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel")
+    out, = Open3.capture2e(spinel, main, "--dump-load-graph")
+    out.scan(/^file \d+ (.+)$/).flatten.map { |f| File.expand_path(f).delete_prefix(ROOT + "/") }
+  end
+
+  # The base the modules came onto (RUSP_MODULES_BASE, default master), when
+  # it is another revision than this one.
+  def base_rev
+    rev = ENV["RUSP_MODULES_BASE"] || "master"
+    base, st = Open3.capture2("git", "-C", ROOT, "rev-parse", "--verify", "-q", rev)
+    head, = Open3.capture2("git", "-C", ROOT, "rev-parse", "HEAD")
+    st.success? && base.strip != head.strip ? rev : nil
+  end
+
+  # An app with every module unmounted loads none of their code, and the
+  # framework files it loads are those of the base revision: the same
+  # sources, so the same binary (Spinel's output is a function of them).
+  def assert_loads_no_module_code(main)
+    files = program_files(main)
+    refute_empty files, "spinel --dump-load-graph #{main}"
+    lib = files.select { |f| f.start_with?("lib/") }
+    MODULE_FILES.each { |m| assert_empty lib.select { |f| f.start_with?(m) }, "#{main} loads #{m}" }
+    rev = base_rev
+    return if rev.nil?
+    lib.each do |f|
+      old, st = Open3.capture2("git", "-C", ROOT, "show", "#{rev}:#{f}")
+      next unless st.success? # a file the base did not have would have shown up above
+      assert old == File.read(File.join(ROOT, f)), "#{f} differs from #{rev}: an app without the modules would build another binary"
+    end
+  end
+
+  def test_hello_and_a_bare_app_load_no_module_code
+    assert_loads_no_module_code(File.join(ROOT, "examples/hello/app.rb"))
+    app = new_app("bare2", "--skip-tools", "--skip-auth")
+    out, st = rusp("build", "--sources", dir: app)
+    assert st.success?, out
+    main = File.join(app, "build/main.rb")
+    refute_match(%r{rusp_mount|build/modules|tool_settings}, File.read(main).sub(/\A.*?\n/, ""))
+    # (a release build: --sources is the development build, which adds lib/rusp/server/peer.rb)
+    release = File.read(main).sub("$rusp_default_env = \"development\"", "$rusp_default_env = \"production\"")
+                         .lines.reject { |l| l.include?("rusp/server/peer") }.join
+    File.write(File.join(app, "build/release_main.rb"), release)
+    assert_loads_no_module_code(File.join(app, "build/release_main.rb"))
+  end
+
   def test_admin_create_needs_the_admin_mounted
     app = new_app("noadmin", "--skip-admin")
     out, st = rusp("admin:create", "x@example.com", dir: app)

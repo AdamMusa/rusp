@@ -46,7 +46,9 @@ if SKIP_REASON.nil?
   NEW_HOME = File.read(File.join(APP, "app/views/pages/home.html.erb")).freeze
   # an existing app's config files over the generated ones
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/existing_app/."), APP)
-  File.write(File.join(APP, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/settings\", to: \"pages#settings\"\nend\n")
+  # (the generated routes keep their authentication and tools: rusp test runs the authentication's tests)
+  routes = File.join(APP, "config/routes.rb")
+  File.write(routes, File.read(routes).sub("  root \"pages#home\"\n", "  root \"pages#home\"\n  get \"/settings\", to: \"pages#settings\"\n"))
   File.write(File.join(APP, "app/controllers/pages_controller.rb"), <<~RUBY)
     class PagesController < ApplicationController
       def home

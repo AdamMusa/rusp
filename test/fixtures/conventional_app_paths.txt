@@ -137,3 +137,4 @@ db/migrate/TIMESTAMP_create_sessions.rb	rusp	the authentication rusp new generat
 test/integration/authentication_test.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
 app/admin/user_admin.rb	rusp	the admin's resource for users (rusp generate admin; --skip-admin leaves it out)
 config/admin.rb	rusp	the admin's login and access hooks over the authentication (docs/modules.md)
+rusp.lock	rusp	pins the Spinel revision the app builds with (rusp check --fix installs it)

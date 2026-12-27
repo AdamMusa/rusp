@@ -298,6 +298,16 @@ module Rusp
   end
 
   class Controller
+    # allowed_to?(:update?, @post): the policy's answer (app/policies),
+    # without raising, for showing or hiding a link; views too. Replacing
+    # the policy layer: authorize, policy_scope, policy and this are plain
+    # methods of Rusp::Controller, so a module that defines its own
+    # (another authorization library, included in ApplicationController)
+    # takes their place (docs/modules.md).
+    def allowed_to?(query, record)
+      policy(record).rusp_query(query.to_s) ? true : false
+    end
+
     # has_permission?("posts.change"): the current user's permission (views too).
     def has_permission?(code)
       Rusp::Authorization.allowed?(current_user, code.to_s)

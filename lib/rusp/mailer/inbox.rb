@@ -26,6 +26,7 @@
 # replaced by app/views/rusp_mailbox/index.html.erb and show.html.erb
 # (@inbox_messages, @inbox_message).
 require_relative "../routing/mounts"
+require_relative "../server/peer"
 
 module Rusp
   module MailInbox

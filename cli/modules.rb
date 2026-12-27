@@ -84,7 +84,8 @@ module RuspCLI
 
   # Is Rusp::Authorization compiled in: with the admin, or named by the app.
   def self.authorization_used?(tools)
-    tools.include?("admin") || app_source_match?(/Rusp::Authorization\b|\bhas_permission\?|\bpermission\?\(/)
+    tools.include?("admin") || app_source_match?(/Rusp::Authorization\b|\bhas_permission\?|\bpermission\?\(|\ballowed_to\?/) ||
+      Dir.glob("app/views/**/*.erb").any? { |f| File.read(f).match?(/\bhas_permission\?|\ballowed_to\?/) }
   end
 
   # build/routes.rb: config/routes.rb with each mount line compiled;
@@ -126,6 +127,14 @@ module RuspCLI
     return false if routes.include?("rusp/health#show") || routes.match?(/^\s*health_check\b/)
     Dir.glob("{config,app}/**/*.rb").none? do |f|
       File.read(f).lines.any? { |l| !l.strip.start_with?("#") && l.match?(/Rusp\.health_check\b/) }
+    end
+  end
+
+  # Does a config file set config.admin / dashboard / jobs / mailbox (then
+  # lib/rusp/support/tool_settings.rb is loaded after the configuration)?
+  def self.tool_settings_used?
+    Dir.glob("config/{application.rb,environments/*.rb,initializers/*.rb}").any? do |f|
+      File.read(f).lines.any? { |l| !l.strip.start_with?("#") && l.match?(/config\.(admin|dashboard|jobs|mailbox)\./) }
     end
   end
 

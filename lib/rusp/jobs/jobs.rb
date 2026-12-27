@@ -26,6 +26,7 @@
 # it is retried or discarded (see the /rusp/jobs dashboard). The same
 # process runs the scheduler (rusp/scheduler), queued event listeners
 # and the presence sweeper: they register RUNNER_HOOKS.
+require_relative "../server/peer" # development's /rusp/jobs: clients on this machine only
 $rusp_jobs_history = false # finished jobs kept for the job monitor (rusp/jobs/monitor sets it)
 
 module Rusp

@@ -21,6 +21,7 @@
 # config/telemetry.rb says `dashboard true`.
 require_relative "report"
 require_relative "os_data"
+require_relative "../server/peer"
 require_relative "../routing/mounts"
 
 $rusp_dashboard_mounted = false # config/routes.rb mounts Rusp::Dashboard (`rusp build` sets it before config/app.rb runs)
