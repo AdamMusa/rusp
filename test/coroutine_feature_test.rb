@@ -27,6 +27,7 @@ require "tmpdir"
 require "fileutils"
 require "open3"
 require "timeout"
+require "socket"
 
 ROOT = File.expand_path("..", __dir__)
 SPINEL_BIN = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
@@ -93,5 +94,88 @@ class CoroutineTest < Minitest::Test
   # must still find Rusp.co_entry.
   def test_engine_incremental_build
     assert_probe(true)
+  end
+end
+
+# The same engine inside the server: bench/fault-rusp built by bin/rusp,
+# every request on a coroutine (RUSP_PARK=1), one worker.
+class CoroutineServerTest < Minitest::Test
+  RUSP = File.join(ROOT, "bin/rusp")
+  APP = File.join(ROOT, "bench/fault-rusp/app.rb")
+  PORT = (ENV["RUSP_TEST_PORT"] || (13_060 + rand(30))).to_i
+
+  def self.server_bin
+    @server_bin ||= begin
+      out = File.join(WORK, "fault-rusp")
+      log, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", APP, "-o", out)
+      [st.success? ? out : nil, log]
+    end
+  end
+
+  def get(path)
+    s = TCPSocket.new("127.0.0.1", PORT)
+    s.write("GET #{path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    head, body = s.read.split("\r\n\r\n", 2)
+    [head[/HTTP\/1\.1 (\d+)/, 1].to_i, body.to_s]
+  ensure
+    s&.close
+  end
+
+  def with_server(env)
+    skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
+    bin, log = self.class.server_bin
+    assert bin, "bench/fault-rusp did not build:\n#{log}"
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_PARK" => "1" }.merge(env), bin,
+                        out: File::NULL, err: File::NULL, pgroup: true)
+    Timeout.timeout(30) do
+      begin
+        TCPSocket.new("127.0.0.1", PORT).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    yield
+  ensure
+    if pid
+      Process.kill("-TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+  end
+
+  # A recursion that runs into the coroutine's guard answers 500; the
+  # same worker then serves the next requests, parked or not.
+  def assert_overflow_contained(env)
+    with_server(env) do
+      code, w1 = get("/pid")
+      assert_equal 200, code
+      code, = get("/deep")
+      assert_equal 500, code
+      code, w2 = get("/pid")
+      assert_equal 200, code
+      assert_equal w1, w2, "the worker was replaced: the overflow escaped its request"
+      code, = get("/sleep?ms=20")
+      assert_equal 200, code
+    end
+  end
+
+  def test_overflow_is_a_500_compact
+    assert_overflow_contained({})
+  end
+
+  def test_overflow_is_a_500_private_stacks
+    assert_overflow_contained("RUSP_CO_COMPACT" => "0")
+  end
+
+  # Parked requests overlap: 40 requests that each wait 300 ms on one
+  # worker take about 300 ms, not 12 s.
+  def test_waits_overlap
+    with_server({}) do
+      t0 = Time.now
+      threads = Array.new(40) { Thread.new { get("/sleep?ms=300")[0] } }
+      codes = threads.map(&:value)
+      assert_equal [200] * 40, codes
+      assert Time.now - t0 < 6, "#{(Time.now - t0).round(2)} s for 40 overlapping 300 ms waits"
+    end
   end
 end

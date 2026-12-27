@@ -40,9 +40,22 @@ class FaultController < ApplicationController
     render plain: "ok"
   end
 
+  # A recursion that never ends: SystemStackError in this request only
+  # (500), the worker carries on.
+  def deep
+    render plain: depth(0).to_s
+  end
+
   # The worker that served it.
   def pid
     render plain: Rusp::Native.rusp_getpid.to_s
+  end
+
+  private
+
+  def depth(n)
+    a = [n, n + 1]
+    depth(n + 1) + a[0]
   end
 end
 
@@ -53,6 +66,7 @@ Rusp.routes do
   get "/cpu", to: "fault#cpu"
   get "/block", to: "fault#block"
   get "/pid", to: "fault#pid"
+  get "/deep", to: "fault#deep"
 end
 
 Rusp.run

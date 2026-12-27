@@ -413,7 +413,15 @@ module Rusp
       park_resume(pr)
       if pr.state == ParkedRequest::RUNNING
         @park_sc_last = sc # (free once process has written the response)
-        return pr.response
+        resp = pr.response
+        # (a request whose stack failed before it parked -- a
+        # SystemStackError, an exception that is not a StandardError --
+        # answers 500 like one that failed after)
+        return resp unless resp.nil? || pr.failed
+        r = Response.new
+        r.status = 500
+        r.body = "Internal Server Error\n"
+        return r
       end
       c.parked = true
       @park_n += 1

@@ -174,7 +174,7 @@ module Rusp
         int external;               /* resumed by its owner (a parked request's loop), not rusp_co_run */
         int compact;                /* runs on the shared run stack; parked, it keeps a copy of what it used */
         char *save; size_t saved, save_cap; /* that copy: the bytes from its sp to the run stack's top */
-        char err[96];               /* class of an exception that escaped it ("": none) */
+        char *err;                  /* class of an exception that escaped it (malloc'd; NULL: none) */
       } rusp_co;
 
       static rusp_co **rusp_co_tab;           /* by handle */
@@ -206,7 +206,7 @@ module Rusp
       static void rusp_co_roots_save(void ****buf, int *n, int *cap) {
         int total = sp_gc_nroots;
         if (*cap < total) {
-          int nc = total < 16 ? 16 : total + total / 2; /* (a parked coroutine keeps this: small) */
+          int nc = total < 8 ? 8 : total; /* (a parked coroutine keeps this: exact) */
           void ***nb = (void ***)realloc(*buf, sizeof(void **) * (size_t)nc);
           if (!nb) { fputs("rusp: out of memory (coroutine roots)\\n", stderr); _exit(70); }
           *buf = nb; *cap = nc;
@@ -358,7 +358,7 @@ module Rusp
           /* an exception no rescue in it took (SystemStackError, an
              Exception that is not a StandardError, a raise in an ensure) */
           const char *cls = sp_exc_cur_cls();
-          snprintf(c->err, sizeof c->err, "%s", cls ? cls : "an exception");
+          c->err = strdup(cls && *cls ? cls : "an exception");
           c->state = CO_FAILED;
         }
         rusp_co *r = c->resumer;
@@ -432,7 +432,7 @@ module Rusp
         }
         if (!rusp_co_compact_on && !c->map && !rusp_co_map(c)) { c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++; return -1; }
         c->slot = slot; c->state = CO_FRESH; c->resumer = NULL; c->next_free = NULL;
-        c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->err[0] = 0; c->external = 0; c->compact = 0; c->saved = 0;
+        c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->external = 0; c->compact = 0; c->saved = 0;
         rusp_co_live++; rusp_co_spawns++;
         if (rusp_co_live > rusp_co_peak) rusp_co_peak = rusp_co_live;
         return c->id;
@@ -442,6 +442,7 @@ module Rusp
 
       static void rusp_co_release(rusp_co *c) {
         c->state = CO_FREE; c->nroots = 0; c->queued = 0; c->wake_at = 0;
+        if (c->err) { free(c->err); c->err = NULL; }
         if (c->compact) {
           if (rusp_co_on_run == c) rusp_co_on_run = NULL;
           rusp_co_saved_bytes -= (long)c->saved; c->saved = 0;
@@ -504,7 +505,7 @@ module Rusp
           if (c->state == CO_PARKED) {
             size_t used = (size_t)(c->hi - (char *)c->sp);
             if (c->save_cap < used || c->save_cap > 4 * used + 4096) {
-              size_t cap = (used + 255) & ~(size_t)255;
+              size_t cap = (used + 15) & ~(size_t)15;
               char *nb = (char *)realloc(c->save, cap);
               if (!nb) { fputs("rusp: out of memory (parked coroutine)\\n", stderr); _exit(70); }
               c->save = nb; c->save_cap = cap;
@@ -534,7 +535,7 @@ module Rusp
 
       const char *rusp_co_error(long h) {
         rusp_co *c = rusp_co_get(h);
-        return c ? c->err : "";
+        return c && c->err ? c->err : "";
       }
 
       /* Parks the running coroutine: back to its resumer until resumed.
@@ -1007,9 +1008,10 @@ module Rusp
       @handle = -1
       @watcher = nil
       @child_ix = -1
-      @joiners = [0]
-      @joiners.pop
+      @joiners = NO_JOINERS # (a list of its own once someone waits)
     end
+
+    NO_JOINERS = [0].first(0).freeze
 
     # A task supervised from the start (Rusp::TaskSupervisor).
     def self.spawn_child(blk, sup, ix)
@@ -1046,9 +1048,10 @@ module Rusp
       end
       @done = true
       js = @joiners
-      @joiners = [0]
-      @joiners.pop
-      js.each { |h| Co.wake(h) }
+      unless js.empty?
+        @joiners = NO_JOINERS
+        js.each { |h| Co.wake(h) }
+      end
       w = @watcher
       w.child_exited(self) unless w.nil?
       nil
@@ -1093,7 +1096,8 @@ module Rusp
       until @done
         me = Co.current
         if me >= 0
-          @joiners << me
+          @joiners = [me] if @joiners.frozen?
+          @joiners << me unless @joiners.include?(me)
           Co.wait(-1)
         else
           Co.rusp_co_run(1 << 20)
