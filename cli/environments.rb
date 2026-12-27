@@ -48,7 +48,7 @@ module RuspCLI
     code = line.gsub(/"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'/, "\"\"").sub(/\s#.*\z/, "")
     d = code.count("([{") - code.count(")]}")
     d += 1 if code.match?(/\bdo(\s*\|[^|]*\|)?\s*\z/)
-    d += 1 if code.match?(/\A\s*(if|unless|while|until|case|begin|def|class|module)\b/) && !code.match?(/\bend\s*\z/)
+    d += 1 if code.match?(/\A\s*(if|unless|while|until|case|begin|def|class|module)\b(?!:)/) && !code.match?(/\bend\s*\z/) # (`if:` is a keyword argument)
     d -= 1 if code.strip == "end"
     d
   end
