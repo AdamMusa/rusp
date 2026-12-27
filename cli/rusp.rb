@@ -1220,6 +1220,9 @@ module RuspCLI
   # here, at build time; the app never parses it.
   def self.compile_locales
     files = Dir.glob("config/locales/**/*.yml").sort + Dir.glob("config/locales/**/*.yaml").sort
+    locale_file_globs.each do |g|
+      Dir.glob(g).sort.each { |f| files << f unless files.include?(f) || File.directory?(f) }
+    end
     pairs = []
     files.each do |f|
       data = YAML.load(File.read(f))
@@ -1234,6 +1237,21 @@ module RuspCLI
     end
     File.write("build/locales.rb", code)
     files.size
+  end
+
+  # The literal globs of `Rusp.locale_files "a/*.yml", ...` in config/**/*.rb.
+  #: () -> Array[String]
+  def self.locale_file_globs
+    out = [""].first(0)
+    Dir.glob("config/**/*.rb").sort.each do |f|
+      File.read(f).each_line do |l|
+        next if l.lstrip.start_with?("#")
+        m = l.match(/\bRusp\.locale_files\b(.*)/)
+        next if m.nil?
+        m[1].to_s.scan(/["']([^"']+)["']/).each { |x| out << x[0].to_s }
+      end
+    end
+    out
   end
 
   def self.flatten_locale(prefix, v, out)

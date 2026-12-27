@@ -26,6 +26,7 @@ module RuspCLI
   $cv_gem_removed = [["", ""]].first(0)       # [gem, what Rusp has instead]
   $cv_gem_commented = [["", ""]].first(0)     # [gem, why]
   $cv_gem_replaced = [["", ""]].first(0)      # [gem, what took its place] (database drivers -> Rusp's adapter gems)
+  $cv_gem_compat = [["", "", ""]].first(0)    # [gem, first-party gem in its place, its summary] (integration.rusp `replaces`)
   $cv_settings = [["", ""]].first(0)          # [file:line, setting] removed
   $cv_human = [["", "", ""]].first(0)         # [file:line, construct, suggested fix]
   $cv_check = [["", "", ""]].first(0)         # [kind, file:line, message] from the build
@@ -34,6 +35,10 @@ module RuspCLI
   $cv_skip = ""                               # set by a transform that leaves its file out
   $cv_src = ""
   $cv_dest = ""
+  $cv_locale_globs = [""].first(0)            # locale globs of the app's i18n load path
+  $cv_locale_globs_read = false
+  $cv_vite_out = [""].first(0)                # public/ folders of the old Vite gem's builds
+  $cv_vite_out_read = false
   $cv_gone_gems = [""].first(0)               # gems the Gemfile no longer compiles in (removed or commented)
 
   # Directories not walked, with the reason (matched against the path relative to SRC).
@@ -91,6 +96,7 @@ module RuspCLI
     "bin/thrust" => "an HTTP proxy for an app server; the binary serves directly",
     "bin/importmap" => "import maps are config/importmap.rb, read by rusp build",
     "bin/jobs" => "the job runner is part of the binary",
+    "bin/vite" => "the command of the old stack's Vite gem: `rusp build` runs vite build, `rusp server` Vite's dev server",
     "bin/kamal" => "Kamal's command: a Rusp app deploys as one binary (docs/deploy.md)",
     "bin/docker-entrypoint" => "the entrypoint of a Ruby image; Rusp's Dockerfile runs the binary",
     "bin/ci" => "a CI runner script; bin/rusp test runs the tests",
@@ -176,6 +182,9 @@ module RuspCLI
     "rails-controller-testing" => "assigns and assert_template are not needed: rusp test's integration tests",
     "lograge" => "", "dotenv" => "", "dotenv-rails" => "", "rack-mini-profiler" => "", "i18n" => "", "rails-i18n" => "",
     "jsbundling-rails" => "Rusp serves import maps, or builds a Vite frontend (docs/views-and-frontend.md)",
+    "vite_rails" => "Vite is built in: rusp build runs vite build and embeds its output, rusp server runs Vite's dev server (config/vite.json is read), the vite_ tag helpers",
+    "vite_ruby" => "Vite is built in (rusp build, rusp server, config/vite.json)",
+    "vite_plugin_legacy" => "Vite is built in (rusp build, rusp server); legacy builds come from the frontend's own vite.config",
     "cssbundling-rails" => "Rusp serves app/assets as they are, or builds a Vite frontend"
   }
 
@@ -340,11 +349,22 @@ module RuspCLI
       path = File.join(src, r)
       if File.directory?(path)
         reason = CONVERT_SKIP_DIRS[r].to_s
+        if reason.empty? && convert_vite_output_dirs.include?(r)
+          reason = "files the old stack's Vite gem built: `rusp build` builds the frontend and embeds it under /vite/"
+        end
         if reason.empty? && r.start_with?("vendor/") && r != "vendor/javascript" && !r.start_with?("vendor/javascript/")
           reason = r == "vendor/bundle" || r == "vendor/cache" ? "installed gems (Bundler): Rusp compiles the gems the Gemfile keeps" : "vendored files Rusp does not read"
         end
         if reason.empty? && rel.empty? && !CONVERT_TOP_DIRS.include?(c)
           reason = "not part of the app's code: Rusp does not read it"
+          # locale files an initializer loads from here (Rusp.locale_files) come along
+          globs = convert_locale_globs.select { |g| g.start_with?(c + "/") }
+          unless globs.empty?
+            globs.each do |g|
+              Dir.glob(File.join(src, g)).sort.each { |f| out << f.delete_prefix(src + "/") unless File.directory?(f) }
+            end
+            reason = "not part of the app's code: Rusp does not read it (its locale files are kept: Rusp.locale_files)"
+          end
         end
         if !reason.empty?
           $cv_left << [r + "/", reason] if convert_has_files?(path)
@@ -376,6 +396,7 @@ module RuspCLI
   def self.convert_skip_reason(rel)
     base = File.basename(rel)
     return "-" if base == ".keep" || base == ".gitkeep" || base == ".DS_Store" || rel == "Gemfile" # the Gemfile: convert_gemfile
+    return "" if convert_frontend_file?(rel)
     r = CONVERT_SKIP_FILES[rel].to_s
     return r unless r.empty?
     dest = File.join($cv_dest, rel)
@@ -415,7 +436,53 @@ module RuspCLI
 
   CONVERT_CONFIG_FILES = %w[config/application.rb config/routes.rb config/database.yml config/storage.yml config/cable.yml
                             config/cache.yml config/queue.yml config/importmap.rb config/schedule.rb config/telemetry.rb
-                            config/admin.rb]
+                            config/admin.rb config/vite.json]
+
+  # The JavaScript frontend's own files at the top of an app that builds one
+  # with Vite (or a package.json build script): kept, `rusp build` and
+  # `rusp server` run the frontend from them (cli/frontend.rb).
+  #: (String) -> bool
+  def self.convert_frontend_file?(rel)
+    return false if rel.include?("/")
+    return false unless rel.match?(/\A(package\.json|package-lock\.json|yarn\.lock|pnpm-lock\.yaml|pnpm-workspace\.yaml|bun\.lockb?|\.npmrc|\.nvmrc|\.node-version|tsconfig(\.[\w-]+)?\.json|jsconfig\.json|vite\.config\.[cm]?[jt]s|postcss\.config\.[cm]?js|tailwind\.config\.[cm]?[jt]s)\z/)
+    convert_src_frontend?
+  end
+
+  # Does SRC build a frontend from its root (a package.json with a Vite
+  # config or a "build" script)?
+  #: () -> bool
+  def self.convert_src_frontend?
+    pj = File.join($cv_src, "package.json")
+    return false unless File.file?(pj)
+    return true unless frontend_vite_config($cv_src).empty?
+    File.read(pj).match?(/"build"\s*:/)
+  end
+
+  # public/ folders the old stack's Vite gem built into (config/vite.json's
+  # publicOutputDir of every environment, and its default, vite).
+  #: () -> Array[String]
+  def self.convert_vite_output_dirs
+    return $cv_vite_out if $cv_vite_out_read
+    $cv_vite_out_read = true
+    out = $cv_vite_out
+    path = File.join($cv_src, "config/vite.json")
+    return out unless File.file?(path)
+    out << "public/vite"
+    data = begin
+      YAML.load(File.read(path))
+    rescue StandardError
+      nil
+    end
+    if data.is_a?(Hash)
+      data.each do |_env, h|
+        next unless h.is_a?(Hash)
+        d = h["publicOutputDir"]
+        x = "public/" + d.to_s.delete_prefix("/").delete_suffix("/")
+        out << x unless d.nil? || d.is_a?(Hash) || d.to_s.empty? || out.include?(x)
+      end
+    end
+    out
+  end
 
   #: (String) -> bool
   def self.convert_doc_file?(rel)
@@ -613,6 +680,13 @@ module RuspCLI
         i += 1
         next
       end
+      fe = config_foreign_block_end(lines, i)
+      if fe >= 0
+        # another library's configure block: its settings are its own
+        (i..fe).each { |k| out << lines[k].to_s }
+        i = fe + 1
+        next
+      end
       key = config_setting(line)
       if key.empty? || line.lstrip.start_with?("#")
         out << line
@@ -666,6 +740,11 @@ module RuspCLI
     base = File.basename(rel)
     code = convert_code_lines(src)
     known = CONVERT_SKIP_INITIALIZERS[base].to_s
+    if base == "content_security_policy.rb"
+      out = convert_csp(src)
+      return out if $cv_skip.empty? && !out.empty?
+      $cv_skip = ""
+    end
     if !known.empty?
       unless code.empty?
         first = code[0]
@@ -678,6 +757,8 @@ module RuspCLI
       $cv_skip = "only comments"
       return src
     end
+    src = convert_i18n_lines(src)
+    code = convert_code_lines(src)
     # a hook or a class Rusp does not have
     CONVERT_HOOKS.each do |h|
       hit = code.find { |c| c[1].include?(h[0].to_s) }
@@ -700,6 +781,107 @@ module RuspCLI
     if rest.empty?
       $cv_skip = "only settings Rusp does not use"
       return src
+    end
+    out
+  end
+
+  # config/initializers/content_security_policy.rb: the policy block as
+  # Rusp's (its directives are the same methods), the nonce directives as
+  # :nonce sources (Rusp makes a random nonce per response), report-only
+  # as report_only: true. "" when the file holds anything else.
+  #: (String) -> String
+  def self.convert_csp(src)
+    lines = src.lines
+    nonce = [""].first(0)
+    report_only = false
+    lines.each do |l|
+      c = gen_strip_comment(l.chomp).strip
+      if (m = c.match(/\Aconfig\.content_security_policy_nonce_directives\s*=\s*(.*)\z/))
+        m[1].to_s.scan(/[a-z]+-src(?:-elem)?/).each { |d| nonce << d.tr("-", "_") }
+      elsif c.match?(/\Aconfig\.content_security_policy_report_only\s*=\s*true\z/)
+        report_only = true
+      end
+    end
+    out = +""
+    wrapped = false
+    in_policy = false
+    pind = ""
+    done = false
+    lines.each do |l|
+      c = gen_strip_comment(l.chomp).strip
+      if !in_policy && c.match?(/\ARails\.application\.configure\s+do\z/)
+        wrapped = true
+        next
+      end
+      if !in_policy && (m = l.match(/\A(\s*)config\.content_security_policy\s+do\s*\|(\w+)\|\s*\z/))
+        in_policy = true
+        pind = m[1].to_s
+        out << "Rusp.content_security_policy#{report_only ? "(report_only: true)" : ""} do |#{m[2]}|\n"
+        next
+      end
+      if in_policy
+        if l.rstrip == pind + "end"
+          out << "end\n"
+          in_policy = false
+          done = true
+          next
+        end
+        line = l.start_with?(pind) ? l[pind.length..].to_s : l
+        if (m = line.match(/\A(\s*\w+\.)(\w+)(\s+)(.*?)\s*\z/)) && nonce.include?(m[2].to_s) && !m[4].to_s.include?(":nonce")
+          line = "#{m[1]}#{m[2]}#{m[3]}#{m[4]}, :nonce\n"
+        end
+        out << line
+        next
+      end
+      next if c.empty? && out.empty?
+      next if c.start_with?("#") && !done
+      next if c.match?(/\Aconfig\.content_security_policy_(nonce_generator|nonce_directives|report_only)\b/) || c.match?(/\A->|\A\}/)
+      next if wrapped && c == "end"
+      if !c.empty? && !c.start_with?("#")
+        $cv_skip = "x"
+        return ""
+      end
+    end
+    return "" unless done
+    $cv_notes << "the policy block as Rusp.content_security_policy#{nonce.empty? ? "" : " (nonce for #{nonce.map { |n| n.tr("_", "-") }.join(", ")})"}"
+    out
+  end
+
+  # The locale globs the app's initializers add to the i18n load path.
+  #: () -> Array[String]
+  def self.convert_locale_globs
+    return $cv_locale_globs if $cv_locale_globs_read
+    $cv_locale_globs_read = true
+    Dir.glob(File.join($cv_src, "config/initializers/*.rb")).sort.each do |f|
+      File.read(f).each_line do |l|
+        next unless l.match?(/\A\s*(?:Rails\.application\.)?config\.i18n\.load_path\s*(?:\+=|<<|=)/)
+        l.scan(/["']([^"']+\.ya?ml)["']/).each { |x| $cv_locale_globs << x[0].to_s }
+      end
+    end
+    $cv_locale_globs
+  end
+
+  # The i18n settings of an initializer as Rusp's: the default and
+  # available locales as I18n's writers, extra locale files (a load_path
+  # of Dir globs) as Rusp.locale_files, which the build expands.
+  #: (String) -> String
+  def self.convert_i18n_lines(src)
+    out = +""
+    src.each_line do |line|
+      if (m = line.match(/\A(\s*)(?:Rails\.application\.|Rusp::Application\.)?config\.i18n\.(default_locale|available_locales)\s*=\s*(.*?)\s*\z/))
+        out << "#{m[1]}I18n.#{m[2]} = #{m[3]}\n"
+        $cv_notes << "config.i18n.#{m[2]} -> I18n.#{m[2]}"
+        next
+      end
+      if (m = line.match(/\A(\s*)(?:Rails\.application\.|Rusp::Application\.)?config\.i18n\.load_path\s*(?:\+=|<<|=)\s*(.*?)\s*\z/))
+        globs = m[2].to_s.scan(/["']([^"']+\.ya?ml)["']/).map { |x| x[0].to_s }
+        if !globs.empty? && !m[2].to_s.match?(/#\{/)
+          out << "#{m[1]}Rusp.locale_files #{globs.map { |g| g.dump }.join(", ")}\n"
+          $cv_notes << "config.i18n.load_path -> Rusp.locale_files (expanded by rusp build)"
+          next
+        end
+      end
+      out << line
     end
     out
   end
@@ -772,7 +954,8 @@ module RuspCLI
   end
 
   # config/importmap.rb: a pin to a file that is neither in app/javascript
-  # nor vendor/javascript is vendored from the gem that ships it (found in
+  # nor vendor/javascript, nor one Rusp ships (Turbo, Stimulus and its
+  # loader: VENDORED_JS), is vendored from the gem that ships it (found in
   # the local install), else commented out.
   #: (String, String) -> String
   def self.convert_importmap(src, rel)
@@ -801,7 +984,7 @@ module RuspCLI
       name = m[1].to_s
       to = importmap_option(m[2].to_s, "to")
       to = name + ".js" if to.empty?
-      if to.start_with?("http://") || to.start_with?("https://") || to.start_with?("/") || File.basename(to) == "turbo.min.js" ||
+      if to.start_with?("http://") || to.start_with?("https://") || to.start_with?("/") || VENDORED_JS.include?(File.basename(to)) ||
          File.exist?(File.join($cv_src, "app/javascript", to)) || File.exist?(File.join($cv_src, "vendor/javascript", to))
         out << line
         next
@@ -964,6 +1147,20 @@ module RuspCLI
         verdict << [d.line.to_s, "keep", ""] # gems_adapter_fix puts Rusp's adapter gem in its place (convert_adapter_gems)
         next
       end
+      pv = integration_providing(name)
+      unless pv.nil?
+        # Rusp's implementation of the gem's API (integration.rusp `provides`): the line stays
+        verdict << [d.line.to_s, "keep", ""]
+        $cv_gem_kept << [name, "provided by Rusp (#{pv.dir.delete_prefix(RUSP_HOME + "/")}): #{pv.summary}"]
+        next
+      end
+      compat = integration_replacing(name)
+      unless compat[0].empty?
+        # a first-party gem with the same API (cli/integrations.rb): the app's calls stay
+        verdict << [d.line.to_s, "replace", compat[0]]
+        $cv_gem_compat << [name, compat[0], compat[1]]
+        next
+      end
       if CONVERT_GEMS_REMOVED.key?(name)
         note = CONVERT_GEMS_REMOVED[name].to_s
         note = GEM_ALTERNATIVES[name].to_s if note.empty?
@@ -1014,6 +1211,12 @@ module RuspCLI
           out << "#{ind}# rusp: #{v[2]}\n#{ind}# #{line.lstrip}"
           out[-1] = out[-1].to_s + "\n" unless out[-1].to_s.end_with?("\n")
           next
+        when "replace"
+          ind = line[/\A\s*/].to_s
+          grp = code[/,\s*(groups?:\s*(?:\[[^\]]*\]|%i\[[^\]]*\]|:\w+))/, 1].to_s
+          was = code[/\Agem\s*\(?\s*["']([\w.-]+)["']/, 1].to_s
+          out << "#{ind}gem \"#{v[2]}\"#{grp.empty? ? "" : ", " + grp} # rusp: in place of #{was}, with its API\n"
+          next
         end
         out << line
         next
@@ -1031,7 +1234,7 @@ module RuspCLI
     end
     gem_out = convert_drop_empty_groups(out.join)
     File.write(File.join(dest, "Gemfile"), gem_out)
-    $cv_rewritten << ["Gemfile", "#{$cv_gem_kept.size} kept, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out"]
+    $cv_rewritten << ["Gemfile", "#{$cv_gem_kept.size} kept, #{$cv_gem_compat.size} as Rusp-compatible gems, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out"]
     res
   end
 
@@ -1063,8 +1266,10 @@ module RuspCLI
       return cext.name == d.name ? "a C extension: #{cext.cext}; Spinel compiles Ruby only" : "its dependency #{cext.name} is a C extension"
     end
     gems_scan(found, gems_app_sources(dest))
-    gems_probe(top, found) unless top.dir.empty?
+    # Spinel's probe only for a gem the source scan did not already refuse
     bad = found.find { |g| gems_blocked?(g) }
+    gems_probe(top, found) if bad.nil? && !top.dir.empty?
+    bad = found.find { |g| gems_blocked?(g) } if bad.nil?
     unless bad.nil?
       first = (bad.spinel + bad.refused).first.to_s
       first = first.strip
@@ -1148,7 +1353,7 @@ module RuspCLI
         File.read(f).each_line do |l|
           n += 1
           code = gen_strip_comment(l.chomp)
-          next unless convert_token_hit?(code, g[1].to_s)
+          next unless convert_token_hit?(convert_blank_strings(code), g[1].to_s)
           convert_human("#{rel}:#{n}", code.strip[0, 100].to_s, "uses the #{g[0]} gem (commented out in the Gemfile): #{convert_gem_fix(g[0])}")
         end
       end
@@ -1165,6 +1370,43 @@ module RuspCLI
       convert_human(f.delete_prefix(dest + "/") + ":1", "a lib/ file nothing requires",
                     "Rusp compiles app/ and what it requires: add `require \"#{feature}\"` where it is used (lib/ is on the require path)")
     end
+  end
+
+  # A line of code with the text of its quoted strings blanked out (an
+  # interpolation's code is kept): a gem's name in a message is not a call.
+  #: (String) -> String
+  def self.convert_blank_strings(code)
+    out = +""
+    quote = ""
+    depth = 0
+    i = 0
+    while i < code.length
+      ch = code[i].to_s
+      if quote.empty?
+        if (ch == "\"" || ch == "'") && !(i > 0 && code[i - 1].to_s == "?")
+          quote = ch
+        end
+        out << ch
+      elsif depth > 0
+        depth += 1 if ch == "{"
+        depth -= 1 if ch == "}"
+        out << ch
+      elsif ch == "\\"
+        out << "  "
+        i += 1
+      elsif ch == quote
+        quote = ""
+        out << ch
+      elsif quote == "\"" && ch == "#" && code[i + 1].to_s == "{"
+        depth = 1
+        out << "\#{"
+        i += 1
+      else
+        out << " "
+      end
+      i += 1
+    end
+    out
   end
 
   #: (String) -> String
@@ -1291,7 +1533,7 @@ module RuspCLI
     md << "| Files rewritten | #{$cv_rewritten.size} |\n"
     md << "| Left out | #{$cv_left.size} |\n"
     md << "| Rusp's own file kept instead | #{$cv_rusp.size} |\n"
-    md << "| Gems kept / removed (built in) / commented out | #{$cv_gem_kept.size} / #{$cv_gem_removed.size} / #{$cv_gem_commented.size} |\n"
+    md << "| Gems kept / as Rusp-compatible gems / removed (built in) / commented out | #{$cv_gem_kept.size} / #{$cv_gem_compat.size} / #{$cv_gem_removed.size} / #{$cv_gem_commented.size} |\n"
     md << "| Database driver gems as Rusp's adapter gems | #{$cv_gem_replaced.size} |\n" unless $cv_gem_replaced.empty?
     md << "| Settings Rusp does not use, removed | #{$cv_settings.size} |\n"
     md << "| Needs a human | #{$cv_human.size + $cv_check.size} |\n"
@@ -1333,6 +1575,11 @@ module RuspCLI
     unless $cv_gem_replaced.empty?
       md << "Database adapter:\n\n| Gem | Now |\n|---|---|\n"
       $cv_gem_replaced.each { |g| md << "| `#{g[0]}` | #{convert_md(g[1])} |\n" }
+      md << "\n"
+    end
+    unless $cv_gem_compat.empty?
+      md << "Rusp-compatible gems (the same API, compiled by Spinel; the app's calls are unchanged):\n\n| Gem | Now |\n|---|---|\n"
+      $cv_gem_compat.each { |g| md << "| `#{g[0]}` | gem \"#{g[1]}\": #{convert_md(g[2])} |\n" }
       md << "\n"
     end
     unless $cv_gem_removed.empty?
@@ -1399,7 +1646,7 @@ module RuspCLI
     say "Converted to #{dest_arg} (the old app is unchanged):"
     say "  #{$cv_copied.size + $cv_rewritten.size} files converted automatically (#{$cv_copied.size} copied, #{$cv_rewritten.size} rewritten)"
     say "  #{$cv_left.size} left out, #{$cv_rusp.size} replaced by Rusp's own"
-    say "  Gemfile: #{$cv_gem_kept.size} kept, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out#{$cv_gem_replaced.empty? ? "" : ", #{$cv_gem_replaced.size} adapter gem line#{$cv_gem_replaced.size == 1 ? "" : "s"}"}"
+    say "  Gemfile: #{$cv_gem_kept.size} kept, #{$cv_gem_compat.size} as Rusp-compatible gems, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out#{$cv_gem_replaced.empty? ? "" : ", #{$cv_gem_replaced.size} adapter gem line#{$cv_gem_replaced.size == 1 ? "" : "s"}"}"
     say "  #{$cv_settings.size} settings Rusp does not use, removed"
     case $cv_built
     when "yes" then say "  rusp build: builds"
