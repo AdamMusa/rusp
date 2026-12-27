@@ -1316,7 +1316,9 @@ quarter of its p50: each process is one more share of cores the machine's
 other processes are taking. That is a bigger slice of a shared machine,
 not a faster server -- on a machine of its own, or in a container whose
 CPU quota is counted per group, the extra workers buy nothing -- so the
-default pool stays one worker per core.
+default pool stays one worker per core, and the elastic controller never
+grows past it: a lead that only comes from a bigger share of a shared
+machine is not one.
 
 ### PostgreSQL: the database was the starved one
 
