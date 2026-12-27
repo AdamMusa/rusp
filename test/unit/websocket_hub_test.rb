@@ -167,7 +167,10 @@ class CableScannerTest < Rusp::TestCase
   # HTML-safe escapes).
   def test_the_data_view
     data = "{\"action\":\"echo\",\"body\":\"<b>&amp;</b>\",\"id\":-0,\"n\":9223372036854775807,\"ok\":true,\"id\":7,\"z\":null}"
-    ok, sc, b = scan(envelope(data))
+    # (the envelope as a browser's JSON.stringify writes it: < > & raw;
+    # JSON.generate would escape them, a shape the scanner leaves to JSON)
+    text = "{\"command\":\"message\",\"identifier\":\"x\",\"data\":\"" + data.gsub("\"", "\\\"") + "\"}"
+    ok, sc, b = scan(text)
     assert ok
     v = Rusp::CableData.new
     v.rusp_view(b, sc.tok, Rusp::WsNative.rusp_ws_loop(-1, 1 << 20))
