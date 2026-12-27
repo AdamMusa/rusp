@@ -275,6 +275,7 @@ module RuspCLI
     $rusp_cli_gem_defines.each { |d| out << "-D" << d }
     out << "-D" << "RUSP_RACK=true" if $rusp_cli_rack && ENV["RUSP_GEMS_PROBE"] != "1" # (cli/rack.rb)
     out << "-D" << "RUSP_PREVENT_WRITES=true" if $rusp_cli_prevent_writes
+    out << "-D" << "RUSP_ETAGS=true" if $rusp_cli_etags # (a controller's etag { } parts: cli/rusp.rb dispatch_code)
     $rusp_cli_spinel_extra.each { |a| out << a }
     out
   end
@@ -1675,7 +1676,7 @@ module RuspCLI
     say "     probing  #{g.name} #{g.version} with Spinel (cached after the first time)"
     ENV["RUSP_GEMS_PROBE"] = "1"
     ENV["RUSP_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
-    ENV["RUSP_GEMS_PROBE_DEFINES"] = (gems_stdlib_defines(found) + (gems_rails_provided?(found) ? ["RUSP_RENDERERS=true"] : [""].first(0))).join(" ")
+    ENV["RUSP_GEMS_PROBE_DEFINES"] = (gems_stdlib_defines(found) + (gems_rails_provided?(found) ? ["RUSP_PROVIDED_API=true"] : [""].first(0))).join(" ")
     ENV["RUSP_WEBSOCKETS"] = "1"
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
     out = capture([RUSP_CLI, "build", app, "-o", out_c])
@@ -1861,7 +1862,7 @@ module RuspCLI
     gems_scan(found, gems_app_sources(root))
     lower_gems(found) # hook mixins and Zeitwerk loaders resolved at build time (cli/lowering.rb)
     $rusp_cli_gem_defines = gems_stdlib_defines(found)
-    $rusp_cli_gem_defines << "RUSP_RENDERERS=true" if gems_rails_provided?(found) # render name: through a gem's renderer
+    $rusp_cli_gem_defines << "RUSP_PROVIDED_API=true" if gems_rails_provided?(found) # render name: through a gem's renderer
     $rusp_cli_gem_defines << "RUSP_GEM_CURRENT=true" unless $rusp_cli_gem_current.empty? # their CurrentAttributes reset per request
     found.each do |g|
       next if g.bundled || g.dir.empty? || !g.cext.empty? || g.wanted_by != "Gemfile"

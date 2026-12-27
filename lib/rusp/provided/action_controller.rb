@@ -5,6 +5,10 @@ require_relative "rails"
 
 module Rusp
   class Controller
+    # Renderers a gem registers (ActionController::Renderers.add), by name:
+    # `render name: obj` runs the block on the controller (Controller#render).
+    RENDERERS = {} #: Hash[Symbol, Proc]
+
     # helper_method :current_policy / helper MyGem::Helper: a view renders
     # with the controller as its context, so the controller's methods are
     # already the view's (nothing to declare).

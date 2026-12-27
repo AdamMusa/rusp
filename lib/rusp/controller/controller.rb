@@ -124,16 +124,15 @@ module Rusp
   CALLBACKS = []
   RESCUE_RULES = []
 
-  # Compiled in only for a build whose gems use the provided controller API
-  # (rusp build passes -D RUSP_RENDERERS=true, cli/gems.rb).
-  RUSP_RENDERERS = false unless defined?(RUSP_RENDERERS)
+  # Compiled in only for a build whose gems use the provided framework API
+  # (rusp build passes -D RUSP_PROVIDED_API=true, cli/gems.rb): a gem's
+  # renderers (Controller::RENDERERS, lib/rusp/provided/action_controller.rb)
+  # and the callbacks a gem's concern declares on the controller base.
+  RUSP_PROVIDED_API = false unless defined?(RUSP_PROVIDED_API)
   # ...and one whose gems define CurrentAttributes classes (RUSP_GEM_CURRENT=true).
   RUSP_GEM_CURRENT = false unless defined?(RUSP_GEM_CURRENT)
-
-  class Controller
-    # Renderers a gem registers (lib/rusp/provided/action_controller.rb), by name.
-    RENDERERS = {} #: Hash[Symbol, Proc]
-  end
+  # ...and one whose controllers declare `etag { }` parts (RUSP_ETAGS=true).
+  RUSP_ETAGS = false unless defined?(RUSP_ETAGS)
 
   # Controller classes by name ("Api::PostsController" => the class). Filled
   # with literal assignments: by the code `rusp build` generates for the
@@ -611,7 +610,7 @@ module Rusp
       # `render name: obj` for a renderer registered under that name
       # (RENDERERS, filled by a gem): the block runs on the controller with
       # the object and the other options
-      if RUSP_RENDERERS && !rest.empty? && !RENDERERS.empty?
+      if RUSP_PROVIDED_API && !rest.empty? && !RENDERERS.empty?
         rest.each do |k, v|
           blk = RENDERERS[k]
           next if blk.nil?
@@ -804,7 +803,7 @@ module Rusp
       src = +""
       src << Rusp.etag_source(record) unless record.nil?
       src << "|" << Rusp.etag_source(etag) unless etag.nil?
-      unless src.empty?
+      if RUSP_ETAGS && !src.empty?
         parts = rusp_etag_parts # the class's `etag { }` blocks (generated)
         src << "|" << parts unless parts.empty?
       end

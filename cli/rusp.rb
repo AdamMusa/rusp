@@ -3950,6 +3950,7 @@ module RuspCLI
       etags = [""].first(0)
       chain.reverse_each { |c| c.etaggers.each { |n| etags << n unless etags.include?(n) } }
       mods.each { |mi| mi.etaggers.each { |n| etags << n unless etags.include?(n) } }
+      $rusp_cli_etags = true unless etags.empty?
       code << "class #{info.name}\n"
       unless etags.empty?
         code << "  def rusp_etag_parts\n    out = +\"\"\n"
@@ -4137,6 +4138,7 @@ module RuspCLI
     $rusp_cli_rt_sites = [["", "", "", ""]].first(0) # computed names' sites (cli/runtime_names.rb)
     $rusp_cli_rt_used = [false, false, false]
     $rusp_cli_rack = false
+    $rusp_cli_etags = false
     # model code -> plain Ruby (build/models), migrations -> build/migrate
     fns = uses_db ? gen_preprocess_models : [[""]].first(0)
     models = gen_model_load_order(models).map { |f| File.join("build", f.sub(/\Aapp\//, "")) }
@@ -4305,6 +4307,13 @@ module RuspCLI
     m << "Rusp::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Rusp.cache_share\n" if cache_used?
     m << "Rusp.run\n"
+    unless compile
+      # (the interpreter gets no -D switches: the gems' and the dispatch's as constants first)
+      pre = +""
+      $rusp_cli_gem_defines.each { |d| pre << d.sub("=", " = ") << "\n" }
+      pre << "RUSP_ETAGS = true\n" if $rusp_cli_etags
+      m = pre + m
+    end
     File.write("build/main.rb", m)
     return "build/main.rb" unless compile # rusp server: the interpreter runs it
     # Development builds go to build/, so bin/<app> is always a release build.
