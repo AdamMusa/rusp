@@ -105,7 +105,7 @@ module Rusp
       done = Rusp.applied_versions.reverse.first(steps)
       steps = done.size
       n = Rusp.rollback!(steps)
-      Rusp.dump_schema_after_migration(n) # (db/schema.rb as Rails leaves it after a rollback)
+      Rusp.dump_schema_after_migration(n) # (db/schema.rb: the schema after the rollback)
       done.first(n).each { |v| puts "rolled back #{v} #{name_of(v)}" }
       puts "#{n} migration(s) rolled back"
     end

@@ -1493,7 +1493,7 @@ module Rusp
     s.match?(/\A\d+\z/) ? s.to_i : -1
   end
 
-  # db/schema.rb after migrations, as Rails writes it: in development and
+  # db/schema.rb after migrations (ActiveRecord::Schema.define): in development and
   # from the app's directory (db/migrate is here; a deployed binary has no
   # source tree to keep it in). Written when migrations ran (`rusp
   # db:migrate`, rusp server applying one at boot) or when there is none yet.

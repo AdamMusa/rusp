@@ -51,7 +51,7 @@ class CliTest < Minitest::Test
     assert_match "config/master.key", File.read(File.join(APP, ".gitignore"))
     mig = Dir.glob(File.join(APP, "db/migrate/*_add_sku_to_products.rb")).first
     assert_match "add_column :products, :sku, :string", File.read(mig)
-    # Rails' class form (Rusp's `Rusp.migration V, "name" do` form still runs)
+    # the class form (the `Rusp.migration V, "name" do` form still runs)
     assert_match "class AddSkuToProducts < ActiveRecord::Migration[8.1]\n  def change\n    add_column", File.read(mig)
     create = Dir.glob(File.join(APP, "db/migrate/*_create_products.rb")).first
     assert_match "class CreateProducts < ActiveRecord::Migration[8.1]", File.read(create)

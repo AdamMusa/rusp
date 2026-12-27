@@ -5639,7 +5639,7 @@ module RuspCLI
     write_migration(version, file, body)
   end
 
-  # db/migrate/<version>_<file>.rb as Rails writes it:
+  # db/migrate/<version>_<file>.rb in the class form:
   #   class AddPublishedToPosts < ActiveRecord::Migration[8.1]
   #     def change
   #       add_column :posts, :published, :boolean

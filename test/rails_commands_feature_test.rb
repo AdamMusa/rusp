@@ -353,7 +353,7 @@ class RailsCommandsTest < Minitest::Test
     assert_match "rolled back", bin.call("db:rollback")
     assert_match "Current version: 0", bin.call("db:version")
     bin.call("db:migrate")
-    # db/schema.rb after migrations, in Rails' format
+    # db/schema.rb after migrations: ActiveRecord::Schema[8.1].define
     schema = read("db/schema.rb")
     assert_match(/^ActiveRecord::Schema\[8\.1\]\.define\(version: \d{4}_\d\d_\d\d_\d{6}\) do$/, schema)
     assert_match(/create_table "posts", force: :cascade do \|t\|\n    t\.string "title"/, schema)
