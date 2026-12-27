@@ -103,27 +103,24 @@ module Rusp
       # them); a new process starts from the shared, booted image. 0 = off.
       @recycle_mb = env_i("RUSP_RECYCLE_MB", 4)
       @recycle_idle_s = env_i("RUSP_RECYCLE_IDLE_S", 10)
-      # On-demand workers (docs/performance-memory.md), opt-in: with
-      # RUSP_MIN_WORKERS set and elastic workers on (the default), only
-      # that many run while the server is idle; the supervisor forks more
-      # when every accepting worker is saturated (or stuck, or full of
-      # WebSockets) and none is spare, and a worker past the first
-      # RUSP_MIN_WORKERS stops once it has held no connection and answered
-      # nothing for RUSP_WORKER_IDLE_S seconds. Each process costs ~3 MB
-      # of RSS idle. Unset, every worker is forked at boot (the elastic
-      # controller still decides how many accept): forking them under the
-      # first burst cost that cell up to 30% of its throughput, and page
-      # JSON at 1,024 pipelined connections a p99 of 1.3 s instead of
-      # 0.25 s (docs/performance-http.md, Part 6).
-      @min_workers = env_i("RUSP_MIN_WORKERS", -1)
+      # On-demand workers (docs/performance-memory.md), the default: with
+      # elastic workers on, RUSP_MIN_WORKERS (1) run while the server is
+      # idle; the supervisor forks every other worker at once when the
+      # accepting ones are saturated (one more when one is stuck, full of
+      # WebSockets or busy), and a worker past the first RUSP_MIN_WORKERS
+      # stops once it has held no connection and answered nothing for
+      # RUSP_WORKER_IDLE_S seconds. Each process costs ~2-3 MB idle. An
+      # explicit RUSP_WORKERS keeps that many running from boot, and so does
+      # RUSP_MIN_WORKERS=-1 (every worker forked at boot, then the quiet
+      # retire below: the first burst after a start finds them all).
+      @min_workers = env_i("RUSP_MIN_WORKERS", (ENV["RUSP_WORKERS"] || "").empty? ? 1 : -1)
       @worker_idle_s = env_i("RUSP_WORKER_IDLE_S", 5)
-      # The default pool (RUSP_WORKERS and RUSP_MIN_WORKERS unset) stops every
-      # worker after RUSP_WORKER0_IDLE_S seconds of quiet (300; 0 keeps them):
-      # a quiet server is the master alone, below 3 MB. The next connection
-      # forks worker 0, which serves it, and the others follow. With
-      # RUSP_MIN_WORKERS=1 the same applies to worker 0 of that pool.
-      # RUSP_MIN_WORKERS set otherwise: 0, no retire on this account.
-      @worker0_idle_s = env_i("RUSP_WORKER0_IDLE_S", (ENV["RUSP_MIN_WORKERS"] || "").empty? ? 300 : 0)
+      # Worker 0 of the default pool stops too after RUSP_WORKER0_IDLE_S
+      # seconds of quiet (5, as the others; 0 keeps it): a server that went
+      # quiet is the master alone, below 3 MB, within about 7 s, and the next
+      # connection forks worker 0, which serves it (a fork and a few ms).
+      # RUSP_MIN_WORKERS set: 0 unless set too.
+      @worker0_idle_s = env_i("RUSP_WORKER0_IDLE_S", (ENV["RUSP_MIN_WORKERS"] || "").empty? ? 5 : 0)
     end
 
     #: (String, Integer) -> Integer
@@ -360,6 +357,8 @@ module Rusp
       @worked = false # requests answered in the current second
       @release_step = 0 # after a burst: 3 = collect garbage, 1 = return memory to the OS
       @quiet_secs = 0 # whole seconds without a request
+      @last_work_ms = 0 # when the loop last did something (tick: the quiet spell, idle_block_ms)
+      @board_idle = false # idle: blocks until a connection, marked so on the elastic board (tick)
       # The collector's floor while busy (GC_BUSY_KB), back to the runtime's
       # own when a second passes without a request.
       @gc_busy = false
@@ -758,6 +757,13 @@ module Rusp
 
     #: (Integer, Integer) -> void
     def accept_all(lfd, now)
+      if @wait_ms > 100 || @wait_ms < 0
+        # Out of an idle wait: ticks at 100 ms again, and the master looks at
+        # the board now (it sleeps until something happens while all is idle).
+        @wait_ms = 100
+        @next_tick = now + 100 if @next_tick > now + 100
+        SupervisionNative.rusp_sv_wake($rusp_sv_wake) if $rusp_on_demand && $rusp_sv_wake >= 0
+      end
       # Accept balance: macOS wakes every loop waiting on the shared
       # listener and the first to call accept wins (at 10k connections
       # workers held 452 to 1,464 each). A worker past the accepting
@@ -1444,13 +1450,35 @@ module Rusp
 
     # Housekeeping, ten times a second: the Date header, idle and slow
     # clients (slowloris), stuck writers, and graceful shutdown.
+    # How long an idle loop blocks (tick): until its next decision is due,
+    # IDLE_BLOCK_MS at most.
+    #: (Integer) -> Integer
+    def idle_block_ms(now)
+      return 1000 if @release_step > 0 # (the release after a burst: a step a second)
+      # (work the tick does on the clock: telemetry's reporters and process
+      # stats, broadcasts polled from the database: once a second)
+      return 1000 if $rusp_telemetry || ($rusp_cable_db && @id == 0)
+      # (a decision already taken -- not recycled, not retired -- is not due again)
+      due = -1
+      r = @retire_at > 0 ? @last_work_ms + @retire_at * 1000 + 50 : -1
+      due = r if r > now
+      r = @recycle_at > 0 ? @last_work_ms + @recycle_at * 1000 + 50 : -1
+      due = r if r > now && (due < 0 || r < due)
+      # (at most IDLE_BLOCK_MS: a loop whose master died -- killed, so it
+      # sent nothing -- notices within that and drains, see the sweep)
+      return IDLE_BLOCK_MS if due < 0 || due - now > IDLE_BLOCK_MS
+      due - now
+    end
+
+    IDLE_BLOCK_MS = 5000
+
     def tick(now)
-      @next_tick = now + 100
       pass_release(false, true) if @passed_head < @passed_fd.size
       if RUSP_WEBSOCKETS && @n_ws > 0
         WsNative.rusp_ws_riders(@ws, PING_RIDE_MS) # heartbeats that waited long enough for a frame to ride on
         WsNative.rusp_ws_retry(@ws) if WsNative.rusp_ws_stat(@ws, 5) > 0 # writes that met ENOBUFS
       end
+      @last_work_ms = now if @worked || @last_work_ms == 0 # (before the second's bookkeeping clears @worked)
       SupervisionNative.rusp_sv_wbeat($rusp_sv_base, @sv_slot, now) if @sv_slot >= 0
       retry_nobufs unless @nobufs.empty?
       hub_tick unless @hub.nil?
@@ -1464,7 +1492,7 @@ module Rusp
         @date = EventLoop.date_lines
         io_stats_log if IO_STATS
         @app.tick(sec) # once a second: maintenance mode (rusp/support/maintenance)
-        @quiet_secs = @worked ? 0 : @quiet_secs + 1
+        @quiet_secs = @worked ? 0 : (now - @last_work_ms) / 1000
         if @gc_idle_kb > 0 && @worked != @gc_busy
           @gc_busy = @worked
           Native.rusp_gc_floor_kb(@worked ? GC_BUSY_KB : @gc_idle_kb)
@@ -1536,6 +1564,33 @@ module Rusp
         slices -= 1
       end
       ws_reap if RUSP_WEBSOCKETS && @n_ws > 0
+      # (Last, after the second's checks: a retire or recycle step just taken
+      # changes what the loop waits for.) Ten times a second while the loop
+      # has work. With no connection and nothing done since the last tick it
+      # blocks until a connection comes or its next decision is due
+      # (idle_block_ms: a quiet spell's retire, the release after a burst;
+      # 5 s at most): an idle worker barely wakes. The board marks it idle,
+      # so its silent heartbeat does not look stuck (Elastic).
+      # (Only a loop on the listener blocks: one the elastic controller set
+      # aside must keep looking at the board to take its place again. And
+      # only after a wake-up that found nothing: on one with events this
+      # tick runs before they are served -- a connection about to be
+      # accepted -- and a loop marked idle is never taken for stuck, even
+      # in a long request.)
+      idle = @idle_waits > 0 && !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @n_ws == 0 && @stream_conns.empty? && @park_n == 0 && @accepting && !@retiring && @listening &&
+             @passed_head >= @passed_fd.size
+      if idle
+        @wait_ms = idle_block_ms(now)
+        @next_tick = now # (whatever wakes it runs the tick first)
+      else
+        quiet = !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @n_ws == 0
+        @wait_ms = quiet ? 400 : 100 # (400: the board's heartbeat stays within Elastic::STUCK_MS)
+        @next_tick = now + @wait_ms
+      end
+      if idle != @board_idle
+        @board_idle = idle
+        ElasticNative.rusp_el_set_idle($rusp_el_base, $rusp_hub_slot, idle ? 1 : 0) if @el
+      end
     end
 
     # How long the loop may sleep: 100 ms (the tick) normally; a second
@@ -1549,12 +1604,16 @@ module Rusp
       return 1 unless @corked.empty? # (output still to send: uncork)
       return 1 if RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0 # (paced fan-out)
       w = @wait_ms
+      return w if @board_idle # (no connection: blocks until one comes or its next decision, tick)
       return w if @passed_head < @passed_fd.size # (passed descriptors to close: pass_release)
       return w if @idle_waits < 10 || !@accepting
       return w if RUSP_WEBSOCKETS && PING_MS > 0 && @n_ws > 0
       return w unless @nobufs.empty? && @stream_conns.empty? && !@hub_pending && !$rusp_cable_db
       return w if RUSP_WEBSOCKETS && (@bp_local || !@bp_conns.empty? || (@n_ws > 0 && WsNative.rusp_ws_waiting(@ws) > 0))
-      1000
+      # (with elastic workers the board's heartbeat stays within
+      # Elastic::STUCK_MS, or a loop holding idle keep-alive connections
+      # would look stuck to the supervisor)
+      @el ? 400 : 1000
     end
 
     # The cable heartbeat interval (default 3 s; the stock client calls a
@@ -3362,6 +3421,8 @@ module Rusp
       # one warm worker, and the first traffic after that forks them again.
       @eager = !@on_demand && n > 1 && @cfg.threads == 1 && @cfg.min_workers < 0 && ENV["RUSP_WORKERS"].to_s.empty? && Elastic.enabled? && !$rusp_el_pinned
       @eager_boot = @eager
+      @od_quiet = false # (on_demand_tick: every worker idle at the last look)
+      @od_awake_until = 0 # (on_demand_wait: woken through the wake pipe, looks until then)
       @eager_work0 = -1 # (eager_tick: worker 0's work count when the pool shrank)
       @on_demand = true if @eager
       $rusp_eager_retire = @eager && @cfg.worker0_idle_s > 0
@@ -3667,51 +3728,26 @@ module Rusp
     # old generation to drain (SIGTERM: finish in-flight requests, exit).
     # Connections keep being accepted throughout. A binary that does not
     # boot (`--check`) is not exec'd; the old one keeps serving.
+    # (The check, the environment and the exec are C: SupervisionNative.)
     def reexec
       Rusp.reload_done
       bin = $0
       # Under `rusp server` the app is a script run by an interpreter
       # (RUSP_INTERPRETER): check and re-run "interpreter script" instead.
       interp = Native::INTERPRETED ? ENV["RUSP_INTERPRETER"].to_s : ""
-      return reexec_interpreted(interp, bin) unless interp.empty?
-      unless system(bin, "--check")
-        Rusp.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")
+      what = interp.empty? ? "SIGHUP" : "reload"
+      if SupervisionNative.rusp_sv_reexec_check(interp, bin) != 1
+        Rusp.log(interp.empty? ? "SIGHUP: #{bin} --check failed; not reloading (still serving the running version)" :
+                                 "reload: the new code does not boot (see above); still serving the running version")
         return
       end
       pids = @children.keys.map(&:to_s).join(",")
-      ENV["RUSP_LISTEN_FD"] = @lfd.to_s
-      ENV["RUSP_OLD_PIDS"] = pids
       Rusp.jobs_before_exec(@jobs_started)
-      Rusp.log("SIGHUP: reloading #{bin}; the current processes (#{pids}) drain once the new ones run")
+      Rusp.log(interp.empty? ? "SIGHUP: reloading #{bin}; the current processes (#{pids}) drain once the new ones run" :
+                               "reload: running the new code; the current processes (#{pids}) drain once the new ones run")
       $stderr.flush
-      begin
-        exec([bin, bin], *ARGV)
-      rescue SystemCallError => e
-        ENV.delete("RUSP_LISTEN_FD")
-        ENV.delete("RUSP_OLD_PIDS")
-        Rusp.log("SIGHUP: exec failed (#{e.message}); still serving")
-      end
-    end
-
-    # reexec for an interpreted app: `interp script --check`, then exec it.
-    def reexec_interpreted(interp, script)
-      unless system(interp, script, "--check")
-        Rusp.log("reload: the new code does not boot (see above); still serving the running version")
-        return
-      end
-      pids = @children.keys.map(&:to_s).join(",")
-      ENV["RUSP_LISTEN_FD"] = @lfd.to_s
-      ENV["RUSP_OLD_PIDS"] = pids
-      Rusp.jobs_before_exec(@jobs_started)
-      Rusp.log("reload: running the new code; the current processes (#{pids}) drain once the new ones run")
-      $stderr.flush
-      begin
-        exec([interp, interp], script, *ARGV)
-      rescue SystemCallError => e
-        ENV.delete("RUSP_LISTEN_FD")
-        ENV.delete("RUSP_OLD_PIDS")
-        Rusp.log("reload: exec failed (#{e.message}); still serving")
-      end
+      e = SupervisionNative.rusp_sv_reexec(interp, bin, @lfd, pids, ARGV.join("\x1f"))
+      Rusp.log("#{what}: exec failed (#{SupervisionNative.rusp_sv_strerror(e)}); still serving")
     end
 
     # After a reload: the processes the previous program started are our
@@ -3840,7 +3876,12 @@ module Rusp
       # Worker 0 has set the database up and serves: a later worker 0
       # (forked again after an idle spell) does not repeat the setup.
       $rusp_db_setup = 0 if $rusp_db_setup != 0 && @slot_pid[0] != 0 && Elastic.available?(base, 0)
+      # (a wake-up -- a worker out of its idle wait -- keeps the master looking
+      # for a second, until the workers' loads are on the board)
+      @od_quiet = now >= @od_awake_until && on_demand_quiet?(base, n)
       return if @eager && eager_tick(base, n)
+      return if @od_quiet
+      return if on_demand_burst(base, n)
       live = 0
       avail = 0
       blocked = 0 # on the board to accept, but stuck in a long request or full of WebSockets
@@ -3890,9 +3931,15 @@ module Rusp
         return
       end
       want = ElasticNative.rusp_el_want(base)
-      if want > live
+      loaded = false
+      acc.each { |a| loaded = true if ElasticNative.rusp_el_load(base, a) >= LOADED }
+      if want > live && loaded
         # The elastic controller's next target (a probe): forked now, so
-        # the workers it adds have started by the time it adds them.
+        # the workers it adds have started by the time it adds them. (Only
+        # under load: after a burst the target stays where it was until a
+        # loaded worker's controller lowers it, and the idle workers do not
+        # run it -- following it then forked the extras that had just
+        # stopped, over and over.)
         grow(live, n, want, "elastic target")
       elsif @sat_checks >= 2
         # Saturated: every worker is forked at once (the elastic controller
@@ -3921,7 +3968,7 @@ module Rusp
       @slot_pid.each { |p| live += 1 if p != 0 }
       if live >= n
         @eager_work0 = -1
-        return false
+        return true
       end
       if live == 0
         # Every worker stopped for the quiet spell: the next connection forks
@@ -3948,12 +3995,87 @@ module Rusp
       true
     end
 
+    # Nothing for on_demand_tick to decide: no worker runs (on_demand_wait
+    # forks one for the next connection), or every running one is idle and
+    # every stopped slot's inbox is empty. Board reads only, no allocation:
+    # an idle server's master wakes 20 times a second and does no more.
+    #: (Integer, Integer) -> bool
+    def on_demand_quiet?(base, n)
+      j = 0
+      while j < n
+        if @slot_pid[j] != 0
+          return false if ElasticNative.rusp_el_load(base, j) > 0 || !Elastic.available?(base, j)
+        elsif ElasticNative.rusp_el_inbox(base, j) >= 0 && Memory.rusp_fd_wait(ElasticNative.rusp_el_inbox(base, j), 0) == 1
+          return false
+        end
+        j += 1
+      end
+      true
+    end
+
+    # A worker's load (permille of the wall clock) that counts as load for
+    # following the elastic controller's target.
+    LOADED = 200
+
+    # A burst: the running workers hold GROW_CONNS open connections or more
+    # between them. Every other worker forks at once, so the burst finds them
+    # all within a tick or two (waiting for saturation took several ticks per
+    # step and lost most of a short burst's throughput). A lone visitor's
+    # few keep-alive connections do not count.
+    GROW_CONNS = 16
+
+    #: (Integer, Integer) -> bool
+    def on_demand_burst(base, n)
+      live = 0
+      conns = 0
+      j = 0
+      while j < n
+        if @slot_pid[j] != 0
+          live += 1
+          conns += ElasticNative.rusp_el_http(base, j)
+        end
+        j += 1
+      end
+      return false if live >= n || conns < GROW_CONNS || Native.rusp_now_ms < @grown_at + 300
+      grow(live, n, n, "#{conns} connections")
+      true
+    end
+
+    # While every worker is idle the master sleeps until something happens
+    # (a child's exit, a worker out of its idle wait, a request: all through
+    # the wake pipe; with no worker, a connection on the listener). It wakes
+    # on the clock only for what the tree has scheduled: 50 ms while a
+    # worker waits out its restart backoff or the web group its cool-down,
+    # a second while other children run (the job runner, the app's: their
+    # heartbeats), 5 s when it checkpoints a database's WAL.
+    #: () -> Integer
+    def quiet_sleep_ms
+      return 50 if web_failed?
+      j = 0
+      while j < @cfg.workers
+        return 50 if @slot_pid[j] == 0 && !slot_free?(j) # (a restart due after its backoff)
+        j += 1
+      end
+      return 1000 if @jobs_started || @children.size > live_workers
+      Rusp.checkpointer? && !@ckpt_process ? 5000 : -1
+    end
+
+    def live_workers
+      live = 0
+      @slot_pid.each { |p| live += 1 if p != 0 }
+      live
+    end
+
     def on_demand_wait
       live = 0
       @slot_pid.each { |p| live += 1 if p != 0 }
       if live > 0 || web_failed? || !slot_free?(0)
-        SupervisionNative.rusp_sv_sleep(@wake_r, 50)
-      elsif Memory.rusp_fd_wait(@lfd, 50) == 1
+        # A quarter of a second while every worker is idle (a child's exit and a
+        # request to the master wake it at once through the wake pipe), so an
+        # idle server's master costs no CPU; 50 ms otherwise.
+        woke = SupervisionNative.rusp_sv_sleep(@wake_r, @od_quiet ? quiet_sleep_ms : 50)
+        @od_awake_until = Native.rusp_now_ms + 1000 if woke == 1
+      elsif Memory.rusp_fd_wait(@lfd, quiet_sleep_ms) == 1 # (the master alone: a connection wakes it at once)
         spawn(0)
         @grown_at = Native.rusp_now_ms
       end

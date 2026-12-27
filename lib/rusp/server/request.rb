@@ -357,17 +357,22 @@ module Rusp
     # first use. Raises BadRequest (-> 400) if the body is malformed.
     #: () -> Rusp::Multipart
     def multipart
-      m = @multipart
-      return m if m
-      m = Multipart.parse(@body, content_type_param("boundary"))
-      @multipart = m
-      m
+      if RUSP_UPLOADS
+        m = @multipart
+        return m if m
+        m = Multipart.parse(@body, content_type_param("boundary"))
+        @multipart = m
+        m
+      else
+        raise BadRequest, "multipart bodies are not accepted by this app"
+      end
     end
 
     # Deletes the request's upload temp files (the app calls this once the
     # response is built; storage has copied anything it kept).
     #: () -> void
     def cleanup_uploads
+      return unless RUSP_UPLOADS
       m = @multipart
       m.cleanup if m
     end

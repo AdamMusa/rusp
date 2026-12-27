@@ -215,6 +215,8 @@ module RuspCLI
   $rusp_cli_gem_rubygems_read = false
   $rusp_cli_gem_found = [GemFound.new("")].first(0) # the build's gems (refusals are mapped back to them)
   $rusp_cli_spinel_extra = [""].first(0)              # extra Spinel flags (--profile for rusp build --report)
+  $rusp_cli_folded = [""].first(0)                     # the RUSP_* parts the last build left out (spinel_compile)
+  $rusp_cli_jobs = ""                                  # --jobs for this compile when RUSP_BUILD_JOBS is unset ("": one unit)
   $rusp_cli_spinel_rev = ""
   $rusp_cli_rusp_print = ""
   $rusp_cli_forced_int = [""].first(0) # integrations the Gemfile names (gem "rusp_<name>")
@@ -1879,6 +1881,27 @@ module RuspCLI
     map = prof + ".symbols.json"
     die("Spinel wrote no symbol map (#{map})") unless File.exist?(map)
     say gems_size_table(out, prof, map, $rusp_cli_gem_found)
+    say folded_report($rusp_cli_folded)
+  end
+
+  # Why a binary is smaller: the framework parts detection left out of it.
+  FOLDED_WHY = {
+    "RUSP_WEBSOCKETS" => "WebSockets: no cable in the app",
+    "RUSP_SEARCH" => "full-text search: no searchable model or fts5 table",
+    "RUSP_ASSET_EXTRAS" => "asset extras: none used",
+    "RUSP_SUPERVISION_TREE" => "supervision tree: the app declares no child, group or step",
+    "RUSP_TEMPLATES" => "templates: none in the app (render plain:, json:, html: only)",
+    "RUSP_SESSIONS" => "cookies, session, flash and CSRF tokens: none used",
+    "RUSP_UPLOADS" => "multipart bodies and uploads: none used (a multipart request is a 400)",
+    "RUSP_DB_TASKS" => "migrations and db: commands: in the -tasks binary"
+  }
+
+  #: (Array[String]) -> String
+  def self.folded_report(names)
+    return "\nLeft out by detection: nothing (every framework part is in)\n" if names.empty?
+    out = +"\nLeft out by detection (RUSP_<PART>=1 forces one in; docs/settings.md):\n"
+    names.uniq.each { |n| out << "  #{n.ljust(22)} #{FOLDED_WHY[n] || "not used by the app"}\n" }
+    out
   end
 
   # The report's table (see gems_build_report).

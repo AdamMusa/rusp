@@ -4234,18 +4234,26 @@ module RuspCLI
     # RUSP_TASKS_BINARY=1 (size-critical deployments): a release build of a
     # database app becomes two binaries, bin/<app>-tasks (everything, with
     # the migrations and the db: commands) and bin/<app>, the server without
-    # them (~410 KB less), which runs pending migrations at boot through the
-    # tasks binary and execs it for any db: command. The default is the one
-    # binary: deploying is copying one file.
+    # them (~330-410 KB less), which runs pending migrations at boot through
+    # the tasks binary and execs it for any db: command. The default is the
+    # one binary: deploying is copying one file. An app whose config sets
+    # `Rusp::DB.readonly = true` never migrates when it serves, so it is two
+    # binaries unless RUSP_TASKS_BINARY=0: the server never needs the other.
     # (The dashboard lists the migrations and their status: an app that
     # mounts it keeps them in the one binary.)
-    split = !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? && ENV["RUSP_TASKS_BINARY"] == "1"
+    tb = ENV["RUSP_TASKS_BINARY"].to_s
+    split = !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? &&
+            (tb == "1" || (tb.empty? && app_source_match?(READONLY_DB_LINE)))
     tasks = "bin/#{app_name}-tasks"
     File.delete(tasks) if !dev && !split && File.exist?(tasks)
     if split
       say "     compile  db: commands and migrations -> #{tasks}"
       t1 = Time.now
-      die("compilation failed") unless spinel_compile("build/main.rb", tasks, dev)
+      # (the tasks binary is run, not served: compiled in parallel parts)
+      $rusp_cli_jobs = "0"
+      ok = spinel_compile("build/main.rb", tasks, dev)
+      $rusp_cli_jobs = ""
+      die("compilation failed") unless ok
       say "       built  #{tasks} (#{(File.size(tasks) / 1024.0 / 1024.0).round(1)} MB) in #{(Time.now - t1).round(1)}s"
       File.write("build/main_server.rb", gen_server_main(m, root, migrations))
     end
@@ -4982,7 +4990,7 @@ module RuspCLI
       FROM debian:bookworm-slim
       RUN apt-get update && apt-get install -y --no-install-recommends libssl3 ca-certificates curl \\
        && rm -rf /var/lib/apt/lists/* && useradd --system --home /data app && mkdir -p /data && chown app /data
-      # (bin/#{name}; with RUSP_TASKS_BINARY=1, bin/#{name}-tasks too)
+      # (bin/#{name}; with the tasks binary, bin/#{name}-tasks too)
       COPY --from=build /out/ /usr/local/bin/
       USER app
       WORKDIR /data
@@ -5187,6 +5195,17 @@ module RuspCLI
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
     argv << "-I" << File.expand_path("lib") if app_lib_root? # `require "x"` finds the app's lib/x.rb
     argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+    # A release build (rusp build) compiles the C as one unit: Spinel splits
+    # a unit of 4 MB or more into parts compiled in parallel, and a split
+    # binary is larger (hello by 50 KB, page and CRUD by 233 KB) at the same
+    # instruction counts; one unit took 1.1-1.4x the compile time of the
+    # split build (measured at a load average of 150-200; 3x at 600). Development and test builds stay
+    # parallel. RUSP_BUILD_JOBS=N splits a release build too (0: Spinel decides).
+    unless incremental
+      jobs = ENV["RUSP_BUILD_JOBS"].to_s
+      jobs = $rusp_cli_jobs if jobs.empty?
+      argv << "--jobs=#{jobs.empty? ? "1" : jobs}"
+    end
     $rusp_cli_defines.each { |d| argv << "-D" << d }
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
@@ -5218,6 +5237,10 @@ module RuspCLI
     # the fixed groups and their defaults without the code for those
     # (lib/rusp/server/supervision_tree.rb, ~150 KB of a hello app).
     argv << "-D" << "RUSP_SUPERVISION_TREE=false" unless supervision_tree_used?(src)
+    layers = request_layers_used(src)
+    argv << "-D" << "RUSP_TEMPLATES=false" unless layers.include?("templates")
+    argv << "-D" << "RUSP_SESSIONS=false" unless layers.include?("sessions")
+    argv << "-D" << "RUSP_UPLOADS=false" unless layers.include?("uploads")
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
@@ -5225,6 +5248,9 @@ module RuspCLI
     # (Release builds only: an incremental build compiles its units with
     # -c, where clang warns that the linker flag is unused.)
     argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
+    # (what detection turned off, for rusp build --report)
+    $rusp_cli_folded = [""].first(0)
+    argv.each { |a| $rusp_cli_folded << a.delete_suffix("=false") if a.start_with?("RUSP_") && a.end_with?("=false") }
     return check_spinel(argv) if $rusp_cli_check # `rusp build --check`: C only (cli/check.rb)
     gems_spinel_system(argv) # system(*argv); maps a refusal in a gem's file to the gem (cli/gems.rb)
   end
@@ -5256,6 +5282,54 @@ module RuspCLI
   # integrations) are left out, and comment lines. When in doubt: yes. RUSP_SUPERVISION_TREE=1 forces it in.
   SUPERVISION_TREE_CALL = /\bRusp\.(supervise|supervision_group|boot_step|unique_task|supervisor)\b|\bRusp::(SupervisedChild|ChildRef|SupervisorClient)\b/
 
+  # The request layers an app uses, of templates, sessions (cookies,
+  # session, flash, CSRF tokens) and uploads (multipart bodies): code its
+  # requests never run is folded away. Read from every file the program
+  # loads but the framework's own core (the files any app loads), and the
+  # compiled templates; a framework part that renders pages or keeps a
+  # session (admin, dashboard, auth, mailers, storage, ...) keeps them all.
+  # When in doubt: all. RUSP_TEMPLATES=1, RUSP_SESSIONS=1, RUSP_UPLOADS=1 force one in.
+  LAYER_CORE = %w[support/environment crypto/base64 crypto/digest crypto/secure_random support/json support/rails_compat
+                  server/native server/memory server/params controller/uploads crypto/aes_gcm server/request server/response
+                  routing/router controller/controller controller/web view/form_builder cable/cable controller/api
+                  controller/middleware controller/app server/server support/logging support/maintenance
+                  routing/redirect_controller view/i18n view/helpers view/turbo view/live telemetry/telemetry view/escape
+                  security/http_guard server/stream security/csp routing/constraints controller/signed_urls security/origin
+                  security/rate_limit server/elastic server/supervision server/park server/supervision_tree telemetry/events
+                  telemetry/native server/cable_hub support/events controller/page_cache]
+  LAYER_QUIET = %r{/lib/rusp/(record|crypto|support|server|security|routing|jobs|cable|telemetry/(?!dashboard))}
+  SESSION_WORDS = /\b(cookies|session|reset_session|flash|notice|alert|protect_from_forgery|authenticity_token|form_authenticity_token|verify_authenticity_token|csrf_meta_tags|csrf_token|form_with|form_for|form_tag|button_to)\b/
+  UPLOAD_WORDS = /\b(UploadedFile|multipart|file_field|attach|attached|attachments?|upload|uploads|Storage)\b/
+  TEMPLATE_DISPATCH = /def rusp_(view|partial|layout)\?\(name\)\n    case/
+
+  def self.request_layers_used(src)
+    all = %w[templates sessions uploads]
+    files = program_files(src)
+    return all if files.empty?
+    lib = File.join(RUSP_HOME, "lib/rusp") + "/"
+    used = []
+    %w[templates sessions uploads].each { |l| used << l if ENV["RUSP_#{l.upcase}"] == "1" }
+    files.each do |f|
+      next if f.include?("/spinel") && (f.include?("/builtins/") || f.include?("/packages/"))
+      next if f == File.join(RUSP_HOME, "lib/rusp.rb") # (requires every core part by name)
+      if f.start_with?(lib)
+        rel = f[lib.length..].sub(/\.rb\z/, "")
+        next if LAYER_CORE.include?(rel)
+        next if f.match?(LAYER_QUIET)
+        return all # a framework part with pages or a session of its own
+      end
+      return all unless File.file?(f)
+      text = File.read(f)
+      used << "templates" if text.match?(TEMPLATE_DISPATCH)
+      code = text.split("\n").reject { |l| l.lstrip.start_with?("#") }.join("\n")
+      used << "sessions" if code.match?(SESSION_WORDS)
+      used << "uploads" if code.match?(UPLOAD_WORDS)
+    end
+    # (templates: the app's views in app/views, compiled into the dispatch)
+    used << "templates" unless Dir.glob("app/views/**/*.*").empty?
+    used.uniq
+  end
+
   def self.supervision_tree_used?(src)
     return true if ENV["RUSP_SUPERVISION_TREE"] == "1"
     files = program_files(src)
@@ -5272,6 +5346,9 @@ module RuspCLI
     end
     false
   end
+
+  # A config line making the database read-only (build: the tasks binary).
+  READONLY_DB_LINE = /^[ \t]*Rusp::DB\.readonly[ \t]*=[ \t]*true[ \t]*(#.*)?$/
 
   # Does the app's own Ruby (app/, config/, lib/, db/) match `re`?
   def self.app_source_match?(re)

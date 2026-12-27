@@ -11,7 +11,10 @@ Node, no `node_modules` and no `dist/` (docs/views-and-frontend.md#javascript-fr
 which holds the migrations and the `db:` commands. The server runs the
 tasks binary at boot when migrations are pending, and `bin/<app> db:...`
 execs it. Ship both. This is for size-critical deployments; the default
-is the one binary.)
+is the one binary, except for an app whose config sets
+`Rusp::DB.readonly = true`: it never migrates when it serves, so its
+build makes both unless `RUSP_TASKS_BINARY=0`, and the server alone is
+enough to serve.)
 
 ## Production settings
 

@@ -136,6 +136,13 @@ module Rusp
     CONTROLLERS[name] = klass
   end
 
+  # rusp build folds these away when the app never uses them
+  # (-D RUSP_SESSIONS=false: no cookie, session, flash or CSRF token in its
+  # code or templates; -D RUSP_TEMPLATES=false: no template): code its
+  # requests never run is not linked.
+  RUSP_SESSIONS = true unless defined?(RUSP_SESSIONS)
+  RUSP_TEMPLATES = true unless defined?(RUSP_TEMPLATES)
+
   class Controller
     attr_reader :request, :response, :action_name
     # @rbs @request: Rusp::Request
@@ -524,6 +531,7 @@ module Rusp
     end
 
     def rusp_finalize
+      return unless RUSP_SESSIONS
       fl = @flash
       fl.commit if fl
       se = @session
@@ -593,7 +601,7 @@ module Rusp
     # In a view: render "posts/post", post: p / render partial: "x", collection: list
     def render(template = nil, json: nil, plain: nil, html: nil, body: nil, status: 200, content_type: nil,
                location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, **rest)
-      unless partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view
+      unless !RUSP_TEMPLATES || (partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view)
         return render_partial_value((partial || template).to_s, collection, locals, object, rest)
       end
       raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
@@ -621,6 +629,8 @@ module Rusp
       elsif !body.nil?
         r.body = body.to_s
         r.content_type = "application/octet-stream"
+      elsif !RUSP_TEMPLATES
+        raise Error, "templates are not in this build: rusp build found none in the app (render plain:, json: or html:)"
       else
         name = (template || @action_name).to_s
         name = @controller_path + "/" + name unless name.include?("/")
@@ -717,8 +727,10 @@ module Rusp
       if !allow_other_host && !Rusp.same_host_url?(target, request.host.to_s)
         raise UnsafeRedirectError, "Unsafe redirect to #{target[0, 100].inspect}; pass allow_other_host: true to redirect to another host"
       end
-      flash[:notice] = notice unless notice.nil?
-      flash[:alert] = alert unless alert.nil?
+      if RUSP_SESSIONS
+        flash[:notice] = notice unless notice.nil?
+        flash[:alert] = alert unless alert.nil?
+      end
       head(status, location: target)
     end
 
@@ -801,6 +813,7 @@ module Rusp
     # The session's entries, in order ("" without a session cookie).
     #: () -> String
     def rusp_etag_viewer
+      return "" unless RUSP_SESSIONS
       return "" if @session.nil? && cookies["_rusp_session"].to_s.empty?
       d = session.to_h
       return "" if d.empty?
@@ -926,27 +939,39 @@ module Rusp
     # ---- state -------------------------------------------------------------------
 
     def cookies
-      c = @cookies
-      return c if c
-      c = Cookies.new(@request, @response)
-      @cookies = c
-      c
+      if RUSP_SESSIONS
+        c = @cookies
+        return c if c
+        c = Cookies.new(@request, @response)
+        @cookies = c
+        c
+      else
+        raise Error, NO_SESSIONS
+      end
     end
 
     def session
-      s = @session
-      return s if s
-      s = Session.new(cookies)
-      @session = s
-      s
+      if RUSP_SESSIONS
+        s = @session
+        return s if s
+        s = Session.new(cookies)
+        @session = s
+        s
+      else
+        raise Error, NO_SESSIONS
+      end
     end
 
     def flash
-      f = @flash
-      return f if f
-      f = Flash.new(session)
-      @flash = f
-      f
+      if RUSP_SESSIONS
+        f = @flash
+        return f if f
+        f = Flash.new(session)
+        @flash = f
+        f
+      else
+        raise Error, NO_SESSIONS
+      end
     end
 
     def reset_session
@@ -962,7 +987,10 @@ module Rusp
       t
     end
 
+    NO_SESSIONS = "cookies, session and flash are not in this build: rusp build found no use of them in the app (RUSP_SESSIONS=1 keeps them)"
+
     def verify_authenticity_token
+      raise Error, NO_SESSIONS unless RUSP_SESSIONS
       strategy = APP.csrf_strategy(@controller_path)
       if strategy != "token"
         site = request["sec-fetch-site"]
