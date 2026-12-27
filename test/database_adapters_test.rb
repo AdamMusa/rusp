@@ -19,7 +19,8 @@
 # PostgreSQL and MySQL are optional: without initdb/pg_ctl or mysqld the
 # corresponding tests skip with a message. RUSP_PG_BIN / RUSP_MYSQL_BIN
 # name the directories holding them; RUSP_ADAPTERS_PARITY=0 skips the
-# parity runs.
+# parity runs; RUSP_TEST_PG_PORT / RUSP_TEST_MYSQL_PORT choose the servers'
+# ports (default 54000 / 53000 + RUSP_TEST_PORT % 1000).
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -33,8 +34,8 @@ RUSP = File.join(ROOT, "bin/rusp")
 APP = File.join(ROOT, "examples/adapters")
 BIN = File.join(APP, "bin/adapters")
 BASE = (ENV["RUSP_TEST_PORT"] || "7960").to_i
-PG_PORT = 54_000 + BASE % 1000
-MY_PORT = 53_000 + BASE % 1000
+PG_PORT = (ENV["RUSP_TEST_PG_PORT"] || (54_000 + BASE % 1000)).to_i
+MY_PORT = (ENV["RUSP_TEST_MYSQL_PORT"] || (53_000 + BASE % 1000)).to_i
 WORK = File.join(ROOT, "tmp", "adapters-test-#{Process.pid}")
 SOCK = "/tmp/rusp-adt-#{Process.pid}" # short: Unix socket paths are limited to ~100 bytes
 SECRET = "s" * 64
