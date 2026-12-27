@@ -1023,6 +1023,11 @@ module Rusp
         sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
         sa.sa_handler = rusp_on_reload; sigaction(SIGHUP, &sa, NULL);
         sa.sa_handler = SIG_IGN; sigaction(SIGPIPE, &sa, NULL);
+        /* (a stop the lean master held across its exec of this program
+           arrives now, at the handler) */
+        sigset_t held; sigemptyset(&held);
+        sigaddset(&held, SIGTERM); sigaddset(&held, SIGINT); sigaddset(&held, SIGHUP);
+        sigprocmask(SIG_UNBLOCK, &held, NULL);
         return 0;
       }
       long rusp_sig_stop(void) { return rusp_sig_stop_v; }

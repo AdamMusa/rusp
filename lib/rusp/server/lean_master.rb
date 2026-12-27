@@ -216,6 +216,15 @@ module Rusp
         int st;
         while (waitpid(c0, &st, 0) < 0 && errno == EINTR) {}
         setenv("RUSP_LEAN_MASTER", "0", 1);
+        /* (TERM, INT and HUP stay blocked across the exec -- a blocked
+           signal waits, pending, until the program's own handlers are in
+           place and it unblocks them: Native.rusp_signals_install -- so a
+           stop that comes while the program boots again is a graceful one;
+           one this master was asked already is raised again for it) */
+        sigset_t held; sigemptyset(&held);
+        sigaddset(&held, SIGTERM); sigaddset(&held, SIGINT); sigaddset(&held, SIGHUP);
+        sigprocmask(SIG_BLOCK, &held, NULL);
+        if (lm_sig_stop || lm_stop_passed) kill(getpid(), SIGTERM);
         char path[4096];
         const char *bin = lm_argv[0];
         if (!strchr(bin, '/')) {
