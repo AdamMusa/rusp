@@ -74,7 +74,6 @@ module Rusp
       @granted = 0
       @watch_fd = -1 # the descriptor the event loop watches for us
       @pipe_max = 0 # queries in flight at once (0: no pipeline)
-      @corked = false # queries queued for the pass's one write (cork_flush)
       @clones = RemoteBase.clone_table
     end
 
@@ -285,11 +284,10 @@ module Rusp
       false
     end
 
-    # Writes the statement's execution to the socket (nothing read), or
-    # queues it for send_queued: true when queued.
-    #: (Rusp::SQLite::Statement, Array[untyped]) -> bool
+    # Writes the statement's execution to the socket (nothing read).
+    #: (Rusp::SQLite::Statement, Array[untyped]) -> void
     def send_pipelined(st, binds)
-      false
+      nil
     end
 
     # Reads the answer of the oldest query in flight into its statement:
@@ -333,13 +331,7 @@ module Rusp
       raise ConnectionNotEstablished, "the database connection is closed" if socket_fd < 0
       e = PipeEntry.new(st, me)
       st.remote_begin
-      # (queued, when the adapter can: the queries the pass's parked
-      # requests send go out in one write, cork_flush, as the loop gets
-      # its turn back)
-      if send_pipelined(st, binds)
-        @corked = true
-        DB.cork_note(self)
-      end
+      send_pipelined(st, binds)
       @pending << e
       watch(true)
       # (woken by pump_ready once the answer is in; a drain by another
@@ -423,28 +415,7 @@ module Rusp
     # free for a direct use.
     #: () -> void
     def drain_pipeline
-      cork_flush
       pump(true) until @pending.empty?
-      nil
-    end
-
-    # The queued queries out, in one write (a connection that fails fails
-    # what was in flight on it).
-    #: () -> void
-    def cork_flush
-      return nil unless @corked
-      @corked = false
-      begin
-        send_queued
-      rescue Error => ex
-        pipe_fail(ex)
-      end
-      nil
-    end
-
-    # Writes what send_pipelined queued.
-    #: () -> void
-    def send_queued
       nil
     end
 

@@ -298,7 +298,6 @@ module Rusp
         @tag = ""
         @sock = DBSocket.new(-1, 1000)
         @wbuf = "".b
-        @qbuf = "".b # pipelined Bind/Execute/Sync queued for one write (send_queued)
         # parked requests' queries in flight at once (RemoteBase#run_pipelined)
         @pipe_max = (ENV["RUSP_PG_PIPELINE"] || "32").to_i
         connect_now
@@ -724,7 +723,7 @@ module Rusp
       # Bind (unnamed portal, the statement, text parameters, text
       # results), Execute, Sync: one write.
       #: (Rusp::SQLite::Statement, Array[untyped]) -> void
-      def send_bind(st, binds, queue = false)
+      def send_bind(st, binds)
         n = st.rnparams
         if binds.size != n
           raise SQLError.new("PostgreSQL: the statement takes #{n} bind values, #{binds.size} given: #{st.sql[0, 200]}", 25)
@@ -751,11 +750,7 @@ module Rusp
         end
         msg = "B".b
         msg << Wire.be32(body.bytesize + 6) << body << EXEC_SYNC
-        if queue
-          @qbuf << msg
-        else
-          @sock.send_bytes(msg)
-        end
+        @sock.send_bytes(msg)
         nil
       end
 
@@ -796,17 +791,7 @@ module Rusp
 
       #: (Rusp::SQLite::Statement, Array[untyped]) -> void
       def send_pipelined(st, binds)
-        send_bind(st, binds, true)
-        true
-      end
-
-      #: () -> void
-      def send_queued
-        q = @qbuf
-        return nil if q.empty?
-        @sock.send_bytes(q)
-        q.clear
-        nil
+        send_bind(st, binds)
       end
 
       #: () -> Integer
