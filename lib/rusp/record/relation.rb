@@ -81,6 +81,8 @@ module Rusp
     include Enumerable
 
     # @rbs @loaded: Array[Rusp::Record]?
+    # @rbs @limit: Integer
+    # @rbs @offset: Integer
 
     # The empty lists a new relation starts with, shared (never changed:
     # a relation copies a list before its first change, own_arrays).
@@ -372,8 +374,12 @@ module Rusp
     end
 
     # (limit and offset keep a site relation's StreamMemo: its SQL stops before them)
-    def limit(n);  r = spawn; r.set_limit(n.nil? ? -1 : n.to_i); r.rusp_memo = @memo; r; end
-    def offset(n); r = spawn; r.set_offset(n.nil? ? -1 : n.to_i); r.rusp_memo = @memo; r; end
+    def limit(n);  r = spawn; r.set_limit(n.nil? ? -1 : (n.is_a?(String) ? Integer(n) : n)); r.rusp_memo = @memo; r; end
+    def offset(n); r = spawn; r.set_offset(n.nil? ? -1 : (n.is_a?(String) ? Integer(n) : n)); r.rusp_memo = @memo; r; end
+    # (a String parsed as an Integer literal, "10" -> 10; an Integer as it is,
+    # so a caller's Integer stays a plain one in @limit/@offset -- n.to_i on
+    # a value Spinel cannot type would box it, every class's to_i being a
+    # candidate)
 
     # select(:id, :title) / select("COUNT(*) AS n") / select { |b| ... } (loads, then filters)
     def select(*cols, &blk)

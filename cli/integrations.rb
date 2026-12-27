@@ -24,7 +24,8 @@
 #                                                # setup when config/database.yml uses it (adapter_requires)
 #   provides some_gem                            # Rusp's implementation of that gem's API: a Gemfile line
 #                                                # `gem "some_gem"` resolves to this directory ("provided by
-#                                                # Rusp") and turns it on; nothing of the gem is compiled
+#                                                # Rusp") and turns it on, ahead of a copy of the gem itself,
+#                                                # until the gem compiles with Rusp as it is
 #   replaces some_gem                            # a gem of the old stack this one stands in for, with
 #                                                # the same API: `rusp convert` puts gem "rusp_NAME" in its place
 #   rewrite /\bfetch_page\(/ rusp_fetch_page(      # the build rewrites the app's controller code, line by
@@ -36,7 +37,7 @@
 module RuspCLI
   # Where integration directories are looked for: RUSP_INTEGRATIONS_PATH
   # (colon-separated), the app's vendor/gems/rusp_* (a vendored first-party
-  # gem, cli/gems.rb), lib/rusp/integrations, gems/rusp_*.
+  # gem, cli/gems.rb), lib/rusp/integrations, gems/* (first-party gems and provided packages).
   #: () -> Array[String]
   def self.integration_dirs
     roots = ENV["RUSP_INTEGRATIONS_PATH"].to_s.split(":").reject(&:empty?)
@@ -130,6 +131,13 @@ module RuspCLI
     out
   end
 
+  # The integration that provides the gem `name` (its integration.rusp says
+  # `provides name`), or nil.
+  #: (String) -> RuspCLI::Integration?
+  def self.integration_providing(name)
+    integrations.find { |i| i.provides.include?(name) }
+  end
+
   # The app's code as services_used reads it.
   def self.app_source
     files = (app_glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
@@ -187,13 +195,6 @@ module RuspCLI
     i = integrations.find { |x| x.adapter == family }
     die("config/database.yml uses #{family}, but gem \"#{gems_adapter_gem(family)}\" is not installed (gem install #{gems_adapter_gem(family)})") if i.nil?
     integration_lines(m, lib, i, app_source)
-  end
-
-  # The integration that provides the gem `name` (its integration.rusp says
-  # `provides name`), or nil.
-  #: (String) -> RuspCLI::Integration?
-  def self.integration_providing(name)
-    integrations.find { |i| i.provides.include?(name) }
   end
 
   # The first-party gem that stands in for the gem `name` of the old stack

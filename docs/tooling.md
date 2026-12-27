@@ -1236,11 +1236,15 @@ always logs to stderr, which editors show as the server's output). See
 
 ## Gems
 
-**Rusp supports a gem only if Spinel can compile it into the binary.
-Every other gem is refused. No fallback interpreter, no embedded CRuby,
-no loading at run time, and no C-extension shims.** `rusp build` and
-`rusp gems:check` refuse a gem that does not compile, naming the file,
-line and construct, and Rusp's built-in alternative when there is one.
+**Rusp supports a gem only if Spinel can compile it into the binary:
+the real gem, from RubyGems, its Ruby compiled with the app and its C
+extension (if any) compiled by Spinel's C-extension layer. No fallback
+interpreter, no embedded CRuby, no loading at run time.** `rusp build`
+and `rusp gems:check` refuse a gem that does not compile, naming the
+file, line and construct, and Rusp's built-in alternative when there is
+one. Where a gem depends on the framework's own libraries (railties,
+activesupport, actionpack...), Rusp provides their API itself (below), so
+the gem's gemspec resolves and its `require "rails"` finds Rusp.
 
 An app can have a Gemfile. `rusp build` resolves it from gems already on
 the machine (or in the Rusp checkout) and compiles them into the binary
@@ -1273,10 +1277,107 @@ puts Rainbow("ready").green
 with Rusp): the Gemfile names the app's adapter and only the named ones
 are compiled in ([data-layer.md](data-layer.md#postgresql-and-mysql)).
 The database driver gems an existing app names (`sqlite3`, `pg`, `mysql2`,
-`trilogy`) are C extensions written against CRuby's C API and are refused;
+`trilogy`) are C extensions: they go through Spinel's C-extension layer
+(below) and are refused today for the parts of CRuby's C API it does not
+implement yet (sqlite3 2.12: 11 functions and macros, among them
+`rb_ary_delete_at`, `rb_thread_local_aref`, `RTYPEDDATA_DATA`; trilogy
+2.13: 22, the IO checks and `rb_wait_for_single_fd` among them; mysql2
+0.5: 18, `rb_thread_select`, `rb_enc_copy`, `rb_fiber_current`...; pg 1.7:
+54, encodings, `rb_io_wait`, the fiber scheduler, `rb_time_timespec_new`).
 `rusp gems:check` also lists an adapter config/database.yml uses without
 its gem, and `rusp gems:check --fix` adds the gem line or puts it in place
 of the driver gem's.
+
+**The framework API gems depend on is provided by Rusp.** Most gems
+written for Rails apps name `railties`, `activesupport`, `actionpack`,
+`activerecord` (...) in their gemspec. Those libraries are not compiled:
+their own dependencies are C extensions (concurrent-ruby, nokogiri) and
+run-time loaders (zeitwerk, rack's autoloads), and Rusp already is the
+framework. A dependency on one of `rails`, `railties`, `activesupport`,
+`actionpack`, `actionview`, `activemodel`, `activerecord`, `activejob`,
+`actionmailer`, `actioncable`, `activestorage`, `actiontext`,
+`actionmailbox` (or `zeitwerk`, below) resolves against Rusp's implementation of its API
+(version 8.1.0 for the gemspec's requirement: `>= 7.0` is met, `< 7` is
+a conflict), its dependencies are not followed, and `rusp gems:check`
+lists it as `provided by Rusp`. The gem's requires then find
+`lib/rusp/provided` (a feature root of such a build only):
+`require "rails"`, `"rails/railtie"`, `"active_support"`,
+`"action_controller"`, ...; any other feature of those libraries the gem
+requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
+`build/provided/` that requires the library's own. What is there:
+
+| API | Provided as |
+|---|---|
+| `Rails::Railtie`, `Rails::Engine` | `initializer` blocks kept and run at boot in declaration order, `config` (an OrderedOptions), `config.after_initialize`; `rake_tasks`, `generators`, `console` are ignored (no rake in a compiled app) |
+| `ActiveSupport.on_load(:name)` | kept and run at boot, after the initializers, with the class the name stands for as self (`instance_exec`; `:action_controller` and `:action_controller_base` on `ActionController::Base`, i.e. `Rusp::Controller`; `:active_record`, `:active_job`, `:action_mailer` on theirs when the app has them) |
+| `Rails.version`, `Rails::VERSION`, `Rails.configuration`, `Rails.error`, `Rails.application` (its `config`, `env`, `root`), `Rails.env/root/logger` | Rusp's environment, directory and logger |
+| `ActiveSupport::Concern` | the concern shape Spinel compiles: dependencies, `ClassMethods`, `included do`, `class_methods do` |
+| `ActiveSupport::Deprecation`, `Notifications` (`instrument`, `subscribe`), `OrderedOptions`, `SecurityUtils`, `Inflector`, `JSON` | small implementations over Rusp's logger, JSON and comparisons; an `OrderedOptions` setting is read and written by method (`config.my_gem.enabled = true`, `opts.key!`) through accessors `rusp build` generates for the names the app and its gems use on one (no `method_missing`: a hook is a candidate of every call Spinel cannot type, and widens what it answers) |
+| `ActiveSupport::CurrentAttributes` (a gem's) | `attribute :a, :b` becomes readers and writers on the instance and the class at build time (cli/lowering.rb); each request starts with the class's attributes empty |
+| `ActionDispatch::Request.new(env)` | in a Rack middleware: `session` (the controller's), `headers["X-Name"]`, `path`, method predicates, `xhr?` |
+| core extensions | `blank?`/`present?`/`presence` and Array/Hash `compact_blank` (Rusp's), String inflections (`underscore`, `camelize`, `demodulize`, `constantize`, `safe_constantize`...). Not the Array, Hash and Object ones yet: a method added to every Array or Hash changes the types Spinel infers for Rusp's own |
+
+The generated program calls `Rails.rusp_boot` once the app is loaded
+(after config/initializers; a single-file app right after its gems).
+An app whose gems name none of these libraries loads none of this: its
+binary is unchanged.
+
+**Resolved at build time from the gem's source.** Two shapes Spinel
+cannot compile as written (the class graph is fixed when the program is
+compiled) are lowered by `rusp build` into a copy of the gem's require
+paths, `build/gems_lowered/NAME-VERSION/`, line for line (refusals and
+backtraces keep the gem's line numbers; the gem's files are not changed):
+
+* a load hook's mixin of a module into a framework class
+  (`ActiveSupport.on_load(:action_controller) { include M }`,
+  `ActionController::Base.include M`, `ActionController::Base.send :include, M`,
+  `extend`/`prepend` too): the line becomes `nil`, and
+  `ActionController::Base.include(M)` (the module qualified as the gem's
+  nesting finds it) is placed at the top level before `Rails.rusp_boot`
+  runs the rest of the hook. A mixin under a condition or of a module
+  named by an expression stays in the hook (and Spinel refuses it);
+* a Zeitwerk loader (`loader = Zeitwerk::Loader.for_gem` or
+  `for_gem_extension(Ns)`, `loader.setup`): `zeitwerk` is provided by Rusp
+  (its 2.7.0 API, whose methods do nothing at run time), and the setup
+  line requires a generated `rusp_zeitwerk_NAME.rb` beside the gem's
+  files: the namespaces Zeitwerk would make from directories with no file
+  of their own (with the loader's inflections), then every file the loader
+  manages, its `ignore`d paths left out, each after the files that define
+  its superclass and the modules it mixes in. `loader.eager_load` becomes
+  `nil` (everything is loaded at setup).
+
+What Spinel does not compile yet in this API is refused by Spinel at the
+gem's line, like any construct: a load hook's mixin the build cannot
+place (above), and the macros that define
+methods under names a class body passes (`delegate :name, to: :user`,
+`mattr_accessor`, `class_attribute`) when they are defined on Module, as
+ActiveSupport defines them, and `Object#try` (a send of a computed name in
+a method of Object, whose presence keeps a concern's `included` block from
+being expanded). These are not provided yet; a gem that calls one is
+refused at its line. All are Spinel features in progress (the class graph
+is fixed when the program is compiled, so the mixin or the method has to
+be placed then).
+
+**C extensions.** A gem with an `ext/` C extension is compiled through
+Spinel's C-extension layer, the one that builds the sqlite3 and racc
+packages Spinel ships: the extension's C is compiled against the part of
+CRuby's C API Spinel implements, its `Init_` function is recorded, and the
+program links the result; the gem's Ruby is compiled with the app as any
+gem's. The recipe is read from the gem's `extconf.rb`, never run:
+`create_makefile`'s feature, the C sources beside it, its
+`$defs << "-D..."`, and the C libraries its `have_library` / `pkg_config`
+calls name (found by pkg-config, else `-l`). It is built once per gem
+version and Spinel revision into the gems cache (`cext-<gem>-...`). An
+extension that uses more of the C API than Spinel provides, or C++ or
+assembly, stays refused, with the compiler's first complaint:
+
+```
+REFUSED  needsgvl 0.1.0: a C extension -- its gemspec declares a C extension (ext/needsgvl/extconf.rb);
+         Spinel's C-extension layer does not compile it yet: needsgvl.c:4:10: error: call to undeclared function 'rb_fiber_current'
+```
+
+The real `bcrypt` gem (3.1.22) compiles this way, its C and its Ruby
+(`BCrypt::Password.create`, `==`), so `gem "bcrypt"` works as written.
 
 **Gemfile subset.** `source` and `ruby` (ignored), `gem "name"`, with
 version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,
@@ -1417,8 +1518,8 @@ A gem is **refused** for:
 | Refused | Why |
 |---|---|
 | a refusal of Spinel's (probe or build), any file:line it names | Spinel cannot compile it: the verdict that stands |
-| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API, and Rusp loads nothing at run time (Spinel's own packages carry a few C libraries, like sqlite3, through its own C-extension layer) |
-| `require` / `require_relative` / `autoload` / `load` of a path computed at run time | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine) |
+| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) that Spinel's C-extension layer does not compile (C API it lacks, C++, no sources), or a precompiled one | Rusp compiles a C extension only through that layer (the C API Spinel implements, see "C extensions" above) and loads nothing at run time |
+| `require` / `require_relative` / `autoload` / `load` of a path computed at run time, outside a method body | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine). In a method body it is a check, not a refusal: it compiles, and the call raises LoadError where it runs (a gem's `eager_load!` an app never calls) |
 | `eval` of a String, `instance_eval("...")`, `class_eval(string_variable)` | the binary has no parser at run time |
 | `binding` as an object (`ERB#result(binding)`, `binding.eval`) | locals are C stack slots, there is no scope table |
 | `ObjectSpace.each_object` and the like (`define_finalizer` and `ObjectSpace::WeakMap` are fine) | no allocation registry |
@@ -1546,6 +1647,32 @@ build/app`, `build/app routes`):
 | tilt 2.10.0 | refused | Spinel: `prepend` of an expression (tilt.rb:28); the scan also: computed require (mapping.rb:342), class_eval of a String variable, `Class.new(variable)` | |
 | hashie 5.1.0 | refused | Spinel: define_method in a method body reading its locals (define_accessors.rb:19); the scan: 8 more | |
 | mustermann 3.1.1 | refused | the scan: computed require (mustermann.rb:102: pattern types load at run time), `Class.new(superclass.parser)`; Spinel, once `mustermann/sinatra` is required: define_method in a method body (translator.rb:69) | |
+
+**Rails-ecosystem gems** (Spinel 76523c459, the pin's compiler; the gems
+fetched from RubyGems; "scan" is `rusp gems:check --fast`, "Spinel" a
+compile of the gem): what still stands between each gem and the binary,
+by who fixes it: the provided API (Rusp), a Spinel feature, or a C
+extension.
+
+| Gem | Scan | What blocks it |
+|---|---|---|
+| bcrypt 3.1.22 | ok | nothing in the gem: its C extension compiles through Spinel's C-extension layer and the gem compiles and runs on its own; in a Rusp app its `require "openssl"` (for `OpenSSL::Random.random_bytes` alone) loads Rusp's own implementation of it (lib/rusp/provided/openssl.rb), not Spinel's openssl package, which widens the program's types beside Rusp; a gem that needs more of OpenSSL gets the package, and Rusp leaves it the name `Digest` |
+| pundit 2.5.2 | ok (activesupport provided) | none found by the scan; with bcrypt in one app, Spinel's analysis passes once the provided API adds no Array/Hash methods (the last build was not finished) |
+| platform_agent 1.0.1 | ok (activesupport provided) | `delegate` (Spinel: a define_method macro defined on Module) |
+| geared_pagination 1.2.0 | ok (activesupport, railties provided) | its on_load hook includes a module (`ActionController::Base.send :include`): Spinel |
+| inertia_rails 3.24.0 | ok (railties provided) | engine hooks that include and prepend (Spinel); ActionDispatch::Request, Flash, Routing::Mapper, Renderers and Rack middleware APIs not provided yet (Rusp) |
+| vite_rails 3.11.1 | ok (railties provided) | vite_ruby needs zeitwerk (run-time autoload); rack-proxy needs rack (`eval`, `binding` in rack/builder) |
+| lexxy 1.0.4 | ok (its ext/ builds an asset, not C) | engine and ActionText APIs (Rusp) |
+| rqrcode 3.2.0 | ok | chunky_png: a computed `send` on self in a module a class extends (Spinel) |
+| stripe 22.0.0 | ok (346 autoloads read correctly) | Spinel's verdict not taken here (1,521 files) |
+| faraday 2.17.0, httparty 0.25.1, image_processing 2.3.3 | ok | Spinel's verdict not taken here |
+| http 6.0.7 | refused | llhttp's C extension computes its method IDs (`rb_intern2`); `binding` in http/options.rb |
+| pagy 43.9.0 | refused | autoload paths built with Pathname, `require_relative cond ? "a" : "b"` (Spinel) |
+| kaminari 1.3.3 | refused | `eval` of a String, refinements, includes on a class held in a variable |
+| devise 5.0.4 | refused | warden needs rack; responders builds classes at run time; on_load includes |
+| friendly_id 5.7.0, activerecord-tenanted 0.9.0 | refused | the data layer's internals they patch; zeitwerk |
+| ruby_llm 2.3.0 | refused | zeitwerk |
+| sqlite3 2.12.0, pg 1.7.1, mysql2 0.5.7, trilogy 2.13.3 | refused | C API Spinel's C-extension layer lacks (see "Database adapters are gems") |
 
 So: small, plain gems (string formatting, terminal output, sorting)
 compile and run; gems built on run-time loading, run-time class building

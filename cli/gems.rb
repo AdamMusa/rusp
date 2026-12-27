@@ -46,7 +46,8 @@ module RuspCLI
   # A resolved gem.
   class GemFound
     attr_accessor :name, :version, :dir, :origin, :spec, :require_paths, :deps, :cext,
-                  :groups, :wanted_by, :autoreq, :bundled, :refused, :checks, :files, :paths, :probe, :spinel, :integration
+                  :groups, :wanted_by, :autoreq, :bundled, :refused, :checks, :files, :paths, :probe, :spinel, :integration,
+                  :cext_dir, :cext_links, :lowered_dir
 
     def initialize(name)
       @name = name
@@ -68,6 +69,9 @@ module RuspCLI
       @probe = ""             # Spinel's verdict: "" (not probed), "ok", "refused"
       @spinel = [""].first(0) # Spinel's refusals: "file:line  message"
       @integration = ""       # a first-party gem: the integration it is (cli/integrations.rb)
+      @cext_dir = ""          # a C extension Spinel's C-extension layer compiled: its declarations' directory (an -I root)
+      @cext_links = [""].first(0) # ...and its archives, linked into the program
+      @lowered_dir = ""       # the build's copy of its require paths, lowered (cli/lowering.rb)
     end
   end
 
@@ -177,11 +181,56 @@ module RuspCLI
   # installed gem is not put on the -I path (it would shadow Spinel's).
   GEMS_SPINEL_PROVIDED = %w[english io-console io-nonblock io-wait net-http net-smtp net-protocol monitor socket stringio strscan json time]
 
-  # Gems whose API Rusp itself provides: the line is accepted (the new-app
+  # Gems whose API Rusp itself provides. A gem that depends on one (an
+  # engine's gemspec naming railties or activesupport) resolves against
+  # Rusp's implementation of that API: nothing of the named gem is
+  # resolved, scanned or compiled, and its own dependencies (concurrent-ruby,
+  # zeitwerk, rack, ...) are not pulled in. The dependent gem's
+  # `require "rails"`, `require "active_support/..."` and the constants and
+  # hooks it uses come from lib/rusp/provided (a feature root of such a
+  # build only), plus a one-line file for each other feature of those
+  # libraries the gem requires (gems_provided_stubs). An app whose gems name
+  # none of them never loads any of it.
+  GEMS_RUSP_PROVIDED = [
+    ["rails", "the framework API gems call is Rusp's (lib/rusp/provided)"],
+    ["railties", "Rails::Railtie / Rails::Engine (initializers run at boot), Rails.application, Rails.env, Rails.root (lib/rusp/provided/rails.rb)"],
+    ["activesupport", "ActiveSupport::Concern, on_load hooks, Deprecation, Notifications, OrderedOptions, inflections and the core extensions gems call (lib/rusp/provided/active_support.rb)"],
+    ["actionpack", "ActionController::Base is Rusp::Controller; ActionDispatch's request and response names (lib/rusp/provided/action_controller.rb)"],
+    ["actionview", "ActionView::Base and the helpers' names are Rusp's views (lib/rusp/provided/action_view.rb)"],
+    ["activemodel", "ActiveModel's names are Rusp's validations and model names (lib/rusp/record/active_record.rb)"],
+    ["activerecord", "ActiveRecord::Base is Rusp::Record (lib/rusp/provided/active_record.rb)"],
+    ["activejob", "ActiveJob::Base is Rusp::Job"],
+    ["actionmailer", "ActionMailer::Base is Rusp::Mailer"],
+    ["actioncable", "ActionCable's channel and connection classes are Rusp's"],
+    ["activestorage", "attachments are Rusp's storage"],
+    ["actiontext", "rich text is Rusp::RichText"],
+    ["actionmailbox", "inbound mail is Rusp::Mailbox"],
+    ["zeitwerk", "a gem's loader is resolved at build time into requires of its files (cli/lowering.rb, lib/rusp/provided/zeitwerk.rb)"],
+    ["rack", "Rack::Request, Rack::Response, Rack::Utils for the middleware chain Rusp compiles (lib/rusp/provided/rack.rb, cli/rack.rb)"]
+  ]
+
+  # The version of that API Rusp answers a gemspec's requirement with
+  # (`railties >= 7.0` is met; `< 7` is a conflict).
+  GEMS_RUSP_API_VERSION = "8.1.0"
+  # ...and of Zeitwerk's loader API.
+  GEMS_RUSP_ZEITWERK_VERSION = "2.7.0"
+  # ...and of Rack's.
+  GEMS_RUSP_RACK_VERSION = "3.1.0"
+
+  # The libraries whose features lib/rusp/provided stands for: a gem's
+  # `require "action_dispatch/..."` of a file it does not hold resolves there.
+  GEMS_PROVIDED_FEATURES = %w[rack zeitwerk rails active_support action_controller action_dispatch action_view abstract_controller
+                              active_record active_model active_job action_mailer action_cable active_storage action_text action_mailbox]
+
+  # The hooks Ruby calls on a mixin or a subclass: a `base.include M` in
+  # one is placed by Spinel where the hook fires (no scan refusal).
+  GEMS_MIXIN_HOOKS = %w[included extended inherited prepended append_features prepend_features]
+
+  # Gems Rusp stands in for itself: the line is accepted (the new-app
   # Gemfile has it) and nothing of the gem is resolved or compiled. The real
   # minitest finds tests by reflection Spinel does not compile
   # (docs/tooling.md, Testing your app).
-  GEMS_RUSP_PROVIDED = [["minitest", "rusp test runs Minitest tests with Rusp's own runner (Minitest::Test, ActiveSupport::TestCase, test \"...\" do, setup/teardown, the assert_*/refute_* set); the gem itself is not compiled"]]
+  GEMS_RUSP_OWN = [["minitest", "rusp test runs Minitest tests with Rusp's own runner (Minitest::Test, ActiveSupport::TestCase, test \"...\" do, setup/teardown, the assert_*/refute_* set); the gem itself is not compiled"]]
 
   # Rusp's database adapters as first-party gems: [adapter family of
   # config/database.yml, gem]. Only the adapters an app's Gemfile names are
@@ -223,6 +272,7 @@ module RuspCLI
   $rusp_cli_forced_int = [""].first(0) # integrations the Gemfile names (gem "rusp_<name>")
   $rusp_cli_forced_set = false
   $rusp_cli_gem_tm = false              # per-gem telemetry wanted by this build
+  $rusp_cli_provided_boot = false       # a gem resolved against Rusp's provided API: Rails.rusp_boot after the initializers
 
   # The -I roots of the resolved gems (websockets_used?'s load graph).
   #: () -> Array[String]
@@ -242,6 +292,7 @@ module RuspCLI
   def self.gems_include_args
     out = gems_include_roots
     out << "-c" if ENV["RUSP_GEMS_PROBE"] == "1"
+    $rusp_cli_cext_links.each { |a| out << "--link" << a } unless ENV["RUSP_GEMS_PROBE"] == "1"
     $rusp_cli_spinel_extra.each { |a| out << a }
     out
   end
@@ -590,6 +641,12 @@ module RuspCLI
     if g.cext.empty? && Dir.exist?(File.join(g.dir, "ext"))
       g.cext = "it has an ext/ directory (C sources)"
     end
+    # an `extensions` entry that compiles nothing (a Rakefile that builds an
+    # asset at install time, with no C under ext/): not a C extension
+    if !g.cext.empty? && Dir.exist?(File.join(g.dir, "ext")) && Dir.glob(File.join(g.dir, "ext/**/*.{c,cc,cpp,cxx,h,rs}")).empty? &&
+       Dir.glob(File.join(g.dir, "ext/**/extconf.rb")).empty?
+      g.cext = ""
+    end
     if g.cext.empty?
       g.require_paths.each do |p|
         %w[so bundle dll dylib].each do |x|
@@ -682,6 +739,155 @@ module RuspCLI
     end
   end
 
+  # ---- C extensions through Spinel's C-extension layer ------------------------------
+
+  # A gem's C extension, compiled by Spinel's own C-extension layer (the one
+  # that builds the sqlite3 and racc packages it ships): the extension's C
+  # is compiled against the restricted CRuby C API Spinel implements, its
+  # Init_ function is recorded, and the program links the result; the gem's
+  # Ruby is compiled with the app as any gem's. The recipe is read from the
+  # gem's extconf.rb, never run: create_makefile's feature, the C sources
+  # beside it, its `$defs << "-D..."`, and the C libraries its
+  # have_library / pkg_config calls name (found by pkg-config, else -l).
+  # Built once per gem version and Spinel revision into the gems cache.
+  # An extension that uses more of the C API than Spinel provides (or C++,
+  # or assembly) stays refused, with the compiler's first complaint.
+  #: (RuspCLI::GemFound) -> void
+  def self.gems_cext_build(g)
+    return if g.cext.empty? || g.dir.empty?
+    tool = File.join(File.dirname(spinel_bin), "bin/spinel-cext-build")
+    return unless File.executable?(tool)
+    confs = Dir.glob(File.join(g.dir, "ext/**/extconf.rb")).sort
+    return if confs.empty?
+    key = "cext-#{g.name.gsub(/[^\w.-]/, "_")}-#{g.version}-" + Rusp::Digest::SHA256.hexdigest("cext 1\n#{g.dir}\n#{gems_toolchain_print}")[0, 16]
+    dir = File.join(gems_cache_dir, key)
+    verdict = File.join(dir, "verdict.txt")
+    unless File.exist?(verdict)
+      mkdir_p(dir)
+      system("cp", "-R", File.join(g.dir, "ext"), dir)
+      toml = +"[package]\nname = #{g.name.dump}\n"
+      bad = ""
+      confs.each do |ec|
+        src = File.read(ec)
+        rel = File.dirname(ec).delete_prefix(g.dir + "/")
+        feature = src[/create_makefile\s*\(?\s*["']([^"']+)["']/, 1].to_s
+        feature = File.basename(rel) if feature.empty?
+        cs = Dir.glob(File.join(dir, rel, "**/*.c")).sort
+        others = Dir.glob(File.join(dir, rel, "**/*.{cc,cpp,cxx,S,s,rs}"))
+        bad = "its C extension has #{File.basename(others.first.to_s)}: Spinel's C-extension layer compiles C only" if bad.empty? && !others.empty? && others.any? { |o| !o.end_with?(".S") }
+        init = ""
+        cs.each { |c| init = File.binread(c)[/\bInit_(\w+)\s*\(/, 1].to_s if init.empty? }
+        if cs.empty? || init.empty?
+          bad = "-" # nothing Spinel could compile: the gem stays refused as a C extension
+          next
+        end
+        defs = src.scan(/\$defs\s*<<\s*["'](-D[^"']+)["']/).map { |m| m[0].to_s }
+        incs = ([File.join(dir, rel)] + Dir.glob(File.join(dir, rel, "**/")).map { |d| d.chomp("/") }).uniq.map { |d| "-I" + d }
+        libs = src.scan(/(?:have_library|find_library|pkg_config)\s*\(?\s*["']([\w.+-]+)["']/).map { |m| m[0].to_s }.uniq
+        toml << "\n[cext.#{init}]\ninit = \"Init_#{init}\"\nrequire = #{feature.dump}\n"
+        toml << "sources = [#{cs.map { |c| c.dump }.join(", ")}]\n"
+        toml << "cflags = [#{(incs + defs).map { |f| f.dump }.join(", ")}]\n"
+        toml << "libs = [#{libs.map { |l| l.dump }.join(", ")}]\n"
+      end
+      out = ""
+      if bad.empty?
+        File.write(File.join(dir, "spin.toml"), toml)
+        mkdir_p(File.join(dir, "build/cext"))
+        out = capture([tool, "--bundle", dir, File.join(dir, "build/cext"), "cc"])
+        File.write(File.join(dir, "cext-build.log"), out)
+        archives = Dir.glob(File.join(dir, "build/cext/*.a")).reject { |a| a.end_with?("_mt.a") }.sort
+        if archives.empty? || !File.exist?(File.join(dir, "build/cext/complete"))
+          ls = out.lines.map { |l| l.strip }
+          first = ls.find { |l| l.include?("error:") }.to_s
+          first = ls.find { |l| l.start_with?("spin cext:") }.to_s if first.empty?
+          bad = "Spinel's C-extension layer does not compile it yet: #{first.sub(/\Aspin cext: (cc: )?/, "").gsub(dir + "/", "")}"
+        end
+      end
+      File.write(verdict, bad.empty? ? "ok\n" : "refused\t#{bad}\n")
+    end
+    v = File.read(verdict).chomp
+    why = v.split("\t", 2)[1].to_s
+    if v == "ok"
+      g.cext = ""
+      g.cext_dir = dir
+      Dir.glob(File.join(dir, "build/cext/*.a")).reject { |a| a.end_with?("_mt.a") }.sort.each { |a| g.cext_links << a }
+    elsif why != "-"
+      g.cext = "#{g.cext}; #{why}"
+    end
+  end
+
+  # The archives of the C extensions the build links (spinel_compile).
+  $rusp_cli_cext_links = [""].first(0)
+  # The top-level names the gems leave to Spinel's libraries (gems_stdlib_own).
+  $rusp_cli_stdlib_own = [""].first(0)
+
+  # Spinel's own libraries a gem requires whose names Rusp otherwise gives
+  # its own implementation (lib/rusp.rb's Digest and SecureRandom): those
+  # names, which the program's lib/rusp then leaves to the library
+  # (gems_rusp_entry). openssl requires digest.
+  #: (Array[RuspCLI::GemFound]) -> Array[String]
+  def self.gems_stdlib_own(found)
+    out = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      files = g.paths.empty? ? g.require_paths.flat_map { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")) } : g.paths
+      ossl = lower_openssl?(g, files.select { |f| File.file?(f) })
+      files.each do |f|
+        next unless File.file?(f)
+        src = File.read(f)
+        # (a gem whose OpenSSL is all Rusp's own loads none of the package: cli/lowering.rb)
+        out << "Digest" if (src.match?(/\brequire\s*\(?\s*["']digest["']/) || (src.match?(/\brequire\s*\(?\s*["']openssl["']/) && !ossl)) && !out.include?("Digest")
+        out << "SecureRandom" if src.match?(/\brequire\s*\(?\s*["']securerandom["']/) && !out.include?("SecureRandom")
+      end
+    end
+    out
+  end
+
+  # lib/rusp as the program requires it: the file itself or, when a gem
+  # takes Digest or SecureRandom for Spinel's library (gems_stdlib_own), a
+  # copy in DIR without Rusp's top-level alias of that name.
+  #: (String) -> String
+  def self.gems_rusp_entry(dir)
+    lib = File.join(RUSP_HOME, "lib")
+    return File.join(lib, "rusp") if $rusp_cli_stdlib_own.empty?
+    src = File.read(File.join(lib, "rusp.rb")).gsub("require_relative \"rusp/", "require_relative \"#{lib}/rusp/")
+    $rusp_cli_stdlib_own.each { |n| src = src.sub("#{n} = Rusp::#{n}\n", "") }
+    mkdir_p(dir)
+    File.write(File.join(dir, "rusp_entry.rb"), src)
+    File.join(dir, "rusp_entry")
+  end
+
+  # The settings objects' accessors for the names the app and these gems
+  # use (cli/lowering.rb, lower_option_names).
+  #: (Array[RuspCLI::GemFound], Array[String]) -> String
+  def self.gems_options_code(found, app_files)
+    files = app_files.dup
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      (g.paths.empty? ? g.require_paths.flat_map { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")) } : g.paths).each { |f| files << f }
+    end
+    lower_options_code(lower_option_names(files))
+  end
+
+  # Is this gem's API provided by Rusp (GEMS_RUSP_PROVIDED)?
+  #: (String) -> bool
+  def self.gems_rusp_provided?(name)
+    GEMS_RUSP_PROVIDED.any? { |r| r[0] == name }
+  end
+
+  # ...against the framework's API (not only Zeitwerk's): the build then
+  # loads `rails` ahead of the gems and runs Rails.rusp_boot.
+  #: (Array[RuspCLI::GemFound]) -> bool
+  def self.gems_rails_provided?(found)
+    found.any? { |g| g.origin == "provided" && g.name != "zeitwerk" && g.name != "rack" }
+  end
+
+  # Does the build resolve a gem against Rusp's provided API?
+  #: (Array[RuspCLI::GemFound]) -> bool
+  def self.gems_provided_used?(found)
+    found.any? { |g| g.origin == "provided" }
+  end
+
   # Is this gem one of Spinel's own libraries?
   #: (String) -> bool
   def self.gems_spinel_provided?(name)
@@ -748,19 +954,6 @@ module RuspCLI
         found << g
         next
       end
-      if path.empty? && !name.start_with?("rusp_")
-        pv = integration_providing(name)
-        unless pv.nil?
-          # Rusp's implementation of the gem's API (integration.rusp `provides`):
-          # nothing of the gem is resolved, scanned or compiled
-          g.origin = "provided"
-          g.integration = pv.name
-          g.dir = pv.dir
-          g.bundled = true
-          found << g
-          next
-        end
-      end
       if path.empty? && name.start_with?("rusp_")
         it = gems_integration_named(name.delete_prefix("rusp_"), root)
         unless it.nil?
@@ -782,9 +975,41 @@ module RuspCLI
           next
         end
       end
-      if path.empty? && GEMS_RUSP_PROVIDED.any? { |r| r[0] == name }
+      if path.empty? && GEMS_RUSP_OWN.any? { |r| r[0] == name }
         g.bundled = true
         g.origin = "Rusp"
+        found << g
+        next
+      end
+      if path.empty? && !name.start_with?("rusp_")
+        pv = integration_providing(name)
+        unless pv.nil?
+          # Rusp's package of the gem's API (integration.rusp `provides`): it
+          # wins over a copy of the gem itself until the gem compiles with Rusp
+          # as it is; nothing of the gem is resolved, scanned or compiled
+          g.origin = "integration"
+          g.integration = pv.name
+          g.dir = pv.dir
+          g.bundled = true
+          g.version = gems_integration_version(pv.dir)
+          found << g
+          next
+        end
+      end
+      if path.empty? && gems_rusp_provided?(name) && gems_candidates(name, root).none? { |c| c[2] == "vendor/gems" }
+        # Rusp's implementation of the gem's API (GEMS_RUSP_PROVIDED): its
+        # dependencies are not followed
+        g.bundled = true
+        g.origin = "provided"
+        g.version = case name
+                    when "zeitwerk" then GEMS_RUSP_ZEITWERK_VERSION
+                    when "rack" then GEMS_RUSP_RACK_VERSION
+                    else GEMS_RUSP_API_VERSION
+                    end
+        unless reqs.empty? || gems_satisfies?(g.version, reqs)
+          errors << "CONFLICT  #{name}: #{wanted_by} needs #{reqs}; Rusp provides its #{g.version} API"
+          next
+        end
         found << g
         next
       end
@@ -1013,10 +1238,12 @@ module RuspCLI
     if code.match?(/(\A|[\s;(])(include|prepend|extend)\b\s*\(?\s*(Module\.new\b|[a-z_@])/) && !code.match?(/(include|prepend|extend)\s*\(?\s*self\b/)
       out << ["refused", "include/prepend/extend of a module named by an expression, not a constant"]
     end
-    if code.match?(/[a-z_@]\w*\.(include|prepend)[\s(]+[A-Z]/) || code.match?(/[a-z_@]\w*\.send\(\s*:(include|prepend)\b/)
+    # (`K.singleton_class.prepend(M)` on a constant is placed when the program is compiled)
+    if (code.gsub(/[A-Z][\w:]*\.singleton_class\.(include|prepend)\b/, "").match?(/(\A|[^\w:])[a-z_@]\w*\.(include|prepend)[\s(]+[A-Z]/)) ||
+       code.match?(/(\A|[^\w:])[a-z_@]\w*\.send\(\s*:(include|prepend)\b/)
       out << ["refused", "include/prepend on a class held in a variable (the ancestor chain is fixed at compile time)"]
     end
-    if code.match?(/[a-z_@]\w*\.extend[\s(]+[A-Z]/)
+    if code.match?(/(\A|[^\w:])[a-z_@]\w*\.extend[\s(]+[A-Z]/)
       out << ["check", "extend on an object: compiled when Spinel traces the object to one `.new` (or in an `included` hook); refused otherwise"]
     end
     if code.match?(/define_method\s*\(?\s*[^\s:"'(]/) || raw.match?(/define_method\s*\(?\s*"[^"]*#\{/)
@@ -1040,7 +1267,8 @@ module RuspCLI
       end
     end
     if (al = raw.match(/(\A|[^\w.:@$])autoload\s*\(?\s*[^,]+,\s*(.*)\z/))
-      unless gems_static_path?(al[2].to_s.strip, loop_var)
+      # (`autoload :Name,` with the path on the next line: read there, a literal as a rule)
+      unless al[2].to_s.strip.empty? || gems_static_path?(al[2].to_s.strip, loop_var)
         out << ["refused", "autoload of a path computed at run time: Rusp refuses run-time loading"]
       end
     end
@@ -1097,6 +1325,7 @@ module RuspCLI
       heredoc = ""
       in_doc = false
       def_indent = -1 # inside a method body when >= 0 (the def's indentation)
+      def_name = ""   # ...and that method's name
       loop_var = ""   # the variable of a literal list's `each` just above
       loop_line = 0
       owner.paths << f
@@ -1125,6 +1354,7 @@ module RuspCLI
         indent = code.length - code.lstrip.length
         if def_indent < 0 && code.match?(/\A\s*def\s/) && !code.match?(/\)\s*=[^=~]|\bend\s*\z|\A\s*def\s+[\w.?!]+\s+=\s/)
           def_indent = indent
+          def_name = code[/\A\s*def\s+(self\.)?(\w+)/, 2].to_s
         elsif def_indent >= 0 && indent <= def_indent && code.strip.match?(/\Aend\b/)
           def_indent = -1
         elsif def_indent >= 0 && code.match?(/define_method\s*\(?\s*[:"']/)
@@ -1137,6 +1367,16 @@ module RuspCLI
         loop_var = "" if n - loop_line > 3
         gems_line_findings(code, loop_var).each do |fd|
           next if fd[1].start_with?("include/prepend/extend of a module named") && own.any? { |w| code.match?(/(\A|[\s;(])#{w}\b/) }
+          # a receiverless include/prepend/extend with an argument in a
+          # method's body is a call of the object's own method (a prop's
+          # `prepend(path)`), or a mixin Spinel decides on: no scan refusal
+          next if def_indent >= 0 && fd[1].start_with?("include/prepend/extend of a module named by an expression")
+          # `base.include M` in a module's included/extended/inherited hook: Spinel places it where the hook fires
+          next if def_indent >= 0 && GEMS_MIXIN_HOOKS.include?(def_name) && fd[1].match?(/\A(include\/prepend on a class held in a variable|extend on an object)/)
+          if def_indent >= 0 && fd[0] == "refused" && fd[1].match?(/\A(require|require_relative|load|autoload) of a path computed at run time/)
+            owner.checks << "#{rel}:#{n}  #{fd[1].sub(/: Rusp refuses.*\z/, "")} in a method body: compiles; the call raises LoadError where it runs"
+            next
+          end
           entry = "#{rel}:#{n}  #{fd[1]}"
           if fd[0] == "refused"
             owner.refused << entry
@@ -1208,10 +1448,6 @@ module RuspCLI
       grp = g.groups == "default" ? "" : " [#{g.groups}]"
       via = g.wanted_by == "Gemfile" ? "" : " (for #{g.wanted_by})"
       alt = GEM_ALTERNATIVES[g.name].to_s
-      if g.origin == "provided"
-        say "  ok       #{g.name}#{grp}: provided by Rusp (#{g.dir.delete_prefix(RUSP_HOME + "/")}, loaded by its integration.rusp); nothing of the gem itself is compiled"
-        next
-      end
       if g.origin == "integration"
         say "  ok       #{g.name} #{g.version}#{grp}: the integration `#{g.integration}` (#{gems_where(g)}), loaded by its integration.rusp, as `rusp integrations` lists it"
         next
@@ -1220,8 +1456,13 @@ module RuspCLI
         if g.name == "rusp"
           say "  ok       rusp #{g.version}: Rusp itself"
         else
-          say "  ok       #{g.name}#{grp}: provided by Rusp: #{GEMS_RUSP_PROVIDED.find { |r| r[0] == g.name }.to_a[1]}"
+          say "  ok       #{g.name}#{grp}: provided by Rusp: #{GEMS_RUSP_OWN.find { |r| r[0] == g.name }.to_a[1]}"
         end
+        next
+      end
+      if g.origin == "provided"
+        why = GEMS_RUSP_OWN.find { |r| r[0] == g.name }.to_a[1].to_s
+        say "  ok       #{g.name}#{grp}#{via}: provided by Rusp (its #{g.version} API): #{why}; the gem itself is not compiled"
         next
       end
       if g.bundled
@@ -1231,7 +1472,7 @@ module RuspCLI
       end
       if !g.cext.empty?
         ok = false
-        say "  REFUSED  #{label}#{grp}#{via}: a C extension -- #{g.cext}. Spinel compiles Ruby, not CRuby C extensions, and Rusp loads nothing at run time."
+        say "  REFUSED  #{label}#{grp}#{via}: a C extension -- #{g.cext}. Rusp compiles a C extension only through Spinel's C-extension layer (the part of CRuby's C API Spinel implements), and loads nothing at run time."
         say "           #{alt.empty? ? "No built-in Rusp alternative." : "Instead: " + alt}"
         next
       end
@@ -1245,7 +1486,8 @@ module RuspCLI
                 else ""
                 end
       counts = g.refused.empty? && g.checks.empty? && g.spinel.empty? ? "" : " -- #{g.spinel.length + g.refused.length} refused, #{g.checks.length} to check"
-      say "  #{status}  #{label}#{grp}#{via}: #{gems_where(g)} (#{g.files} file#{g.files == 1 ? "" : "s"} scanned#{verdict})#{counts}"
+      cx = g.cext_dir.empty? ? "" : "; its C extension compiled by Spinel's C-extension layer"
+      say "  #{status}  #{label}#{grp}#{via}: #{gems_where(g)} (#{g.files} file#{g.files == 1 ? "" : "s"} scanned#{cx}#{verdict})#{counts}"
       say "           its dependency #{bad_dep.name} is refused" unless bad_dep.nil?
       if blocked && !alt.empty?
         say "           instead: #{alt}"
@@ -1280,18 +1522,74 @@ module RuspCLI
   end
 
   # The -I roots of the found third-party gems (a first-party gem is an
-  # integration: its manifest loads it, with require_relative).
+  # integration: its manifest loads it, with require_relative), and when a
+  # gem depends on a library whose API Rusp provides, lib/rusp/provided and
+  # the build's one-line files for that library's other features.
   #: (Array[RuspCLI::GemFound]) -> Array[String]
   def self.gems_roots(found)
     out = [""].first(0)
     found.each do |g|
       next if g.bundled || g.dir.empty?
       g.require_paths.each do |p|
-        d = File.join(g.dir, p)
+        d = File.join(g.lowered_dir.empty? ? g.dir : g.lowered_dir, p)
         out << d if Dir.exist?(d) && !out.include?(d)
       end
     end
+    found.each { |g| out << g.cext_dir unless g.cext_dir.empty? || out.include?(g.cext_dir) }
+    if gems_provided_used?(found)
+      out << File.join(RUSP_HOME, "lib/rusp/provided")
+      stubs = gems_provided_stubs(found)
+      out << stubs unless stubs.empty?
+    end
     out
+  end
+
+  # The provided feature a gem's `require "active_support/core_ext/object/blank"`
+  # stands for: the library's own file in lib/rusp/provided ("" for a
+  # feature of no provided library).
+  #: (String) -> String
+  def self.gems_provided_top(feature)
+    top = feature.split("/").first.to_s
+    return "" unless GEMS_PROVIDED_FEATURES.include?(top)
+    case top
+    when "zeitwerk" then "zeitwerk"
+    when "rack" then "rack"
+    when "rails" then "rails"
+    when "active_support" then "active_support"
+    when "action_controller", "action_dispatch", "abstract_controller" then "action_controller"
+    when "action_view" then "action_view"
+    when "active_record", "active_model" then "active_record"
+    else "rails"
+    end
+  end
+
+  # build/provided: for each feature of a provided library that the gems'
+  # files require and lib/rusp/provided does not hold, a file that requires
+  # the library's own (`require "active_support"`). Answers the directory,
+  # "" when no gem requires such a feature.
+  #: (Array[RuspCLI::GemFound]) -> String
+  def self.gems_provided_stubs(found)
+    have = File.join(RUSP_HOME, "lib/rusp/provided")
+    dir = File.join(Dir.pwd, "build/provided")
+    wrote = false
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      files = g.paths.empty? ? g.require_paths.flat_map { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")) } : g.paths
+      files.each do |f|
+        next unless File.file?(f)
+        File.read(f).scan(/(?:\A|[\s;(])require\s*\(?\s*["']([a-z_\/]+)["']/).each do |m|
+          feat = m[0].to_s
+          top = gems_provided_top(feat)
+          next if top.empty? || File.exist?(File.join(have, feat + ".rb"))
+          path = File.join(dir, feat + ".rb")
+          next if File.exist?(path)
+          mkdir_p(File.dirname(path))
+          File.write(path, "# Generated by rusp build: #{feat} is part of an API Rusp provides (lib/rusp/provided).\nrequire #{top.dump}\n")
+          wrote = true
+        end
+      end
+    end
+    wrote || Dir.exist?(dir) ? dir : ""
   end
 
   # ---- Spinel's verdict: probes ----------------------------------------------------
@@ -1380,6 +1678,12 @@ module RuspCLI
           best = g.dir.length
           owner = g
         end
+        # (a file of the build's lowered copy is the gem's own, line for line)
+        if !g.lowered_dir.empty? && file.start_with?(g.lowered_dir + "/")
+          best = g.lowered_dir.length
+          owner = g
+          file = File.join(g.dir, file.delete_prefix(g.lowered_dir + "/"))
+        end
       end
       if owner
         owner.spinel << "#{file.delete_prefix(owner.dir + "/")}:#{r[1]}  #{r[2]}"
@@ -1445,7 +1749,7 @@ module RuspCLI
     mkdir_p(dir)
     app = File.join(dir, "app.rb")
     File.write(app, "# Generated by `rusp gems:check`: does Spinel compile #{g.name} #{g.version} with Rusp?\n" \
-                    "require_relative #{File.join(RUSP_HOME, "lib/rusp").dump}\nrequire #{feature.dump}\n\n" \
+                    "require_relative #{File.join(RUSP_HOME, "lib/rusp").dump}\n#{gems_rails_provided?(found) ? "require \"rails\"\n" + gems_options_code(found, [""].first(0)) : ""}require #{feature.dump}\n#{gems_rails_provided?(found) ? lower_boot_lines : ""}\n" \
                     "class RuspGemProbeController < Rusp::Controller\n  def index\n    render plain: \"ok\"\n  end\nend\n\n" \
                     "Rusp.routes do\n  root \"rusp_gem_probe#index\"\nend\n\nRusp.run\n")
     out_c = File.join(dir, "probe.c")
@@ -1453,6 +1757,7 @@ module RuspCLI
     status("probing", "#{g.name} #{g.version} with Spinel (cached after the first time)")
     ENV["RUSP_GEMS_PROBE"] = "1"
     ENV["RUSP_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
+    ENV["RUSP_GEMS_PROBE_STDLIB"] = gems_stdlib_own(found).join(" ")
     ENV["RUSP_WEBSOCKETS"] = "1"
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
     # (--verbose: Spinel's own output, where its refusal lines are, comes
@@ -1460,6 +1765,7 @@ module RuspCLI
     out = capture([RUSP_CLI, "build", app, "-o", out_c, "--verbose"])
     ENV.delete("RUSP_GEMS_PROBE")
     ENV.delete("RUSP_GEMS_PROBE_DIRS")
+    ENV.delete("RUSP_GEMS_PROBE_STDLIB")
     ok = File.exist?(out_c)
     File.write(File.join(dir, "probe.log"), out)
     refusals = gems_spinel_refusals(out)
@@ -1546,10 +1852,12 @@ module RuspCLI
     errors = [""].first(0)
     notes = [""].first(0)
     found = gems_resolve(root, decls, ["*"], errors, notes)
+    found.each { |g| gems_cext_build(g) }
     $rusp_cli_forced_int = [""].first(0)
     $rusp_cli_forced_set = true
     found.each { |g| $rusp_cli_forced_int << g.integration unless g.integration.empty? }
     gems_scan(found, gems_app_sources(root))
+    lower_gems(found)
     fast = args.include?("--fast")
     unless fast
       found.each do |g|
@@ -1608,9 +1916,11 @@ module RuspCLI
   def self.gems_prepare(root, mode, dev, compile)
     $rusp_cli_gem_dirs = [""].first(0)
     $rusp_cli_gem_found = [GemFound.new("")].first(0)
+    $rusp_cli_provided_boot = false
     probe_dirs = ENV["RUSP_GEMS_PROBE_DIRS"].to_s
     if ENV["RUSP_GEMS_PROBE"] == "1"
       probe_dirs.split("\n").each { |d| $rusp_cli_gem_dirs << d unless d.empty? }
+      $rusp_cli_stdlib_own = ENV["RUSP_GEMS_PROBE_STDLIB"].to_s.split(" ").reject { |d| d.empty? }
       return ""
     end
     $rusp_cli_forced_int = [""].first(0)
@@ -1627,7 +1937,13 @@ module RuspCLI
     notes = [""].first(0)
     found = gems_resolve(root, decls, groups, errors, notes)
     found.each { |g| $rusp_cli_forced_int << g.integration unless g.integration.empty? }
+    found.each { |g| gems_cext_build(g) }
+    $rusp_cli_cext_links = [""].first(0)
+    found.each { |g| g.cext_links.each { |a| $rusp_cli_cext_links << a } }
     gems_scan(found, gems_app_sources(root))
+    lower_gems(found) # hook mixins and Zeitwerk loaders resolved at build time (cli/lowering.rb)
+    $rusp_cli_ctrl_roots = lower_controller_roots(gems_app_sources(root))
+    $rusp_cli_stdlib_own = gems_stdlib_own(found)
     found.each do |g|
       next if g.bundled || g.dir.empty? || !g.cext.empty? || g.wanted_by != "Gemfile"
       gems_probe_cached(g, found, gems_probe_key(g, found))
@@ -1666,10 +1982,18 @@ module RuspCLI
       $rusp_cli_gem_dirs << d
       lines << "$LOAD_PATH.unshift(#{d.dump})\n" unless compile
     end
+    # (gems on the provided API find the framework loaded, as in the apps
+    # they were written for: a guarded `require "x/railtie"`)
+    lines << "require \"rails\"\n" << gems_options_code(found, gems_app_sources(root)) if gems_rails_provided?(found)
     found.each do |g|
       r = gems_autorequire(g)
       lines << "require #{r.dump}\n" unless r.empty?
     end
+    # gems on Rusp's provided API: their initializers and load hooks run
+    # once the app is loaded (after config/initializers; a single-file app
+    # right after its gems)
+    $rusp_cli_provided_boot = gems_rails_provided?(found)
+    lines << lower_boot_lines if $rusp_cli_provided_boot && !File.exist?(File.join(root, "config/routes.rb"))
     unless File.exist?(File.join(root, "config/routes.rb"))
       # a single-file app (no integrations_requires): the Gemfile's
       # integrations here, then the telemetry wrappers
