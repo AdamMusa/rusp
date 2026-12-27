@@ -83,7 +83,7 @@ class LayoutTest < Minitest::Test
     refute NEW_FILES.any? { |f| f.end_with?(".keep") }, "no empty folders"
     NEW_FILES.each do |f|
       next if f.end_with?(".key", ".enc", ".png")
-      text = File.read(File.join(APP, f))
+      text = File.read(f.include?("TIMESTAMP_") ? Dir.glob(File.join(APP, f.sub("TIMESTAMP", "*"))).first.to_s : File.join(APP, f))
       refute text.lines.all? { |l| l.strip.empty? || l.lstrip.start_with?("#") }, "#{f} has content"
     end
     # the start page uses the vendored Stimulus through the import map
@@ -160,6 +160,7 @@ class LayoutTest < Minitest::Test
   def test_e_rusp_test_runs_the_new_apps_tests
     out, st = rusp("test")
     assert st.success?, out
-    assert_match(/2 runs, \d+ assertions, 0 failures, 0 errors/, out)
+    # the start page's two tests and the authentication's three
+    assert_match(/5 runs, \d+ assertions, 0 failures, 0 errors/, out)
   end
 end
