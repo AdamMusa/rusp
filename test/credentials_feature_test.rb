@@ -25,18 +25,20 @@
 # ActiveSupport is installed, the test also has it read what Rusp writes
 # and write files Rusp then reads and edits.
 #
-#   ruby test/credentials_feature_test.rb
+#   RUSP_TEST_PORT=12140 ruby test/credentials_feature_test.rb
 Encoding.default_external = Encoding::UTF_8
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "open3"
+require "net/http"
 
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
 FIXTURE = File.join(ROOT, "test/fixtures/rails_credentials")
 WORK = Dir.mktmpdir("rusp-credentials")
 APP = File.join(WORK, "vault")
+PORT = (ENV["RUSP_TEST_PORT"] || "12140").to_i
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
 SPINEL = File.exist?(File.join(ROOT, "cli/config.rb")) ? File.read(File.join(ROOT, "cli/config.rb"))[/^SPINEL = "([^"]*)"/, 1].to_s : ""
@@ -285,8 +287,31 @@ class CredentialsTest < Minitest::Test
     assert_match "not enrolled", rusp!("credentials:diff", "--disenroll")
   end
 
-  # The app: which file each environment reads, the API, no key, a wrong
-  # key, config.require_master_key.
+  # The app (one build, served on PORT): which file each environment
+  # reads, the API, no key, a wrong key, config.require_master_key.
+  def serve(env)
+    log = File.join(WORK, "server.log")
+    pid = Process.spawn(CLEAN_ENV.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "0", "SECRET_KEY_BASE" => "k" * 64).merge(env),
+                        path("bin/vault"), chdir: APP, out: log, err: [:child, :out])
+    up = false
+    240.times do
+      up = (Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/up")) rescue nil)
+      break if up || Process.waitpid(pid, Process::WNOHANG)
+      sleep 0.25
+    end
+    return [nil, nil, File.read(log)] unless up
+    probe = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/probe")).body.to_s
+    plain = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/probe/plain")).body.to_s
+    [probe, plain, File.read(log)]
+  ensure
+    begin
+      Process.kill("TERM", pid)
+      Process.wait(pid)
+    rescue Errno::ESRCH, Errno::ECHILD
+      nil
+    end
+  end
+
   def test_j_the_app_api
     skip "Spinel missing (SPINEL=... cli/build.sh)" unless COMPILES
     install_fixture(APP)
@@ -301,27 +326,42 @@ class CredentialsTest < Minitest::Test
         end
       end
     RUBY
-    out = rusp!("runner", "puts VaultProbe.report")
-    assert_match "sk_test_rails_51|AKIAFIXTURE|AKIAFIXTURE|AKIAFIXTURE|sk_test_rails_51|true|false|pk_test_deep|pk_test_deep|héllo, wörld|dflt", out
-    out = rusp!("runner", "-e", "production", "puts VaultProbe.report")
-    assert_match "sk_live_production|AKIAPRODUCTION|AKIAPRODUCTION|AKIAPRODUCTION|sk_live_production|true|false||||dflt", out,
-                 "production reads config/credentials/production.yml.enc and only it"
-    # no key: no credentials (nil values), until config.require_master_key
-    FileUtils.mv(path("config/master.key"), File.join(WORK, "master.key.away"))
-    out = rusp!("runner", "puts Rusp.credentials[:api_key].inspect")
-    assert_match(/^nil$/, out)
-    out, st = rusp("runner", "puts Rusp.credentials[:api_key].inspect", env: { "RAILS_MASTER_KEY" => "d" * 32 })
-    refute st.success?
-    assert_match "Couldn't decrypt config/credentials.yml.enc. Perhaps you passed the wrong key?", out
+    File.write(path("app/controllers/probe_controller.rb"), <<~RUBY)
+      class ProbeController < ApplicationController
+        def show
+          render plain: VaultProbe.report
+        end
+
+        def plain
+          render plain: Rusp.credentials[:api_key].inspect
+        end
+      end
+    RUBY
+    File.write(path("config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/probe\", to: \"probe#show\"\n  get \"/probe/plain\", to: \"probe#plain\"\nend\n")
     FileUtils.mkdir_p(path("config/environments"))
     File.write(path("config/environments/production.rb"), "Rusp.configure do |config|\n  config.require_master_key = true\nend\n")
+    rusp!("build")
+    probe, plain, log = serve("RUSP_ENV" => "development")
+    assert_equal "sk_test_rails_51|AKIAFIXTURE|AKIAFIXTURE|AKIAFIXTURE|sk_test_rails_51|true|false|pk_test_deep|pk_test_deep|héllo, wörld|dflt",
+                 probe.to_s.force_encoding("UTF-8"), log
+    assert_equal "\"sk_test_rails_51\"", plain
+    probe, plain, log = serve("RUSP_ENV" => "production")
+    assert_equal "sk_live_production|AKIAPRODUCTION|AKIAPRODUCTION|AKIAPRODUCTION|sk_live_production|true|false||||dflt", probe, log
+    assert_equal "\"sk_live_production\"", plain, "production reads config/credentials/production.yml.enc and only it"
+    # no key: no credentials, until config.require_master_key; a wrong key is refused
+    FileUtils.mv(path("config/master.key"), File.join(WORK, "master.key.away"))
+    _, plain, log = serve("RUSP_ENV" => "development")
+    assert_equal "nil", plain, log
+    _, plain, log = serve("RUSP_ENV" => "development", "RAILS_MASTER_KEY" => "d" * 32)
+    assert_match "Couldn't decrypt config/credentials.yml.enc. Perhaps you passed the wrong key?", plain.to_s + log
+    prod_key = key_of("config/credentials/production.key")
     FileUtils.mv(path("config/credentials/production.key"), File.join(WORK, "production.key.away"))
-    out, st = rusp("runner", "-e", "production", "puts :booted")
-    refute st.success?
-    assert_match "Missing encryption key to decrypt file with.", out
-    refute_match "booted", out
-    out = rusp!("runner", "-e", "production", "puts :booted", env: { "RAILS_MASTER_KEY" => File.read(File.join(WORK, "production.key.away")).strip })
-    assert_match "booted", out
+    probe, _, log = serve("RUSP_ENV" => "production")
+    assert_nil probe, "no boot without the key"
+    assert_match "Missing encryption key to decrypt file with.", log
+    probe, plain, log = serve("RUSP_ENV" => "production", "RAILS_MASTER_KEY" => prod_key)
+    assert_equal "\"sk_live_production\"", plain, log
+    refute_match prod_key, log
   ensure
     FileUtils.mv(File.join(WORK, "master.key.away"), path("config/master.key")) if File.exist?(File.join(WORK, "master.key.away"))
     FileUtils.mv(File.join(WORK, "production.key.away"), path("config/credentials/production.key")) if File.exist?(File.join(WORK, "production.key.away"))
