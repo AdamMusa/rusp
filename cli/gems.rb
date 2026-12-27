@@ -1424,17 +1424,15 @@ module RuspCLI
   def self.gems_spinel_system(argv)
     o = argv.index("-o")
     out_path = o ? argv[o + 1].to_s : ""
-    buf = +""
-    IO.popen(argv, err: [:child, :out]) do |io|
-      io.each_line do |l|
-        $stdout.print(l)
-        $stdout.flush
-        buf << l
-      end
+    buf = compile_in_stages(argv) # each phase a stage; the raw output in log/build.log (cli/ui.rb)
+    if !out_path.empty? && File.exist?(out_path)
+      app_warnings(buf)
+      return true
     end
-    return true if !out_path.empty? && File.exist?(out_path)
-    print_refusals(buf) # file:line: construct (why), and the fix (cli/check.rb)
+    stage_done(false, "")
     refusals = gems_spinel_refusals(buf)
+    print_refusals(buf) # file:line, the source line, why, and the fix (cli/check.rb)
+    compile_failure_tail(buf) if refusal_rows(buf).empty?
     unless refusals.empty? || $rusp_cli_gem_found.empty?
       found = $rusp_cli_gem_found
       found.each { |g| g.spinel.clear }

@@ -160,7 +160,7 @@ module RuspCLI
   def self.build_summary(out, t0)
     say ""
     dot = dim(glyph("·", "-"))
-    say "#{result_mark(true)}Built #{paint(out, "bold")} #{dot} #{human_size(File.size(out))} #{dot} #{elapsed(t0)}"
+    say "#{result_mark(true)}Built #{paint(rel_path(out), "bold")} #{dot} #{human_size(File.size(out))} #{dot} #{elapsed(t0)}"
   end
 
   # `rusp server`'s first lines; the app prints the address once it listens.
@@ -203,6 +203,13 @@ module RuspCLI
     "#{(s / 60).floor}m #{(s % 60).round}s"
   end
 
+  # A path as the user sees it: relative to here when it is below here.
+  #: (String) -> String
+  def self.rel_path(path)
+    root = Dir.pwd + "/"
+    path.start_with?(root) ? path.delete_prefix(root) : path
+  end
+
   # "1 migration", "3 migrations".
   #: (Integer, String) -> String
   def self.count_noun(n, word)
@@ -230,5 +237,104 @@ module RuspCLI
     first = lines.empty? ? "" : lines[0].to_s
     $stderr.puts paint_err("rusp:", "bold red") + " " + paint_err(first, "red")
     lines.drop(1).each { |l| $stderr.puts(l.empty? ? "" : paint_err(l, "dim")) }
+  end
+
+  # ---- the compile: Spinel's phases as stages ---------------------------------------
+
+  $rusp_build_verbose = false # rusp build --verbose: Spinel's own output as it comes
+  $rusp_stage_label = ""
+  $rusp_stage_t0 = 0.0
+
+  BUILD_LOG = "log/build.log"
+
+  # A stage of the compile begins: on a terminal "… Analyzing app (Spinel)",
+  # replaced by its closing line (stage_done).
+  #: (String) -> void
+  def self.stage_begin(label)
+    $rusp_stage_label = label
+    $rusp_stage_t0 = Time.now.to_f
+    return unless $stdout.tty? && !$rusp_build_verbose
+    $stdout.print "#{" " * 14}#{paint(glyph("…", "..."), "cyan")} #{label}"
+    $stdout.flush
+  end
+
+  # The stage under way is done (ok) or failed: "✓ Compiling C (4 units)  41.0s".
+  #: (bool, String) -> void
+  def self.stage_done(ok, label)
+    return if $rusp_stage_label.empty?
+    $stdout.print "\r\e[2K" if $stdout.tty? && !$rusp_build_verbose
+    mark = ok ? paint(glyph("✓", "ok  "), "green") : paint(glyph("✗", "FAIL"), "red")
+    text = label.empty? ? $rusp_stage_label : label
+    say "#{" " * 14}#{mark} #{text.ljust(28)} #{dim(elapsed($rusp_stage_t0))}" unless $rusp_build_verbose
+    $rusp_stage_label = ""
+  end
+
+  # Runs Spinel (argv) with its phase timings on, showing each phase as a
+  # stage; everything Spinel and the C compiler print goes to log/build.log
+  # (with --verbose, to the terminal as well). Answers that output.
+  #: (Array[String]) -> String
+  def self.compile_in_stages(argv)
+    mkdir_p("log")
+    args = argv.dup
+    args << "--timing" unless args.include?("--timing")
+    buf = +""
+    stage_begin("Analyzing app (Spinel)")
+    IO.popen(args, err: [:child, :out]) do |io|
+      io.each_line do |l|
+        buf << l
+        if $rusp_build_verbose
+          $stdout.print(l)
+          $stdout.flush
+        end
+        m = l.match(/\Aspinel-timing: phase=(analysis|write_c|cc_compile|cc_link|cc_total)\b(?:.*\bunits=(\d+))?/)
+        next if m.nil?
+        case m[1].to_s
+        when "analysis"
+          stage_done(true, "")
+          stage_begin("Generating C")
+        when "write_c"
+          stage_done(true, "")
+          stage_begin("Compiling C")
+        when "cc_compile"
+          n = m[2].to_s
+          stage_done(true, n.empty? ? "" : "Compiling C (#{count_noun(n.to_i, "unit")})")
+          stage_begin("Linking")
+        when "cc_link"
+          stage_done(true, "")
+        when "cc_total"
+          stage_done(true, $rusp_stage_label == "Compiling C" ? "Compiling and linking C" : "")
+        end
+      end
+    end
+    File.write(BUILD_LOG, buf)
+    buf
+  end
+
+  # After the compile: Spinel's warnings about the app's own files (not
+  # Rusp's, not the build's generated sources), one line each, grouped by
+  # file; --verbose showed them raw already.
+  #: (String) -> void
+  def self.app_warnings(out)
+    return if $rusp_build_verbose
+    rows = [""].first(0)
+    out.each_line do |raw|
+      m = raw.chomp.match(/\Aspinel: ([^:\s][^:]*\.rb):(\d+)(?::\d+)?: warning: (.*)\z/)
+      next if m.nil?
+      file = refusal_file(m[1].to_s) # (cli/check.rb: build/ copies -> app/, Rusp's lib -> rusp/lib/)
+      next if file.start_with?("rusp/lib/") || file.start_with?("/") || file.start_with?("build/")
+      rows << "#{file}:#{m[2]}: #{m[3].to_s.sub(/\Ainline RBS: /, "type comment: ")}"
+    end
+    return if rows.empty?
+    rows.uniq.sort.each { |r| status("warning", r) }
+  end
+
+  # A compile that wrote no binary and named no refusal: the last lines
+  # that say something (no timings, no warnings), and where the rest is.
+  #: (String) -> void
+  def self.compile_failure_tail(out)
+    lines = out.lines.map(&:chomp).reject { |l| l.empty? || l.start_with?("spinel-timing:") || l.include?(": warning: ") }
+    say ""
+    lines.last(12).each { |l| say "  #{dim(l)}" }
+    say "  full log: #{BUILD_LOG}"
   end
 end

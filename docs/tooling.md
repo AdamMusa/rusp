@@ -509,7 +509,10 @@ no assets falls back to building, and the gem must stay under 100 KB.
 ## The CLI
 
 `rusp help` lists everything; `rusp help COMMAND` or `rusp COMMAND
---help` explains one.
+--help` explains one. Output follows one style: a status column
+(`create`, `identical`, `skip`, `route`...), checklists with the fix under
+each problem, errors in red with a hint; colour only on a terminal
+([settings.md](settings.md#terminal-output)).
 
 | Command | |
 |---|---|
@@ -552,6 +555,7 @@ no assets falls back to building, and the gem must stay under 100 KB.
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
 | `rusp gems:check [--verbose] [--fast]` | resolves the Gemfile (vendor/gems, Rusp's gems/, the local RubyGems install), scans each gem and asks Spinel (a cached probe compile per gem; `--fast` skips it); exit 1 when one is refused or missing ([Gems](#gems)) |
+| `rusp build [--verbose]` | the release build, `bin/<app>`: each phase of the compile on a line with its time (analyzing the app, generating C, compiling C, linking), then the binary, its size and the total time. What Spinel and the C compiler print goes to `log/build.log` (`--verbose`: to the terminal too); Spinel's warnings about the app's own files are listed after the build, and a construct Spinel refuses is shown at its line with a caret and the fix |
 | `rusp build --report` | the release build, then the code size Rusp, the app and each gem add ([Gems](#gems)) |
 | `rusp upgrade [VERSION] [--dry-run]` (`rusp update`) | move the app to another Rusp version with its Spinel and command; back again is a rollback ([rusp upgrade](#rusp-upgrade)) |
 | `rusp check [--fix] [--json]` | the toolchain and, in an app, does it build? Every problem with its fix, no binary; `--fix` sets up Spinel, Fluxpinel, SQLite and `rusp.lock` ([rusp check](#rusp-check)) |
