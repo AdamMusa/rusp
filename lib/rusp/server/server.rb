@@ -406,9 +406,11 @@ module Rusp
       Native.rusp_gc_policy(GC_HEADROOM_KB, GC_PCT) if GC_PCT > 0 && !Native::INTERPRETED
       # Recycling (Config#recycle_mb): supervised single-loop workers only,
       # staggered by slot so that the workers of an idle server are never
-      # all being replaced at once.
+      # all being replaced at once. Not under an interpreter (`rusp server`
+      # on Fluxpinel): its workers grow by a few MB as they first run the
+      # code, and each fresh fork would grow the same, every few seconds.
       slot = $rusp_hub_slot
-      @recycle_at = config.workers > 0 && config.threads == 1 && config.recycle_mb > 0 && slot >= 0 && slot < config.workers ? config.recycle_idle_s + slot : 0
+      @recycle_at = config.workers > 0 && config.threads == 1 && config.recycle_mb > 0 && slot >= 0 && slot < config.workers && !Native::INTERPRETED ? config.recycle_idle_s + slot : 0
       @recycle_kb = config.recycle_mb * 1024
       # On-demand workers (Config#min_workers): a worker past the first
       # min_workers stops once idle; the supervisor forks it again when the
@@ -2788,11 +2790,16 @@ module Rusp
           next
         end
         k = 0
+        interp = Native::INTERPRETED # (its FFI passes no buffer: the descriptors go in C's array)
         while k < take
-          @fdbuf.set_value(:s32, k * 4, idle.at(i + k).fd)
+          if interp
+            ElasticNative.rusp_el_fd_put(k, idle.at(i + k).fd)
+          else
+            @fdbuf.set_value(:s32, k * 4, idle.at(i + k).fd)
+          end
           k += 1
         end
-        sent = ElasticNative.rusp_el_send_fds(base, targets[t], @fdbuf, take)
+        sent = interp ? ElasticNative.rusp_el_send_fds_c(base, targets[t], take) : ElasticNative.rusp_el_send_fds(base, targets[t], @fdbuf, take)
         Rusp.log("elastic: worker #{me} passed #{sent} connection(s) to worker #{targets[t]}") if @el_verbose && sent > 0
         k = 0
         ns = sent > 0 ? ElasticNative.rusp_el_now_ns : 0
@@ -2973,8 +2980,9 @@ module Rusp
         return
       end
       rounds = 0
+      interp = Native::INTERPRETED # (its FFI passes no buffer: the descriptors come from C's array)
       while rounds < 64
-        n = ElasticNative.rusp_el_recv_fds(ib.fd, @fdbuf, 64)
+        n = interp ? ElasticNative.rusp_el_recv_fds_c(ib.fd, 64) : ElasticNative.rusp_el_recv_fds(ib.fd, @fdbuf, 64)
         if n == 0
           # Empty: whatever was passed before this look has arrived; the
           # senders may close their copies (pass_release).
@@ -2985,7 +2993,7 @@ module Rusp
         next if n < 0
         k = 0
         while k < n
-          fd = @fdbuf.get_value(:s32, k * 4)
+          fd = interp ? ElasticNative.rusp_el_fd_at(k) : @fdbuf.get_value(:s32, k * 4)
           k += 1
           if @conns.size >= @cfg.max_connections
             Native.rusp_close(fd)
@@ -2997,7 +3005,7 @@ module Rusp
             close(c)
             next
           end
-          ws_received(c) if n == 1 && ElasticNative.rusp_el_ws_len > 0
+          ws_received(c) if n == 1 && !interp && ElasticNative.rusp_el_ws_len > 0 # (no hand-offs interpreted: ws_hand_off)
           @el_quiet_until = now + 300
         end
       end
