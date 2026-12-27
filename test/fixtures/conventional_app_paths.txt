@@ -109,3 +109,4 @@ test/system/.keep	left-out	installer; empty folder
 .gitignore	rusp	keeps build output, databases and the master key out of git
 .dockerignore	rusp	with the Dockerfile
 Dockerfile	rusp	builds the binary and a small image to deploy it
+rusp.lock	rusp	the Spinel revision the app is built with (and its gems' versions), committed like a lockfile
