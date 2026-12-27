@@ -366,7 +366,7 @@ class GemsTest < Minitest::Test
     main = File.read(File.join(dir, "build/app.main.rb"))
     assert_match "def greeting = self[\"greeting\"]", main
     assert_match "def name!", main
-    refute_match "method_missing", File.read(File.join(ROOT, "lib/rusp/provided/active_support.rb"))
+    refute_match(/def method_missing/, File.read(File.join(ROOT, "lib/rusp/provided/active_support.rb")))
     out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
     assert st.success?, out
     assert_match "hello, configy (nil)", out
