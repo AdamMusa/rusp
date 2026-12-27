@@ -125,11 +125,12 @@ class GemsTest < Minitest::Test
     dir = app("evil", "gem \"evilgem\", require: false\n", %w[evilgem-0.1.0])
     out, st = rusp(dir, "gems:check", "--fast")
     refute st.success?
-    assert_match(/REFUSED\s+evilgem 0\.1\.0: vendor\/gems\/evilgem-0\.1\.0 \(2 files scanned\) -- 3 refused, 1 to check/, out)
+    assert_match(/REFUSED\s+evilgem 0\.1\.0: vendor\/gems\/evilgem-0\.1\.0 \(2 files scanned\) -- 2 refused, 2 to check/, out)
     assert_match "refused  lib/evilgem.rb:5  eval of a String", out
     assert_match "refused  lib/evilgem.rb:9  ObjectSpace.each_object", out
-    # run-time loading is refused (the binary holds only what it was compiled with)
-    assert_match "refused  lib/evilgem.rb:13  require of a path computed at run time: Rusp refuses run-time loading", out
+    # run-time loading in a method body: the binary holds only what it was
+    # compiled with, so the call raises LoadError where it runs (Spinel decides)
+    assert_match "check    lib/evilgem.rb:13  require of a path computed at run time in a method body: compiles; the call raises LoadError where it runs", out
     assert_match "check    lib/evilgem/dsl.rb:3  method_missing", out
     assert_match "Rusp supports a gem only if Spinel can compile it into the binary", out
   end
@@ -268,7 +269,7 @@ class GemsTest < Minitest::Test
     dir = app("mixnames", "gem \"mixnames\"\n", %w[mixnames-0.1.0])
     out, st = rusp(dir, "gems:check", "--fast")
     assert st.success?, out
-    assert_match(/ok\s+mixnames 0\.1\.0: vendor\/gems\/mixnames-0\.1\.0 \(3 files scanned\)$/, out)
+    assert_match(/ok\s+mixnames 0\.1\.0: vendor\/gems\/mixnames-0\.1\.0 \(2 files scanned\)$/, out)
     refute_match "refused", out
   end
 

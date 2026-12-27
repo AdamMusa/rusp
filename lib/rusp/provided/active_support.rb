@@ -17,18 +17,24 @@
 #   ActiveSupport::SecurityUtils      secure_compare
 #   ActiveSupport::Inflector          underscore, camelize, demodulize, constantize, ...
 #   ActiveSupport::JSON               encode / decode
-#   Module#delegate, mattr_accessor, cattr_accessor, class_attribute
-#   Object#try, #in?, #presence, blank?/present? (Rusp's core extensions)
+#   Object#in?, #presence, blank?/present? (Rusp's core extensions)
 #   String#underscore, #camelize, #demodulize, #constantize, #safe_constantize, ...
 #   Array#extract_options!, Hash#symbolize_keys, #stringify_keys, #deep_merge, ...
 #
+# Not here yet, because Spinel does not compile them in a whole program:
+# Module#delegate, mattr_accessor, cattr_accessor and class_attribute (a
+# define_method of a name a class body passes, from a method of Module),
+# and Object#try (a send of a computed name in a method of Object, whose
+# mere presence keeps a concern's `included` block from being expanded).
+# A gem that calls one is refused at its line, by Spinel.
+#
 # Hooks: `ActiveSupport.on_load(:action_controller) { ... }` keeps the block
 # and Rusp runs it once the app is loaded (Rails.rusp_boot, called by the
-# generated program after config/initializers), on the class the name stands
-# for, as a block run in the class's body. A mixin a hook's block makes
-# (`include M`, `ActionController::Base.include M`) is placed by `rusp build`
-# where the class is defined, ahead of the run (cli/gems.rb,
-# gems_hook_mixins): the class graph is fixed when the program is compiled.
+# generated program after config/initializers), with the class the name
+# stands for as self (instance_exec: a class_eval of a kept Proc is refused
+# by Spinel in a program whose blocks define methods, as concerns' do). A
+# hook's block that mixes a module into the class (`include M`) is refused
+# by Spinel: the class graph is fixed when the program is compiled.
 require_relative "../support/core_ext"
 
 module ActiveSupport
@@ -96,11 +102,11 @@ module ActiveSupport
     nil
   end
 
-  # Runs the blocks kept for `name` in the body of `base`.
+  # Runs the blocks kept for `name` with `base` as self.
   def self.run_load_hooks(name, base = Object)
     list = LOAD_HOOKS[name]
     return nil if list.nil?
-    list.each { |hook| base.class_eval(&hook) }
+    list.each { |hook| base.instance_exec(&hook) }
     nil
   end
 
@@ -345,101 +351,12 @@ HashWithIndifferentAccess = ActiveSupport::HashWithIndifferentAccess
 # ---- core extensions gems call ----------------------------------------------------
 
 class Module
-  # delegate :name, :email, to: :user (allow_nil: true answers nil for a
-  # nil target). The method keeps its own name: `prefix:` is not supported
-  # (a computed method name is not compiled).
-  def delegate(*methods, to: nil, prefix: nil, allow_nil: nil, private: nil)
-    raise NotImplementedError, "delegate prefix: is not supported" if prefix
-    target = to.to_s
-    methods.each do |m|
-      define_method(m) do |*args, **kw, &blk|
-        recv = target.start_with?("@") ? instance_variable_get(target) : __send__(target)
-        recv.nil? && allow_nil ? nil : recv.public_send(m, *args, **kw, &blk)
-      end
-    end
-    methods
-  end
-
-  def delegate_missing_to(target, allow_nil: nil)
-    nil
-  end
-
-  def mattr_reader(*syms, default: nil)
-    syms.each do |s|
-      class_variable_set("@@#{s}", default) unless class_variable_defined?("@@#{s}")
-      define_singleton_method(s) { class_variable_get("@@#{s}") }
-      define_method(s) { self.class.class_variable_get("@@#{s}") }
-    end
-  end
-
-  def mattr_writer(*syms, default: nil)
-    syms.each do |s|
-      class_variable_set("@@#{s}", default) unless class_variable_defined?("@@#{s}")
-      define_singleton_method("#{s}=") { |v| class_variable_set("@@#{s}", v) }
-    end
-  end
-
-  def mattr_accessor(*syms, default: nil)
-    mattr_reader(*syms, default: default)
-    mattr_writer(*syms, default: default)
-  end
-
-  def cattr_reader(*syms, default: nil)
-    mattr_reader(*syms, default: default)
-  end
-
-  def cattr_writer(*syms, default: nil)
-    mattr_writer(*syms, default: default)
-  end
-
-  def cattr_accessor(*syms, default: nil)
-    mattr_accessor(*syms, default: default)
-  end
-
   def module_parent_name
     ActiveSupport::Inflector.deconstantize(name.to_s)
   end
 end
 
-class Class
-  # class_attribute :settings, default: {} -- a class-level value a
-  # subclass inherits until it assigns its own.
-  def class_attribute(*attrs, instance_accessor: true, instance_reader: instance_accessor, instance_writer: instance_accessor, instance_predicate: true, default: nil)
-    attrs.each do |a|
-      ivar = "@#{a}"
-      instance_variable_set(ivar, default)
-      define_singleton_method(a) do
-        k = self
-        while k && !k.instance_variable_defined?(ivar)
-          k = k.superclass
-        end
-        k ? k.instance_variable_get(ivar) : nil
-      end
-      define_singleton_method("#{a}=") { |v| instance_variable_set(ivar, v) }
-      define_singleton_method("#{a}?") { !!public_send(a) } if instance_predicate
-      define_method(a) { self.class.public_send(a) } if instance_reader
-      define_method("#{a}?") { !!self.class.public_send(a) } if instance_reader && instance_predicate
-    end
-  end
-end
-
 class Object
-  def try(*args, **kw, &block)
-    if args.empty? && block
-      block.arity == 0 ? instance_eval(&block) : yield(self)
-    elsif !args.empty? && respond_to?(args[0])
-      public_send(*args, **kw, &block)
-    end
-  end
-
-  def try!(*args, **kw, &block)
-    if args.empty? && block
-      block.arity == 0 ? instance_eval(&block) : yield(self)
-    else
-      public_send(*args, **kw, &block)
-    end
-  end
-
   def in?(another_object)
     another_object.include?(self)
   end
@@ -453,7 +370,7 @@ class Object
   end
 
   def to_query(key)
-    "#{Rusp.url_encode(key.to_s)}=#{Rusp.url_encode(to_param.to_s)}"
+    "#{Rusp::Params.escape(key.to_s)}=#{Rusp::Params.escape(to_param.to_s)}"
   end
 
   def deep_dup
@@ -464,22 +381,9 @@ class Object
     true
   end
 
-  def instance_values
-    h = {}
-    instance_variables.each { |v| h[v.to_s.delete_prefix("@")] = instance_variable_get(v) }
-    h
-  end
 end
 
 class NilClass
-  def try(*args, **kw)
-    nil
-  end
-
-  def try!(*args, **kw)
-    nil
-  end
-
   def to_param
     self
   end

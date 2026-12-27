@@ -14,8 +14,8 @@
 # after the gems are loaded: it runs each initializer block in declaration
 # order, then the load hooks of each name on the class the name stands for
 # (ActiveSupport.on_load), then the after_initialize blocks.
+require "pathname"
 require_relative "active_support"
-require_relative "../support/compat"
 
 module Rails
   module VERSION
@@ -34,13 +34,86 @@ module Rails
     VERSION::STRING
   end
 
-  CONFIGURATION = ActiveSupport::OrderedOptions.new
+  # Rails.configuration and a Railtie's config: settings read and written
+  # by method, and config.after_initialize { } kept for Rails.rusp_boot.
+  class Configuration < ActiveSupport::OrderedOptions
+    def after_initialize(&block)
+      AFTER_INITIALIZE << block
+      nil
+    end
+
+    def before_initialize(&block)
+      INITIALIZERS << block
+      nil
+    end
+
+    def to_prepare(&block)
+      AFTER_INITIALIZE << block
+      nil
+    end
+  end
+
   INITIALIZERS = [] #: Array[Proc]
   AFTER_INITIALIZE = [] #: Array[Proc]
+  CONFIGURATION = Configuration.new
   $rusp_rails_booted = false
 
   def self.configuration
     CONFIGURATION
+  end
+
+  # What Rails.application answers a gem: its config, env and root.
+  class App
+    def config
+      CONFIGURATION
+    end
+
+    def env
+      Rusp.env
+    end
+
+    def root
+      Root.new
+    end
+  end
+
+  # The app's directory (the working directory the binary runs in), as
+  # the Pathname gems expect (Rails.root.join("app/policies").directory?).
+  class Root
+    def join(*parts)
+      Pathname.new(File.join(Dir.pwd, *parts.map { |p| p.to_s }))
+    end
+
+    def to_s
+      Dir.pwd
+    end
+
+    def to_path
+      Dir.pwd
+    end
+  end
+
+  # rails stats directories a gem registers: nothing to list in a compiled app.
+  module CodeStatistics
+    def self.register_directory(label, path, test_directory: false)
+      nil
+    end
+  end
+
+  def self.application
+    App.new
+  end
+
+  def self.env
+    Rusp.env
+  end
+
+  def self.root
+    Root.new
+  end
+
+  def self.logger
+    Rusp.logger
   end
 
   def self.cache
@@ -116,7 +189,7 @@ module Rails
     end
 
     def self.root
-      Rusp::AppRoot.new
+      Root.new
     end
 
     def self.instance
@@ -130,29 +203,11 @@ module Rails
 
   class Engine < Railtie
     def self.routes(&block)
-      Rusp::Application.routes
+      nil
     end
 
     def self.engine_name(name = nil)
       name.to_s
-    end
-  end
-
-  # config.after_initialize { } (on Rails.configuration and a Railtie's config)
-  class << CONFIGURATION
-    def after_initialize(&block)
-      AFTER_INITIALIZE << block
-      nil
-    end
-
-    def before_initialize(&block)
-      INITIALIZERS << block
-      nil
-    end
-
-    def to_prepare(&block)
-      AFTER_INITIALIZE << block
-      nil
     end
   end
 
@@ -161,16 +216,16 @@ module Rails
   def self.rusp_boot
     return nil if $rusp_rails_booted
     $rusp_rails_booted = true
-    app = Rusp::Application
+    app = App.new
     INITIALIZERS.each { |b| b.call(app) }
     hooks = ActiveSupport::LOAD_HOOKS
-    hooks[:action_controller]&.each { |b| ActionController::Base.class_eval(&b) }
-    hooks[:action_controller_base]&.each { |b| ActionController::Base.class_eval(&b) }
-    hooks[:action_controller_api]&.each { |b| ActionController::Base.class_eval(&b) }
-    hooks[:action_view]&.each { |b| ActionView::Base.class_eval(&b) } if defined?(ActionView::Base)
-    hooks[:active_record]&.each { |b| ActiveRecord::Base.class_eval(&b) } if defined?(ActiveRecord::Base)
-    hooks[:active_job]&.each { |b| ActiveJob::Base.class_eval(&b) } if defined?(ActiveJob::Base)
-    hooks[:action_mailer]&.each { |b| ActionMailer::Base.class_eval(&b) } if defined?(ActionMailer::Base)
+    hooks[:action_controller]&.each { |b| ActionController::Base.instance_exec(&b) }
+    hooks[:action_controller_base]&.each { |b| ActionController::Base.instance_exec(&b) }
+    hooks[:action_controller_api]&.each { |b| ActionController::Base.instance_exec(&b) }
+    hooks[:action_view]&.each { |b| ActionView::Base.instance_exec(&b) } if defined?(ActionView::Base)
+    hooks[:active_record]&.each { |b| ActiveRecord::Base.instance_exec(&b) } if defined?(ActiveRecord::Base)
+    hooks[:active_job]&.each { |b| ActiveJob::Base.instance_exec(&b) } if defined?(ActiveJob::Base)
+    hooks[:action_mailer]&.each { |b| ActionMailer::Base.instance_exec(&b) } if defined?(ActionMailer::Base)
     hooks[:before_initialize]&.each { |b| b.call(app) }
     hooks[:after_initialize]&.each { |b| b.call(app) }
     AFTER_INITIALIZE.each { |b| b.call(app) }

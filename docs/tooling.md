@@ -1106,11 +1106,11 @@ requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
 | API | Provided as |
 |---|---|
 | `Rails::Railtie`, `Rails::Engine` | `initializer` blocks kept and run at boot in declaration order, `config` (an OrderedOptions), `config.after_initialize`; `rake_tasks`, `generators`, `console` are ignored (no rake in a compiled app) |
-| `ActiveSupport.on_load(:name)` | kept and run at boot, after the initializers, in the body of the class the name stands for (`:action_controller` and `:action_controller_base` on `ActionController::Base`, i.e. `Rusp::Controller`; `:active_record`, `:active_job`, `:action_mailer` on theirs when the app has them) |
-| `Rails.version`, `Rails::VERSION`, `Rails.configuration`, `Rails.error`, `Rails.application/env/root/logger` | Rusp's (lib/rusp/support/compat.rb for the last four) |
+| `ActiveSupport.on_load(:name)` | kept and run at boot, after the initializers, with the class the name stands for as self (`instance_exec`; `:action_controller` and `:action_controller_base` on `ActionController::Base`, i.e. `Rusp::Controller`; `:active_record`, `:active_job`, `:action_mailer` on theirs when the app has them) |
+| `Rails.version`, `Rails::VERSION`, `Rails.configuration`, `Rails.error`, `Rails.application` (its `config`, `env`, `root`), `Rails.env/root/logger` | Rusp's environment, directory and logger |
 | `ActiveSupport::Concern` | the concern shape Spinel compiles: dependencies, `ClassMethods`, `included do`, `class_methods do` |
 | `ActiveSupport::Deprecation`, `Notifications` (`instrument`, `subscribe`), `OrderedOptions`, `SecurityUtils`, `Inflector`, `JSON`, `HashWithIndifferentAccess` | small implementations over Rusp's logger, JSON and comparisons |
-| core extensions | `blank?`/`present?`/`presence` (Rusp's), `try`, `in?`, String inflections (`underscore`, `camelize`, `constantize`, `safe_constantize`...), `Array#extract_options!`, `Hash#deep_merge`, `symbolize_keys`, ... and `Module#delegate`, `mattr_accessor`, `class_attribute` |
+| core extensions | `blank?`/`present?`/`presence` (Rusp's), `in?`, String inflections (`underscore`, `camelize`, `constantize`, `safe_constantize`...), `Array#extract_options!`, `Hash#deep_merge`, `symbolize_keys`, ... |
 
 The generated program calls `Rails.rusp_boot` once the app is loaded
 (after config/initializers; a single-file app right after its gems).
@@ -1123,9 +1123,12 @@ into the class (`ActiveSupport.on_load(:action_controller) { include M }`,
 `ActionController::Base.send :include, M`), and the macros that define
 methods under names a class body passes (`delegate :name, to: :user`,
 `mattr_accessor`, `class_attribute`) when they are defined on Module, as
-ActiveSupport defines them. Both are Spinel features in progress (the
-class graph is fixed when the program is compiled, so the mixin or the
-method has to be placed then).
+ActiveSupport defines them, and `Object#try` (a send of a computed name in
+a method of Object, whose presence keeps a concern's `included` block from
+being expanded). These are not provided yet; a gem that calls one is
+refused at its line. All are Spinel features in progress (the class graph
+is fixed when the program is compiled, so the mixin or the method has to
+be placed then).
 
 **C extensions.** A gem with an `ext/` C extension is compiled through
 Spinel's C-extension layer, the one that builds the sqlite3 and racc
@@ -1263,7 +1266,7 @@ A gem is **refused** for:
 |---|---|
 | a refusal of Spinel's (probe or build), any file:line it names | Spinel cannot compile it: the verdict that stands |
 | a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) that Spinel's C-extension layer does not compile (C API it lacks, C++, no sources), or a precompiled one | Rusp compiles a C extension only through that layer (the C API Spinel implements, see "C extensions" above) and loads nothing at run time |
-| `require` / `require_relative` / `autoload` / `load` of a path computed at run time | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine) |
+| `require` / `require_relative` / `autoload` / `load` of a path computed at run time, outside a method body | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine). In a method body it is a check, not a refusal: it compiles, and the call raises LoadError where it runs (a gem's `eager_load!` an app never calls) |
 | `eval` of a String, `instance_eval("...")`, `class_eval(string_variable)` | the binary has no parser at run time |
 | `binding` as an object (`ERB#result(binding)`, `binding.eval`) | locals are C stack slots, there is no scope table |
 | `ObjectSpace.each_object` and the like (`define_finalizer` and `ObjectSpace::WeakMap` are fine) | no allocation registry |
