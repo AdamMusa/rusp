@@ -134,6 +134,11 @@ module Rusp
   # ...and one whose controllers declare `etag { }` parts (RUSP_ETAGS=true).
   RUSP_ETAGS = false unless defined?(RUSP_ETAGS)
 
+  # (the build generates the real one when a gem defines CurrentAttributes: cli/lowering.rb)
+  def self.rusp_reset_gem_current
+    nil
+  end
+
   # Controller classes by name ("Api::PostsController" => the class). Filled
   # with literal assignments: by the code `rusp build` generates for the
   # app's controllers, and by the framework for its own (/up, /rusp/jobs).

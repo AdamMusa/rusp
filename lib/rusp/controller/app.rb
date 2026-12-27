@@ -482,6 +482,17 @@ module Rusp
     nil
   end
 
+  # (lib/rusp/server/rack.rb redefines these for an app with Rack middleware)
+  #: (Rusp::Request) -> Rusp::Response
+  def self.rack_dispatch(request)
+    Response.new
+  end
+
+  #: (Rusp::Request) -> Rusp::Session
+  def self.rack_session(request)
+    Session.new(Cookies.new(request, Response.new))
+  end
+
   #: (String) -> void
   def self.inertia_build_version(v)
     nil
