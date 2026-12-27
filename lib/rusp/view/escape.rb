@@ -147,20 +147,25 @@ module Rusp
         sp_fd_publish(h);
       }
 
-      /* Room in h for need bytes. The runtime's growth doubles (twice
-         what is needed, plus 16); an append that is most of what the
-         buffer will hold -- a document escaped into a fresh buffer, the
-         JSON of a broadcast -- gets its size and an eighth more instead,
-         so a String that is kept (a queued frame, a cached body) carries
-         little unused room. Smaller appends grow as the runtime grows. */
+      /* Room in h for need bytes (and the NUL after them): 1 when the
+         capacity h has afterwards is more than need, else 0. The
+         runtime's growth doubles (twice what is asked, plus 16); an
+         append that is most of what the buffer will hold -- a document
+         escaped into a fresh buffer, the JSON of a broadcast -- asks for
+         about half of its size and an eighth more instead, so a String
+         that is kept (a queued frame, a cached body) carries little
+         unused room. Whatever growth gave, the capacity is checked again
+         and grown to need itself when short: nothing here counts on a
+         growth factor. */
       static int rusp_room(sp_String *h, int64_t need) {
         if (need < h->cap) return 1;
         if (h->len * 2 < need) {
           int64_t want = need + need / 8 + 32;
           int64_t half = (want - 15) / 2; /* the runtime makes 2 * half + 16 */
-          if (half >= h->cap) return sp_fd_grow(h, half);
+          if (half >= h->cap && !sp_fd_grow(h, half)) return 0;
         }
-        return sp_fd_grow(h, need);
+        if (need >= h->cap && !sp_fd_grow(h, need)) return 0;
+        return need < h->cap;
       }
 
       /* The bytes the escapes of src[i..len) add (JSON: one for \\" \\\\
@@ -335,7 +340,7 @@ module Rusp
         sp_String *h = (sp_String *)hv;
         int64_t used = (int64_t)(w - h->data);
         if (used + more < h->cap) return w;
-        if (!sp_fd_grow(h, used + more)) return NULL;
+        if (!sp_fd_grow(h, used + more) || used + more >= h->cap) return NULL;
         return h->data + used;
       }
       void rusp_out_done(void *hv, char *end) {
@@ -464,7 +469,7 @@ module Rusp
         do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
         if (v < 0) tmp[k++] = '-';
         int64_t at = h->len;
-        if (!sp_fd_grow(h, at + k)) return -1;
+        if (!sp_fd_grow(h, at + k) || at + k >= h->cap) return -1;
         char *w = h->data + at;
         while (k) *w++ = tmp[--k];
         rusp_out_commit(h, (int64_t)(w - h->data));

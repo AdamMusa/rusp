@@ -5,8 +5,12 @@
 #     which serves new connections meanwhile;
 #   * a forked worker stops once idle (RUSP_WORKER_IDLE_S) and the server
 #     keeps answering;
-#   * an explicit RUSP_WORKERS keeps that many running, and so does the
-#     default (one per core): on-demand workers are opt-in.
+#   * an explicit RUSP_WORKERS keeps that many running; the default is
+#     on-demand (one worker at boot), RUSP_MIN_WORKERS=-1 forks every worker;
+#   * the default pool's worker 0 stops after RUSP_WORKER0_IDLE_S of quiet
+#     (the master alone) and the next request is served;
+#   * a burst forks every worker at once; the extras stop once quiet and the
+#     worker left serves the next request.
 #   RUSP_TEST_PORT=8600 ruby test/on_demand_feature_test.rb [examples/ops/bin/ops]
 require "minitest/autorun"
 require "socket"
@@ -103,14 +107,68 @@ class OnDemandTest < Minitest::Test
     end
   end
 
-  # The default is a fixed pool: one worker per core from boot, none
-  # retiring when idle (on-demand workers are opt-in, RUSP_MIN_WORKERS).
-  def test_default_forks_every_worker_at_boot
+  # The default is on-demand: one worker from boot, more under load;
+  # RUSP_MIN_WORKERS=-1 forks one per core at boot.
+  def test_default_boots_one_worker_and_min_minus_one_forks_every_worker
     port = BASE + 2
     pid, log = start(port, "RUSP_WORKER_IDLE_S" => "1")
     begin
       sleep 2
-      assert_equal Etc.nprocessors, workers(pid, log).size
+      assert_equal 1, workers(pid, log).size
+    ensure
+      stop(pid)
+    end
+    port = BASE + 4
+    pid, log = start(port, "RUSP_MIN_WORKERS" => "-1")
+    begin
+      Timeout.timeout(10) { sleep 0.1 until workers(pid, log).size == Etc.nprocessors }
+    ensure
+      stop(pid)
+    end
+  end
+
+  # After RUSP_WORKER0_IDLE_S of quiet the default pool is the master
+  # alone; the next request is served by a worker 0 forked for it.
+  def test_default_pool_retires_to_the_master_alone_and_comes_back
+    port = BASE + 3
+    pid, log = start(port, "RUSP_WORKER0_IDLE_S" => "2")
+    begin
+      assert_equal "200", get(port, "/ops/pid")[0]
+      Timeout.timeout(20) { sleep 0.2 until workers(pid, log).empty? }
+      assert_match(/on-demand: worker 0 idle for \d+s; stopping/, File.read(log))
+      st, _ = get(port, "/ops/pid")
+      assert_equal "200", st, "the first request after the quiet spell is served"
+      assert_equal 1, workers(pid, log).size
+      5.times { assert_equal "200", get(port, "/ops/pid")[0] }
+      refute_match(/exited \(/, File.read(log), "nothing crashed")
+    ensure
+      stop(pid)
+    end
+  end
+
+  # A burst of connections forks every other worker at once; once they go
+  # quiet the extras (parked off the listener first) stop, and the next
+  # request is served at once by the worker left, which then blocks idle.
+  def test_burst_forks_every_worker_then_the_extras_stop_and_the_next_request_is_served
+    port = BASE + 5
+    pid, log = start(port, "RUSP_WORKER_IDLE_S" => "1", "RUSP_WORKER0_IDLE_S" => "0")
+    begin
+      assert_equal 1, workers(pid, log).size
+      socks = Array.new(24) { TCPSocket.new("127.0.0.1", port) }
+      socks.each { |c| c.write("GET /ops/pid HTTP/1.1\r\nHost: localhost\r\n\r\n") }
+      Timeout.timeout(15) { sleep 0.1 until workers(pid, log).size == Etc.nprocessors }
+      assert_match(/on-demand: \d+ connections; \d+ worker\(s\) forked/, File.read(log))
+      socks.each(&:close)
+      Timeout.timeout(30) { sleep 0.2 until workers(pid, log).size == 1 }
+      # ...and stay stopped: nothing forks them again while all is quiet.
+      forks = File.read(log).scan(/worker\(s\) forked/).size
+      sleep 4
+      assert_equal 1, workers(pid, log).size, "the extras stay stopped while quiet"
+      assert_equal forks, File.read(log).scan(/worker\(s\) forked/).size, "no fork while quiet"
+      st = Timeout.timeout(5) { get(port, "/ops/pid")[0] }
+      assert_equal "200", st, "the worker left takes connections"
+      5.times { assert_equal "200", Timeout.timeout(5) { get(port, "/ops/pid")[0] } }
+      refute_match(/exited \(/, File.read(log), "nothing crashed")
     ensure
       stop(pid)
     end

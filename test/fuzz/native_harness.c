@@ -13,9 +13,23 @@
              as PG::Connection#read_rows drives it, then every cell read back;
      mysql   MyNative.rusp_my_cols + rusp_my_rows, as the MySQL adapter
              drives them, then every cell and name read back;
+     ws      WsNative (lib/rusp/cable/sockets.rb): a WebSocket's frames fed
+             in random chunks through rusp_ws_begin/next/end (and the String
+             path, rusp_ws_begin_s), every message in bounds and copied out
+             whole; subscriptions, streams and fan-out driven by the bytes
+             (adds, removes, deliveries, lookups by identifier), each
+             socket's queue and tables freed at the end;
      escape  Escape's in-place writers (html, JSON string, integer, the
              streamed-row html) against reference escapers, over a stand-in
              for Spinel's String runtime whose growth moves the buffer.
+     params  ParamsNative.rusp_pa_build (JSON and urlencoded bodies, query
+             strings) and the arena readers: every entry in bounds and found
+             where Params expects it, decoding deterministic, the readers
+             safe on garbage. (Its differential check against the Ruby
+             decoder runs in test/fuzz/parsers.rb, compiled by Spinel.)
+     route   RouteNative.rusp_rt_match over a fixed trie: every captured
+             segment inside the path, left to right, a *glob last. (Its
+             differential check against Router#walk runs in parsers.rb.)
 
    usage: native_harness TARGET ITERS SEED FILE... */
 #include <stdio.h>
@@ -55,6 +69,9 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_my.c"      /* gems/rusp_mysql/mysql.rb (MyNative) */
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 #include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
+#include "frag_ws.c"      /* lib/rusp/cable/sockets.rb (WsNative) */
+#include "frag_params.c"  /* lib/rusp/server/params.rb (ParamsNative) */
+#include "frag_route.c"   /* lib/rusp/routing/router.rb (RouteNative) */
 
 static uint64_t rs = 88172645463325252ull;
 static uint64_t rnd(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return rs; }
@@ -167,6 +184,107 @@ static void t_cable(const uint8_t *d, size_t n0) {
     free(o);
   }
   free(b);
+}
+
+
+/* ---- ws ------------------------------------------------------------------- */
+/* Descriptors far above anything open: rusp_ws_free's close() of them
+   fails harmlessly, and nothing is ever written (no flush is asked for). */
+#define WS_FD0 900
+static long ws_h;
+static void t_ws(const uint8_t *d, size_t n0) {
+  if (!ws_h) ws_h = rusp_ws_loop(-1, 1 << 20);
+  long h = ws_h;
+  int nsock = 1 + (int)(rnd() % 3);
+  for (int i = 0; i < nsock; i++) CHECK(rusp_ws_open(h, WS_FD0 + i, 0, "", 0, 0) == 0);
+  /* a few identifiers and streams, subscriptions on each socket */
+  long cids[3], sids[3];
+  static const char *raws[3] = { "{\\\"channel\\\":\\\"A\\\"}", "{\\\"channel\\\":\\\"B\\\",\\\"r\\\":1}", "x" };
+  for (int i = 0; i < 3; i++) {
+    const char *r = raws[i];
+    char pre[96]; int pl = snprintf(pre, sizeof pre, "{\"identifier\":\"%s\",\"message\":", r);
+    cids[i] = rusp_ws_ident_new(h, r, (long)strlen(r), pre, pl);
+    CHECK(cids[i] > 0);
+    sids[i] = rusp_ws_stream_new(h);
+    CHECK(sids[i] > 0);
+  }
+  long wcap = 1 + (long)(rnd() % 300);
+  uint8_t *wb = malloc((size_t)wcap);
+  size_t pos = 0;
+  int steps = 0;
+  while (pos < n0 && steps++ < 4096) {
+    int fdi = (int)(rnd() % (uint64_t)nsock);
+    long fd = WS_FD0 + fdi;
+    uint8_t ctl = d[pos];
+    /* every 8th step (by the bytes) works the tables instead of reading */
+    if ((ctl & 7) == 7) {
+      pos++;
+      int ci = (ctl >> 3) % 3, si = (ctl >> 5) % 3;
+      switch (rnd() % 7) {
+      case 0: { long r = rusp_ws_sub_add(h, fd, cids[ci], 1 + ci, 2); CHECK(r >= -2 && r <= 1); } break;
+      case 1: { long r = rusp_ws_stream_add(h, fd, cids[ci], sids[si]); CHECK(r >= -1 && r <= 1); } break;
+      case 2: { long r = rusp_ws_stream_del(h, fd, cids[ci], sids[si]); CHECK(r >= -1); } break;
+      case 3: rusp_ws_sub_del(h, fd, cids[ci]); break;
+      case 4: { long r = rusp_ws_deliver(h, sids[si], (const char *)d, (long)(n0 - pos < 64 ? n0 - pos : 64)); CHECK(r >= 0 && r <= nsock); } break;
+      case 5: rusp_ws_send(h, fd, cids[ci], "{}", 2); break;
+      default: {
+        long r = rusp_ws_sub_at(h, fd, 0);
+        if (r >= 0) CHECK(rusp_ws_sub_find(h, fd, r & 0xffffffff) == (r >> 32));
+        for (long i = 0; i < 4; i++) { long sid = rusp_ws_sub_stream_at(h, fd, cids[ci], i); CHECK(sid == -1 || sid == sids[0] || sid == sids[1] || sid == sids[2]); }
+      } break;
+      }
+      continue;
+    }
+    size_t len = 1 + rnd() % 200;
+    if (pos + len > n0) len = n0 - pos;
+    uint8_t *chunk = dup_exact(d + pos, len);
+    pos += len;
+    long r = rnd() % 4 == 0 ? rusp_ws_begin_s(h, fd, (const char *)chunk, (long)len, 1)
+                            : rusp_ws_begin(h, fd, chunk, (long)len, wb, wcap, 1);
+    if (r == 0) {
+      int msgs = 0;
+      for (;;) {
+        long k = rusp_ws_next(h);
+        CHECK(k >= -1 && k <= 3);
+        if (k <= 0) break;
+        long mlen = rusp_ws_mlen(h);
+        CHECK(mlen >= 0 && mlen <= 1024 * 1024);
+        if (k == 1) CHECK(rusp_ws_moff(h) >= 0 && rusp_ws_moff(h) + mlen <= (long)len);
+        if (k == 2) CHECK(rusp_ws_moff(h) >= 0 && rusp_ws_moff(h) + mlen <= wcap);
+        if (k == 3) {
+          uint8_t *big = malloc(mlen ? (size_t)mlen : 1);
+          CHECK(rusp_ws_take(h, big) == mlen);
+          free(big);
+        }
+        /* lookups by the message's own bytes */
+        if (k == 1 && mlen > 0) rusp_ws_sub_raw(h, fd, chunk, rusp_ws_moff(h), mlen < 40 ? mlen : 40);
+        if (++msgs == 1) deep++;
+      }
+      rusp_ws_end(h);
+    }
+    free(chunk);
+    if (rusp_ws_has(h, fd) == 2 || rnd() % 64 == 0) {
+      /* (as EventLoop#ws_close: subscriptions, streams, then the socket) */
+      long sr;
+      while ((sr = rusp_ws_sub_at(h, fd, 0)) >= 0) {
+        long cid = sr & 0xffffffff, sid;
+        while ((sid = rusp_ws_sub_stream_at(h, fd, cid, 0)) > 0) CHECK(rusp_ws_stream_del(h, fd, cid, sid) >= 0);
+        CHECK(rusp_ws_sub_del(h, fd, cid) == 0);
+      }
+      CHECK(rusp_ws_free(h, fd) == 0);
+      CHECK(rusp_ws_open(h, fd, 0, "", 0, 0) == 0);
+    }
+  }
+  rusp_ws_uncork(h, 0); /* (writes to descriptors that are not open: refused, the sockets marked dead) */
+  for (int i = 0; i < nsock; i++) rusp_ws_free(h, WS_FD0 + i);
+  while (rusp_ws_dead_pop(h) >= 0) {}
+  for (int i = 0; i < 3; i++) {
+    CHECK(rusp_ws_stream_size(h, sids[i]) == 0);
+    CHECK(rusp_ws_stream_free(h, sids[i]) == 0);
+    CHECK(rusp_ws_ident_free(h, cids[i]) == 0);
+  }
+  CHECK(rusp_ws_count(h) == 0);
+  free(wb);
 }
 
 /* ---- the result store, read back ----------------------------------------- */
@@ -381,6 +499,140 @@ static void t_escape(const uint8_t *d, size_t n) {
    each; short inputs are padded). Signs fresh, then with the returned
    blinding pair, then with a garbage pair: memory safety, and every
    answer is the full 3|n| or nothing. */
+/* ---- params -------------------------------------------------------------- */
+/* Input: byte 0 the body kind (0 none, 1 urlencoded, 2 JSON), byte 1 where
+   the body ends and the query string starts (a fraction of the rest). The
+   arena is checked entry by entry: in bounds, every key found at its last
+   entry, every key under a prefix found by sub_any and sub_find as
+   Params#require builds its table, form fields valid UTF-8, and the same
+   input decoded again gives the same arena. The readers also get garbage
+   arenas. */
+static long pa_brute_last(const uint8_t *a, long alen, long ko0, long kn0) {
+  long off = 0, found = -1, ko, kn, vo, vn; int ty;
+  while (off < alen) {
+    long nx = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+    if (nx < 0) return -2;
+    if (kn == kn0 && memcmp(a + ko, a + ko0, (size_t)kn) == 0) found = pa_pack(vo, vn, ty);
+    off = nx;
+  }
+  return found;
+}
+static void t_params(const uint8_t *d, size_t n0) {
+  if (n0 < 2) return;
+  long kind = d[0] % 3;
+  size_t rest = n0 - 2, bl = rest * d[1] / 255;
+  uint8_t *body = dup_exact(d + 2, bl), *qs = dup_exact(d + 2 + bl, rest - bl);
+  long max_obj = 1 + (long)(rnd() % 1000), max_keys = rnd() % 4 == 0 ? 0 : 1 + (long)(rnd() % 10000);
+  long max_entries = (long)(rnd() % 1000);
+  const char *r = rusp_pa_build((const char *)body, (long)bl, kind, (const char *)qs, (long)(rest - bl), max_obj, max_keys, max_entries);
+  long st = rusp_pa_res();
+  CHECK(st == 0 || st == -1);
+  if (st == 0) {
+    long alen = sp_ffi_bin_len;
+    uint8_t *a = dup_exact((const uint8_t *)r, (size_t)alen);
+    long off = 0, entries = 0, ko, kn, vo, vn, cut; int ty;
+    while (off < alen) {
+      long nx = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+      CHECK(nx > off);
+      if (nx <= off) break;
+      entries++;
+      CHECK(ty >= 0 && ty <= 3);
+      if (kind != 2) CHECK(ty == 0 && pa_utf8(a + ko, (size_t)kn) && pa_utf8(a + vo, (size_t)vn));
+      if (ty == 1) CHECK(vn == 0);
+      long want = pa_brute_last(a, alen, ko, kn);
+      CHECK(rusp_pa_find((const char *)a, alen, (const char *)a + ko, kn) == want);
+      /* the prefix before the first "[", and the sub-key it gives */
+      const uint8_t *br = kn > 0 ? memchr(a + ko, '[', (size_t)kn) : NULL;
+      if (br) {
+        long pl = (long)(br - (a + ko));
+        if (pa_under(a, ko, kn, (const char *)a + ko, pl, &cut)) {
+          CHECK(rusp_pa_sub_any((const char *)a, alen, (const char *)a + ko, pl) == 1);
+          long rl = kn - pl - 2;
+          char *rel = malloc((size_t)(rl > 0 ? rl : 1));
+          memcpy(rel, a + ko + pl + 1, (size_t)cut);
+          memcpy(rel + cut, a + ko + pl + 1 + cut + 1, (size_t)(rl - cut));
+          long got = rusp_pa_sub_find((const char *)a, alen, (const char *)a + ko, pl, rel, rl);
+          CHECK(got >= 0);
+          free(rel);
+        }
+      }
+      off = nx;
+    }
+    CHECK(entries <= max_entries);
+    if (entries > 0) deep++;
+    /* deterministic */
+    const char *r2 = rusp_pa_build((const char *)body, (long)bl, kind, (const char *)qs, (long)(rest - bl), max_obj, max_keys, max_entries);
+    CHECK(rusp_pa_res() == 0 && sp_ffi_bin_len == alen && memcmp(r2, a, (size_t)alen) == 0);
+    free(a);
+  }
+  /* the readers on bytes that are not an arena */
+  uint8_t *g = dup_exact(d, n0);
+  long k = (long)(rnd() % (n0 + 1));
+  rusp_pa_find((const char *)g, (long)n0, (const char *)g, k > 8 ? 8 : k);
+  rusp_pa_sub_find((const char *)g, (long)n0, (const char *)g, k > 4 ? 4 : k, (const char *)g, k > 6 ? 6 : k);
+  rusp_pa_sub_any((const char *)g, (long)n0, (const char *)g, k > 4 ? 4 : k);
+  long ct = rusp_pa_ctype((const char *)g, 0, (long)n0);
+  CHECK(ct >= -1 && ct <= 3);
+  free(g); free(body); free(qs);
+}
+
+/* ---- route --------------------------------------------------------------- */
+/* Input: byte 0 picks the verb, the rest is the path (copied to a buffer of
+   exactly its size). The trie: /posts/:id(/comments/:cid), /files/ + glob,
+   /:slug with a constrained POST, /a/:x/b/:y/c/:z. */
+static long rt_h;
+static void rt_build(void) {
+  rt_h = rusp_rt_new();
+  /* id, param, leaf, leaf_ruby, glob, glob_ruby; then its static children */
+  rusp_rt_node(rt_h, 0, 3, 0, 0, 0, 0);
+  rusp_rt_child(rt_h, "posts", 5, 1); rusp_rt_child(rt_h, "files", 5, 2); rusp_rt_child(rt_h, "a", 1, 7);
+  rusp_rt_node(rt_h, 1, 4, 1 | 2, 0, 0, 0);
+  rusp_rt_node(rt_h, 2, -1, 0, 0, 1, 0);
+  rusp_rt_node(rt_h, 3, -1, 1 | 2, 2, 0, 0);
+  rusp_rt_node(rt_h, 4, -1, 1 | 8 | 16, 0, 0, 0);
+  rusp_rt_child(rt_h, "comments", 8, 5);
+  rusp_rt_node(rt_h, 5, 6, 1 | 2, 0, 0, 0);
+  rusp_rt_node(rt_h, 6, -1, 1, 0, 0, 0);
+  rusp_rt_node(rt_h, 7, 8, 0, 0, 0, 0);
+  rusp_rt_node(rt_h, 8, -1, 0, 0, 0, 0);
+  rusp_rt_child(rt_h, "b", 1, 9);
+  rusp_rt_node(rt_h, 9, 10, 0, 0, 0, 0);
+  rusp_rt_node(rt_h, 10, -1, 0, 0, 0, 0);
+  rusp_rt_child(rt_h, "c", 1, 11);
+  rusp_rt_node(rt_h, 11, 12, 0, 0, 0, 0);
+  rusp_rt_node(rt_h, 12, -1, 1, 0, 0, 0);
+}
+static void t_route(const uint8_t *d, size_t n0) {
+  if (!rt_h) rt_build();
+  if (n0 < 1) return;
+  static const long verbs[] = { 1, 2, 4, 8, 16, 32, 64, 0, -1 };
+  long verb = verbs[d[0] % 9];
+  size_t n = n0 - 1;
+  uint8_t *p = dup_exact(d + 1, n);
+  long len = (long)n;
+  if (len > 0 && (rnd() & 1)) len = (long)(rnd() % (uint64_t)(n + 1)); /* (the router trims trailing slashes) */
+  long r = rusp_rt_match(rt_h, (const char *)p, len, verb);
+  CHECK(r >= -2 && r < 13 * 2);
+  long ns = rusp_rt_nseg();
+  CHECK(ns >= 0 && ns <= 64);
+  if (r >= 0) {
+    deep++;
+    long prev = 0;
+    for (long i = 0; i < ns; i++) {
+      long sg = rusp_rt_seg(i);
+      long off = sg & 0xFFFFFF, sl = (sg >> 24) & 0xFFFFFF, glob = (sg >> 48) & 1;
+      CHECK(sg >= 0 && off >= prev && off + sl <= len);
+      if (glob) CHECK(i == ns - 1 && off + sl == len && (r & 1) == 1);
+      else CHECK(sl > 0 && memchr(p + off, '/', (size_t)sl) == NULL);
+      prev = off + sl;
+    }
+  } else {
+    CHECK(ns == 0);
+  }
+  CHECK(rusp_rt_seg(ns) == -1 && rusp_rt_seg(-1) == -1);
+  free(p);
+}
+
 static void t_rsa(const uint8_t *d, size_t n0) {
   if (n0 < 4) return;
   size_t kl = ((size_t)d[0] << 24) | ((size_t)d[1] << 16) | ((size_t)d[2] << 8) | d[3];
@@ -421,7 +673,8 @@ int main(int argc, char **argv) {
   long iters = atol(argv[2]); rs ^= (uint64_t)atol(argv[3]) * 0x9e3779b97f4a7c15ull;
   void (*fn)(const uint8_t *, size_t) =
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
-    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : NULL;
+    !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : !strcmp(target, "ws") ? t_ws :
+    !strcmp(target, "params") ? t_params : !strcmp(target, "route") ? t_route : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {

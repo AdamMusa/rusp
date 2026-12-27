@@ -29,6 +29,12 @@
 #   ./bin/app db:migrate [VERSION=x] | db:rollback [STEP=n] | db:migrate:redo [STEP=n]
 #   db:migrate:up VERSION=x | db:migrate:down VERSION=x | db:seed | db:migrate:status
 #   db:schema:dump (db/schema.rb) | db:schema:load | db:structure:dump (db/structure.sql) | db:version
+# `rusp build` makes two binaries for a database app. bin/<app> is the
+# server, built with -D RUSP_DB_TASKS=false: no migration classes, no db:
+# commands. bin/<app>-tasks has both. The server runs pending migrations
+# at boot through the tasks binary, and execs it for any db: command.
+RUSP_DB_TASKS = true unless defined?(RUSP_DB_TASKS)
+
 module Rusp
   class IrreversibleMigration < Error; end
 
@@ -1486,14 +1492,77 @@ module Rusp
   def self.boot_database(migrate)
     cmd = db_command
     unless cmd.empty?
-      run_db_command(cmd)
+      if RUSP_DB_TASKS
+        run_db_command(cmd)
+      else
+        exec_db_tasks(ARGV)
+      end
       exit(0)
     end
     return 0 if DB.readonly?
     n = 0
-    n = migrate!(ARGV.include?("db:migrate") ? version_arg : -1) if migrate && !MIGRATIONS.empty?
+    if RUSP_DB_TASKS
+      n = migrate!(ARGV.include?("db:migrate") ? version_arg : -1) if migrate && !MIGRATIONS.empty?
+    elsif migrate && tasks_pending?
+      n = run_boot_tasks
+    end
     Record.ensure_search_indexes! if migrate
+    after_boot_database
     n
+  end
+
+  # The migration versions compiled into bin/<app>-tasks (in the server
+  # binary, which has no migration classes; rusp build lists them).
+  TASK_VERSIONS = [0]
+  TASK_VERSIONS.clear
+
+  # bin/<app>-tasks beside this binary ($0, or the directory of PATH it
+  # was found in when started by name, as a container's CMD does).
+  def self.tasks_binary
+    me = $0.to_s
+    return me + "-tasks" if me.include?("/")
+    ENV["PATH"].to_s.split(":").each do |d|
+      t = File.join(d.empty? ? "." : d, me + "-tasks")
+      return t if File.exist?(t)
+    end
+    me + "-tasks"
+  end
+
+  # The server binary (RUSP_DB_TASKS=false) hands every db: command to
+  # bin/<app>-tasks, the same arguments in the same process.
+  def self.exec_db_tasks(argv)
+    return nil if RUSP_DB_TASKS
+    return nil unless argv.any? { |a| a.to_s.start_with?("db:") }
+    t = tasks_binary
+    unless File.exist?(t)
+      $stderr.puts "#{File.basename($0.to_s)}: the db: commands are in #{t}, which is missing (rusp build makes it)"
+      exit(1)
+    end
+    $stdout.flush
+    $stderr.flush
+    exec([t, t], *argv)
+    nil
+  end
+
+  # Whether a migration of this build has not been applied.
+  # (Framework parts register their own migrations as they load -- storage,
+  # API tokens, notifications: those are in the server binary too.)
+  def self.tasks_pending?
+    return false if TASK_VERSIONS.empty? && MIGRATIONS.empty?
+    done = applied_versions
+    TASK_VERSIONS.any? { |v| !done.include?(v) } || MIGRATIONS.any? { |m| !done.include?(m.version) }
+  end
+
+  # Pending migrations at boot, in the server binary: run by
+  # `bin/<app>-tasks db:migrate` (the same database, environment and log).
+  def self.run_boot_tasks
+    t = tasks_binary
+    raise BootError, "migrations are pending and #{t}, which runs them, is missing (run rusp build)" unless File.exist?(t)
+    $stdout.flush
+    $stderr.flush
+    raise BootError, "#{File.basename(t)} db:migrate failed" unless system(t, "db:migrate")
+    Record.reset_table_infos
+    1
   end
 
   def self.run_db_command(cmd)

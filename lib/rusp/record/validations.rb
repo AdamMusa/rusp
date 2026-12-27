@@ -462,7 +462,8 @@ module Rusp
 
   VALIDATIONS = [Validation.new("", "", "", {})]
   VALIDATIONS.clear
-  VALIDATION_CACHE = {}
+  VALIDATION_CACHE = { "" => VALIDATIONS }
+  VALIDATION_CACHE.clear
   # validates :email, email: true -> EmailValidator (rusp build registers
   # the app's EachValidator classes by key).
   EACH_VALIDATORS = {}

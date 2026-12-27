@@ -1,0 +1,225 @@
+# A release, from a v* tag (v0.1.0.alpha1): the assets `rusp check --fix`
+# installs, built on each platform; the gems, with the merged toolchain.json
+# inside; an install test of the gem on each platform; and only when all of
+# them pass, a *draft* GitHub release with everything attached. Then the
+# publish job publishes that release and pushes the gems to RubyGems through
+# rubygems.org's trusted publishing (no API key, no OTP). Until the trusted
+# publisher is set up on rubygems.org, publish fails before publishing
+# anything, and a person pushes the gems (`gem push`, with their OTP) and
+# publishes the draft by hand.
+#
+#   assets (x4) -> release (merge, gems) -> install-test (x4) -> draft -> publish
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "the tag to build (v0.1.0.alpha1); a dry run without a draft release when it is not pushed"
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  assets:
+    name: assets (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: darwin-arm64 }
+          # (macos-13 and macos-14 are retired; macos-15 is arm64, macos-15-intel is x86_64)
+          - { os: macos-15-intel, platform: darwin-x86_64 }
+          - { os: ubuntu-latest, platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - name: Linux packages (Fluxpinel needs libffi; Spinel's openssl and zlib packages their headers)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential libffi-dev libssl-dev zlib1g-dev pkg-config
+      - name: The version is the tag
+        run: |
+          v="$(sed -n 's/^ *VERSION = "\(.*\)"/\1/p' lib/rusp.rb | head -1)"
+          [ "v$v" = "$TAG" ] || { echo "lib/rusp.rb says $v, the tag is $TAG"; exit 1; }
+      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION: revision, then repository)"
+        run: |
+          rev="$(sed -n 1p SPINEL_VERSION)"
+          repo="$(sed -n 2p SPINEL_VERSION)"
+          git clone "$repo" "$RUNNER_TEMP/spinel"
+          cd "$RUNNER_TEMP/spinel"
+          git -c advice.detachedHead=false checkout "$rev"
+          jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)"
+          unset SPINEL
+          make deps
+          make -j"$jobs"
+          make fluxpinel
+          ./spinel -v
+      - name: The command, Spinel and SQLite for ${{ matrix.platform }}
+        run: |
+          ruby script/release_toolchain.rb --spinel "$RUNNER_TEMP/spinel" --no-framework \
+            --out pkg --toolchain "pkg/toolchain-${{ matrix.platform }}.json"
+          ls -la pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: assets-${{ matrix.platform }}
+          path: |
+            pkg/*.tar.gz
+            pkg/toolchain-${{ matrix.platform }}.json
+          if-no-files-found: error
+
+  release:
+    name: framework, toolchain.json, gems
+    needs: assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: assets-*
+          path: pkg
+          merge-multiple: true
+      - name: The framework (the same on every platform)
+        run: |
+          ruby script/release_toolchain.rb --no-cli --no-spinel --no-sqlite \
+            --out pkg --toolchain pkg/toolchain-framework.json
+      - name: One toolchain.json (release URLs, every platform's sha256; signed for `rusp upgrade` when the key is set)
+        env:
+          RUSP_RELEASE_SIGNING_KEY: ${{ secrets.RUSP_RELEASE_SIGNING_KEY }}
+        run: |
+          sign=""
+          if [ -n "$RUSP_RELEASE_SIGNING_KEY" ]; then
+            printf '%s\n' "$RUSP_RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/signing.pem"
+            sign="--sign $RUNNER_TEMP/signing.pem"
+          fi
+          ruby script/merge_toolchain.rb $sign pkg/toolchain.json pkg/toolchain-darwin-*.json pkg/toolchain-linux-*.json pkg/toolchain-framework.json
+          rm -f "$RUNNER_TEMP/signing.pem"
+          cat pkg/toolchain.json
+      - name: "The gems: rusp, the launcher with that toolchain.json, and the rusp_* gems"
+        run: |
+          ruby script/release_gem.rb --toolchain pkg/toolchain.json
+          ls -la pkg/*.gem
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release
+          path: |
+            pkg/*.tar.gz
+            pkg/*.gem
+            pkg/toolchain.json
+            pkg/toolchain-*.json
+            pkg/toolchain-*.json.sig
+            pkg/latest.json
+          if-no-files-found: error
+
+  install-test:
+    name: install test (${{ matrix.platform }})
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, platform: darwin-arm64 }
+          - { os: macos-15-intel, platform: darwin-x86_64 }
+          - { os: ubuntu-latest, platform: linux-x86_64 }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: "gem install, rusp check --fix, new, scaffold, db:migrate, build, serve"
+        run: |
+          v="${TAG#v}"
+          sh script/install_test.sh "release/rusp-$v.gem" release 3999
+
+  draft:
+    name: draft release
+    needs: install-test
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: A draft release with every asset and gem (published by hand, after `gem push`)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${TAG#v}"
+          notes="$(awk -v v="## $v" 'index($0, v) == 1 { on = 1; next } /^## / && on { exit } on' CHANGELOG.md)"
+          signed="$(ls "release/toolchain-$v.json" "release/toolchain-$v.json.sig" 2>/dev/null || true)"
+          pre=""
+          case "$v" in *[a-z]*) pre="--prerelease" ;; esac # 0.1.0.alpha1: a pre-release, as on RubyGems
+          gh release create "$TAG" --draft $pre --verify-tag --title "Rusp $v" --notes "$notes" \
+            release/*.tar.gz release/*.gem release/toolchain.json release/latest.json $signed
+
+  publish:
+    name: publish (GitHub release, then RubyGems)
+    needs: draft
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    # rubygems.org lists this repository, release.yml and this environment as
+    # each gem's trusted publisher: the job gets a short-lived push token from
+    # GitHub's OIDC identity, so no API key is stored and no OTP is asked.
+    environment: rubygems
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: A RubyGems push token from the trusted publisher (fails here, before anything is published, when it is not set up)
+        uses: rubygems/configure-rubygems-credentials@c6ca7f4bac0e29c9bde8eeae0a0a986b27efa05f # v2.2.0
+        with:
+          # the rubygems.org account that owns the gems: a pending trusted
+          # publisher (a gem pushed for the first time) needs it named
+          owner: "151514" # AdamMusa: rubygems.org takes the account's immutable ID here, not the username
+      - name: Publish the GitHub release (the gems' toolchain.json downloads from it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false
+      - name: "gem push: rusp first (the rusp_* gems require it), then the rest; a version already on RubyGems is skipped"
+        run: |
+          v="${TAG#v}"
+          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp; do
+            f="release/$g-$v.gem"
+            [ -f "$f" ] || { echo "missing $f"; exit 1; }
+            if gem list --remote --exact --all --prerelease "$g" | grep -q "[( ,]$v[,)]"; then
+              echo "$g $v is already on RubyGems"
+            else
+              gem push "$f"
+            fi
+          done

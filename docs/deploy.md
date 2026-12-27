@@ -6,6 +6,16 @@ supervisor; TLS is a reverse proxy's job. A JavaScript frontend (React,
 Vue, Svelte through Vite) is inside the binary too: the server needs no
 Node, no `node_modules` and no `dist/` (docs/views-and-frontend.md#javascript-frameworks).
 
+(Built with `RUSP_TASKS_BINARY=1`, a database app is two binaries:
+`bin/<app>`, the server, about 410 KB smaller, and `bin/<app>-tasks`,
+which holds the migrations and the `db:` commands. The server runs the
+tasks binary at boot when migrations are pending, and `bin/<app> db:...`
+execs it. Ship both. This is for size-critical deployments; the default
+is the one binary, except for an app whose config sets
+`Rusp::DB.readonly = true`: it never migrates when it serves, so its
+build makes both unless `RUSP_TASKS_BINARY=0`, and the server alone is
+enough to serve.)
+
 ## Production settings
 
 A release binary runs as `production` when `RUSP_ENV` is unset (set it

@@ -12,6 +12,48 @@
 #     `rusp NAME`) compiles them with the app, as `rusp runner` does, and
 #     runs one (compat_tasks, compat_run_task).
 module RuspCLI
+  # Standard-library classes an app may use without requiring them (as an
+  # existing app does, its framework having loaded them): [pattern, the
+  # Spinel package that defines it]. JSON, Base64, Digest and SecureRandom
+  # are Rusp's own and always there (lib/rusp.rb); Set is Spinel's own
+  # (its set package, a Ruby Set in place of the built-in one, is not
+  # pulled in).
+  COMPAT_STDLIB = [
+    [/\bStringIO\b/, "stringio"],
+    [/\bDate(Time)?\.|\bDate(Time)?\b\s*[,)\]]|\.to_date\b|\.to_datetime\b/, "date"],
+    [/\bTime\.(parse|iso8601|xmlschema|strptime|rfc2822|httpdate)\b|\.iso8601\b/, "time"],
+    [/\bURI(\.|::)/, "uri"], [/\bCGI\./, "cgi"], [/\bShellwords\b|\.shellescape\b|\.shellsplit\b/, "shellwords"],
+    [/\bPathname\b/, "pathname"], [/\bBigDecimal\b|\.to_d\b/, "bigdecimal"], [/\bBenchmark\./, "benchmark"],
+    [/\bForwardable\b|\bdef_delegators?\b/, "forwardable"], [/\bSingleton\b/, "singleton"],
+    [/\b(Simple)?Delegator\b/, "delegate"], [/\bTempfile\b/, "tempfile"], [/\bFileUtils\b/, "fileutils"],
+    [/\bTimeout\./, "timeout"], [/\bIPAddr\b/, "ipaddr"], [/\bCSV\b/, "csv"], [/\bStringScanner\b/, "strscan"]
+  ]
+
+  # The `require` lines for the standard-library classes the app's code
+  # uses (string literals and comments aside; test/ too for a test build),
+  # for the manifest: the app needs no `require "stringio"` of its own.
+  #: (bool) -> String
+  def self.compat_stdlib_requires(tests)
+    src = +""
+    files = Dir.glob("{app,config,lib}/**/*.rb") + Dir.glob("app/**/*.erb")
+    files += Dir.glob("test/**/*.rb") if tests
+    files.sort.each do |f|
+      File.read(f).each_line do |l|
+        code = gen_strip_comment(l.chomp).gsub(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/, "\"\"")
+        src << code << "\n" unless code.strip.empty?
+      end
+    end
+    out = +""
+    done = [""].first(0)
+    COMPAT_STDLIB.each do |c|
+      lib = c[1].to_s
+      next if done.include?(lib) || !c[0].match?(src)
+      done << lib
+      out << "require #{lib.dump}\n"
+    end
+    out
+  end
+
   # A superclass name as the build's lineage tables know it.
   #: (String) -> String
   def self.compat_canonical(sup)

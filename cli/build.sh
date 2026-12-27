@@ -7,7 +7,7 @@ SPINEL="${SPINEL:-$(command -v spinel || echo "$HOME/spinel-src-dl/spinel/spinel
 [ -x "$SPINEL" ] || { echo "spinel not found; set SPINEL=/path/to/spinel" >&2; exit 1; }
 # Rusp is verified against one Spinel revision (SPINEL_VERSION); another
 # one usually works, but say so.
-WANT="$(tr -d ' \t\r\n' < "$ROOT/SPINEL_VERSION" 2>/dev/null || true)"
+WANT="$(head -1 "$ROOT/SPINEL_VERSION" 2>/dev/null | tr -d ' \t\r\n' || true)" # (line 2: its repository)
 HAVE="$("$SPINEL" -v 2>/dev/null | sed -n 's/.*(\([0-9a-f]\{7,40\}\)).*/\1/p' | head -1)"
 if [ -n "$WANT" ]; then
   case "$WANT" in

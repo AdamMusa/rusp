@@ -70,6 +70,14 @@ module Rusp
   end
 
   class Relation
+    # First in the class body, before any of its statements run, so a
+    # relation has this inspect from the moment one can exist (defined
+    # later, every relation would carry the order its variables were set
+    # in, for the default inspect, the whole run).
+    def inspect
+      "#<#{model_name}::ActiveRecord_Relation #{to_a.inspect}>"
+    end
+
     include Enumerable
 
     # @rbs @loaded: Array[Rusp::Record]?
@@ -86,6 +94,7 @@ module Rusp
     SHARE_INCLUDES = 8
     SHARE_ALL = 15
 
+    #: (singleton(Rusp::Record)) -> void
     def initialize(klass)
       @klass = klass
       @wheres = NO_STRS
@@ -615,7 +624,7 @@ module Rusp
       end
       heads = @includes.empty? ? Record.association_list : join_includes
       if heads.empty?
-        out = @klass.load_records(build_sql(select_clause), query_binds)
+        out = Record.rusp_load_records_of(@klass, build_sql(select_clause), query_binds)
         Record.preload(out, @includes) unless @includes.empty?
       else
         out = Record.load_joined(self, heads)
@@ -1361,9 +1370,6 @@ module Rusp
       to_a.map { |r| r.as_json(only: only, except: except, include: include, methods: methods) }
     end
 
-    def inspect
-      "#<#{model_name}::ActiveRecord_Relation #{to_a.inspect}>"
-    end
 
     # The SELECT this relation runs, with its values inlined (for logs and tests).
     def to_sql
@@ -1792,6 +1798,11 @@ module Rusp
     end
   end
 
+  # The relations of the scoping blocks being run (Relation#scoping,
+  # Model.unscoped { }), innermost last (typed by its first entry).
+  SCOPE_STACK = [Relation.allocate]
+  SCOPE_STACK.clear
+
   class Record
     # "a = ? AND b IN (?)" with [1, [2, 3]] -> ["a = ? AND b IN (?, ?)", [1, 2, 3]]
     def self.expand_binds(sql, binds)
@@ -1807,8 +1818,15 @@ module Rusp
             if b.empty?
               out << "NULL"
             else
-              out << b.map { "?" }.join(", ")
-              b.each { |x| flat << x }
+              # one ? per value (a loop rather than map + join: with a class
+              # in the program that includes Enumerable, map over this
+              # untyped value generated C that did not compile)
+              k = 0
+              b.each do |x|
+                out << (k == 0 ? "?" : ", ?")
+                k += 1
+                flat << x
+              end
             end
           elsif b.is_a?(Relation)
             out << b.subquery_sql

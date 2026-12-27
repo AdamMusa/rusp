@@ -136,6 +136,13 @@ module Rusp
     CONTROLLERS[name] = klass
   end
 
+  # rusp build folds these away when the app never uses them
+  # (-D RUSP_SESSIONS=false: no cookie, session, flash or CSRF token in its
+  # code or templates; -D RUSP_TEMPLATES=false: no template): code its
+  # requests never run is not linked.
+  RUSP_SESSIONS = true unless defined?(RUSP_SESSIONS)
+  RUSP_TEMPLATES = true unless defined?(RUSP_TEMPLATES)
+
   class Controller
     attr_reader :request, :response, :action_name
     # @rbs @request: Rusp::Request
@@ -235,6 +242,18 @@ module Rusp
 
     def self.skip_forgery_protection
       CSRF_PROTECTED[self.name.to_s] = false
+    end
+
+    # allow_browser versions: :modern -- accepted; every browser is served
+    # (there is no browser-version gate).
+    def self.allow_browser(versions: nil, block: nil, only: nil, except: nil)
+      nil
+    end
+
+    # stale_when_importmap_changes -- accepted; the import map is part of
+    # the binary, so a new one comes with a new build.
+    def self.stale_when_importmap_changes
+      nil
     end
 
     # http_basic_authenticate_with name: "admin", password: ENV["ADMIN_PASSWORD"], except: [:index]
@@ -355,7 +374,7 @@ module Rusp
     end
 
     #: (Rusp::Request, Hash[String, String], Rusp::Route) -> Rusp::Response
-    def rusp_process(request, route_params, route)
+    def rusp_process_core(request, route_params, route)
       @request = request
       @params = nil
       @rusp_route_params = route_params
@@ -399,9 +418,13 @@ module Rusp
       @response
     end
 
-    # Rusp::Streaming wraps rusp_process in a fiber and calls the original
-    # under this name.
-    alias rusp_process_core rusp_process
+    # Rusp::Streaming redefines rusp_process (a fiber around the action) and
+    # calls rusp_process_core itself: a redefinition, not an alias chain (an
+    # alias reads the order the files load in; see DB.sql_ran).
+    #: (Rusp::Request, Hash[String, String], Rusp::Route) -> Rusp::Response
+    def rusp_process(request, route_params, route)
+      rusp_process_core(request, route_params, route)
+    end
 
     # Authentication, CSRF, rate limits, callbacks, the action, and the
     # implicit render.
@@ -508,6 +531,7 @@ module Rusp
     end
 
     def rusp_finalize
+      return unless RUSP_SESSIONS
       fl = @flash
       fl.commit if fl
       se = @session
@@ -577,7 +601,7 @@ module Rusp
     # In a view: render "posts/post", post: p / render partial: "x", collection: list
     def render(template = nil, json: nil, plain: nil, html: nil, body: nil, status: 200, content_type: nil,
                location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, **rest)
-      unless partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view
+      unless !RUSP_TEMPLATES || (partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view)
         return render_partial_value((partial || template).to_s, collection, locals, object, rest)
       end
       raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
@@ -605,6 +629,8 @@ module Rusp
       elsif !body.nil?
         r.body = body.to_s
         r.content_type = "application/octet-stream"
+      elsif !RUSP_TEMPLATES
+        raise Error, "templates are not in this build: rusp build found none in the app (render plain:, json: or html:)"
       else
         name = (template || @action_name).to_s
         name = @controller_path + "/" + name unless name.include?("/")
@@ -701,8 +727,10 @@ module Rusp
       if !allow_other_host && !Rusp.same_host_url?(target, request.host.to_s)
         raise UnsafeRedirectError, "Unsafe redirect to #{target[0, 100].inspect}; pass allow_other_host: true to redirect to another host"
       end
-      flash[:notice] = notice unless notice.nil?
-      flash[:alert] = alert unless alert.nil?
+      if RUSP_SESSIONS
+        flash[:notice] = notice unless notice.nil?
+        flash[:alert] = alert unless alert.nil?
+      end
       head(status, location: target)
     end
 
@@ -785,6 +813,7 @@ module Rusp
     # The session's entries, in order ("" without a session cookie).
     #: () -> String
     def rusp_etag_viewer
+      return "" unless RUSP_SESSIONS
       return "" if @session.nil? && cookies["_rusp_session"].to_s.empty?
       d = session.to_h
       return "" if d.empty?
@@ -910,27 +939,39 @@ module Rusp
     # ---- state -------------------------------------------------------------------
 
     def cookies
-      c = @cookies
-      return c if c
-      c = Cookies.new(@request, @response)
-      @cookies = c
-      c
+      if RUSP_SESSIONS
+        c = @cookies
+        return c if c
+        c = Cookies.new(@request, @response)
+        @cookies = c
+        c
+      else
+        raise Error, NO_SESSIONS
+      end
     end
 
     def session
-      s = @session
-      return s if s
-      s = Session.new(cookies)
-      @session = s
-      s
+      if RUSP_SESSIONS
+        s = @session
+        return s if s
+        s = Session.new(cookies)
+        @session = s
+        s
+      else
+        raise Error, NO_SESSIONS
+      end
     end
 
     def flash
-      f = @flash
-      return f if f
-      f = Flash.new(session)
-      @flash = f
-      f
+      if RUSP_SESSIONS
+        f = @flash
+        return f if f
+        f = Flash.new(session)
+        @flash = f
+        f
+      else
+        raise Error, NO_SESSIONS
+      end
     end
 
     def reset_session
@@ -946,7 +987,10 @@ module Rusp
       t
     end
 
+    NO_SESSIONS = "cookies, session and flash are not in this build: rusp build found no use of them in the app (RUSP_SESSIONS=1 keeps them)"
+
     def verify_authenticity_token
+      raise Error, NO_SESSIONS unless RUSP_SESSIONS
       strategy = APP.csrf_strategy(@controller_path)
       if strategy != "token"
         site = request["sec-fetch-site"]
@@ -1027,6 +1071,22 @@ module Rusp
 
     def csrf_meta_tags
       Rusp.raw("<meta name=\"csrf-param\" content=\"authenticity_token\"><meta name=\"csrf-token\" content=\"#{form_authenticity_token}\">")
+    end
+
+    # <%= notice %> / <%= alert %>: the flash's two messages.
+    def notice
+      flash.notice
+    end
+
+    def alert
+      flash.alert
+    end
+
+    # The response's CSP nonce for scripts that read it (Turbo, import
+    # maps); nothing under a policy without nonces.
+    def csp_meta_tag
+      return Rusp.raw("") if $rusp_csp_nonce_policy.empty?
+      Rusp.raw("<meta name=\"csp-nonce\" content=\"#{Rusp.escape_html(content_security_policy_nonce)}\">")
     end
 
     def content_tag(tag, content, class: nil)

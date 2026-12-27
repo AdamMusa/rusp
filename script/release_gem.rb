@@ -1,18 +1,26 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Prepares a release of the rusp gem and of the database adapter gems
-# (gems/rusp_sqlite, rusp_pg, rusp_mysql) into pkg/. It never publishes: it prints the
+# Prepares a release of the rusp gem, the database adapter gems
+# (gems/rusp_sqlite, rusp_pg, rusp_mysql) and the development gems
+# (gems/rusp_lsp, rusp_linter, rusp_hot_reload, rusp_console) into pkg/. It never publishes: it prints the
 # commands to run by hand (they need the RubyGems account and its MFA device).
 #
-#   ruby script/release_gem.rb [VERSION] [--test]
+#   ruby script/release_gem.rb [VERSION] [--toolchain FILE] [--test]
 #
 # VERSION  sets Rusp::VERSION in lib/rusp.rb (the gemspec and cli/build.sh
 #          read it there), dates the "## VERSION (unreleased)" heading of
 #          CHANGELOG.md, and commits both locally. Without it, the current
 #          version is built as it is.
+# --toolchain FILE
+#          the toolchain.json the gem ships (release CI merges the four
+#          platforms' into one); without it, the committed installer/toolchain.json
 # --test   then runs test/gem_install_feature_test.rb on the built gem
 #          (installs it in a scratch GEM_HOME; needs Spinel).
+#
+# Also builds the first-party gems (gems/rusp_sqlite, rusp_pg, rusp_mysql,
+# rusp_lsp, rusp_linter, rusp_hot_reload, rusp_console), versioned with
+# rusp, into pkg/.
 #
 # The gem is built from committed files only (rusp.gemspec lists them with
 # git ls-files), so the working tree must have no changes to tracked files.
@@ -27,6 +35,12 @@ end
 
 args = ARGV.dup
 test = !args.delete("--test").nil?
+toolchain = ""
+if (i = args.index("--toolchain"))
+  toolchain = File.expand_path(args[i + 1].to_s)
+  args.slice!(i, 2)
+  abort "release_gem: #{toolchain}: no such file" unless File.file?(toolchain)
+end
 wanted = args.shift
 if !args.empty? || (wanted && !wanted.match?(/\A\d+\.\d+\.\d+(\.[0-9A-Za-z]+)*\z/))
   abort "usage: ruby script/release_gem.rb [VERSION] [--test]   (VERSION like 0.1.1 or 0.2.0.rc1)"
@@ -43,9 +57,11 @@ unless changelog.match?(/^## #{Regexp.escape(version)}\b/)
   abort "release_gem: CHANGELOG.md has no \"## #{version}\" section; add one (\"## #{version} (unreleased)\"), commit it, and run this again"
 end
 
-pinned = File.read("SPINEL_VERSION").strip[0, 12]
-unless File.read("README.md").include?("git checkout #{pinned}")
-  abort "release_gem: README.md's Spinel install steps do not check out #{pinned} (SPINEL_VERSION); update them first"
+require_relative "release_checks"
+ReleaseChecks.spinel_pin!(ROOT, version, "release_gem")
+pinned = File.read("SPINEL_VERSION").lines.first.to_s.strip[0, 12]
+unless File.read("docs/tooling.md").include?("git checkout #{pinned}")
+  abort "release_gem: docs/tooling.md's manual Spinel install steps do not check out #{pinned} (SPINEL_VERSION); update them first"
 end
 
 if wanted
@@ -65,21 +81,49 @@ if wanted
   end
 end
 
+# The gem is the launcher; what it installs is the release assets, which
+# installer/toolchain.json (shipped in the gem) must describe for this version.
+require "json"
+tc_file = toolchain.empty? ? "installer/toolchain.json" : toolchain
+tc = File.exist?(tc_file) ? JSON.parse(File.read(tc_file)) : {}
+missing = []
+missing << "it is for #{tc["version"].inspect}" unless tc["version"] == version
+missing << "no framework asset" unless tc.dig("assets", "framework")
+missing << "no prebuilt rusp command" if (tc.dig("assets", "cli") || {}).empty?
+missing << "no Spinel asset" if (tc.dig("assets", "spinel") || {}).empty?
+missing << "no prebuilt SQLite" if (tc.dig("assets", "sqlite") || {}).reject { |k, _| k == "key" }.empty?
+unless missing.empty?
+  abort "release_gem: installer/toolchain.json is not ready for #{version} (#{missing.join("; ")}).\n" \
+        "Run `ruby script/release_toolchain.rb --spinel DIR` on each platform's machine, commit\n" \
+        "installer/toolchain.json, and run this again."
+end
+plats = (tc.dig("assets", "cli") || {}).keys.sort
+puts "toolchain  #{version}: framework, rusp command for #{plats.join(", ")}, Spinel #{tc["spinel"].to_s[0, 12]}"
+
 Dir.mkdir("pkg") unless Dir.exist?("pkg")
 gem = "pkg/rusp-#{version}.gem"
 File.delete(gem) if File.exist?(gem)
-run!("gem", "build", "rusp.gemspec", "--output", gem)
+committed = File.read("installer/toolchain.json")
+begin
+  File.write("installer/toolchain.json", File.read(tc_file)) unless toolchain.empty? # the gem ships it
+  run!("gem", "build", "rusp.gemspec", "--output", gem)
+ensure
+  File.write("installer/toolchain.json", committed)
+end
 files = IO.popen(["tar", "-xOf", gem, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.lines.size
 puts "built      #{gem} (#{files} files, #{(File.size(gem) / 1024.0 / 1024).round(1)} MB)"
 
-# The database adapter gems (gems/rusp_*), versioned with rusp itself.
-ADAPTER_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql]
-adapter_pkgs = ADAPTER_GEMS.map do |g|
+# The first-party gems (gems/rusp_*: the database adapters, the language
+# server and the development gems), versioned with rusp itself; rusp_hello
+# is the example, not released.
+RELEASED_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql rusp_lsp rusp_linter rusp_hot_reload rusp_console]
+gems = [gem]
+RELEASED_GEMS.each do |g|
   out = File.expand_path("pkg/#{g}-#{version}.gem")
   File.delete(out) if File.exist?(out)
   Dir.chdir(File.join(ROOT, "gems", g)) { run!("gem", "build", "#{g}.gemspec", "--output", out) }
   puts "built      pkg/#{g}-#{version}.gem"
-  "pkg/#{g}-#{version}.gem"
+  gems << "pkg/#{g}-#{version}.gem"
 end
 
 if test
@@ -91,7 +135,8 @@ puts <<~TXT
   Nothing was published. To release #{version}, run these yourself (gem push asks
   for your RubyGems MFA code or security key):
 
-    gem push #{gem}
-#{adapter_pkgs.map { |p| "    gem push #{p}\n" }.join}    git tag -a v#{version} -m "Rusp #{version}"
+    gh release upload v#{version} pkg/rusp-framework-#{version}.tar.gz pkg/rusp-cli-#{version}-*.tar.gz pkg/spinel-*.tar.gz pkg/sqlite-*.tar.gz --clobber
+#{gems.map { |g| "    gem push #{g}" }.join("\n")}
+    git tag -a v#{version} -m "Rusp #{version}"
     git push origin master v#{version}
 TXT

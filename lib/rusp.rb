@@ -57,7 +57,7 @@ $rusp_hub_fd = -1
 $rusp_loop = nil
 
 module Rusp
-  VERSION = "0.1.0"
+  VERSION = "0.1.0.alpha1"
   APP = App.new
   CONFIG = Config.new
 
@@ -177,6 +177,12 @@ module Rusp
     0
   end
 
+  # What a writable database's boot_database runs last (rusp/jobs: the job
+  # tables). A plain redefinition, not an alias chain (see DB.sql_ran).
+  def self.after_boot_database
+    nil
+  end
+
   # Worker processes when RUSP_WORKERS is not set: one per core
   # (rusp/record runs more for a PostgreSQL/MySQL app, whose workers
   # spend part of each request waiting on their database socket).
@@ -245,6 +251,18 @@ module Rusp
   end
 
   def self.request_done
+    nil
+  end
+
+  # The event loop's pass and the read snapshot it lets its requests
+  # share (rusp/record replaces read_end): the loop sets $rusp_read_pass
+  # while it serves what one wake-up brought, and calls read_end, while
+  # $rusp_read_open, before it reads a socket and when the pass ends.
+  $rusp_read_pass = false
+  $rusp_read_open = false
+
+  def self.read_end
+    $rusp_read_open = false
     nil
   end
 
@@ -414,11 +432,14 @@ module Rusp
       # does nothing for a read-only database)
       no_db_command = ARGV.none? { |a| a.to_s.start_with?("db:") }
       if database? && !(database_readonly? && no_db_command)
-        if no_db_command && !jobs_enabled? && cfg.min_workers >= 0
-          # On-demand workers (the default): worker 0 sets the database up
-          # before it serves (Supervisor#spawn), and no other worker starts
-          # until it does -- one fork and one database open fewer on the way
-          # to the first response than a setup child of its own.
+        if no_db_command && !jobs_enabled? && (cfg.min_workers >= 0 || ENV["RUSP_WORKERS"].to_s.empty?)
+          # On-demand workers, and the default pool (which forks the rest as
+          # soon as worker 0 serves): worker 0 sets the database up before it
+          # serves (Supervisor#spawn), and no other worker starts until it
+          # does -- one fork and one database open fewer on the way to the
+          # first response than a setup child of its own. (Where the
+          # supervisor starts several workers at once, it runs this as the
+          # database boot step instead.)
           $rusp_db_setup = migrate ? 1 : 2
         elsif no_db_command
           # the supervision tree's first boot step (system/database)

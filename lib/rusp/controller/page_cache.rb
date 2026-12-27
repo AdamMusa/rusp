@@ -258,11 +258,15 @@ module Rusp
       r.content_type = e.content_type
       req = @request
       gz = !req.nil? && Gzip.accepts?(req) && (e.holes? ? !e.zsegs.empty? : !e.gzip.empty?)
-      if e.holes?
-        tok = form_authenticity_token # this request's own (made now if its session has none)
-        r.body = gz ? e.filled_gzip(tok) : e.filled(tok)
+      if RUSP_SESSIONS
+        if e.holes?
+          tok = form_authenticity_token # this request's own (made now if its session has none)
+          r.body = gz ? e.filled_gzip(tok) : e.filled(tok)
+        else
+          r.body = gz ? e.gzip : e.body
+        end
       else
-        r.body = gz ? e.gzip : e.body
+        r.body = gz ? e.gzip : e.body # (no session in this build: no token to fill in)
       end
       h = r.headers
       h["Content-Encoding"] = "gzip" if gz
@@ -277,8 +281,12 @@ module Rusp
     def rusp_page_personal?(r)
       c = @rusp_page_cookies
       return true if r.cookie_count > (c.nil? ? 0 : c.to_i)
-      f = @flash
-      f ? f.any? : false
+      if RUSP_SESSIONS
+        f = @flash
+        f ? f.any? : false
+      else
+        false
+      end
     end
 
     # The body cut at every occurrence of the session's CSRF token ([] when
@@ -287,11 +295,13 @@ module Rusp
     def rusp_page_holes(body)
       out = [""]
       out.clear
-      s = @session
-      return out if s.nil?
-      t = s["_csrf_token"].to_s
-      return out if t.bytesize < 16 || !body.include?(t)
-      body.split(t, -1).each { |piece| out << piece }
+      if RUSP_SESSIONS
+        s = @session
+        return out if s.nil?
+        t = s["_csrf_token"].to_s
+        return out if t.bytesize < 16 || !body.include?(t)
+        body.split(t, -1).each { |piece| out << piece }
+      end
       out
     end
 

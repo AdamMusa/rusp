@@ -234,7 +234,7 @@ what the action's last `save` changed (`previous_changes`).
 | `rusp destroy admin Model` | removes `app/admin/<model>_admin.rb` |
 | `rusp build` | compiles `app/admin` (see below); unknown declarations and fields fail here |
 | `rusp routes` | includes the admin's routes |
-| `rusp doctor` | lists the resources, warns when no `authorize`/`http_basic` is configured or a resource names a missing model |
+| `rusp check` (`rusp doctor`) | lists the resources, warns when no `authorize`/`http_basic` is configured or a resource names a missing model |
 
 ## How it works (Spinel)
 

@@ -87,8 +87,9 @@ module Rusp
          run: the share it was ready to run and had no core (the kernel's
          runnable time, waking from kevent/epoll included). */
       /* drained: when the worker last found its inbox empty (rusp_el_now_ns
-         taken just before the receive that came back empty). */
-      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening, run; int64_t drained;
+         taken just before the receive that came back empty). idle: the
+         worker holds nothing and blocks until a connection (rusp_el_fresh). */
+      typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening, run; int32_t idle; int64_t drained;
         /* pass: the loop's own clock word, stored by rusp_wait (native.rb)
            around every wait for events: (monotonic microseconds << 1) | 1
            while it waits, | 0 from the moment the wait returns. prog: its
@@ -229,10 +230,16 @@ module Rusp
       long rusp_el_inbox(long b, long i) { return rusp_el_wk(b, i)->in_r; }
       /* Is worker i's loop turning? (It published within the last `ms`.) A
          worker stuck in a long request or a blocking call is not. */
+      long rusp_el_set_idle(long b, long i, long v) {
+        __atomic_store_n(&rusp_el_wk(b, i)->idle, (int32_t)v, __ATOMIC_RELEASE); return 0;
+      }
       long rusp_el_fresh(long b, long i, long ms) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         int64_t now = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
         int64_t beat = __atomic_load_n(&rusp_el_wk(b, i)->beat, __ATOMIC_ACQUIRE);
+        /* An idle worker (no connection, nothing to do) blocks until one
+           comes and stops beating: it is waiting, not stuck. */
+        if (beat != 0 && __atomic_load_n(&rusp_el_wk(b, i)->idle, __ATOMIC_ACQUIRE)) return 1;
         return beat != 0 && now - beat <= ms;
       }
 
@@ -764,6 +771,7 @@ module Rusp
     ffi_func :rusp_el_accepting, [:long, :long], :long
     ffi_func :rusp_el_inbox, [:long, :long], :long
     ffi_func :rusp_el_fresh, [:long, :long, :long], :long
+    ffi_func :rusp_el_set_idle, [:long, :long, :long], :long
     ffi_func :rusp_el_send_fds, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_el_recv_fds, [:long, :ptr, :long], :long
     ffi_func :rusp_el_send_ws, [:long, :long, :long, :str, :long], :long

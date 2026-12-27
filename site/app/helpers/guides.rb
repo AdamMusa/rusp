@@ -74,7 +74,7 @@ module Guides
               "Learn Rusp from the Rails Guides: what differs, guide by guide, and what Rusp adds.",
               ["rails-guides.md"]),
     Guide.new("getting-started", "Installation", "Getting started",
-              "Install Spinel and the rusp command, create an app, build it.",
+              "Install the rusp command, set up Spinel with rusp check --fix, create an app, build it.",
               ["installation.md"]),
     Guide.new("migrating", "Moving an app to Rusp", "Getting started",
               "Bringing an existing app over: commands, files Rusp does not use, what to edit, tasks.",
