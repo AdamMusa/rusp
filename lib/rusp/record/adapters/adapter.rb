@@ -821,17 +821,18 @@ module Rusp
 end
 
 module Rusp
-  # Parked requests (lib/rusp/server/park.rb): with a PostgreSQL or MySQL
-  # database every request runs parkable -- a query waits for its answer
-  # parked, so the worker serves its other connections meanwhile, and
-  # several requests' queries share the worker's one connection
-  # (RemoteBase#run_pipelined). On by default with PostgreSQL
-  # (RUSP_DB_PARK=0 turns it off), opt-in with MySQL (RUSP_DB_PARK=1): with
-  # the default 24 workers each has few connections to serve, and the
-  # parked path cost MySQL about a quarter more CPU per request than the
-  # blocking one, which outweighed what overlapping the waits gained;
-  # PostgreSQL gains. With one worker and many connections parking doubles
-  # MySQL's rate too (docs/performance-data.md).
+  # Parked requests (lib/rusp/server/park.rb): with RUSP_DB_PARK=1 and a
+  # PostgreSQL or MySQL database every request runs parkable -- a query
+  # waits for its answer parked, so the worker serves its other
+  # connections meanwhile, and several requests' queries share the
+  # worker's one connection (RemoteBase#run_pipelined). Off by default: on
+  # the PostgreSQL page (24 workers, 64 connections) waiting in place had
+  # a p99 a quarter of parking's, at the same rate -- a worker holds every
+  # request it parked, and one descheduled with many parked delays them
+  # all, while a worker that waits in place looks held up and its other
+  # connections are served elsewhere. RUSP_PARK=1 runs requests on
+  # coroutines for their other waits (long polls, Rusp.sleep_ms, tasks)
+  # and keeps their queries waiting in place.
   #: () -> bool
   #
   # With SQLite, a request that may write (not GET/HEAD) is parked by
@@ -840,8 +841,7 @@ module Rusp
   # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
   def self.park_requests?
     return true if $rusp_park_all
-    return ENV["RUSP_DB_PARK"] == "1" if DB.mysql?
-    return ENV["RUSP_DB_PARK"] != "0" if DB.kind > 0
+    return $rusp_db_park if DB.kind > 0
     !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"
   end
 

@@ -236,7 +236,10 @@ module Rusp
     # queries in flight are answered.
     #: (Rusp::SQLite::Statement, Array[untyped]) -> void
     def run(st, binds)
-      if @pipe_max > 0 && Rusp.parking? && DB.transaction_depth == 0 && !@in_txn
+      # (a server database's queries park only with RUSP_DB_PARK=1: a request
+      # on a coroutine for its other waits -- RUSP_PARK=1 -- still waits for
+      # its queries in place, which measured the shorter tail)
+      if @pipe_max > 0 && $rusp_db_park && Rusp.parking? && DB.transaction_depth == 0 && !@in_txn
         # (a statement's first run prepares it on the server first: a short
         # round trip of its own, with nothing else in flight)
         ok = pipe_ok?(st, binds)

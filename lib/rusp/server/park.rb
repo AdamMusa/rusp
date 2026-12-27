@@ -164,6 +164,7 @@ module Rusp
 
   $rusp_park_on = false # this loop runs requests that may block parkable
   $rusp_park_all = ENV["RUSP_PARK"] == "1" # every request on a coroutine
+  $rusp_db_park = ENV["RUSP_DB_PARK"] == "1" # a server database's queries park (else each waits in place)
   $rusp_park_cur = nil # the parkable request running now (nil: none)
 
   # Inside a request that can be parked? (On its coroutine, outside any

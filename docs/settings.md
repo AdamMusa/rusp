@@ -111,7 +111,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_APP_NAME` | `rusp` | PostgreSQL `application_name` |
 | `RUSP_DB_POOL` | `1` | connections per worker for PostgreSQL and MySQL |
 | `RUSP_DB_WORKERS_PER_CORE` | `3` | workers per core for a PostgreSQL or MySQL app |
-| `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | on (PostgreSQL), off (MySQL); on | park requests waiting on the database instead of blocking the loop |
+| `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | off; on | `RUSP_DB_PARK=1`: a PostgreSQL or MySQL query waits parked instead of in place (more requests in flight per worker, but a longer tail: a worker holds every request it parked); `RUSP_PARK_WRITES` (SQLite): a write that meets the lock is retried later instead of waiting |
 | `RUSP_PARK` | off | `1`: every request runs on a C coroutine, so it can wait (`Rusp.sleep_ms`, `Rusp::Task#value`, `Rusp::TaskChannel#pop`, a long poll) without holding up its worker; database apps park their database waits either way |
 | `RUSP_CO` | on | `0`: parked requests, Live streams and `Rusp::Task` run on Enumerator stacks instead of C coroutines ([performance-data.md](performance-data.md#c-coroutines)) |
 | `RUSP_CO_STACK_KB` | `256` | with `RUSP_CO_COMPACT=0`, or for a coroutine started inside another: the size of its own stack (virtual: a parked coroutine costs the pages it touched; at least 128 KB, of which the last 64 KB is the runtime's margin); a recursion past it raises SystemStackError in that request only |
