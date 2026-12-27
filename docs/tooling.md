@@ -281,7 +281,7 @@ config/credentials.yml.enc  master.key               (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
 test/controllers/pages_controller_test.rb
 Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
-                                                    the development gems: rusp_linter, rusp_hot_reload, rusp_console, rusp_lsp
+                                                    the development gems: rusp_linter, rusp_console, rusp_lsp
 rusp.lock                                           the Spinel the app is built with (and its gems' versions)
 README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
@@ -1266,22 +1266,21 @@ the gems outside the default one with their groups (`[development]`).
 ```ruby
 group :development do
   gem "rusp_linter"      # rusp lint
-  gem "rusp_hot_reload"  # rusp server reloads on save
   gem "rusp_console"     # rusp console
   gem "rusp_lsp"         # rusp lsp, the language server editors start
 end
 ```
 
 They are first-party gems, versioned with Rusp, used by the `rusp`
-command and never compiled into the app. Without rusp_hot_reload,
-`rusp server` recompiles on each change and says how to get reload on
-save; without rusp_console or rusp_linter, `rusp console` and `rusp
-lint` say to add them. Fluxpinel, which hot reload and the console run
-the app on, comes with the Spinel toolchain. `rusp gems:check --fix`
-(and the conversion of an existing app) puts them in place of the
-development gems they replace: rubocop and its plugins, standard and
-brakeman become rusp_linter, web-console rusp_console, listen and spring
-rusp_hot_reload (`DEV_GEMS` in cli/gems.rb).
+command and never compiled into the app. Without rusp_console or
+rusp_linter, `rusp console` and `rusp lint` say to add them. Both ship
+with the framework Rusp installs, so the Gemfile line is all they need.
+`rusp server` runs the app on Fluxpinel, which comes with the Spinel
+toolchain, and reloads on save with no gem. `rusp gems:check --fix` (and
+the conversion of an existing app) puts them in place of the development
+gems they replace: rubocop and its plugins, standard and brakeman become
+rusp_linter, web-console rusp_console; listen and spring are removed
+(`DEV_GEMS` in cli/gems.rb).
 
 **Resolution.** Each gem is looked up, newest matching version first, in
 this order:

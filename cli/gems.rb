@@ -162,8 +162,8 @@ module RuspCLI
     "lograge" => "request logs are built in (RUSP_LOG_FORMAT=json)",
     "rack-mini-profiler" => "telemetry and the live dashboard are built in",
     "bootsnap" => "not needed: the app is compiled",
-    "spring" => "add gem \"rusp_hot_reload\" (development group): rusp server reloads on save",
-    "listen" => "add gem \"rusp_hot_reload\" (development group): rusp server reloads on save",
+    "spring" => "not needed: rusp server runs the app on Fluxpinel and reloads on save",
+    "listen" => "not needed: rusp server runs the app on Fluxpinel and reloads on save",
     "tzinfo" => "time zones for the scheduler are built in",
     "ffi" => "Spinel bundles the ffi gem's API (packages/ffi); Rusp's own C glue uses Spinel's FFI",
     "msgpack" => "no MessagePack in Rusp; JSON and Marshal-free sessions are built in",
@@ -195,14 +195,15 @@ module RuspCLI
 
   # The development gems an existing app's Gemfile names, and the Rusp
   # development gem that does that job (`rusp gems:check --fix`, and the
-  # conversion of an existing app, rewrite the line in place, in its group).
+  # conversion of an existing app, rewrite the line in place, in its group;
+  # "": nothing needs to, and the line goes).
   DEV_GEMS = [["rubocop", "rusp_linter"], ["rubocop-rails", "rusp_linter"], ["rubocop-rails-omakase", "rusp_linter"],
               ["rubocop-performance", "rusp_linter"], ["rubocop-minitest", "rusp_linter"], ["rubocop-rspec", "rusp_linter"],
               ["standard", "rusp_linter"], ["brakeman", "rusp_linter"], ["web-console", "rusp_console"],
-              ["listen", "rusp_hot_reload"], ["spring", "rusp_hot_reload"], ["spring-watcher-listen", "rusp_hot_reload"]]
+              ["listen", ""], ["spring", ""], ["spring-watcher-listen", ""]]
 
-  # The development group `rusp new` writes: the three development gems.
-  NEW_APP_DEV_GROUP = "\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_hot_reload\"\n  gem \"rusp_console\"\n  gem \"rusp_lsp\"\nend\n" \
+  # The development group `rusp new` writes: the development gems.
+  NEW_APP_DEV_GROUP = "\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_console\"\n  gem \"rusp_lsp\"\nend\n" \
                       "\ngroup :test do\n  gem \"minitest\" # provided by Rusp: rusp test runs Minitest tests\nend\n"
 
   # Gems that are C extensions (C written against CRuby's C API): refused
@@ -1734,7 +1735,11 @@ module RuspCLI
     end
     DEV_GEMS.each do |d|
       next unless names.include?(d[0])
-      problems << "the Gemfile names #{d[0]}: gem \"#{d[1]}\" does that job for a Rusp app (rusp gems:check --fix replaces the line)"
+      problems << if d[1].empty?
+                    "the Gemfile names #{d[0]}: not needed, rusp server reloads on save (rusp gems:check --fix removes the line)"
+                  else
+                    "the Gemfile names #{d[0]}: gem \"#{d[1]}\" does that job for a Rusp app (rusp gems:check --fix replaces the line)"
+                  end
     end
     problems
   end
@@ -1757,6 +1762,8 @@ module RuspCLI
       repl = m.nil? ? nil : (DRIVER_GEMS.find { |d| d[0] == gn } || DEV_GEMS.find { |d| d[0] == gn })
       if repl.nil?
         out << line
+      elsif repl[1].empty?
+        done << "Gemfile: removed gem \"#{repl[0]}\" (rusp server reloads on save)"
       elsif have.include?(repl[1])
         done << "Gemfile: removed gem \"#{repl[0]}\" (gem \"#{repl[1]}\" is there)"
       else
@@ -1830,7 +1837,7 @@ module RuspCLI
   # ---- development gems ------------------------------------------------------------
 
   # The directory of the first-party development gem g (rusp_console,
-  # rusp_hot_reload, rusp_linter) when the app's Gemfile names it, in any
+  # rusp_linter) when the app's Gemfile names it, in any
   # group; "" when it does not. Named but not installed: stops with how to
   # get it.
   #: (String) -> String

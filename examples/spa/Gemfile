@@ -1,7 +1,2 @@
 # The database adapter (only gems Spinel can compile; rusp gems:check).
 gem "rusp_sqlite"
-
-# reload on save in rusp server (test/frontend_feature_test.rb runs it)
-group :development do
-  gem "rusp_hot_reload"
-end
