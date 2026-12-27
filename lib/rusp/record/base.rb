@@ -2488,7 +2488,7 @@ module Rusp
       if attrs.is_a?(Params) && !attrs.permitted?
         raise ForbiddenAttributesError, "unpermitted parameters for #{self.class.name}: use params.require(...).permit(...)"
       end
-      pairs = attrs.is_a?(Params) ? attrs.to_h : attrs
+      pairs = attrs.is_a?(Params) ? attrs.table : attrs
       pairs.each do |k, raw|
         key = k.to_s
         v = Params.null?(raw) ? nil : raw # JSON null in a request body

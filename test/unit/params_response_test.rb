@@ -72,6 +72,18 @@ class ParamsTest < Rusp::TestCase
     assert_raises(Rusp::ParameterMissing) { p.expect(other: [:x]) }
   end
 
+  # Mass assignment checks Params only: a Hash of unpermitted params went
+  # straight through (Model.new(params.require(:user).to_h) took admin=1).
+  def test_to_h_needs_permitted_params
+    p = Rusp::Params.wrap(Rusp::Params.parse_query("user%5Bname%5D=a&user%5Badmin%5D=1", Rusp::Params.table))
+    u = p.require(:user)
+    assert_raises(Rusp::ForbiddenAttributesError) { u.to_h }
+    assert_equal "1", u.to_unsafe_h["admin"]
+    h = u.permit(:name).to_h
+    assert_equal "a", h["name"]
+    assert_nil h["admin"]
+  end
+
   # A path segment decodes like a query value: never the JSON-null marker,
   # and invalid UTF-8 is a 400.
   def test_path_segment_values

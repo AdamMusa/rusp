@@ -350,8 +350,18 @@ module Rusp
       permit(*keys)
     end
 
+    # The permitted entries as a Hash. Unpermitted params refuse
+    # (ForbiddenAttributesError, a 400): `Model.new(params.require(:user).to_h)`
+    # used to hand every field the client sent -- admin, id, type -- to
+    # mass assignment, which checks only Params. to_unsafe_h says it is meant.
     #: () -> Hash[String, String]
     def to_h
+      raise ForbiddenAttributesError, "unable to convert unpermitted parameters to a Hash: use permit(...) or to_unsafe_h" unless @permitted
+      table
+    end
+
+    #: () -> Hash[String, String]
+    def to_unsafe_h
       table
     end
 
