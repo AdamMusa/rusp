@@ -74,7 +74,9 @@ File.write(src, main)
 bin = File.join(BUILD, "unit_tests")
 t0 = Time.now
 log = File.join(BUILD, "compile.log")
-ok = system(SPINEL, src, "-o", bin, "--incremental", out: log, err: log)
+# (a test build, as `rusp build` makes one: the master stays in Ruby, so
+# the tests run in this process and each shared region they map is new)
+ok = system(SPINEL, src, "-o", bin, "--incremental", "-D", "RUSP_LEAN_MASTER=false", out: log, err: log)
 unless ok
   $stderr.puts File.read(log).lines.reject { |l| l.include?("define_method") }.last(40).join
   abort "unit_framework_test: compilation failed (spinel #{src})"

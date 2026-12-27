@@ -93,7 +93,7 @@ module Rusp
     def self.seg_value(path, packed)
       s = path.byteslice(packed & 0xFFFFFF, (packed >> 24) & 0xFFFFFF).to_s
       return s if (packed >> 48) & 1 == 1
-      s.include?("%") || s.include?("+") ? Params.unescape(s) : s.force_encoding(Encoding::UTF_8)
+      s.include?("%") || s.include?("+") ? Router.segment_value(s) : s.force_encoding(Encoding::UTF_8)
     end
 
     # The path params, as a Hash made on first use; nil for a route

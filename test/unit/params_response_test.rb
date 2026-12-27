@@ -54,7 +54,7 @@ class ParamsTest < Rusp::TestCase
   end
 
   # The C decoder (ParamsNative) answers single reads; the Ruby table
-  # (to_h) must agree with every one of them.
+  # (to_unsafe_h) must agree with every one of them.
   def test_c_decoded_reads_match_the_ruby_table
     body = "{\"article\":{\"title\":\"T \\u00e9\",\"n\":-0,\"f\":1.50,\"big\":12345678901234567890123,\"ok\":false,\"tags\":[1, \"a\"],\"none\":null},\"article[title]\":\"later\",\"d\":1,\"d\":2} // c"
     p = Rusp::Params.new(json_request(body, "/x?page=3&d=q"), nil)
@@ -77,9 +77,9 @@ class ParamsTest < Rusp::TestCase
     assert_nil allowed[:none]
     # the same, from the Ruby table
     q = Rusp::Params.new(json_request(body, "/x?page=3&d=q"), nil)
-    t = q.to_h
+    t = q.to_unsafe_h
     assert_equal t["article[title]"], p[:"article[title]"]
-    assert_equal q.require(:article).to_h, a.to_h
+    assert_equal q.require(:article).to_unsafe_h, a.to_unsafe_h
     assert_equal t.size, p.size
   end
 
@@ -89,7 +89,7 @@ class ParamsTest < Rusp::TestCase
     sub = p.require(:p)
     assert_equal "3", sub[:t]
     assert_equal "2", sub["x]"]
-    assert_equal({ "t" => "3", "x]" => "2" }, sub.to_h)
+    assert_equal({ "t" => "3", "x]" => "2" }, sub.to_unsafe_h)
     assert_raises(Rusp::ParameterMissing) { p.require(:t) }
     assert_raises(Rusp::ParameterMissing) { Rusp::Params.new(json_request("{\"p\":\"scalar\"}"), nil).require(:p) }
   end
