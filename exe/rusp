@@ -649,9 +649,30 @@ module RuspLauncher
       new = old.gsub(/^(\s*gem\s+)(["'])(rusp(?:_\w+)?)\2((?:\s*,\s*(["'])[^"'\n]*\5)*)/) do
         "#{$1}#{$2}#{$3}#{$2}, \"#{v}\""
       end
+      new = dev_gems_edit(new, v)
       edits << ["Gemfile", old, new] if new != old
     end
     edits
+  end
+
+  # The development gems `rusp console` and `rusp lint` need in the
+  # Gemfile (they ship with the framework from DEV_GEMS_SINCE on). Moving
+  # an app there adds those it does not name, to its development group;
+  # moving it back before that removes them (that framework has neither).
+  DEV_GEMS = %w[rusp_linter rusp_console].freeze
+  DEV_GEMS_SINCE = "0.1.0.alpha3"
+
+  def self.dev_gems_edit(text, v)
+    named = ->(g) { text.match?(/^\s*gem\s+(["'])#{g}\1/) }
+    if Gem::Version.new(v) < Gem::Version.new(DEV_GEMS_SINCE)
+      return DEV_GEMS.inject(text) { |t, g| t.gsub(/^\s*gem\s+(["'])#{g}\1[^\n]*\n?/, "") }
+    end
+    missing = DEV_GEMS.reject { |g| named.call(g) }
+    return text if missing.empty?
+    lines = missing.map { |g| "  gem \"#{g}\"\n" }.join
+    group = text.match(/^group\s+:development\s+do[ \t]*\n/)
+    return text.sub(group[0]) { group[0] + lines } if group
+    text + (text.empty? || text.end_with?("\n") ? "" : "\n") + "\ngroup :development do\n#{lines}end\n"
   end
 
   def self.diff_lines(old, new)
