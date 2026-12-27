@@ -1522,6 +1522,20 @@ The parked count takes 15% off parking's p99; blocking queries take 76%,
 and lead Go on p99 by 30% (in every round: 18.6-18.8 against 25.2-28.2 ms)
 at 1.7 times its rate and half its p50, behind it on p99.9.
 
+Blocking is now the default for server databases (`RUSP_DB_PARK=1` parks).
+The same page built from that tree, three rounds at load 22-35 (the
+quietest of the session):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp (default: queries block) | 1.81 ms | 17.7 ms | 187.6 ms | 21,078 |
+| Rusp, `RUSP_DB_PARK=1` | 0.60 ms | 71.5 ms | 269.7 ms | 21,114 |
+| Go (pgx) | 3.62 ms | 21.9 ms | 60.2 ms | 13,021 |
+| Rust (sqlx) | 5.35 ms | 17.7 ms | 47.6 ms | 10,498 |
+
+Ahead of Go and level with Rust on p99, at 1.6-2.0 times their rate and a
+half to a third of their p50; behind both on p99.9.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
