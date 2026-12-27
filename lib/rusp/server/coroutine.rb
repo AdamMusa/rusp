@@ -181,6 +181,7 @@ module Rusp
         unsigned char compact;      /* runs on a shared run stack */
         int rs;                     /* which one (its frames' addresses are that stack's; -1: none) */
         unsigned char resident;     /* parked with its frames still in place there (no copy yet) */
+        unsigned char gc_marks;     /* collections that marked it since it last ran (2: skipped by minor ones) */
       } rusp_co;
 
       static rusp_co **rusp_co_tab;           /* by handle */
@@ -315,6 +316,15 @@ module Rusp
           rusp_co *c = rusp_co_tab[i];
           if (!c || c == rusp_co_cur) continue;
           if (c->state != CO_PARKED && c->state != CO_RUNNING) continue; /* RUNNING here: suspended in a resume */
+          /* A coroutine parked through two collections since it last ran
+             holds only objects those collections promoted (what a root
+             names directly is promoted when marked, the rest of the graph
+             at its next survival): a minor collection, which does not look
+             into old objects, has nothing to find through it, as with a
+             fiber that has not run. 20,000 parked requests are then not
+             walked at every minor collection. */
+          if (sp_gc_minor && c->state == CO_PARKED && c->gc_marks >= 2) continue;
+          if (c->gc_marks < 2) c->gc_marks++;
           if (c->compact && c->state == CO_PARKED && !c->resident) { rusp_co_mark_parked_compact(c); continue; }
           rusp_co_roots_mark(c->roots, c->nroots);
           if (c->exc) sp_exc_ctx_mark(c->exc);
@@ -636,7 +646,7 @@ module Rusp
         }
         char *slo = sp_thread_stack_lo, *shi = sp_thread_stack_hi;
         sp_thread_stack_lo = c->lo; sp_thread_stack_hi = c->hi;
-        c->resumer = r; c->state = CO_RUNNING; c->queued = 0;
+        c->resumer = r; c->state = CO_RUNNING; c->queued = 0; c->gc_marks = 0;
         rusp_co_cur = c; rusp_co_switches++;
         rusp_co_swap(r ? &r->sp : &rusp_co_home_sp, c->sp);
         /* back: it parked or ended */

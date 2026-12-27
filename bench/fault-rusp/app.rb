@@ -51,6 +51,11 @@ class FaultController < ApplicationController
     render plain: Rusp::Native.rusp_getpid.to_s
   end
 
+  # The coroutine engine's counters (switches, parked, ...).
+  def costats
+    render plain: Rusp::Co.stats.map { |k, v| "#{k}=#{v}" }.join(" ")
+  end
+
   private
 
   def depth(n)
@@ -67,6 +72,7 @@ Rusp.routes do
   get "/block", to: "fault#block"
   get "/pid", to: "fault#pid"
   get "/deep", to: "fault#deep"
+  get "/costats", to: "fault#costats"
 end
 
 Rusp.run
