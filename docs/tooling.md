@@ -598,18 +598,17 @@ cache. So a command starts in seconds, as in Rails:
 
 | on a fresh `rusp new` app with a scaffold | compiled (before) | Fluxpinel |
 |---|---|---|
-| `rusp db:migrate` | 36 min (the whole app compiled, 8.7 MB) | 3.3 s |
-| `rusp db:rollback` | the same compile | 3.0 s |
-| `rusp routes` | the same compile | 3.7 s |
-| `rusp runner 'puts Post.count'` | a compile of its own | 1.9 s |
-| `rusp console` (to the first result) | (always Fluxpinel) | 6.9 s |
-| `rusp test` (10 tests) | a compile of its own | 3.5 s |
+| `rusp db:migrate` | 36 min (the whole app compiled, 8.7 MB) | 0.8 s |
+| `rusp db:rollback` | the same compile | 1.3 s |
+| `rusp routes` | 93 min (the same compile) | 0.6 s |
+| `rusp runner 'puts Post.count'` | 76 min (a program of its own) | 1.3 s |
+| `rusp console` (to the first result) | (always Fluxpinel) | 1.9 s |
+| `rusp test` (10 tests) | 34 min (a program of its own) | 1.7 s |
 
-(measured while the machine ran other builds, load average near 300.)
-The first command after installing
-Rusp also compiles the framework's C fragments into Fluxpinel's cache,
-once: 62 s for `db:migrate` there, and 53 s more for the first `runner` or
-`test` (the mailer's and the job queue's C).
+The first command after installing Rusp also compiles the framework's C
+fragments into Fluxpinel's cache, once: 18 s for `db:migrate` there, and
+21 s more for the first `runner` or `test` (the mailer's and the job
+queue's C). (Both columns measured while the machine ran other builds.)
 
 Spinel only writes warnings about the app's own files (app/, config/,
 db/, lib/, test/); those about Rusp's lib/, the code `rusp build`
