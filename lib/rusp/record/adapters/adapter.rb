@@ -404,6 +404,14 @@ module Rusp
       DBConfig.new
     end
 
+    # Does the server database run on this machine? (remote.rb answers for
+    # PostgreSQL/MySQL: a Unix socket, localhost, a loopback address or one
+    # of this machine's interfaces.)
+    #: () -> bool
+    def self.server_local?
+      true
+    end
+
     # 0 SQLite, 1 PostgreSQL, 2 MySQL.
     #: () -> Integer
     def self.kind
@@ -841,6 +849,11 @@ module Rusp
   # retrying when its first write meets another worker's lock or waits
   # for its turn on the writers' queue (Rusp::DB.park_wait, park_turn,
   # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
+  #: () -> bool
+  def self.db_blocks?
+    DB.kind > 0 && ENV["RUSP_DB_PARK"] != "1"
+  end
+
   def self.park_requests?
     return ENV["RUSP_DB_PARK"] == "1" if DB.kind > 0
     !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"

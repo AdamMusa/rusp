@@ -989,4 +989,16 @@ module Rusp
     end
     out
   end
+  module DB
+    # The server database is on this machine: a Unix socket, localhost, a
+    # loopback address, or a name that resolves to one of this machine's
+    # interfaces (default_workers: extra workers would only compete with
+    # its backends for the same cores).
+    #: () -> bool
+    def self.server_local?
+      c = DB.config
+      return true unless c.socket.empty?
+      DBNet.rusp_dbn_host_local(c.host) == 1
+    end
+  end
 end

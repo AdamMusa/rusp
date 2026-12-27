@@ -239,6 +239,15 @@ module Rusp
     nil
   end
 
+  # Do this app's requests wait on a server database in place (a
+  # PostgreSQL/MySQL query that blocks its worker, not parked)? Its
+  # workers then share their connections whatever the machine's load: a
+  # worker waiting on a query has the others serve its ready ones.
+  #: () -> bool
+  def self.db_blocks?
+    false
+  end
+
   # Does this app have requests that may block on a database?
   #: () -> bool
   def self.park_requests?

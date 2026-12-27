@@ -1563,6 +1563,43 @@ another machine the extra workers are what overlaps the network's round
 trips, so the count wants the controller (stop adding database workers
 once the rate stops rising), not a fixed default.
 
+**Now the default.** A database on this machine (a Unix socket, localhost,
+a loopback address, or a name that resolves to one of its interfaces;
+`RUSP_DB_LOCAL` overrides the guess) gets one worker per core. A remote
+one gets up to `RUSP_DB_WORKERS_PER_CORE` (3) per core, which the elastic
+controller starts at one per core and grows a core's worth at a time,
+keeping a step only if the rate rose by 10% and the p99 of the loops'
+passes did not get worse (a pass-time histogram per worker on the board,
+counted in `rusp_wait`, only for such an app). An explicit
+`RUSP_DB_WORKERS_PER_CORE` or `RUSP_WORKERS` is taken as it is. The boot
+log says which: `database on this machine: 8 workers`, `remote database:
+elastic 8-24 workers`. Two more changes came with it: workers that wait
+on a server database in place share their connections whatever the
+machine's load (a worker inside a query has the others serve its ready
+ones), and they even out their connections from one over an equal share
+(it took four, so 64 connections stayed 8 to a worker after a step to 16).
+
+Local cluster, three rounds at load 25-32:
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp, default (8 workers) | 2.60 ms | 17.8 ms | 58.2 ms (48-62) | 17,819 |
+| Rusp, `RUSP_DB_WORKERS_PER_CORE=3` (24, the old default) | 1.87 ms | 19.8 ms | 177.6 ms | 20,296 |
+| Go (pgx, 24 connections) | 3.56 ms | 20.7 ms | 41.6 ms | 14,081 |
+| Rust (sqlx, 24 connections) | 5.52 ms | 16.6 ms | 37.1 ms | 10,058 |
+
+The p99.9 falls to a third for 12% of the rate; Rusp leads Go on p50, p99
+and rate and Rust on p50 and rate, is within 7% of Rust's p99, and is
+behind both on p99.9 (58 against 42 and 37 ms).
+
+A remote database, simulated by a proxy on loopback that delays every
+chunk by 1 ms each way (`select 1` 4.4 ms through it), `RUSP_DB_LOCAL=0`:
+the controller went 8 -> 16 (rate 822 -> 1,540/s, pass p99 better: kept)
+-> 24 (1,717 -> 2,400/s: kept). Two rounds with 8 s of warm-up: elastic
+2,171 req/s, p99 137 ms; fixed at 8 workers 938 and 203 ms; fixed at 24
+2,920 and 102 ms; Go 3,419 and 87 ms (its goroutines overlap 64 requests
+on 24 connections; Rusp's ceiling is 24 requests in flight).
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
