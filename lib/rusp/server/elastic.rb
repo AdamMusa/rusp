@@ -94,8 +94,10 @@ module Rusp
            around every wait for events: (monotonic microseconds << 1) | 1
            while it waits, | 0 from the moment the wait returns. prog: its
            reads and writes of sockets so far (rusp_read, rusp_write). pid:
-           the process in this slot now (a successor has another). */
-        int64_t pass, prog; int32_t pid; uint32_t pad2; } rusp_el_w;
+           the process in this slot now (a successor has another). room:
+           the descriptors it can still take from others, plus one (0: not
+           published yet), rusp_el_set_room. */
+        int64_t pass, prog; int32_t pid; int32_t room; } rusp_el_w;
       /* Shared keep-alive connections (EventLoop "Connections another
          worker can serve"): RUSP_SH_PER slots per worker, after the
          workers. word: gen << 32 | owner << 16 | holder << 8 | state;
@@ -249,6 +251,15 @@ module Rusp
       long rusp_el_set_pid(long b, long i, long pid) { __atomic_store_n(&rusp_el_wk(b, i)->pid, (int32_t)pid, __ATOMIC_RELEASE); return 0; }
       /* Where rusp_wait stores worker i's pass word (Native.rusp_wait_beat). */
       long rusp_el_pass_addr(long b, long i) { return (long)(intptr_t)&rusp_el_wk(b, i)->pass; }
+      long rusp_el_set_room(long b, long i, long v) {
+        if (v < 0) v = 0;
+        if (v > 0x3fffffff) v = 0x3fffffff;
+        __atomic_store_n(&rusp_el_wk(b, i)->room, (int32_t)(v + 1), __ATOMIC_RELAXED); return 0;
+      }
+      long rusp_el_room(long b, long i) {
+        int32_t v = __atomic_load_n(&rusp_el_wk(b, i)->room, __ATOMIC_RELAXED);
+        return v == 0 ? 0x3fffffff : (long)v - 1;
+      }
 
       /* ---- shared connections ---- */
       static rusp_sh_slot *rusp_sh(long b, long s) {
@@ -531,6 +542,10 @@ module Rusp
         return 0;
       }
 
+      /* Receives that lost descriptors (out of descriptors, or a truncated
+         control message): rusp_el_lost answers and clears the count. */
+      static long rusp_el_lost_n = 0;
+      long rusp_el_lost(void) { long n = rusp_el_lost_n; rusp_el_lost_n = 0; return n; }
       long rusp_el_recv_fds(long s, void *out, long max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
@@ -543,7 +558,12 @@ module Rusp
         rusp_el_try_ns = rusp_el_now_ns();
         rusp_el_slen = -1;
         ssize_t got = recvmsg((int)s, &m, 0);
-        if (got < 0) return 0;
+        if (got < 0) {
+          /* Out of descriptors: the kernel dropped the datagram's. */
+          if (errno == EMFILE || errno == ENFILE || errno == EMSGSIZE) { rusp_el_lost_n++; return -1; }
+          return 0;
+        }
+        if (m.msg_flags & MSG_CTRUNC) rusp_el_lost_n++; /* some descriptors did not fit (or were refused) */
         if (got >= 1 && buf[0] == 'W') {
           rusp_el_wlen = (long)got - 1;
           memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_wlen);
@@ -734,6 +754,33 @@ module Rusp
         return rusp_dup_n;
       }
 
+      /* This process's descriptor limit (RLIMIT_NOFILE) and how many it has
+         open (on macOS proc_pidinfo, which may answer a little more; on
+         Linux /proc/self/fd; -1: not known). */
+      #include <sys/resource.h>
+      #include <dirent.h>
+      #ifdef __APPLE__
+      #include <libproc.h>
+      #endif
+      long rusp_fd_limit(void) {
+        struct rlimit r;
+        if (getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_cur == RLIM_INFINITY || r.rlim_cur > 0x3fffffff) return 0x3fffffff;
+        return (long)r.rlim_cur;
+      }
+      long rusp_fd_open(void) {
+      #ifdef __APPLE__
+        int n = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
+        return n > 0 ? (long)(n / PROC_PIDLISTFD_SIZE) : -1;
+      #else
+        DIR *d = opendir("/proc/self/fd");
+        if (!d) return -1;
+        long n = 0;
+        while (readdir(d)) n++;
+        closedir(d);
+        return n > 3 ? n - 3 : 0; /* ., .. and the directory's own */
+      #endif
+      }
+
       /* CPU time this process has used (user + system), in microseconds. */
       long rusp_cpu_us(void) {
         struct rusage ru;
@@ -807,6 +854,11 @@ module Rusp
     ffi_func :rusp_el_ws_len, [], :long
     ffi_func :rusp_el_ws_take, [:ptr], :long
     ffi_func :rusp_el_set_pid, [:long, :long, :long], :long
+    ffi_func :rusp_el_set_room, [:long, :long, :long], :long
+    ffi_func :rusp_el_room, [:long, :long], :long
+    ffi_func :rusp_el_lost, [], :long
+    ffi_func :rusp_fd_limit, [], :long
+    ffi_func :rusp_fd_open, [], :long
     ffi_func :rusp_el_pass_addr, [:long, :long], :long
     ffi_func :rusp_sh_alloc, [:long, :long, :long], :long
     ffi_func :rusp_sh_gen, [:long, :long], :long

@@ -43,7 +43,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
 | `RUSP_WORKER_MAX_MB` | `0` (none) | a worker whose footprint passes this finishes its in-flight requests and is replaced ([fault-tolerance.md](fault-tolerance.md)) |
 | `RUSP_WORKER_STALL_MS` | `10000` | a worker whose loop has not ticked for this long is killed and replaced (`0` = off) |
-| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | `50`, `10` | errors a worker may log within the window before it is retired and replaced (`0` = off) |
+| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | `50`, `10` | exceptions that may escape a connection's handling or the event loop within the window before the worker is retired and replaced (`0` = off); a request's own failure, answered 500, does not count |
 | `RUSP_MAX_RESTARTS`, `RUSP_MAX_RESTARTS_WITHIN_S`, `RUSP_GROUP_COOLDOWN_S` | `5`, `10`, `10` | restart intensity per supervision group, and how long a failed group's children stay down |
 | `RUSP_LOOP_RESTART` | off | `1`: restart a crashed event loop inside its worker instead of replacing the worker |
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file `bin/<app> supervisor` reads (`""`: none) |
