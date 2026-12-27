@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.1.0.alpha3 (2026-12-27)
+
+Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and on older Macs. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+
+### Fixed
+
+- **`rusp s` on Fedora, Arch, openSUSE and other distributions.** In 0.1.0.alpha2 the development server stopped at once with `fluxpinel: error while loading shared libraries: libcrypt.so.1: cannot open shared object file`, then printed "server stopped; it starts again after the next change" on every save. The prebuilt Fluxpinel, Spinel's interpreter that `rusp s` runs the app on, was built on Ubuntu 24.04 and loaded Ubuntu's libcrypt, libffi and OpenSSL. It now links them in, and needs nothing but glibc.
+- **Linux systems older than Ubuntu 24.04.** Every Linux binary of 0.1.0.alpha2 needed glibc 2.38, so Debian 12, Ubuntu 22.04, RHEL 9 and older could not run them. The Linux toolchain is now built against glibc 2.28: Debian 10, Ubuntu 18.10, RHEL 8, Fedora 29, openSUSE Leap 15.3 and anything newer.
+- **macOS 12 to 14, and Macs without Homebrew's OpenSSL.** The macOS binaries needed macOS 15, and Fluxpinel loaded OpenSSL from Homebrew. They now run on macOS 12 (Monterey) and later with only the system's libraries.
+- **A program that does not start says why.** When a downloaded program cannot load, `rusp check --fix`, `rusp check` and `rusp s` name the missing library (or the glibc or macOS version it needs) and the package that provides it on your distribution: `sudo dnf install libxcrypt-compat`, `sudo apt install libffi8` and so on. `rusp s` then serves by recompiling on each change instead of looping. `rusp check` now runs each installed program once to check that it starts.
+- On Alpine and other musl systems, `rusp check --fix` builds Spinel and the `rusp` command from source instead of downloading glibc binaries ([Alpine and musl](docs/installation.md#alpine-and-musl)).
+
+### How the release is checked
+
+Before anything is published, CI checks every program and shared library of the toolchain: on Linux it may load only glibc's own libraries and nothing newer than glibc 2.28, and on macOS only `/usr/lib` and `/System`, built for macOS 12. The Linux toolchain is then install-tested on Fedora, Arch, Debian stable, openSUSE Tumbleweed and AlmaLinux 8 with only Ruby and a C compiler added, besides Ubuntu and both macOS architectures. Each runs the whole Getting Started: `rusp check --fix`, `rusp new`, a scaffold, `rusp db:migrate`, `rusp s` serving a page and then a view edited while it runs, `rusp build`, and the built app serving.
+
+### Install or upgrade
+
+```sh
+gem install rusp --pre   # 0.1.0.alpha3
+rusp check --fix         # downloads and verifies the new toolchain, once
+```
+
+In an app made with an earlier alpha, run `rusp upgrade 0.1.0.alpha3`, which moves its `rusp.lock` and Gemfile to this release.
+
+This release uses Spinel 5ce2007b398a from Rusp's fork, github.com/AdamMusa/spinel, where that revision is tagged `rusp-v0.1.0.alpha3`.
+
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).
