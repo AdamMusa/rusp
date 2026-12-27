@@ -613,6 +613,46 @@ class DatabaseAdaptersTest < Minitest::Test
     end
   end
 
+  # disable_ddl_transaction! and online index builds: CONCURRENTLY on
+  # PostgreSQL (refused inside a transaction), ALGORITHM=INPLACE LOCK=NONE
+  # on MySQL; rolled back the same way.
+  def run_online_index(kind, port)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    has_index = lambda do
+      if kind == :pg
+        PGServer.psql("SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'index_books_on_title'",
+                      db: "rusp_adapters").strip
+      else
+        MyServer.sql("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = 'rusp_adapters' AND index_name = 'index_books_on_title'").strip
+      end
+    end
+    assert_equal(kind == :pg ? "t" : "1", has_index.call)
+    out, = app_cmd(kind, "db:migrate:down", env: { "VERSION" => "20261223000250" })
+    assert_match(/rolled back 20261223000250/, out)
+    assert_equal(kind == :pg ? "" : "0", has_index.call)
+    app_cmd(kind, "db:migrate")
+    assert_equal(kind == :pg ? "t" : "1", has_index.call)
+    return unless kind == :pg
+    s = AppServer.new(kind, port)
+    begin
+      msg = s.check("index_in_transaction")["message"]
+      assert_match(/add_index with algorithm: :concurrently cannot run inside a transaction: call disable_ddl_transaction! in the migration's class/, msg)
+    ensure
+      s.stop
+    end
+  end
+
+  def test_postgresql_online_index
+    need(:pg)
+    run_online_index(:pg, BASE + 13)
+  end
+
+  def test_mysql_online_index
+    need(:mysql)
+    run_online_index(:mysql, BASE + 14)
+  end
+
   def test_postgresql_migration_locks
     need(:pg)
     run_migration_locks(:pg)

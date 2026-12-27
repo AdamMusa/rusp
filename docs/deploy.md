@@ -228,9 +228,27 @@ What the lock cannot make safe is up to the migration itself:
 * PostgreSQL: rewriting a large table (changing a column's type) holds
   its lock for the whole rewrite. Do it as a new column and a backfill.
 
-Rusp does not yet build indexes with `CREATE INDEX CONCURRENTLY`. Until it
-does, use maintenance mode or a quiet hour to index a large table
-(docs/production.md).
+An index on a large table is built without blocking writes when the
+migration runs outside a transaction:
+
+```ruby
+class AddIndexOnOrdersEmail < ActiveRecord::Migration
+  disable_ddl_transaction!
+
+  def change
+    add_index :orders, :email, algorithm: :concurrently          # PostgreSQL: CREATE INDEX CONCURRENTLY
+    # add_index :orders, :email, algorithm: :inplace, lock: :none  # MySQL: ALGORITHM=INPLACE LOCK=NONE
+  end
+end
+```
+
+`algorithm: :concurrently` inside a transaction (without
+`disable_ddl_transaction!`) stops the migration with a message saying
+so, as Rails does, before PostgreSQL would refuse it. SQLite ignores both
+options. A migration without its transaction commits statement by
+statement and is not retried after a lock timeout. If a concurrent build
+fails, PostgreSQL leaves an invalid index behind: drop it
+(`remove_index ..., algorithm: :concurrently`) and migrate again.
 
 ## Maintenance mode
 

@@ -22,8 +22,21 @@ module AdapterChecks
     when "search" then search
     when "slow" then slow(ms.to_i)
     when "ping" then { "pong" => true }
+    when "index_in_transaction" then index_in_transaction
     else { "error" => "unknown check #{name}" }
     end
+  end
+
+  # add_index ..., algorithm: :concurrently inside a transaction (PostgreSQL
+  # refuses it): the migration's message.
+  def self.index_in_transaction
+    msg = "none"
+    begin
+      Rusp::DB.transaction { Rusp::Migration.new.add_index(:books, :pages, algorithm: :concurrently) }
+    rescue StandardError => e
+      msg = e.message.to_s
+    end
+    { "message" => msg }
   end
 
   # SQL injection defenses: order() takes column names only, and a query

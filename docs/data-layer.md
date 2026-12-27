@@ -598,7 +598,13 @@ file name, and compiles `db/schema.rb` (written by `db:schema:dump`) in for
 `db:schema:load`. Changes SQLite cannot make with `ALTER TABLE` (defaults,
 NULL, type, foreign keys, dropping a referenced column) rebuild the table,
 keeping its rows, indexes and triggers. Each migration runs in its own
-transaction, with foreign keys checked before the commit.
+transaction, with foreign keys checked before the commit. A class that
+calls `disable_ddl_transaction!` in its body runs without one, for
+`add_index ..., algorithm: :concurrently` (PostgreSQL's `CREATE INDEX
+CONCURRENTLY`, refused inside a transaction with a message saying so).
+On MySQL, `add_index` and `remove_index` take `algorithm:` (`:inplace`,
+`:instant`, `:copy`) and `lock:` (`:none`, `:shared`, `:exclusive`).
+SQLite ignores those options (docs/deploy.md#migrations-beside-live-traffic).
 
 Rusp also has a block form, compiled the same way:
 

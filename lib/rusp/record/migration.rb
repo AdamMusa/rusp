@@ -507,8 +507,12 @@ module Rusp
         else
           add_column(op.table, op.a, op.b, null: !op.flag, default: op.value.nil? ? :rusp_none : op.value)
         end
-      when "remove_index" then remove_index(op.table, name: op.a)
-      when "add_index" then add_index(op.table, op.list, unique: op.flag, name: op.a)
+      when "remove_index"
+        al = Migration.op_algorithm(op.b)
+        remove_index(op.table, name: op.a, algorithm: al[0].empty? ? nil : al[0], lock: al[1].empty? ? nil : al[1])
+      when "add_index"
+        al = Migration.op_algorithm(op.b)
+        add_index(op.table, op.list, unique: op.flag, name: op.a, algorithm: al[0].empty? ? nil : al[0], lock: al[1].empty? ? nil : al[1])
       when "rename_index" then rename_index(op.table, op.a, op.b)
       when "rename_column" then rename_column(op.table, op.a, op.b)
       when "rename_table" then rename_table(op.table, op.a)
@@ -530,6 +534,15 @@ module Rusp
     def record(op)
       @ops << op
       nil
+    end
+
+    # "concurrently:" / "inplace:none" (an index op's algorithm and lock,
+    # recorded for its reversal) -> [algorithm, lock]
+    #: (String) -> Array[String]
+    def self.op_algorithm(b)
+      i = b.index(":")
+      return ["", ""] if i.nil?
+      [b[0, i].to_s, b[(i + 1)..].to_s]
     end
 
     def schema_changed(table)
@@ -641,36 +654,45 @@ module Rusp
     end
 
     # add_index :books, :isbn, unique: true, name: "x", where: "isbn IS NOT NULL"
-    def add_index(table, cols, unique: false, name: nil, where: nil, if_not_exists: true, **_o)
+    # algorithm: :concurrently builds it without blocking writes
+    # (PostgreSQL; the migration needs disable_ddl_transaction!);
+    # algorithm: :inplace / :instant and lock: :none (MySQL).
+    def add_index(table, cols, unique: false, name: nil, where: nil, if_not_exists: true, algorithm: nil, lock: nil, **_o)
       list = TableBuilder.names(cols)
       iname = name.nil? ? TableBuilder.index_name(table.to_s, list) : name.to_s
-      return record(MigrationOp.new("remove_index", table.to_s, iname)) if @recording
+      alg = algorithm.nil? ? "" : algorithm.to_s
+      lk = lock.nil? ? "" : lock.to_s
+      return record(MigrationOp.new("remove_index", table.to_s, iname, alg + ":" + lk)) if @recording
+      how = Migration.index_algorithm("add_index", alg, lk)
       if DB.kind == 2
         # MySQL: no IF NOT EXISTS and no partial indexes
         return nil if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
         DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + DB.quote_name(iname) +
-                   " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")")
+                   " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")" + how[1])
         return nil
       end
-      DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX IF NOT EXISTS " + DB.quote_name(iname) +
+      DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + how[0] + "IF NOT EXISTS " + DB.quote_name(iname) +
                  " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")" +
                  (where.nil? ? "" : " WHERE " + where.to_s))
     end
 
     # remove_index :books, :title / remove_index :books, name: "index_books_on_title" / column: [:a, :b]
-    def remove_index(table, cols = nil, name: nil, column: nil, unique: false, if_exists: true, **_o)
+    def remove_index(table, cols = nil, name: nil, column: nil, unique: false, if_exists: true, algorithm: nil, lock: nil, **_o)
       c = cols.nil? ? column : cols
       list = c.nil? ? nil : TableBuilder.names(c)
       iname = name.nil? ? TableBuilder.index_name(table.to_s, list.nil? ? [""] : list) : name.to_s
+      alg = algorithm.nil? ? "" : algorithm.to_s
+      lk = lock.nil? ? "" : lock.to_s
       if @recording
         irreversible("remove_index without columns") if list.nil?
-        return record(MigrationOp.new("add_index", table.to_s, iname, "", list, unique))
+        return record(MigrationOp.new("add_index", table.to_s, iname, alg + ":" + lk, list, unique))
       end
+      how = Migration.index_algorithm("remove_index", alg, lk)
       if DB.kind == 2
-        DB.execute("DROP INDEX " + DB.quote_name(iname) + " ON " + DB.quote_name(table)) if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
+        DB.execute("DROP INDEX " + DB.quote_name(iname) + " ON " + DB.quote_name(table) + how[1]) if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
         return nil
       end
-      DB.execute("DROP INDEX IF EXISTS " + DB.quote_name(iname))
+      DB.execute("DROP INDEX " + how[0] + "IF EXISTS " + DB.quote_name(iname))
     end
 
     def rename_index(table, from, to)
@@ -939,8 +961,49 @@ module Rusp
       end
     end
 
+    # In the class body: the migration runs outside a transaction (its
+    # statements commit one by one), for what PostgreSQL refuses inside
+    # one -- add_index ..., algorithm: :concurrently. Not retried after a
+    # lock timeout, since part of it may have run.
     def self.disable_ddl_transaction!
+      NO_DDL_TRANSACTION[name.to_s] = true
       nil
+    end
+
+    #: () -> bool
+    def rusp_ddl_transaction?
+      !NO_DDL_TRANSACTION.key?(self.class.name.to_s)
+    end
+
+    # CONCURRENTLY (PostgreSQL) and the ALGORITHM= LOCK= clause (MySQL) of
+    # add_index / remove_index: [the word after CREATE INDEX / DROP INDEX,
+    # the clause after the statement]. SQLite has neither and builds the
+    # index as it always does.
+    #: (String, String, String) -> Array[String]
+    def self.index_algorithm(what, algorithm, lock)
+      if DB.kind == 1
+        raise ArgumentError, "#{what}: lock: is MySQL's (PostgreSQL takes algorithm: :concurrently)" unless lock.empty?
+        return ["", ""] if algorithm.empty?
+        raise ArgumentError, "#{what}: algorithm: :#{algorithm} is not PostgreSQL's (algorithm: :concurrently)" unless algorithm == "concurrently"
+        if DB.transaction_depth > 0
+          raise Error, "#{what} with algorithm: :concurrently cannot run inside a transaction: " \
+                       "call disable_ddl_transaction! in the migration's class"
+        end
+        return ["CONCURRENTLY ", ""]
+      end
+      if DB.kind == 2
+        unless algorithm.empty? || %w[default copy inplace instant].include?(algorithm)
+          raise ArgumentError, "#{what}: algorithm: :#{algorithm} is not MySQL's (:default, :copy, :inplace, :instant)"
+        end
+        unless lock.empty? || %w[default none shared exclusive].include?(lock)
+          raise ArgumentError, "#{what}: lock: :#{lock} is not MySQL's (:default, :none, :shared, :exclusive)"
+        end
+        tail = +""
+        tail << " ALGORITHM=" << algorithm.upcase unless algorithm.empty?
+        tail << " LOCK=" << lock.upcase unless lock.empty?
+        return ["", tail]
+      end
+      ["", ""]
     end
 
     # ---- SQLite table surgery ------------------------------------------------------
@@ -1205,6 +1268,7 @@ module Rusp
   end
 
   MIGRATIONS = []
+  NO_DDL_TRANSACTION = {} #: Hash[String, bool] -- migration classes that called disable_ddl_transaction!
   SEEDS = []
 
   # Rusp.migration 20261222_0001, "create posts" do
@@ -1395,7 +1459,7 @@ module Rusp
   # waited past the lock timeout is rolled back and tried again (see
   # with_migration_lock).
   def self.run_migration(m, up)
-    tries = DB.kind == 1 ? migration_env_i("RUSP_MIGRATION_LOCK_RETRIES", 3) : 0
+    tries = DB.kind == 1 && m.rusp_ddl_transaction? ? migration_env_i("RUSP_MIGRATION_LOCK_RETRIES", 3) : 0
     wait = 1
     while true
       begin
@@ -1413,23 +1477,30 @@ module Rusp
   def self.run_migration_once(m, up)
     DB.execute("PRAGMA foreign_keys = OFF")
     begin
-      DB.transaction do
-        if up
-          m.run
-          DB.execute("INSERT INTO schema_migrations (version) VALUES (?)", [m.version])
-        else
-          m.rusp_rollback
-          DB.execute("DELETE FROM schema_migrations WHERE version = ?", [m.version])
-        end
-        if DB.kind == 0
-          bad = DB.execute("PRAGMA foreign_key_check")
-          raise Error, "migration #{m.version} leaves foreign keys broken in #{bad[0]["table"]}" unless bad.empty?
-        end
+      if m.rusp_ddl_transaction?
+        DB.transaction { run_migration_body(m, up) }
+      else
+        run_migration_body(m, up) # disable_ddl_transaction!: each statement commits on its own
       end
     ensure
       DB.execute("PRAGMA foreign_keys = ON")
     end
     Record.reset_table_infos
+  end
+
+  def self.run_migration_body(m, up)
+    if up
+      m.run
+      DB.execute("INSERT INTO schema_migrations (version) VALUES (?)", [m.version])
+    else
+      m.rusp_rollback
+      DB.execute("DELETE FROM schema_migrations WHERE version = ?", [m.version])
+    end
+    if DB.kind == 0
+      bad = DB.execute("PRAGMA foreign_key_check")
+      raise Error, "migration #{m.version} leaves foreign keys broken in #{bad[0]["table"]}" unless bad.empty?
+    end
+    nil
   end
 
   # db:schema:load: the db/schema.rb this binary was built with (every

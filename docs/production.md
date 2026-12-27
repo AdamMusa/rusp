@@ -30,7 +30,7 @@ its ranked "What remains" list. This page only links to it.
 | 4 | A server setting that did not parse read as 0 (`RUSP_WORKERS=four` meant no supervisor) | High | **fixed** (2cc4111) |
 | 5 | HTTP/1.1 requests without `Host` were accepted (RFC 9112 requires 400); two `Host` fields were accepted | High (raised by the security audit) | **fixed** (8d9db24) |
 | 6 | The JSON request log built a Hash, formatted it with `JSON.generate` and made one `write` per request | High (cost) | **fixed**: formatted in C, written ten times a second, in builds that ask for JSON logs (`config.log_format = :json`) |
-| 7 | No `CREATE INDEX CONCURRENTLY`, and `disable_ddl_transaction!` is a no-op | High for large PostgreSQL tables | handed off (migration format) |
+| 7 | No `CREATE INDEX CONCURRENTLY`, and `disable_ddl_transaction!` was a no-op | High for large PostgreSQL tables | **fixed**: `disable_ddl_transaction!`, `algorithm: :concurrently` (PostgreSQL), `algorithm:`/`lock:` (MySQL) |
 | 8 | No TLS termination in the binary: a single binary facing clients needed a proxy, and that hop was Rusp's largest cost in the production benchmark | High (cost) | **fixed**: `RUSP_TLS_CERT` with the system's OpenSSL (3cfd1be) |
 | 9 | `SECRET_KEY_BASE` missing in production logged a warning and used a random secret per boot instead of refusing to start | High | **fixed**: refuses, exit 78; `SECRET_KEY_BASE_DUMMY=1` for CI |
 | 10 | Outbound `Rusp::HTTP` had no retries; it still has no total deadline or circuit breaker, and it blocks the event loop when called from a request | Medium | retries **fixed** (606416a); the rest open |
@@ -48,7 +48,7 @@ its ranked "What remains" list. This page only links to it.
 | systemd | A documented unit with `ExecReload` (HUP), `KillMode=mixed`, hardening, `LimitNOFILE` | none | - |
 | Kamal / other | Kamal is treated as a dev tool in the Gemfile. A Rusp app runs under kamal-proxy like any container (it checks `/up`) | No `config/deploy.yml` template or doc section | Low |
 | Kubernetes | Documented this round ([deploy.md](deploy.md#load-balancers-and-kubernetes)): probes, drain delay, grace period | none | - |
-| Migration safety | Migrations at boot run once before the workers fork; a failure stops the boot | Before this round: no lock across servers and no lock timeout. Still missing: concurrent index builds and checks that refuse dangerous operations (a type change that rewrites a table, a column removed while code still uses it) | lock and timeout **fixed**; concurrent indexes and refusals High/Medium, handed off |
+| Migration safety | Migrations at boot run once before the workers fork; a failure stops the boot | Before this round: no lock across servers, no lock timeout, no online index builds. Still missing: checks that refuse dangerous operations (a type change that rewrites a table, a column removed while code still uses it) | lock, timeout and online indexes **fixed**; refusals Medium |
 | Rollbacks | `bin/<app> db:rollback`, `rusp upgrade` back to a version, previous binary plus SIGHUP | none | - |
 
 ## Configuration and secrets
