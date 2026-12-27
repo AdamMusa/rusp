@@ -10,7 +10,9 @@
 # script/release_build.sh OUT.
 set -eu
 dnf -y -q module enable ruby:3.3
-dnf -y -q install ruby rubygems rubygem-json git-core patch xz which file perl-IPC-Cmd perl-Time-Piece perl-FindBin
+dnf -y -q install ruby rubygems rubygem-json git-core patch xz which file perl-interpreter
+# the Perl modules OpenSSL's Configure uses that EL8 packages apart
+dnf -y -q --setopt=strict=0 install perl-IPC-Cmd perl-Time-Piece perl-Data-Dumper perl-File-Compare perl-File-Copy
 # Only the static archives of script/release_static_deps.sh may satisfy
 # -lffi, -lssl and -lcrypto: no development package of the system's own.
 dnf -y -q remove libffi-devel openssl-devel >/dev/null 2>&1 || true
