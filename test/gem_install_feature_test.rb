@@ -142,7 +142,7 @@ class GemInstallTest < Minitest::Test
     assert_match "rusp check --fix", out
     out, st = rusp("check")
     refute st.success?
-    assert_match "✗ framework: Rusp #{VERSION} is not installed yet", out
+    assert_match(/(?:✗|FAIL) framework: Rusp #{Regexp.escape(VERSION)} is not installed yet/, out)
     out, st = rusp("new", "early")
     refute st.success?
     assert_match "rusp check --fix", out

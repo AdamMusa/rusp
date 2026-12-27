@@ -7,6 +7,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "open3"
+require "pty"
 
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
@@ -204,8 +205,8 @@ class CliTest < Minitest::Test
     # doctor is rusp check (--fix compiles what is missing, like the shared SQLite)
     out, st = rusp("doctor", "--fix", env: { "PORT" => ((ENV["RUSP_TEST_PORT"] || "8590").to_i + 9).to_s })
     assert st.success?, out
-    assert_match(/✓ spinel\s/, out)
-    assert_match(/✓ sqlite\s/, out)
+    assert_match(/(?:✓|ok)\s+spinel\s/, out)
+    assert_match(/(?:✓|ok)\s+sqlite\s/, out)
     assert_match "The app builds.", out
     out, = rusp("help", "test")
     assert_match "rusp test [FILE[:LINE]", out
@@ -213,5 +214,33 @@ class CliTest < Minitest::Test
     assert_match "STEP=n", out
     _out, st = rusp("no-such-command")
     refute st.success?
+  end
+
+  # Colour and the Unicode marks: on a terminal in a UTF-8 locale, never in
+  # a pipe, never with NO_COLOR / RUSP_NO_COLOR; ASCII in another locale.
+  def test_h_colour_only_on_a_terminal
+    tty = lambda do |env, *args|
+      out = +""
+      PTY.spawn({ "RUSP_SKIP_SPINEL_CHECK" => "1", "LANG" => "en_US.UTF-8", "LC_ALL" => nil, "NO_COLOR" => nil, "RUSP_NO_COLOR" => nil }.merge(env),
+                RUSP, *args, chdir: WORK) do |r, _w, pid|
+        begin
+          r.each_line { |l| out << l }
+        rescue Errno::EIO
+          nil
+        end
+        Process.wait(pid)
+      end
+      out.force_encoding("UTF-8")
+    end
+    assert_match "\e[1mUsage:\e[0m", tty.call({}, "--help")
+    refute_match "\e[", tty.call({ "NO_COLOR" => "1" }, "--help")
+    refute_match "\e[", tty.call({ "RUSP_NO_COLOR" => "1" }, "--help")
+    refute_match "\e[", rusp("--help", env: { "LANG" => "en_US.UTF-8" })[0]
+    out = tty.call({ "NO_COLOR" => "1" }, "new", "colours")
+    assert_match "╭─ Next steps", out
+    assert_match(/\e\[1;32m +create\e\[0m  app\/models\/application_record\.rb/, tty.call({}, "new", "colours2"))
+    out, = rusp("new", "plain", env: { "LANG" => "C", "LC_ALL" => nil, "LC_CTYPE" => nil }, dir: WORK)
+    assert out.ascii_only?, out
+    assert_match "+- Next steps", out
   end
 end

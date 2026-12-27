@@ -14,10 +14,13 @@
 #
 # Colour only when the stream is a terminal, and never with NO_COLOR or
 # RUSP_NO_COLOR set (to anything but ""): output that goes to a file, a pipe
-# or a --json reader carries no escape codes.
+# or a --json reader carries no escape codes. The marks and the frame (✓ ✗
+# ╭─╮ ·) need a UTF-8 locale (LC_ALL, LC_CTYPE or LANG); under any other
+# the output is ASCII ("ok  ", "FAIL", +--+), which every reader decodes.
 module RuspCLI
   $rusp_ui_color = -1 # standard output: -1 not decided yet, 0 plain, 1 colour
   $rusp_ui_color_err = -1 # standard error, the same
+  $rusp_ui_utf8 = -1 # the locale: -1 not decided yet, 0 ASCII, 1 UTF-8
 
   UI_CODES = { "bold" => "1", "dim" => "2", "red" => "31", "green" => "32", "yellow" => "33",
                "blue" => "34", "magenta" => "35", "cyan" => "36" }
@@ -45,6 +48,24 @@ module RuspCLI
       end
     end
     v == 1
+  end
+
+  #: () -> bool
+  def self.ui_utf8?
+    if $rusp_ui_utf8 < 0
+      loc = ENV["LC_ALL"].to_s
+      loc = ENV["LC_CTYPE"].to_s if loc.empty?
+      loc = ENV["LANG"].to_s if loc.empty?
+      loc = loc.downcase
+      $rusp_ui_utf8 = loc.include?("utf-8") || loc.include?("utf8") ? 1 : 0
+    end
+    $rusp_ui_utf8 == 1
+  end
+
+  # utf in a UTF-8 locale, else ascii.
+  #: (String, String) -> String
+  def self.glyph(utf, ascii)
+    ui_utf8? ? utf : ascii
   end
 
   # text in the styles named ("bold green", "dim", "red"), for standard
@@ -94,14 +115,21 @@ module RuspCLI
   #: (String, String, String, String) -> void
   def self.check_item(state, label, detail, fix)
     mark = case state
-           when "ok" then paint("✓", "green")
-           when "fail" then paint("✗", "red")
-           when "warn" then paint("!", "yellow")
-           else paint("-", "dim")
+           when "ok" then paint(glyph("✓", "ok  "), "green")
+           when "fail" then paint(glyph("✗", "FAIL"), "red")
+           when "warn" then paint(glyph("!", "warn"), "yellow")
+           else paint(glyph("-", "skip"), "dim")
            end
     text = detail.empty? ? label : "#{label.ljust(10)} #{detail}"
     say "  #{mark} #{text}"
-    say "    #{dim(fix)}" unless fix.empty?
+    say "#{glyph("    ", "       ")}#{dim(fix)}" unless fix.empty?
+  end
+
+  # The mark before a closing line: ✓ / ✗ (nothing in an ASCII locale).
+  #: (bool) -> String
+  def self.result_mark(ok)
+    return "" unless ui_utf8?
+    ok ? paint("✓", "green") + " " : paint("✗", "red") + " "
   end
 
   # A framed list of what to do next (commands, one per line).
@@ -109,10 +137,12 @@ module RuspCLI
   def self.next_steps(title, lines)
     w = title.length + 2
     lines.each { |l| w = l.length if l.length > w }
+    h = glyph("─", "-")
+    v = glyph("│", "|")
     say ""
-    say "  " + dim("╭─ ") + paint(title, "bold") + " " + dim("─" * (w - title.length) + "╮")
-    lines.each { |l| say "  " + dim("│") + "  " + paint(l, l.start_with?("#") ? "dim" : "") + " " * (w - l.length + 1) + dim("│") }
-    say "  " + dim("╰" + "─" * (w + 3) + "╯")
+    say "  " + dim(glyph("╭", "+") + h + " ") + paint(title, "bold") + " " + dim(h * (w - title.length) + glyph("╮", "+"))
+    lines.each { |l| say "  " + dim(v) + "  " + paint(l, l.start_with?("#") ? "dim" : "") + " " * (w - l.length + 1) + dim(v) }
+    say "  " + dim(glyph("╰", "+") + h * (w + 3) + glyph("╯", "+"))
   end
 
   # The end of `rusp new`: what was made, then what to run next.
@@ -120,7 +150,7 @@ module RuspCLI
   def self.new_summary(name, mode, steps)
     lock = File.exist?("rusp.lock") ? File.read("rusp.lock")[/^spinel (\S+)/, 1].to_s : ""
     say ""
-    say "  #{paint("✓", "green")} Created #{paint(name, "bold")}, a Rusp #{RUSP_VERSION} #{mode}app" +
+    say "  #{result_mark(true)}Created #{paint(name, "bold")}, a Rusp #{RUSP_VERSION} #{mode}app" +
         (lock.empty? ? "" : dim(" (Spinel #{lock[0, 12]}, pinned in rusp.lock)"))
     next_steps("Next steps", steps)
   end
@@ -129,7 +159,8 @@ module RuspCLI
   #: (String, Float) -> void
   def self.build_summary(out, t0)
     say ""
-    say "#{paint("✓", "green")} Built #{paint(out, "bold")} #{dim("·")} #{human_size(File.size(out))} #{dim("·")} #{elapsed(t0)}"
+    dot = dim(glyph("·", "-"))
+    say "#{result_mark(true)}Built #{paint(out, "bold")} #{dot} #{human_size(File.size(out))} #{dot} #{elapsed(t0)}"
   end
 
   # `rusp server`'s first lines; the app prints the address once it listens.

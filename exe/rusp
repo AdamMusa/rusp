@@ -251,11 +251,18 @@ module RuspLauncher
     "\e[#{style.split.map { |w| CODES[w] }.compact.join(";")}m#{text}\e[0m"
   end
 
+  # The marks need a UTF-8 locale; under any other they are ASCII.
+  def self.utf8?
+    loc = [ENV["LC_ALL"], ENV["LC_CTYPE"], ENV["LANG"]].map(&:to_s).find { |l| !l.empty? }.to_s.downcase
+    loc.include?("utf-8") || loc.include?("utf8")
+  end
+
   # A checklist row: ✓ ok, ✗ fail, i note; the fix under it, dimmed.
   def self.item(state, text, fix = "")
-    mark = { "ok" => paint("✓", "green"), "fail" => paint("✗", "red"), "note" => paint("i", "cyan") }[state]
+    marks = utf8? ? { "ok" => "✓", "fail" => "✗", "note" => "i" } : { "ok" => "ok  ", "fail" => "FAIL", "note" => "note" }
+    mark = paint(marks[state], { "ok" => "green", "fail" => "red", "note" => "cyan" }[state])
     say "  #{mark} #{text}"
-    say "    #{paint("fix: #{fix}", "dim")}" unless fix.empty?
+    say "#{utf8? ? "    " : "       "}#{paint("fix: #{fix}", "dim")}" unless fix.empty?
   end
 
   # An error: "rusp:" and the first line in red, the rest as it is.
@@ -542,7 +549,7 @@ module RuspLauncher
     else
       item "fail", "C compiler: #{(ENV["CC"].to_s.empty? ? "cc" : ENV["CC"])} not found", "#{cc_command} (then `rusp check --fix`; Rusp never runs sudo)"
     end
-    say "\n#{paint("✗", "red")} Some checks failed.#{compiler ? " `rusp check --fix` sets up the rest." : ""}"
+    say "\n#{utf8? ? paint("✗", "red") + " " : ""}Some checks failed.#{compiler ? " `rusp check --fix` sets up the rest." : ""}"
     exit(1)
   end
 

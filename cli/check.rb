@@ -794,11 +794,11 @@ module RuspCLI
     end
     say ""
     if probs.empty?
-      say "#{paint("✓", "green")} " + (in_app ? "The app builds." : "Everything Rusp needs is here: rusp new NAME.")
+      say result_mark(true) + (in_app ? "The app builds." : "Everything Rusp needs is here: rusp new NAME.")
       exit(0)
     end
     fixable = probs.any? { |p| p[5].to_s.start_with?("rusp check --fix") }
-    say "#{paint("✗", "red")} " + paint("#{probs.length} problem#{probs.length == 1 ? "" : "s"}#{in_app ? ": `rusp build` stops on #{probs.length == 1 ? "it" : "them"}" : ""}.", "red") +
+    say result_mark(false) + paint("#{probs.length} problem#{probs.length == 1 ? "" : "s"}#{in_app ? ": `rusp build` stops on #{probs.length == 1 ? "it" : "them"}" : ""}.", "red") +
         (fixable && done.empty? ? " `rusp check --fix` sets up what it can." : "") + dim(" (--json for tools)")
     exit(1)
   end

@@ -182,7 +182,9 @@ Read by `rusp build`, not by the app:
 
 The `rusp` command colours its output (the status column of the
 generators, `rusp check`'s checklist, errors) only when it writes to a
-terminal; a file, a pipe and `--json` output carry no escape codes.
+terminal; a file, a pipe and `--json` output carry no escape codes. Its
+marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` or
+`LANG`); under any other locale the same output is plain ASCII.
 
 | Variable | |
 |---|---|
