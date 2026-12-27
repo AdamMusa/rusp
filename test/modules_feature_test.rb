@@ -676,10 +676,12 @@ class ModulesNewOptionsTest < Minitest::Test
     out.scan(/^file \d+ (.+)$/).flatten.map { |f| File.expand_path(f).delete_prefix(ROOT + "/") }
   end
 
-  # The base the modules came onto (RUSP_MODULES_BASE, default master), when
-  # it is another revision than this one.
+  # The base the modules came onto (RUSP_MODULES_BASE, default where this
+  # branch left master), when it is another revision than this one.
   def base_rev
-    rev = ENV["RUSP_MODULES_BASE"] || "master"
+    rev = ENV["RUSP_MODULES_BASE"].to_s
+    rev = Open3.capture2("git", "-C", ROOT, "merge-base", "HEAD", "master")[0].strip if rev.empty?
+    return nil if rev.empty?
     base, st = Open3.capture2("git", "-C", ROOT, "rev-parse", "--verify", "-q", rev)
     head, = Open3.capture2("git", "-C", ROOT, "rev-parse", "HEAD")
     st.success? && base.strip != head.strip ? rev : nil
