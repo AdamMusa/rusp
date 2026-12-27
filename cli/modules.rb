@@ -66,8 +66,7 @@ module RuspCLI
   def self.tools_app?
     return true if mount_lines.any? { |l| !mount_tool(l[0].to_s).empty? }
     routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
-    admin = File.exist?("config/admin.rb") ? File.read("config/admin.rb") : ""
-    routes.include?("docs/modules.md") || admin.include?("Rusp::Admin.sign_in_with")
+    routes.include?("docs/modules.md") # (the comment rusp new writes above the mount lines)
   end
 
   # Which tools this build compiles in. mode/dev as for build; the
@@ -115,6 +114,19 @@ module RuspCLI
     end
     File.write("build/routes.rb", out)
     File.join(root, "build/routes")
+  end
+
+  # The health check (GET /up) of an app that mounts its tools is the
+  # route its config/routes.rb draws (`rusp new` writes one): without
+  # that line, and without a Rusp.health_check call, there is none. Apps
+  # from before keep the implicit /up.
+  def self.health_check_off?
+    return false unless tools_app?
+    routes = File.read("config/routes.rb").lines.reject { |l| l.strip.start_with?("#") }.join
+    return false if routes.include?("rusp/health#show") || routes.match?(/^\s*health_check\b/)
+    Dir.glob("{config,app}/**/*.rb").none? do |f|
+      File.read(f).lines.any? { |l| !l.strip.start_with?("#") && l.match?(/Rusp\.health_check\b/) }
+    end
   end
 
   # Manifest lines for the tools' libraries, after Rusp's own services
@@ -309,7 +321,11 @@ module RuspCLI
   # config/routes.rb of a new app: the tools mounted, each on one line.
   #: (Array[String]) -> String
   def self.new_app_routes(skipped)
-    r = +"Rusp.routes do\n  root \"pages#home\"\n"
+    r = +"Rusp.routes do\n  root \"pages#home\"\n\n"
+    r << "  # 200 when the app boots and serves, for load balancers and uptime monitors (and the\n"
+    r << "  # Dockerfile's HEALTHCHECK). Delete the line to turn it off; Rusp.health_check \"/up\",\n"
+    r << "  # database: true in config/application.rb also checks the database (docs/modules.md).\n"
+    r << "  get \"/up\", to: \"rusp/health#show\", as: \"health_check\"\n"
     tools = +""
     tools << "  mount Rusp::Admin => \"/admin\"\n" unless skipped.include?("admin")
     tools << "  mount Rusp::Dashboard => \"/dashboard\"\n" unless skipped.include?("dashboard")

@@ -11,6 +11,7 @@ and that each app should be able to change:
 | [Dashboard](#dashboard) | `/dashboard` | Phoenix LiveDashboard |
 | [Jobs](#jobs) | `/jobs` | Mission Control Jobs |
 | [Mailbox](#mailbox) | `/mail` (development only) | letter_opener_web, MailDev, Mailpit |
+| [Health check](#health-check) | `/up` | Rails 8's `/up` |
 
 Each one is a module with a small public interface: a mount line, a few
 settings, hooks, and controllers and views your app can replace. None of
@@ -22,6 +23,11 @@ only through `current_user` and their own `authenticate_with` rules.
 # config/routes.rb (as rusp new writes it)
 Rusp.routes do
   root "pages#home"
+
+  # 200 when the app boots and serves, for load balancers and uptime monitors (and the
+  # Dockerfile's HEALTHCHECK). Delete the line to turn it off; Rusp.health_check "/up",
+  # database: true in config/application.rb also checks the database (docs/modules.md).
+  get "/up", to: "rusp/health#show", as: "health_check"
 
   # Rusp's tools (docs/modules.md): change a path, delete a line to leave a tool
   # out of the binary, or mount another module at the same path.
@@ -40,6 +46,7 @@ end
 - [Dashboard](#dashboard)
 - [Jobs](#jobs)
 - [Mailbox](#mailbox)
+- [Health check](#health-check)
 - [Access to the dashboard and the job monitor](#access-to-the-dashboard-and-the-job-monitor)
 - [How it works](#how-it-works)
 - [Binary size](#binary-size)
@@ -324,6 +331,25 @@ answers 404 unless `RUSP_ENV` is `development`. In production the
 configured delivery method is used (`config.action_mailer.delivery_method
 = :smtp`, or a provider's). Choosing another delivery method in
 development (`RUSP_MAIL_DELIVERY=log`) also wins over the inbox.
+
+## Health check
+
+`GET /up` answers 200 `OK` once the app has booted and is serving, and 503
+while a supervision group has failed (a crash loop): what load balancers,
+uptime monitors and the generated Dockerfile's `HEALTHCHECK` (which curls
+`/up`) look at. It is the `get "/up", to: "rusp/health#show"` line of
+`config/routes.rb`: change the path there (and in the Dockerfile), or
+delete the line to turn it off (then `/up` is 404). For a check that
+also asks the database, and probes of your own:
+
+```ruby
+# config/application.rb (after the class)
+Rusp.health_check "/up", database: true                     # SELECT 1 on every check: 503 when it fails
+Rusp.health_probe(:cache) { Rusp.cache.write("health", 1); true }
+```
+
+A client that asks for JSON gets each check's result. An app whose
+routes predate the line (no mount lines) keeps the implicit `/up`.
 
 ## Access to the dashboard and the job monitor
 

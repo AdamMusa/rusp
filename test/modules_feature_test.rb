@@ -12,6 +12,8 @@
 #   release binary has none of it;
 # - app-code policies (authorize, policy_scope, allowed_to?, 403) and
 #   replacing the policy layer;
+# - the health check: a new app's /up line answers, and without it /up is
+#   404;
 # - moving a tool, opening one (with the production warning), a routes
 #   constraint and an authenticate_with rule, replacing a tool's view and
 #   controller, replacing the admin with another module, and removing a
@@ -222,6 +224,8 @@ class ModulesAppTest < Minitest::Test
     end
     assert_includes NEW_ROUTES, "mount Rusp::Mailbox => \"/mail\" if Rusp.env.development?"
     assert_includes NEW_ROUTES, "get \"/sign_in\""
+    assert_includes NEW_ROUTES, "get \"/up\", to: \"rusp/health#show\", as: \"health_check\""
+    assert_includes File.read(File.join(APP, "Dockerfile")), "http://127.0.0.1:3000/up", "the Dockerfile's HEALTHCHECK asks the same path"
     %w[app/models/user.rb app/models/session.rb app/controllers/sessions_controller.rb app/controllers/passwords_controller.rb
        app/controllers/concerns/authentication.rb config/admin.rb app/admin/user_admin.rb].each { |f| assert File.exist?(File.join(APP, f)), f }
     assert_match(/t\.boolean :admin, null: false, default: false/, File.read(Dir.glob(File.join(APP, "db/migrate/*_create_users.rb")).first))
@@ -243,6 +247,8 @@ class ModulesAppTest < Minitest::Test
   def test_c_no_admin_yet_login_page_with_hint_and_no_access
     serve(BIN_A, 0) do |port, _log|
       b = Browser.new(port)
+      r = b.get("/up")
+      assert_equal ["200", "OK"], [r.code, r.body], "the health check line"
       r = b.get("/admin")
       assert_equal "303", r.code
       assert_equal "/admin/login", URI(r["location"]).path
@@ -518,6 +524,7 @@ class ModulesAppTest < Minitest::Test
       s.sub("  mount Rusp::Jobs => \"/jobs\"\n", "  constraints(->(r) { r.header(\"x-ops\") == \"1\" }) do\n    mount Rusp::Jobs => \"/ops/jobs\"\n  end\n")
        .sub("  mount Rusp::Admin => \"/admin\"\n", "  mount BackOffice => \"/admin\"\n")
        .sub("  mount Rusp::Dashboard => \"/dashboard\"\n", "")
+       .sub("  get \"/up\", to: \"rusp/health#show\", as: \"health_check\"\n", "")
     end
     write("config/initializers/tools.rb", "Rusp::Jobs.authenticate_with { |c| c.request.header(\"x-ops-key\") == \"letmein\" }\n")
     write("app/views/rusp_jobs/index.html.erb", "<h1>Our own jobs page</h1>\n<p id=\"queues\"><%= @jobs_queues.size %> queue(s)</p>\n")
@@ -540,6 +547,7 @@ class ModulesAppTest < Minitest::Test
       assert_equal "back office", b.get("/admin").body
       assert_equal "404", b.get("/admin/login").code
       assert_equal "404", b.get("/dashboard").code
+      assert_equal "404", b.get("/up").code, "the health check line removed"
       assert_equal "404", b.get("/jobs").code
       assert_equal "404", b.get("/ops/jobs").code, "the constraint"
       assert_equal "403", b.get("/ops/jobs", "x-ops" => "1").code, "the app's rule"
