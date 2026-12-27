@@ -286,7 +286,7 @@ module RuspCLI
           $stdout.print(l)
           $stdout.flush
         end
-        m = l.match(/\Aspinel-timing: phase=(analysis|write_c|cc_compile|cc_link|cc_total)\b(?:.*\bunits=(\d+))?/)
+        m = l.match(/\Aspinel-timing: phase=(analysis|write_c|cc_compile|cc_link|cc_total)\b/)
         next if m.nil?
         case m[1].to_s
         when "analysis"
@@ -296,7 +296,7 @@ module RuspCLI
           stage_done(true, "")
           stage_begin("Compiling C")
         when "cc_compile"
-          n = m[2].to_s
+          n = l[/units=(\d+)/, 1].to_s
           stage_done(true, n.empty? ? "" : "Compiling C (#{count_noun(n.to_i, "unit")})")
           stage_begin("Linking")
         when "cc_link"
