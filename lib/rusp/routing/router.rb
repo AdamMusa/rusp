@@ -481,6 +481,11 @@ module Rusp
       !@cable_paths.empty?
     end
 
+    #: () -> Array[String]
+    def cable_paths
+      @cable_paths.keys
+    end
+
     # Unknown GET paths serve the single-page app's entry file (client-side
     # routing), as a decoupled React/Vue/Svelte build expects.
     def spa_fallback(file = "index.html")

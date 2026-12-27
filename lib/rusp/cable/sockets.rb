@@ -52,6 +52,7 @@ module Rusp
       #define WSK_NOBUFS 64u
       #define WSK_SEEN 128u
       #define WSK_FRAG 256u
+      #define WSK_FRESH 512u /* opened since its slot's last heartbeat round */
 
       /* A frame (or a socket's own bytes). Shared frames (own 0) are never
          written to once built; own 1 is a socket's buffer still being added to,
@@ -71,10 +72,18 @@ module Rusp
         unsigned char *frag; uint32_t fraglen, fragcap, frag_op, pad;
       } wsk_x;
       typedef struct wsk { int32_t fd; uint32_t flags; int64_t last_ms; wsk_q *q; wsk_x *x; wsk_sub sub; } wsk;
-      typedef struct { unsigned char *raw, *prefix; uint32_t rawlen, plen; uint64_t stamp; wsk_f *frame, *confirm; } wsk_id;
+      typedef struct { unsigned char *raw, *prefix; uint32_t rawlen, plen; uint64_t stamp, hash; wsk_f *frame, *confirm; } wsk_id;
       typedef struct { int32_t fd; uint32_t ident; } wsk_se;
       typedef struct { wsk_se *e; uint32_t n, cap, used, pad; } wsk_st;
       typedef struct { int32_t *a; uint32_t n, cap; } wsk_list;
+      /* An open-addressing index of ids (0: an empty slot), by a hash of their
+         bytes: linear probing, backward-shift deletion. cap is a power of two
+         (what was allocated), kept at least twice used. */
+      typedef struct { uint32_t *a; uint32_t cap, used; } wsk_ix;
+      /* A kept request head (the upgrade's target and the header lines an app
+         may read later), shared by every socket that sent the same one. */
+      typedef struct { uint64_t hash; uint32_t refs, len; unsigned char d[]; } wsk_hd;
+      #define WSK_PATHS 8
 
       typedef struct wsk_l {
         int pfd;
@@ -93,6 +102,17 @@ module Rusp
         /* the input being read: one socket at a time (rusp_ws_begin .. rusp_ws_end) */
         wsk *cur; unsigned char *pb; long pn, po; int pk; /* 1 caller's read buffer, 2 caller's merge buffer, 3 the socket's own */
         long moff, mlen; unsigned char *mp; int mfrag;
+        /* identifiers by their escaped bytes (rusp_ws_known_sub) */
+        wsk_ix idix;
+        /* kept request heads by id, the index of them by bytes, and the head
+           id of each descriptor's socket (hof[fd], 0: none; nhof allocated) */
+        wsk_hd **hds; uint32_t nhds, chds; wsk_list hdfree;
+        wsk_ix hdix;
+        uint32_t *hof; uint32_t nhof;
+        /* the handshake (rusp_ws_hs): the cable paths, their lengths, flags
+           (WSK_HS_ANY_ORIGIN), and where a head is assembled (hsb, hscap bytes) */
+        unsigned char *paths[WSK_PATHS]; uint32_t plens[WSK_PATHS], npaths, hsflags;
+        unsigned char *hsb; uint32_t hscap;
       } wsk_l;
 
       #define WSK_L(h) ((wsk_l *)(intptr_t)(h))
@@ -397,24 +417,34 @@ module Rusp
 
       /* A socket after its upgrade: `len` bytes of output already made for it
          (the 101 and the welcome) and, when `closing`, nothing more after them. */
-      long rusp_ws_open(long h, long fd, long now, const char *s, long len, long closing) {
-        wsk_l *l = WSK_L(h);
-        if (fd < 0 || fd > 0x7ffffff || len < 0) return -1;
+      static wsk *wsk_open(wsk_l *l, long fd, long now) {
+        if (fd < 0 || fd > 0x7ffffff) return NULL;
         if ((unsigned long)fd >= l->nfds) {
           uint32_t c = l->nfds ? l->nfds : 64;
           while (c <= (uint32_t)fd) c *= 2;
           wsk **a = realloc(l->fds, (size_t)c * sizeof *a);
-          if (!a) return -1;
+          if (!a) return NULL;
           memset(a + l->nfds, 0, (size_t)(c - l->nfds) * sizeof *a);
           l->fds = a; l->nfds = c;
         }
-        if (l->fds[fd]) return -1;
+        if (l->fds[fd]) return NULL;
         wsk *k = calloc(1, sizeof *k);
-        if (!k) return -1;
+        if (!k) return NULL;
         k->fd = (int32_t)fd;
+        k->flags = WSK_FRESH;
         k->last_ms = now;
         l->fds[fd] = k;
         l->count++;
+        return k;
+      }
+
+      static void wsk_head_drop(wsk_l *l, long fd);
+
+      long rusp_ws_open(long h, long fd, long now, const char *s, long len, long closing) {
+        wsk_l *l = WSK_L(h);
+        if (len < 0) return -1;
+        wsk *k = wsk_open(l, fd, now);
+        if (!k) return -1;
         if (len > 0) {
           unsigned char *o = wsk_room(l, k, (uint64_t)len);
           if (o) memcpy(o, s, (size_t)len);
@@ -477,6 +507,7 @@ module Rusp
         l->fds[fd] = NULL;
         l->count--;
         free(s);
+        wsk_head_drop(l, fd);
         close((int)fd);
         return 0;
       }
@@ -847,6 +878,85 @@ module Rusp
         return n;
       }
 
+      /* ---- indexes by bytes ---------------------------------------------------------- */
+
+      static uint64_t wsk_hash(const unsigned char *s, long n) {
+        uint64_t h = 1469598103934665603ULL; /* FNV-1a */
+        for (long i = 0; i < n; i++) { h ^= s[i]; h *= 1099511628211ULL; }
+        return h ? h : 1;
+      }
+
+      /* The bytes and hash of id in its table. */
+      typedef const unsigned char *(*wsk_keyf)(wsk_l *l, uint32_t id, uint32_t *n, uint64_t *h);
+
+      static uint32_t wsk_ix_find(const wsk_ix *ix, wsk_keyf kf, wsk_l *l, const unsigned char *s, long n, uint64_t h) {
+        if (!ix->cap) return 0;
+        uint32_t mask = ix->cap - 1;
+        for (uint32_t i = (uint32_t)h & mask, probes = 0; probes < ix->cap; i = (i + 1) & mask, probes++) {
+          uint32_t id = ix->a[i];
+          if (!id) return 0;
+          uint32_t kn; uint64_t kh;
+          const unsigned char *k = kf(l, id, &kn, &kh);
+          if (k && kh == h && (long)kn == n && memcmp(k, s, (size_t)n) == 0) return id;
+        }
+        return 0;
+      }
+
+      /* 0 added, -1 no room (no memory, or the index at its limit). */
+      static int wsk_ix_add(wsk_ix *ix, wsk_keyf kf, wsk_l *l, uint32_t id, uint64_t h) {
+        if ((uint64_t)(ix->used + 1) * 2 > ix->cap) {
+          uint64_t c = ix->cap ? (uint64_t)ix->cap * 2 : 64;
+          if (c > (1u << 24)) return -1;
+          uint32_t *a = calloc((size_t)c, sizeof *a);
+          if (!a) return -1;
+          uint32_t mask = (uint32_t)c - 1;
+          for (uint32_t i = 0; i < ix->cap; i++) {
+            uint32_t e = ix->a[i];
+            if (!e) continue;
+            uint32_t kn; uint64_t kh;
+            if (!kf(l, e, &kn, &kh)) continue;
+            uint32_t j = (uint32_t)kh & mask;
+            while (a[j]) j = (j + 1) & mask;
+            a[j] = e;
+          }
+          free(ix->a);
+          ix->a = a; ix->cap = (uint32_t)c;
+        }
+        uint32_t mask = ix->cap - 1, j = (uint32_t)h & mask;
+        while (ix->a[j]) j = (j + 1) & mask;
+        ix->a[j] = id;
+        ix->used++;
+        return 0;
+      }
+
+      static void wsk_ix_del(wsk_ix *ix, wsk_keyf kf, wsk_l *l, uint32_t id, uint64_t h) {
+        if (!ix->cap) return;
+        uint32_t mask = ix->cap - 1, i = (uint32_t)h & mask, probes = 0;
+        while (ix->a[i] != id) {
+          if (!ix->a[i] || ++probes >= ix->cap) return; /* not indexed */
+          i = (i + 1) & mask;
+        }
+        ix->a[i] = 0;
+        ix->used--;
+        /* backward shift: entries after the hole that may sit at it move up */
+        for (uint32_t j = (i + 1) & mask; ix->a[j]; j = (j + 1) & mask) {
+          uint32_t kn; uint64_t kh;
+          if (!kf(l, ix->a[j], &kn, &kh)) continue;
+          uint32_t home = (uint32_t)kh & mask;
+          int stays = i <= j ? (home > i && home <= j) : (home > i || home <= j);
+          if (stays) continue;
+          ix->a[i] = ix->a[j];
+          ix->a[j] = 0;
+          i = j;
+        }
+      }
+
+      static const unsigned char *wsk_id_key(wsk_l *l, uint32_t id, uint32_t *n, uint64_t *h) {
+        if (id >= l->nids || !l->ids[id].raw) return NULL;
+        *n = l->ids[id].rawlen; *h = l->ids[id].hash;
+        return l->ids[id].raw;
+      }
+
       /* ---- identifiers and streams -------------------------------------------------- */
 
       static unsigned char *wsk_dup(const char *s, long n) {
@@ -878,6 +988,9 @@ module Rusp
         id->prefix = wsk_dup(prefix, plen);
         if (!id->raw || !id->prefix) { free(id->raw); free(id->prefix); memset(id, 0, sizeof *id); wsk_push(&l->idfree, (int32_t)cid); return 0; }
         id->rawlen = (uint32_t)rawlen; id->plen = (uint32_t)plen;
+        id->hash = wsk_hash(id->raw, rawlen);
+        /* (unindexed when the index has no room: found the slow way, by Ruby) */
+        if (!wsk_ix_find(&l->idix, wsk_id_key, l, id->raw, rawlen, id->hash)) wsk_ix_add(&l->idix, wsk_id_key, l, cid, id->hash);
         return cid;
       }
 
@@ -885,6 +998,7 @@ module Rusp
         wsk_l *l = WSK_L(h);
         wsk_id *id = wsk_ident(l, cid);
         if (!id) return -1;
+        wsk_ix_del(&l->idix, wsk_id_key, l, (uint32_t)cid, id->hash);
         free(id->raw); free(id->prefix);
         if (id->confirm) wsk_unref(l, id->confirm);
         memset(id, 0, sizeof *id);
@@ -1218,7 +1332,14 @@ module Rusp
           wsk *k = l->fds[i];
           if (++i >= l->nfds) i = 0;
           owed--; seen++;
-          if (k && !(k->flags & (WSK_PING_NEXT | WSK_CLOSING | WSK_DEAD))) {
+          if (k && (k->flags & WSK_FRESH) && now - k->last_ms < ping_ms / 2) {
+            /* Opened (its welcome sent) and heard from within half an
+               interval: the client counts from its welcome, and the next
+               round, one interval on, brings its first heartbeat -- as a
+               server that pings every socket on one timer sends it. */
+            k->flags &= ~WSK_FRESH;
+          } else if (k && !(k->flags & (WSK_PING_NEXT | WSK_CLOSING | WSK_DEAD))) {
+            k->flags &= ~WSK_FRESH;
             if (now - k->last_ms < ping_ms) {
               k->flags |= WSK_PING_NEXT;
               if (l->rn == l->rcap) {
@@ -1344,6 +1465,499 @@ module Rusp
         }
         return 0;
       }
+
+      /* ---- kept request heads ---------------------------------------------------------- */
+
+      static const unsigned char *wsk_hd_key(wsk_l *l, uint32_t id, uint32_t *n, uint64_t *h) {
+        if (id >= l->nhds || !l->hds[id]) return NULL;
+        *n = l->hds[id]->len; *h = l->hds[id]->hash;
+        return l->hds[id]->d;
+      }
+
+      /* The id of a head with bytes s[0, n), one more reference to it; 0 when
+         there is no memory for it. */
+      static uint32_t wsk_head_ref(wsk_l *l, const unsigned char *s, long n) {
+        if (n < 0 || n > 0x7fffffffL) return 0;
+        uint64_t h = wsk_hash(s, n);
+        uint32_t id = wsk_ix_find(&l->hdix, wsk_hd_key, l, s, n, h);
+        if (id) {
+          if (l->hds[id]->refs == UINT32_MAX) return 0;
+          l->hds[id]->refs++;
+          return id;
+        }
+        if (l->hdfree.n) id = (uint32_t)l->hdfree.a[--l->hdfree.n];
+        else {
+          if (!l->nhds) l->nhds = 1; /* ids start at 1 */
+          if (l->nhds >= l->chds) {
+            uint64_t c = l->chds ? (uint64_t)l->chds * 2 : 64;
+            if (c > (1u << 26)) return 0;
+            wsk_hd **a = realloc(l->hds, (size_t)c * sizeof *a);
+            if (!a) return 0;
+            memset(a + l->chds, 0, (size_t)(c - l->chds) * sizeof *a);
+            l->hds = a; l->chds = (uint32_t)c;
+          }
+          id = l->nhds++;
+        }
+        wsk_hd *d = malloc(sizeof *d + (size_t)n);
+        if (!d) { wsk_push(&l->hdfree, (int32_t)id); return 0; }
+        d->hash = h; d->refs = 1; d->len = (uint32_t)n;
+        if (n) memcpy(d->d, s, (size_t)n);
+        l->hds[id] = d;
+        wsk_ix_add(&l->hdix, wsk_hd_key, l, id, h); /* (not indexed when there is no room: then not shared) */
+        return id;
+      }
+
+      static void wsk_head_unref(wsk_l *l, uint32_t id) {
+        if (!id || id >= l->nhds || !l->hds[id]) return;
+        wsk_hd *d = l->hds[id];
+        if (--d->refs) return;
+        wsk_ix_del(&l->hdix, wsk_hd_key, l, id, d->hash);
+        l->hds[id] = NULL;
+        free(d);
+        wsk_push(&l->hdfree, (int32_t)id);
+      }
+
+      /* Descriptor fd's head is now id (whose reference it takes); -1: no memory. */
+      static int wsk_head_put(wsk_l *l, long fd, uint32_t id) {
+        if (fd < 0 || fd > 0x7ffffff) return -1;
+        if ((unsigned long)fd >= l->nhof) {
+          uint32_t c = l->nhof ? l->nhof : 64;
+          while (c <= (uint32_t)fd) c *= 2;
+          uint32_t *a = realloc(l->hof, (size_t)c * sizeof *a);
+          if (!a) return -1;
+          memset(a + l->nhof, 0, (size_t)(c - l->nhof) * sizeof *a);
+          l->hof = a; l->nhof = c;
+        }
+        uint32_t old = l->hof[fd];
+        l->hof[fd] = id;
+        wsk_head_unref(l, old);
+        return 0;
+      }
+
+      static void wsk_head_drop(wsk_l *l, long fd) {
+        if (fd < 0 || (unsigned long)fd >= l->nhof) return;
+        uint32_t id = l->hof[fd];
+        l->hof[fd] = 0;
+        wsk_head_unref(l, id);
+      }
+
+      /* Socket fd keeps the head s[0, n) (copied; shared with the sockets that
+         keep the same bytes). 0, or -1: no such socket, no memory. */
+      long rusp_ws_head_set(long h, long fd, const char *s, long n) {
+        wsk_l *l = WSK_L(h);
+        if (!wsk_get(l, fd) || n < 0) return -1;
+        uint32_t id = wsk_head_ref(l, (const unsigned char *)s, n);
+        if (!id) return -1;
+        if (wsk_head_put(l, fd, id) != 0) { wsk_head_unref(l, id); return -1; }
+        return 0;
+      }
+
+      /* Socket fd's kept head ("" when none). */
+      const char *rusp_ws_head_bin(long h, long fd) {
+        wsk_l *l = WSK_L(h);
+        uint32_t id = fd >= 0 && (unsigned long)fd < l->nhof ? l->hof[fd] : 0;
+        if (!id || id >= l->nhds || !l->hds[id]) { sp_ffi_bin_len = 0; return ""; }
+        sp_ffi_bin_len = (int)l->hds[id]->len;
+        return (const char *)l->hds[id]->d;
+      }
+
+      /* ---- the upgrade handshake --------------------------------------------------------- */
+
+      #define WSK_HS_ANY_ORIGIN 1u
+      #define WSK_HS_MAX 16384 /* a longer upgrade request goes the general way */
+      #define WSK_HS_LINES 128
+
+      /* A path the handshake answers (the app's `cable` routes, normalized). */
+      long rusp_ws_cable_path(long h, const char *p, long n) {
+        wsk_l *l = WSK_L(h);
+        if (n <= 0 || n > 1024) return -1;
+        for (uint32_t i = 0; i < l->npaths; i++)
+          if ((long)l->plens[i] == n && memcmp(l->paths[i], p, (size_t)n) == 0) return 0;
+        if (l->npaths >= WSK_PATHS) return -1;
+        unsigned char *d = malloc((size_t)n);
+        if (!d) return -1;
+        memcpy(d, p, (size_t)n);
+        l->paths[l->npaths] = d; l->plens[l->npaths] = (uint32_t)n; l->npaths++;
+        return 0;
+      }
+
+      long rusp_ws_hs_flags(long h, long flags) { WSK_L(h)->hsflags = (uint32_t)flags; return 0; }
+
+      static unsigned char wsk_lc(unsigned char c) { return c >= 'A' && c <= 'Z' ? (unsigned char)(c + 32) : c; }
+
+      /* RFC 9110 5.6.2 tchar */
+      static int wsk_tchar(unsigned char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+               (c && c < 128 && strchr("!#$%&'*+-.^_`|~", c) != NULL);
+      }
+
+      /* a[0, n) equals the lower-case ASCII s, ignoring ASCII case. */
+      static int wsk_ieq(const unsigned char *a, long n, const char *s) {
+        long sn = (long)strlen(s);
+        if (n != sn) return 0;
+        for (long i = 0; i < n; i++) if (wsk_lc(a[i]) != (unsigned char)s[i]) return 0;
+        return 1;
+      }
+
+      /* a[0, n) contains s (lower-case ASCII), ignoring ASCII case when icase. */
+      static int wsk_has(const unsigned char *a, long n, const char *s, int icase) {
+        long sn = (long)strlen(s);
+        for (long i = 0; i + sn <= n; i++) {
+          long k = 0;
+          while (k < sn && (icase ? wsk_lc(a[i + k]) : a[i + k]) == (unsigned char)s[k]) k++;
+          if (k == sn) return 1;
+        }
+        return 0;
+      }
+
+      long rusp_digest(long alg, const char *data, long n, void *out); /* lib/rusp/crypto/digest.rb */
+
+      /* Socket fd's first bytes, b[0, n) of the loop's read buffer: when they
+         are one whole WebSocket upgrade request for a cable path and nothing
+         more, the handshake is answered here -- the 101 and the welcome queued
+         as the socket's first output (the caller flushes it), the head kept --
+         and the socket is this context's from now on: 1. Anything else, or
+         anything unusual about it, answers 0 and changes nothing; the caller
+         then parses the bytes the general way, which answers its errors. The
+         field lines are taken as HttpGuard.rusp_head_valid takes them, and a
+         request this path does not answer is never one that path refuses.
+         Only for an app with no connection callback (EventLoop#ws_fast).
+         With check set, only whether it would answer (1) or not (0): nothing
+         is opened or kept (a request another worker is to answer). */
+      long rusp_ws_hs(long h, long fd, const void *buf, long n, long now, long max_head, long max_fields, long check) {
+        wsk_l *l = WSK_L(h);
+        const unsigned char *b = buf;
+        if (!l->npaths || n < 18 || n > WSK_HS_MAX || n - 4 > max_head || wsk_get(l, fd)) return 0;
+        if (memcmp(b, "GET /", 5) != 0 || memcmp(b + n - 4, "\r\n\r\n", 4) != 0) return 0;
+        /* the request line: GET target HTTP/1.1 */
+        long i = 4;
+        while (i < n && b[i] > 32 && b[i] < 127) i++;
+        long te = i;
+        if (n - i < 13 || memcmp(b + i, " HTTP/1.1\r\n", 11) != 0) return 0;
+        long pe = 4;
+        while (pe < te && b[pe] != '?') pe++;
+        int pathok = 0;
+        for (uint32_t k = 0; k < l->npaths && !pathok; k++)
+          pathok = (long)l->plens[k] == pe - 4 && memcmp(l->paths[k], b + 4, (size_t)(pe - 4)) == 0;
+        if (!pathok) return 0;
+        i += 11;
+        /* the field lines: name ":" value CRLF, up to the blank line at n - 2 */
+        long hv[7][2] = {{0}};  /* host, origin, upgrade, connection, key, version, protocol */
+        long ks[WSK_HS_LINES], kl[WSK_HS_LINES]; /* the lines kept with the head */
+        int seen = 0, nf = 0, nk = 0;
+        while (i < n - 2) {
+          long ls = i;
+          while (i < n && wsk_tchar(b[i])) i++;
+          if (i == ls || i >= n || b[i] != ':') return 0;
+          long nl = i - ls;
+          i++;
+          long vs = i;
+          while (i < n && (b[i] == 9 || (b[i] >= 32 && b[i] != 127))) i++;
+          if (i + 1 >= n || b[i] != 13 || b[i + 1] != 10) return 0;
+          long ve = i;
+          i += 2;
+          if (++nf > max_fields || nf > WSK_HS_LINES) return 0;
+          while (vs < ve && (b[vs] == 32 || b[vs] == 9)) vs++;
+          while (ve > vs && (b[ve - 1] == 32 || b[ve - 1] == 9)) ve--;
+          const unsigned char *nm = b + ls;
+          int which = -1, skip = 0;
+          if (wsk_ieq(nm, nl, "host")) which = 0;
+          else if (wsk_ieq(nm, nl, "origin")) which = 1;
+          else if (wsk_ieq(nm, nl, "upgrade")) { which = 2; skip = 1; }
+          else if (wsk_ieq(nm, nl, "connection")) { which = 3; skip = 1; }
+          else if (nl >= 14 && wsk_ieq(nm, 14, "sec-websocket-")) {
+            skip = 1;
+            if (wsk_ieq(nm, nl, "sec-websocket-key")) which = 4;
+            else if (wsk_ieq(nm, nl, "sec-websocket-version")) which = 5;
+            else if (wsk_ieq(nm, nl, "sec-websocket-protocol")) which = 6;
+          } else if (wsk_ieq(nm, nl, "content-length") || wsk_ieq(nm, nl, "transfer-encoding")) {
+            return 0; /* a body on an upgrade: the general way */
+          }
+          if (which >= 0) {
+            if (seen & (1 << which)) return 0; /* twice: the general way decides which counts */
+            seen |= 1 << which;
+            hv[which][0] = vs; hv[which][1] = ve - vs;
+          }
+          if (!skip) { ks[nk] = ls; kl[nk] = i - ls; nk++; }
+        }
+        if (i != n - 2) return 0;
+        /* what EventLoop#upgrade requires */
+        if ((seen & 0x3c) != 0x3c) return 0;
+        if (!wsk_ieq(b + hv[2][0], hv[2][1], "websocket")) return 0;
+        if (!wsk_has(b + hv[3][0], hv[3][1], "upgrade", 1)) return 0;
+        if (hv[5][1] != 2 || b[hv[5][0]] != '1' || b[hv[5][0] + 1] != '3') return 0;
+        long kn = hv[4][1];
+        if (kn < 1 || kn > 256) return 0;
+        int proto = (seen & 0x40) && wsk_has(b + hv[6][0], hv[6][1], "actioncable-v1-json", 0);
+        /* the Origin (Rusp.cable_origin_allowed?): none, empty, or the
+           request's own Host; any other the general way decides */
+        if ((seen & 2) && hv[1][1] > 0 && !(l->hsflags & WSK_HS_ANY_ORIGIN)) {
+          const unsigned char *o = b + hv[1][0];
+          long on = hv[1][1];
+          if (o[on - 1] == '/') on--;
+          long sk = on >= 8 && wsk_ieq(o, 8, "https://") ? 8 : on >= 7 && wsk_ieq(o, 7, "http://") ? 7 : 0;
+          long hn = hv[0][1];
+          if (!sk || !(seen & 1) || hn == 0 || on - sk != hn) return 0;
+          const unsigned char *hs = b + hv[0][0];
+          for (long k = 0; k < hn; k++)
+            if (hs[k] >= 128 || o[sk + k] >= 128 || wsk_lc(hs[k]) != wsk_lc(o[sk + k])) return 0;
+        }
+        if (check) return 1;
+        /* the head kept: the target, a newline, the lines but Upgrade,
+           Connection and Sec-WebSocket-* with their CRLF (Request#rusp_ws_head) */
+        if (l->hscap < WSK_HS_MAX) {
+          unsigned char *nb = realloc(l->hsb, WSK_HS_MAX);
+          if (!nb) return 0;
+          l->hsb = nb; l->hscap = WSK_HS_MAX;
+        }
+        long hl = te - 4;
+        if (hl + 1 > (long)l->hscap) return 0;
+        memcpy(l->hsb, b + 4, (size_t)hl);
+        l->hsb[hl++] = '\n';
+        for (int k = 0; k < nk; k++) {
+          if (hl + kl[k] > (long)l->hscap) return 0;
+          memcpy(l->hsb + hl, b + ks[k], (size_t)kl[k]);
+          hl += kl[k];
+        }
+        /* Sec-WebSocket-Accept: base64 of SHA-1(key + the GUID) */
+        unsigned char m[256 + 36], d[64];
+        memcpy(m, b + hv[4][0], (size_t)kn);
+        memcpy(m + kn, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", 36);
+        rusp_digest(1, (const char *)m, kn + 36, d);
+        static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        char acc[28];
+        char *a = acc;
+        for (int q = 0; q < 18; q += 3) {
+          uint32_t v = (uint32_t)d[q] << 16 | (uint32_t)d[q + 1] << 8 | d[q + 2];
+          *a++ = b64[v >> 18]; *a++ = b64[(v >> 12) & 63]; *a++ = b64[(v >> 6) & 63]; *a++ = b64[v & 63];
+        }
+        uint32_t v = (uint32_t)d[18] << 16 | (uint32_t)d[19] << 8;
+        *a++ = b64[v >> 18]; *a++ = b64[(v >> 12) & 63]; *a++ = b64[(v >> 6) & 63]; *a++ = '=';
+        /* the socket, its head, its first output */
+        uint32_t hid = wsk_head_ref(l, l->hsb, hl);
+        if (!hid) return 0;
+        if (wsk_head_put(l, fd, hid) != 0) { wsk_head_unref(l, hid); return 0; }
+        wsk *k = wsk_open(l, fd, now);
+        if (!k) { wsk_head_drop(l, fd); return 0; }
+        static const char r1[] = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ";
+        static const char r2[] = "Sec-WebSocket-Protocol: actioncable-v1-json\r\n";
+        static const char welcome[] = "\x81\x12{\"type\":\"welcome\"}";
+        uint64_t total = (sizeof r1 - 1) + 28 + 2 + (proto ? sizeof r2 - 1 : 0) + 2 + (sizeof welcome - 1);
+        unsigned char *o = wsk_room(l, k, total);
+        if (!o) { wsk_kill(l, k); return 1; } /* (no memory: closed as a failed socket, through Ruby) */
+        memcpy(o, r1, sizeof r1 - 1); o += sizeof r1 - 1;
+        memcpy(o, acc, 28); o += 28;
+        *o++ = 13; *o++ = 10;
+        if (proto) { memcpy(o, r2, sizeof r2 - 1); o += sizeof r2 - 1; }
+        *o++ = 13; *o++ = 10;
+        memcpy(o, welcome, sizeof welcome - 1);
+        return 1;
+      }
+
+      /* ---- subscribe commands -------------------------------------------------------------- */
+
+      long rusp_cable_scan_sub(const void *buf, long p, long e, void *tokp); /* lib/rusp/cable/cable.rb */
+
+      /* A subscribe command in buf[p, e): the id of its identifier when this
+         context knows it (by its bytes as the client escaped them), 0 when it
+         does not, -1 when the bytes are not a plain subscribe command. */
+      long rusp_ws_known_sub(long h, const void *buf, long p, long e) {
+        wsk_l *l = WSK_L(h);
+        int64_t tok[2] = { -1, 0 };
+        if (rusp_cable_scan_sub(buf, p, e, tok) != 1 || tok[0] < p || tok[1] < 0 || tok[0] + tok[1] > e) return -1;
+        const unsigned char *s = (const unsigned char *)buf + tok[0];
+        return (long)wsk_ix_find(&l->idix, wsk_id_key, l, s, tok[1], wsk_hash(s, tok[1]));
+      }
+
+      /* ---- a message's data, as JSON ----------------------------------------------------------- */
+      /* The data object CableNative.rusp_cable_scan found in a message: its
+         tok (int64 slots: [2] the field count, then from slot 8, 6 per field:
+         key index, key offset, key length, type -- 0 string, 1 integer, 2 true,
+         3 false, 4 null --, the integer or the string's offset, the string's
+         length), over the bytes of buf (lim of them). Written as JSON.generate
+         writes the Hash it stands for: keys in the order first seen, a key
+         given twice once with its last value, strings with JSON's escapes
+         (the scanner takes only ASCII strings without quotes, backslashes or
+         control bytes, so only < > & can need one: \u00XX when html). */
+
+      #define WSK_DV_MAXF 64
+
+      static int wsk_dv_ok(const unsigned char *b, long lim, const int64_t *tok) {
+        (void)b;
+        long nf = tok[2];
+        if (nf < 0 || nf > WSK_DV_MAXF) return 0;
+        for (long j = 0; j < nf; j++) {
+          const int64_t *f = tok + 8 + 6 * j;
+          if (f[1] < 0 || f[2] < 0 || f[2] > lim || f[1] > lim - f[2]) return 0;
+          if (f[3] < 0 || f[3] > 4) return 0;
+          if (f[3] == 0 && (f[4] < 0 || f[5] < 0 || f[5] > lim || f[4] > lim - f[5])) return 0;
+        }
+        return 1;
+      }
+
+      /* Where in s[0, n) the first byte JSON escapes (html: < > & too) is; n: none. */
+      static long wsk_dv_plain(const unsigned char *s, long n, int html) {
+        long i = 0;
+      #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        /* eight bytes at a time (the lowest flagged byte of each test is exact) */
+        while (i + 8 <= n) {
+          uint64_t x; memcpy(&x, s + i, 8);
+          uint64_t q = x ^ 0x2222222222222222ULL, b = x ^ 0x5c5c5c5c5c5c5c5cULL;
+          uint64_t m = ((x - 0x2020202020202020ULL) & ~x & 0x8080808080808080ULL) |
+                       ((q - 0x0101010101010101ULL) & ~q & 0x8080808080808080ULL) |
+                       ((b - 0x0101010101010101ULL) & ~b & 0x8080808080808080ULL);
+          if (html) {
+            uint64_t lt = x ^ 0x3c3c3c3c3c3c3c3cULL, gt = x ^ 0x3e3e3e3e3e3e3e3eULL, am = x ^ 0x2626262626262626ULL;
+            m |= ((lt - 0x0101010101010101ULL) & ~lt & 0x8080808080808080ULL) |
+                 ((gt - 0x0101010101010101ULL) & ~gt & 0x8080808080808080ULL) |
+                 ((am - 0x0101010101010101ULL) & ~am & 0x8080808080808080ULL);
+          }
+          m &= ~(x & 0x8080808080808080ULL); /* (bytes past 127 need none: not flagged) */
+          if (m) return i + (__builtin_ctzll(m) >> 3);
+          i += 8;
+        }
+      #endif
+        for (; i < n; i++) {
+          unsigned char c = s[i];
+          if (c < 32 || c == '"' || c == '\\' || (html && (c == '<' || c == '>' || c == '&'))) return i;
+        }
+        return n;
+      }
+
+      static long wsk_dv_str(unsigned char *o, const unsigned char *s, long n, int html) {
+        long p = wsk_dv_plain(s, n, html);
+        if (p == n) { /* nothing to escape: the bytes as they are */
+          if (o) { o[0] = '"'; memcpy(o + 1, s, (size_t)n); o[n + 1] = '"'; }
+          return n + 2;
+        }
+        long w = 0;
+        if (o) o[w] = '"';
+        w++;
+        for (long i = 0; i < n; i++) {
+          unsigned char c = s[i];
+          if (html && (c == '<' || c == '>' || c == '&')) {
+            if (o) { memcpy(o + w, "\\u00", 4); o[w + 4] = c == '&' ? '2' : '3'; o[w + 5] = c == '<' ? 'c' : c == '>' ? 'e' : '6'; }
+            w += 6;
+          } else if (c < 32 || c == '"' || c == '\\') { /* (never from the scanner; escaped all the same) */
+            if (o) { memcpy(o + w, "\\u00", 4); o[w + 4] = "0123456789abcdef"[c >> 4]; o[w + 5] = "0123456789abcdef"[c & 15]; }
+            w += 6;
+          } else {
+            if (o) o[w] = c;
+            w++;
+          }
+        }
+        if (o) o[w] = '"';
+        return w + 1;
+      }
+
+      static long wsk_dv_int(unsigned char *o, int64_t v) {
+        char t[24];
+        int k = 0;
+        uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+        do { t[k++] = (char)('0' + u % 10); u /= 10; } while (u);
+        if (v < 0) t[k++] = '-';
+        if (o) for (int q = 0; q < k; q++) o[q] = (unsigned char)t[k - 1 - q];
+        return k;
+      }
+
+      static int wsk_dv_same(const unsigned char *b, const int64_t *f, const int64_t *g) {
+        return f[2] == g[2] && memcmp(b + f[1], b + g[1], (size_t)f[2]) == 0;
+      }
+
+      /* Writes the JSON to o (NULL: only counts); answers its length, -1 when
+         tok does not describe bytes of buf. */
+      static long wsk_dv_json(unsigned char *o, const unsigned char *b, long lim, const int64_t *tok, int html) {
+        if (!wsk_dv_ok(b, lim, tok)) return -1;
+        long nf = tok[2], w = 0;
+        if (o) o[w] = '{';
+        w++;
+        int first = 1;
+        for (long j = 0; j < nf; j++) {
+          const int64_t *f = tok + 8 + 6 * j;
+          int dup = 0;
+          for (long q = 0; q < j && !dup; q++) dup = wsk_dv_same(b, f, tok + 8 + 6 * q);
+          if (dup) continue;
+          const int64_t *v = f;
+          for (long q = j + 1; q < nf; q++) if (wsk_dv_same(b, f, tok + 8 + 6 * q)) v = tok + 8 + 6 * q;
+          if (!first) { if (o) o[w] = ','; w++; }
+          first = 0;
+          w += wsk_dv_str(o ? o + w : NULL, b + f[1], f[2], html);
+          if (o) o[w] = ':';
+          w++;
+          static const char *lits[3] = { "true", "false", "null" };
+          switch (v[3]) {
+            case 0: w += wsk_dv_str(o ? o + w : NULL, b + v[4], v[5], html); break;
+            case 1: w += wsk_dv_int(o ? o + w : NULL, v[4]); break;
+            default: {
+              const char *t = lits[v[3] - 2];
+              long tn = (long)strlen(t);
+              if (o) memcpy(o + w, t, (size_t)tn);
+              w += tn;
+            }
+          }
+        }
+        if (o) o[w] = '}';
+        return w + 1;
+      }
+
+      /* Transmit of a message's data to one subscriber, framed straight from it. */
+      long rusp_ws_send_view(long h, long fd, long cid, const void *buf, long lim, const void *tokp, long html) {
+        wsk_l *l = WSK_L(h);
+        wsk *k = wsk_get(l, fd);
+        wsk_id *id = wsk_ident(l, cid);
+        if (!k || !id || (k->flags & WSK_DEAD)) return 0;
+        long jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
+        if (jl < 0) return -1;
+        uint64_t n = (uint64_t)id->plen + (uint64_t)jl + 1;
+        unsigned char *o = wsk_room(l, k, wsk_hdr_len(n) + n);
+        if (!o) return 0;
+        o += wsk_hdr(o, 1, n);
+        memcpy(o, id->prefix, id->plen); o += id->plen;
+        wsk_dv_json(o, buf, lim, tokp, (int)html);
+        o[jl] = '}';
+        return 1;
+      }
+
+      /* A broadcast of a message's data to stream sid here (rusp_ws_deliver). */
+      long rusp_ws_deliver_view(long h, long sid, const void *buf, long lim, const void *tokp, long html) {
+        long jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
+        if (jl < 0) return -1;
+        unsigned char sb[1024];
+        unsigned char *t = jl <= (long)sizeof sb ? sb : malloc((size_t)jl);
+        if (!t) return -1;
+        wsk_dv_json(t, buf, lim, tokp, (int)html);
+        long r = rusp_ws_deliver(h, sid, (const char *)t, jl);
+        if (t != sb) free(t);
+        return r;
+      }
+
+      /* The JSON as a String (a broadcast that other workers or servers hear). */
+      const char *rusp_ws_view_json(long h, const void *buf, long lim, const void *tokp, long html) {
+        wsk_l *l = WSK_L(h);
+        sp_ffi_bin_len = 0;
+        long jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
+        if (jl < 0 || jl > 0x7fffffffL) return "";
+        if ((uint64_t)jl > l->hscap) {
+          unsigned char *nb = realloc(l->hsb, (size_t)jl);
+          if (!nb) return "";
+          l->hsb = nb; l->hscap = (uint32_t)jl;
+        }
+        wsk_dv_json(l->hsb, buf, lim, tokp, (int)html);
+        sp_ffi_bin_len = (int)jl;
+        return (const char *)l->hsb;
+      }
+
+      /* The last field of tok whose key is k[0, kn): its first slot (8 + 6j), or -1. */
+      long rusp_ws_dv_find(const void *buf, long lim, const void *tokp, const char *k, long kn) {
+        const int64_t *tok = tokp;
+        const unsigned char *b = buf;
+        if (kn < 0 || !wsk_dv_ok(b, lim, tok)) return -1;
+        for (long j = tok[2] - 1; j >= 0; j--) {
+          const int64_t *f = tok + 8 + 6 * j;
+          if (f[2] == kn && memcmp(b + f[1], k, (size_t)kn) == 0) return 8 + 6 * j;
+        }
+        return -1;
+      }
     C
 
     ffi_func :rusp_ws_loop, [:long, :long], :long
@@ -1404,5 +2018,15 @@ module Rusp
     ffi_func :rusp_ws_waiting, [:long], :long
     ffi_func :rusp_ws_retry, [:long], :long
     ffi_func :rusp_ws_drain_all, [:long, :str, :long], :long
+    ffi_func :rusp_ws_head_set, [:long, :long, :str, :long], :long
+    ffi_func :rusp_ws_head_bin, [:long, :long], :binstr
+    ffi_func :rusp_ws_cable_path, [:long, :str, :long], :long
+    ffi_func :rusp_ws_hs_flags, [:long, :long], :long
+    ffi_func :rusp_ws_hs, [:long, :long, :ptr, :long, :long, :long, :long, :long], :long
+    ffi_func :rusp_ws_known_sub, [:long, :ptr, :long, :long], :long
+    ffi_func :rusp_ws_send_view, [:long, :long, :long, :ptr, :long, :ptr, :long], :long
+    ffi_func :rusp_ws_deliver_view, [:long, :long, :ptr, :long, :ptr, :long], :long
+    ffi_func :rusp_ws_view_json, [:long, :ptr, :long, :ptr, :long], :binstr
+    ffi_func :rusp_ws_dv_find, [:ptr, :long, :ptr, :str, :long], :long
   end
 end

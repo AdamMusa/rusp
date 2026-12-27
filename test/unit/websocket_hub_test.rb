@@ -158,8 +158,35 @@ class CableScannerTest < Rusp::TestCase
     ok, sc, b = scan(envelope(data))
     assert ok
     assert_equal "echo", sc.action
-    assert_equal JSON.parse(data), sc.data
+    assert_equal JSON.parse(data), sc.table(b)
     assert_equal "{\\\"channel\\\":\\\"C\\\"}", b.get_string(sc.id_off, sc.id_len)
+  end
+
+  # The view an action gets reads as the Hash does, and writes it as
+  # JSON.generate does (keys once, the last value of a repeated one, the
+  # HTML-safe escapes).
+  def test_the_data_view
+    data = "{\"action\":\"echo\",\"body\":\"<b>&amp;</b>\",\"id\":-0,\"n\":9223372036854775807,\"ok\":true,\"id\":7,\"z\":null}"
+    ok, sc, b = scan(envelope(data))
+    assert ok
+    v = Rusp::CableData.new
+    v.rusp_view(b, sc.tok, Rusp::WsNative.rusp_ws_loop(-1, 1 << 20))
+    h = JSON.parse(data)
+    assert_equal h, v.rusp_hash
+    assert_equal 7, v["id"]
+    assert_equal "<b>&amp;</b>", v["body"]
+    assert_equal true, v["ok"]
+    assert_nil v["z"]
+    assert_nil v["missing"]
+    assert_nil v[:body]
+    assert v.key?("z")
+    refute v.key?("missing")
+    assert_equal JSON.generate(h), v.rusp_json
+    v.rusp_end
+    assert_raises(Rusp::Error) { v["id"] }
+    w = Rusp::CableData.wrap(h)
+    assert_equal 7, w["id"]
+    assert_equal JSON.generate(h), w.rusp_json
   end
 
   def test_keys_in_any_order_and_spaces
@@ -167,7 +194,7 @@ class CableScannerTest < Rusp::TestCase
     ok, sc, _b = scan(text)
     assert ok
     assert_equal "speak", sc.action
-    assert_equal 1, sc.data["n"]
+    assert_equal 1, sc.table(_b)["n"]
   end
 
   def test_shapes_left_to_json
@@ -189,20 +216,21 @@ class CableScannerTest < Rusp::TestCase
   end
 
   def test_integer_edges
-    ok, sc, _b = scan(envelope("{\"n\":9223372036854775807,\"m\":-9223372036854775807,\"z\":-0}"))
+    ok, sc, b = scan(envelope("{\"n\":9223372036854775807,\"m\":-9223372036854775807,\"z\":-0}"))
     assert ok
-    assert_equal 9_223_372_036_854_775_807, sc.data["n"]
-    assert_equal(-9_223_372_036_854_775_807, sc.data["m"])
-    assert_equal 0, sc.data["z"]
+    t = sc.table(b)
+    assert_equal 9_223_372_036_854_775_807, t["n"]
+    assert_equal(-9_223_372_036_854_775_807, t["m"])
+    assert_equal 0, t["z"]
     ok, _sc, _b = scan(envelope("{\"n\":9223372036854775808}"))
     refute ok
   end
 
   def test_empty_data_object
-    ok, sc, _b = scan(envelope("{}"))
+    ok, sc, b = scan(envelope("{}"))
     assert ok
     assert_equal "", sc.action
-    assert_empty sc.data
+    assert_empty sc.table(b)
   end
 end
 

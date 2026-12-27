@@ -30,6 +30,18 @@
      route   RouteNative.rusp_rt_match over a fixed trie: every captured
              segment inside the path, left to right, a *glob last. (Its
              differential check against Router#walk runs in parsers.rb.)
+     wshs    WsNative.rusp_ws_hs, the upgrade handshake answered in C: what
+             it takes is a head HttpGuard.rusp_head_parse takes whole, the
+             socket it opens writes the 101 (with the right accept key for
+             the RFC's sample) and the welcome to a real socket, its kept
+             head is the target and the lines it keeps; the head table and
+             the socket freed after;
+     wsdata  a scanned message's data re-emitted from its bytes
+             (rusp_ws_view_json, rusp_ws_send_view, rusp_ws_deliver_view,
+             rusp_ws_dv_find) and the subscribe lookup by identifier
+             (rusp_ws_known_sub): the JSON well formed, every key once,
+             lookups answering the last field of a key, and tokens that do
+             not describe the bytes refused.
 
    usage: native_harness TARGET ITERS SEED FILE... */
 #include <stdio.h>
@@ -37,6 +49,9 @@
 #include <string.h>
 #include <stdint.h>
 #include <limits.h>
+#include <unistd.h>
+#include <strings.h>
+#include <sys/socket.h>
 
 int sp_ffi_bin_len;
 
@@ -69,6 +84,7 @@ static void sp_fd_publish(sp_String *s) { (void)s; }
 #include "frag_my.c"      /* gems/rusp_mysql/mysql.rb (MyNative) */
 #include "frag_escape.c"  /* lib/rusp/view/escape.rb */
 #include "frag_rsa.c"     /* lib/rusp/crypto/rsa.rb (the private operation) */
+#include "frag_digest.c"  /* lib/rusp/crypto/digest.rb (SHA-1 for the handshake) */
 #include "frag_ws.c"      /* lib/rusp/cable/sockets.rb (WsNative) */
 #include "frag_params.c"  /* lib/rusp/server/params.rb (ParamsNative) */
 #include "frag_route.c"   /* lib/rusp/routing/router.rb (RouteNative) */
@@ -667,6 +683,176 @@ static void t_rsa(const uint8_t *d, size_t n0) {
   free(key); free(msg); free(rb); free(m); free(r);
 }
 
+/* ---- wshs ------------------------------------------------------------------ */
+static long hs_h;
+static void t_wshs(const uint8_t *d, size_t n0) {
+  if (!hs_h) {
+    hs_h = rusp_ws_loop(-1, 1 << 20);
+    CHECK(rusp_ws_cable_path(hs_h, "/cable", 6) == 0);
+    CHECK(rusp_ws_cable_path(hs_h, "/c2", 3) == 0);
+  }
+  long h = hs_h;
+  rusp_ws_hs_flags(h, rnd() % 8 == 0 ? 1 : 0);
+  long n = (long)n0;
+  uint8_t *b = dup_exact(d, n0);
+  int sv[2];
+  if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { free(b); return; }
+  long mf = 1 + (long)(rnd() % 120);
+  long c = rusp_ws_hs(h, sv[0], b, n, 0, 8192, mf, 1);
+  CHECK(rusp_ws_has(h, sv[0]) == 0);
+  long r = rusp_ws_hs(h, sv[0], b, n, 0, 8192, mf, 0);
+  CHECK(r == 0 || r == 1);
+  CHECK(c == r);
+  if (r == 1) {
+    deep++;
+    CHECK(rusp_head_parse((const char *)b, 0, n, 200) == n - 4);
+    CHECK(rusp_ws_has(h, sv[0]) == 1);
+    const char *hd = rusp_ws_head_bin(h, sv[0]);
+    long hl = sp_ffi_bin_len;
+    CHECK(hl >= 2 && hd[0] == '/');
+    const char *nl = memchr(hd, '\n', (size_t)hl);
+    CHECK(nl != NULL);
+    if (nl) {
+      CHECK(nl - hd < n && memcmp(hd, b + 4, (size_t)(nl - hd)) == 0);
+      long rest = hl - (long)(nl - hd) - 1;
+      CHECK(rest == 0 || (rest >= 2 && hd[hl - 2] == 13 && hd[hl - 1] == 10));
+      for (const char *q = nl + 1; q + 14 <= hd + hl; q++)
+        if ((q == nl + 1 || q[-1] == 10) && (strncasecmp(q, "upgrade:", 8) == 0 || strncasecmp(q, "sec-websocket-", 14) == 0)) CHECK(0);
+    }
+    CHECK(rusp_ws_flush_now(h, sv[0]) == 1);
+    char out[1024];
+    long got = (long)read(sv[1], out, sizeof out - 1);
+    CHECK(got > 40);
+    if (got > 40) {
+      out[got] = 0;
+      CHECK(memcmp(out, "HTTP/1.1 101 Switching Protocols\r\n", 34) == 0);
+      CHECK(memcmp(out + got - 20, "\x81\x12{\"type\":\"welcome\"}", 20) == 0);
+      static const char sample[] = "\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+      long sl = (long)sizeof sample - 1;
+      int has = 0;
+      for (long q = 0; q + sl <= n && !has; q++) has = memcmp(b + q, sample, (size_t)sl) == 0;
+      if (has) CHECK(strstr(out, "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n") != NULL);
+    }
+    CHECK(rusp_ws_head_set(h, sv[0], "/x\nA: b\r\n", 10) == 0);
+    rusp_ws_head_bin(h, sv[0]);
+    CHECK(sp_ffi_bin_len == 10);
+    CHECK(rusp_ws_free(h, sv[0]) == 0); /* (closes sv[0]) */
+    rusp_ws_head_bin(h, sv[0]);
+    CHECK(sp_ffi_bin_len == 0);
+  } else {
+    CHECK(rusp_ws_has(h, sv[0]) == 0);
+    close(sv[0]);
+  }
+  close(sv[1]);
+  free(b);
+}
+
+/* ---- wsdata ------------------------------------------------------------------ */
+/* The JSON of a scanned data object, the plain way (byte by byte), to check
+   rusp_ws_view_json against. */
+static long dv_ref_str(char *o, const uint8_t *s, long n, int html) {
+  long w = 0;
+  o[w++] = '"';
+  for (long i = 0; i < n; i++) {
+    uint8_t c = s[i];
+    if (c < 32 || c == '"' || c == '\\' || (html && (c == '<' || c == '>' || c == '&'))) w += sprintf(o + w, "\\u%04x", c);
+    else o[w++] = (char)c;
+  }
+  o[w++] = '"';
+  return w;
+}
+static long dv_ref_json(char *o, const uint8_t *b, const int64_t *tok, int html) {
+  long w = 0, nf = tok[2];
+  o[w++] = '{';
+  int first = 1;
+  for (long j = 0; j < nf; j++) {
+    const int64_t *f = tok + 8 + 6 * j, *v = f;
+    int dup = 0;
+    for (long q = 0; q < j; q++) { const int64_t *g = tok + 8 + 6 * q; if (g[2] == f[2] && memcmp(b + g[1], b + f[1], (size_t)f[2]) == 0) dup = 1; }
+    if (dup) continue;
+    for (long q = j + 1; q < nf; q++) { const int64_t *g = tok + 8 + 6 * q; if (g[2] == f[2] && memcmp(b + g[1], b + f[1], (size_t)f[2]) == 0) v = g; }
+    if (!first) o[w++] = ',';
+    first = 0;
+    w += dv_ref_str(o + w, b + f[1], f[2], html);
+    o[w++] = ':';
+    if (v[3] == 0) w += dv_ref_str(o + w, b + v[4], v[5], html);
+    else if (v[3] == 1) w += sprintf(o + w, "%lld", (long long)v[4]);
+    else w += sprintf(o + w, "%s", v[3] == 2 ? "true" : v[3] == 3 ? "false" : "null");
+  }
+  o[w++] = '}';
+  return w;
+}
+
+static long dv_h, dv_cid, dv_sid, dv_iter;
+#define DV_FD (WS_FD0 + 40)
+static void t_wsdata(const uint8_t *d, size_t n0) {
+  if (!dv_h) {
+    dv_h = rusp_ws_loop(-1, 1 << 20);
+    static const char raw[] = "{\\\"channel\\\":\\\"A\\\"}";
+    static const char pre[] = "{\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\",\"message\":";
+    dv_cid = rusp_ws_ident_new(dv_h, raw, (long)strlen(raw), pre, (long)strlen(pre));
+    CHECK(dv_cid > 0);
+    dv_sid = rusp_ws_stream_new(dv_h);
+  }
+  long h = dv_h;
+  if (dv_iter++ % 256 == 0) {
+    if (rusp_ws_has(h, DV_FD)) { rusp_ws_stream_del(h, DV_FD, dv_cid, dv_sid); rusp_ws_sub_del(h, DV_FD, dv_cid); rusp_ws_free(h, DV_FD); }
+    CHECK(rusp_ws_open(h, DV_FD, 0, "", 0, 0) == 0);
+    CHECK(rusp_ws_sub_add(h, DV_FD, dv_cid, 0, 4) == 1);
+    CHECK(rusp_ws_stream_add(h, DV_FD, dv_cid, dv_sid) >= 0);
+  }
+  long n = (long)n0;
+  uint8_t *b = dup_exact(d, n0);
+  long k = rusp_ws_known_sub(h, b, 0, n);
+  CHECK(k == -1 || k == 0 || k == dv_cid);
+  if (rusp_cable_scan(b, 0, n, cs_tok, cs_kt) == 1) {
+    deep++;
+    CHECK(cs_tok[3] >= 0 && cs_tok[4] >= 0 && cs_tok[3] + cs_tok[4] <= n);
+    CHECK(cs_tok[5] >= -2);
+    if (cs_tok[5] != -2) CHECK(cs_tok[6] >= 0 && cs_tok[7] >= 0 && cs_tok[6] + cs_tok[7] <= n);
+    int html = (int)(rnd() % 2);
+    const char *j = rusp_ws_view_json(h, b, n, cs_tok, html);
+    long jl = sp_ffi_bin_len;
+    CHECK(jl >= 2 && j[0] == '{' && j[jl - 1] == '}');
+    char *js = malloc((size_t)jl + 1);
+    memcpy(js, j, (size_t)jl); js[jl] = 0;
+    char *rj = malloc((size_t)n * 6 + 64);
+    long rl = dv_ref_json(rj, b, cs_tok, html);
+    CHECK(rl == jl && memcmp(rj, js, (size_t)jl) == 0);
+    free(rj);
+    for (long q = 0; q < jl; q++) CHECK((unsigned char)js[q] >= 32 && (unsigned char)js[q] < 128 && (!html || (js[q] != '<' && js[q] != '>' && js[q] != '&')));
+    int64_t nf = cs_tok[2];
+    for (int64_t f = 0; f < nf; f++) {
+      int64_t *fl = cs_tok + 8 + 6 * f;
+      long o = rusp_ws_dv_find(b, n, cs_tok, (const char *)b + fl[1], fl[2]);
+      CHECK(o >= 8 + 6 * f && (o - 8) % 6 == 0 && o < 8 + 6 * nf);
+      /* the key once in the JSON (keys free of < > &, whose escapes change them) */
+      if (fl[2] < 60 && !memchr(b + fl[1], '<', (size_t)fl[2]) && !memchr(b + fl[1], '>', (size_t)fl[2]) && !memchr(b + fl[1], '&', (size_t)fl[2])) {
+        char pat[64]; pat[0] = '"'; memcpy(pat + 1, b + fl[1], (size_t)fl[2]); pat[fl[2] + 1] = '"'; pat[fl[2] + 2] = ':'; pat[fl[2] + 3] = 0;
+        int count = 0;
+        for (char *q = js; (q = strstr(q, pat)); q++) if (q == js + 1 || q[-1] == ',') count++;
+        CHECK(count == 1);
+      }
+    }
+    free(js);
+    CHECK(rusp_ws_dv_find(b, n, cs_tok, "\x01no such key", 12) == -1);
+    CHECK(rusp_ws_send_view(h, DV_FD, dv_cid, b, n, cs_tok, html) >= 0);
+    CHECK(rusp_ws_deliver_view(h, dv_sid, b, n, cs_tok, html) >= 0);
+    /* tokens that do not describe these bytes: refused, never read */
+    if (nf > 0) {
+      int64_t *fl = cs_tok + 8 + 6 * (rnd() % (uint64_t)nf);
+      int64_t save = fl[1];
+      fl[1] = n + 1 + (int64_t)(rnd() % 1000);
+      CHECK(rusp_ws_send_view(h, DV_FD, dv_cid, b, n, cs_tok, html) == -1);
+      CHECK(rusp_ws_dv_find(b, n, cs_tok, "a", 1) == -1);
+      rusp_ws_view_json(h, b, n, cs_tok, html);
+      CHECK(sp_ffi_bin_len == 0);
+      fl[1] = save;
+    }
+  }
+  free(b);
+}
+
 int main(int argc, char **argv) {
   if (argc < 4) { fprintf(stderr, "usage: native_harness TARGET ITERS SEED FILE...\n"); return 2; }
   target = argv[1];
@@ -674,7 +860,8 @@ int main(int argc, char **argv) {
   void (*fn)(const uint8_t *, size_t) =
     !strcmp(target, "head") ? t_head : !strcmp(target, "cable") ? t_cable : !strcmp(target, "pg") ? t_pg :
     !strcmp(target, "mysql") ? t_mysql : !strcmp(target, "escape") ? t_escape : !strcmp(target, "rsa") ? t_rsa : !strcmp(target, "ws") ? t_ws :
-    !strcmp(target, "params") ? t_params : !strcmp(target, "route") ? t_route : NULL;
+    !strcmp(target, "params") ? t_params : !strcmp(target, "route") ? t_route :
+    !strcmp(target, "wshs") ? t_wshs : !strcmp(target, "wsdata") ? t_wsdata : NULL;
   if (!fn) { fprintf(stderr, "unknown target %s\n", target); return 2; }
   static uint8_t fbuf[1 << 20];
   for (int i = 4; i < argc; i++) {

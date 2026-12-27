@@ -54,7 +54,15 @@ Nothing on the WebSocket path is looked up by name at run time.
   `rusp_perform_action(action, data)`, a `case` over the class's public
   methods that calls them directly (`when "speak" then speak(data)`,
   `else super`); `Rusp::Channel#rusp_perform_action` sends anything
-  else to `receive`. This replaces `CHANNEL_ACTIONS` + `send`.
+  else to `receive`. This replaces `CHANNEL_ACTIONS` + `send`. For the
+  actions whose code reads `data` only by key (`data["body"]`,
+  `data.key?("x")`) or hands it whole to `transmit` or `Rusp.broadcast`,
+  it also writes `rusp_perform_view(action, data)`: those run on a view
+  of the message's bytes (`Rusp::CableData`, round 7), and get the
+  parsed Hash wrapped in one when a message takes the generic path.
+* **Connection callback.** A connection class with no `connect` in its
+  chain gets `rusp_connects?` answering false; with nothing of the app's
+  to run at an upgrade, the handshake is answered in C (round 7).
 * **Connection class.** `Rusp.cable_connection { ApplicationConnection.new }`
   is generated when the app defines one; the default is a plain
   `Rusp::CableConnection`. This replaces `const_get("ApplicationConnection")`
@@ -73,10 +81,19 @@ Nothing on the WebSocket path is looked up by name at run time.
   end
 
   class BenchChannel < Rusp::Channel
-    def rusp_perform_action(action, data)
+    def rusp_perform_view(action, data)
       case action
       when "echo" then echo(data)
       when "broadcast" then broadcast(data)
+      else return false
+      end
+      true
+    end
+
+    def rusp_perform_action(action, data)
+      case action
+      when "echo" then echo(Rusp::CableData.wrap(data))
+      when "broadcast" then broadcast(Rusp::CableData.wrap(data))
       else super(action, data)
       end
     end

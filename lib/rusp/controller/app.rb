@@ -106,6 +106,11 @@ module Rusp
       @router.cable_path?(path)
     end
 
+    #: () -> Array[String]
+    def cable_paths
+      @router.cable_paths
+    end
+
     # Resolves every route's controller class and callback chain once, and
     # fails fast (before serving anything) on a typo in the route table.
     def boot!

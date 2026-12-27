@@ -122,6 +122,14 @@ Content-Type is kept only when it is a plain media type
   of an explicit CORS allow-list. No `Origin` (a non-browser client) is
   allowed; `Origin: null` is not. Before this audit any page could open
   the cable with the visitor's cookies (`lib/rusp/security/origin.rb`).
+  The handshake an app with no `connect` gets in C (`WsNative.rusp_ws_hs`)
+  answers only a request with no Origin, an empty one, or one naming the
+  request's own Host (any, with `RUSP_CABLE_ORIGINS=*`); any other Origin,
+  and any request it does not take whole -- field lines as strict as
+  `HttpGuard`'s, every handshake header once, no body framing, nothing
+  pipelined behind it -- goes to the Ruby path, which applies the full
+  check and answers the 403 or 400. It has a fuzz target of its own
+  (`ruby test/fuzz/native.rb wshs`).
 * Frames: clients must mask; RSV bits refused (no extension is
   negotiated, so no permessage-deflate and no compression bombs); control
   frames are at most 125 bytes and never fragmented; a new data frame

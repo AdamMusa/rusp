@@ -84,6 +84,16 @@ module Rusp
     f.call
   end
 
+  # Whether the app's connection class has a `connect` of its own. Without
+  # one there is nothing of the app's to run at an upgrade, and the C side
+  # answers the handshake (EventLoop#ws_fast).
+  #: () -> bool
+  def self.cable_connects?
+    f = $rusp_connection_factory
+    return false if f.nil?
+    f.call.rusp_connects?
+  end
+
   # A subscription identifier, interned per event loop: subscribers that
   # share one share these strings, and a broadcast builds its frame once
   # per identifier.
@@ -201,21 +211,38 @@ module Rusp
       @closed = false
     end
 
-    # This object now stands for socket fd, whose kept request head is
-    # `head` (a connection that holds nothing of its own serves every such
-    # socket of a loop: EventLoop#ws_conn).
-    #: (Integer, String, Rusp::EventLoop) -> void
-    def rusp_bind(fd, head, loop)
+    # This object now stands for socket fd (a connection that holds nothing
+    # of its own serves every such socket of a loop: EventLoop#ws_conn).
+    # Its request head stays on the C side until something asks for it.
+    #: (Integer, Rusp::EventLoop) -> void
+    def rusp_bind(fd, loop)
       @fd = fd
       @loop = loop
       @request = nil
-      @head = head
+      @head = nil
       @closed = false
     end
 
+    # The request target and headers kept for this socket: its own, or the
+    # copy the C side keeps with the socket (Rusp::WsNative).
     #: () -> String?
     def rusp_head
-      @head
+      h = @head
+      return h if h
+      l = @loop
+      return nil if l.nil? || @fd < 0
+      h = l.cable_head(@fd)
+      return nil if h.empty?
+      @head = h
+      h
+    end
+
+    # Its class has a `connect` of its own (`rusp build` generates `false`
+    # for an app's connection class without one; the plain CableConnection
+    # has none).
+    #: () -> bool
+    def rusp_connects?
+      !instance_of?(CableConnection)
     end
 
     # Its class gives its objects no state of their own (`rusp build`
@@ -286,7 +313,7 @@ module Rusp
     def request
       r = @request
       return r if r
-      head = @head.to_s
+      head = rusp_head.to_s
       nl = head.index("\n") || head.bytesize
       target = head[0, nl].to_s
       raw = head.byteslice(nl + 1, head.bytesize - nl - 1).to_s
@@ -481,6 +508,9 @@ module Rusp
         l.cable_send(c, rusp_ident, data)
         return
       end
+      # A message's own data, untouched: framed on the C side straight from
+      # the bytes the client sent (CableData).
+      return if data.is_a?(CableData) && l.cable_send_view(c, rusp_ident, data)
       # Serialized into the loop's scratch buffer, which cable_send copies
       # into the socket's output: no String per message.
       sc = l.cable_scratch
@@ -520,6 +550,24 @@ module Rusp
       rusp_perform_action(action, data)
     end
 
+    # The same with the message's data unparsed (a Rusp::CableData over its
+    # bytes, valid while the action runs): `rusp build` generates the
+    # override for the actions whose code reads `data` only by key or hands
+    # it whole to transmit or Rusp.broadcast -- they run without a Hash.
+    # False for any other action: the server then builds the Hash and calls
+    # rusp_perform_action.
+    #: (String, Rusp::CableData) -> bool
+    def rusp_perform_view(action, data)
+      false
+    end
+
+    # What the server calls for a message's view (rusp/presence wraps it,
+    # as it wraps rusp_perform).
+    #: (String, Rusp::CableData) -> bool
+    def rusp_run_view(action, data)
+      rusp_perform_view(action, data)
+    end
+
     # `rusp build` generates the override: a `case` over the channel's
     # public methods (build/channels.rb). Unknown actions land in receive.
     def rusp_perform_action(action, data)
@@ -529,6 +577,152 @@ module Rusp
     # Messages without a matching action land here.
     def receive(data)
       Rusp.log("#{self.class.name}: no action #{data["action"].inspect}")
+    end
+  end
+
+  # A message's data as a channel action reads it. In the common case a
+  # view of the message's bytes, which CableScanner checked and located:
+  # `data["key"]` decodes one value on the C side, and `transmit(data)` or
+  # `Rusp.broadcast(stream, data)` frame the data straight from those bytes
+  # (Rusp::WsNative), with no Hash and no String in between. A view lives
+  # for the action that gets it; the event loop reuses it for the next
+  # message, so only actions that cannot keep it get one
+  # (Channel#rusp_perform_view). Otherwise it wraps the Hash a JSON parse
+  # gave (CableData.wrap).
+  class CableData
+    # @rbs @buf: IO::Buffer?
+    # @rbs @tok: IO::Buffer?
+    # @rbs @ws: Integer
+    # @rbs @table: Hash[String, untyped]?
+
+    def initialize
+      @buf = nil
+      @tok = nil
+      @ws = 0
+      @table = nil
+    end
+
+    #: (Hash[String, untyped]) -> Rusp::CableData
+    def self.wrap(table)
+      d = CableData.new
+      d.rusp_table = table
+      d
+    end
+
+    #: (Hash[String, untyped]) -> void
+    def rusp_table=(t)
+      @table = t
+    end
+
+    # The message in b, as CableScanner#message left its tokens in tok.
+    #: (IO::Buffer, IO::Buffer, Integer) -> void
+    def rusp_view(b, tok, ws)
+      @buf = b
+      @tok = tok
+      @ws = ws
+      @table = nil
+    end
+
+    # The action returned: the bytes are the next message's from now on.
+    def rusp_end
+      @buf = nil
+      @tok = nil
+    end
+
+    # A view (not a Hash)?
+    #: () -> bool
+    def rusp_view?
+      !@buf.nil?
+    end
+
+    #: () -> IO::Buffer
+    def rusp_buf
+      b = @buf
+      raise Error, "a message's data used after its action returned" if b.nil?
+      b
+    end
+
+    #: () -> IO::Buffer
+    def rusp_tok
+      t = @tok
+      raise Error, "a message's data used after its action returned" if t.nil?
+      t
+    end
+
+    # The value of a key, as the Hash would answer it (Strings only: a
+    # parsed object's keys are Strings).
+    def [](key)
+      return nil unless key.is_a?(String)
+      t = @table
+      return t[key] if t
+      b = rusp_buf
+      tok = rusp_tok
+      o = WsNative.rusp_ws_dv_find(b, b.size, tok, key, key.bytesize)
+      return nil if o < 0
+      ty = tok.get_value(:s64, (o + 3) * 8)
+      if ty == 0
+        b.get_string(tok.get_value(:s64, (o + 4) * 8), tok.get_value(:s64, (o + 5) * 8)).force_encoding(Encoding::UTF_8)
+      elsif ty == 1
+        tok.get_value(:s64, (o + 4) * 8)
+      elsif ty == 2
+        true
+      elsif ty == 3
+        false
+      end
+    end
+
+    #: (untyped) -> bool
+    def key?(key)
+      return false unless key.is_a?(String)
+      t = @table
+      return t.key?(key) if t
+      b = rusp_buf
+      WsNative.rusp_ws_dv_find(b, b.size, rusp_tok, key, key.bytesize) >= 0
+    end
+
+    # The Hash it stands for. (Not `to_h`: an untyped call of that name
+    # elsewhere would bind to it.)
+    #: () -> Hash[String, untyped]
+    def rusp_hash
+      t = @table
+      return t if t
+      h = CableScanner.table
+      b = rusp_buf
+      tok = rusp_tok
+      n = tok.get_value(:s64, 16)
+      j = 0
+      while j < n
+        o = 64 + j * 48
+        k = b.get_string(tok.get_value(:s64, o + 8), tok.get_value(:s64, o + 16)).force_encoding(Encoding::UTF_8)
+        vt = tok.get_value(:s64, o + 24)
+        if vt == 0
+          h[k] = b.get_string(tok.get_value(:s64, o + 32), tok.get_value(:s64, o + 40)).force_encoding(Encoding::UTF_8)
+        elsif vt == 1
+          h[k] = tok.get_value(:s64, o + 32)
+        elsif vt == 2
+          h[k] = true
+        elsif vt == 3
+          h[k] = false
+        else
+          h[k] = nil
+        end
+        j += 1
+      end
+      h
+    end
+
+    # As JSON.generate writes the Hash.
+    #: () -> String
+    def rusp_json
+      t = @table
+      return JSON.generate(t) if t
+      b = rusp_buf
+      WsNative.rusp_ws_view_json(@ws, b, b.size, rusp_tok, JSON.escape_html_entities? ? 1 : 0).force_encoding(Encoding::UTF_8)
+    end
+
+    #: () -> String
+    def to_json
+      rusp_json
     end
   end
 
@@ -622,7 +816,14 @@ module Rusp
     # No subscriber on any worker (and no streaming action or other server
     # to tell): nothing to encode or deliver.
     return nil if l && !$rusp_live && !$rusp_cable_db && !l.listened?(s)
-    payload = JSON.generate(message)
+    if message.is_a?(CableData)
+      # A message's own data, to this worker's subscribers alone: framed
+      # once, on the C side, from the client's bytes.
+      return nil if l && !$rusp_defer_broadcasts && !$rusp_live && !$rusp_cable_db && l.cable_deliver_view(s, message)
+      payload = message.rusp_json
+    else
+      payload = JSON.generate(message)
+    end
     if l
       # Broadcast while an HTTP request is being handled: held until its
       # response is on the wire (Rusp.deliver_deferred_broadcasts), so the
@@ -1036,8 +1237,10 @@ module Rusp
       /* ---- the cable message scanner, in C (Rusp::CableScanner#message) ----
          The same grammar as CableScanner#message_rb, decision for decision;
          see there. Results go into `tok` (int64 slots): [0] identifier
-         offset, [1] its length, [2] data fields, then 6 slots per field at
-         8 + 6j: key index (-1: not interned), key offset, key length, value
+         offset, [1] its length, [2] data fields, [3] [4] the data string's
+         bytes (offset, length; still escaped), [5] the action's key index
+         (-1: not interned, -2: no action), [6] [7] its bytes, then 6 slots
+         per field at 8 + 6j: key index (-1: not interned), key offset, key length, value
          type (0 string, 1 integer, 2 true, 3 false, 4 null), value (the
          integer, or the string's offset), string length. Keys are interned
          in `kt` (one table per scanner, mirrored by its @keys): an entry is
@@ -1069,6 +1272,21 @@ module Rusp
         return -1;
       }
       static long rusp_cs_inner_end(const unsigned char *b, long i, long e) {
+      #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        /* eight bytes at a time to the first that may end the string or
+           refuse it (a backslash, a quote, a control byte, a non-ASCII
+           one): the lowest flagged byte of each "has" test is exact */
+        while (i + 8 <= e) {
+          uint64_t x; memcpy(&x, b + i, 8);
+          uint64_t q = x ^ 0x2222222222222222ULL, s = x ^ 0x5c5c5c5c5c5c5c5cULL;
+          uint64_t m = (x & 0x8080808080808080ULL) |
+                       ((x - 0x2020202020202020ULL) & ~x & 0x8080808080808080ULL) |
+                       ((q - 0x0101010101010101ULL) & ~q & 0x8080808080808080ULL) |
+                       ((s - 0x0101010101010101ULL) & ~s & 0x8080808080808080ULL);
+          if (m) { i += __builtin_ctzll(m) >> 3; break; }
+          i += 8;
+        }
+      #endif
         while (i < e) {
           unsigned char c = b[i];
           if (c == 92) return (i + 1 < e && b[i + 1] == 34) ? i : -1;
@@ -1163,7 +1381,7 @@ module Rusp
         const unsigned char *b = buf;
         int64_t *tok = tokp;
         rusp_cs_keys *kt = ktp;
-        long i = p;
+        long i = p, dvs = 0, dve = 0;
         int cmd = 0, data = 0;
         kt->prov = kt->count;
         tok[0] = -1;
@@ -1192,6 +1410,7 @@ module Rusp
           if (rusp_cs_same(b, ks, kn, "data", 4)) {
             i = rusp_cs_data(b, vs, e, tok, kt);
             if (i < 0) return 0;
+            dvs = vs; dve = i - 1;
             data = 1;
           } else {
             i = vs;
@@ -1223,6 +1442,18 @@ module Rusp
           break;
         }
         if (!(rusp_cs_ws(b, i, e) == e && cmd && data && tok[0] >= 0)) return 0;
+        /* the data's own bytes, and its action (the last one, as the Hash
+           keeps it), interned with the keys */
+        tok[3] = dvs; tok[4] = dve - dvs;
+        tok[5] = -2; tok[6] = 0; tok[7] = 0;
+        for (long j = tok[2] - 1; j >= 0; j--) {
+          int64_t *f = tok + 8 + 6 * j;
+          if (f[2] == 6 && memcmp(b + f[1], "action", 6) == 0) {
+            if (f[3] != 0) return 0; /* data["action"].to_s: the generic path */
+            tok[5] = rusp_cs_key(kt, b, f[4], f[5]); tok[6] = f[4]; tok[7] = f[5];
+            break;
+          }
+        }
         kt->count = kt->prov;
         return 1;
       }
@@ -1375,6 +1606,8 @@ module Rusp
     attr_reader :id_off  #: Integer
     attr_reader :id_len  #: Integer
     attr_reader :action  #: String
+    attr_reader :tok     #: IO::Buffer
+    # The Hash message_rb (the interpreter's scanner) built.
     attr_reader :data    #: Hash[String, untyped]
 
     KEYS_MAX = 64
@@ -1391,16 +1624,42 @@ module Rusp
     end
 
     # The envelope [p, e): true when it is a "message" command this
-    # scanner can take whole (then id_off/id_len, action and data are set).
-    # Compiled, the bytes are scanned in C (CableNative.rusp_cable_scan,
-    # the grammar of message_rb) and only the data Hash is built here.
+    # scanner can take whole (then id_off/id_len and action are set, and
+    # the data is in tok, or in a Hash under an interpreter). Compiled, the
+    # bytes are scanned in C (CableNative.rusp_cable_scan, the grammar of
+    # message_rb); the data Hash is built only if an action takes one
+    # (table).
     #: (IO::Buffer, Integer, Integer) -> bool
     def message(b, p, e)
       return message_rb(b, p, e) if Native::INTERPRETED
       t = @tok
-      return false if CableNative.rusp_cable_scan(b, p, e, t, @ktab) != 1
+      kt = @ktab
+      return false if CableNative.rusp_cable_scan(b, p, e, t, kt) != 1
       @id_off = t.get_value(:s64, 0)
       @id_len = t.get_value(:s64, 8)
+      # the keys (and action names) the C table took with this message:
+      # the same indexes here
+      keys = @keys
+      while keys.size < kt.get_value(:s64, 0)
+        j = keys.size
+        keys << kt.get_string(17 + j * 40, kt.get_value(:U8, 16 + j * 40)).force_encoding(Encoding::UTF_8).freeze
+      end
+      ai = t.get_value(:s64, 40)
+      if ai == -2
+        @action = ""
+      elsif ai >= 0 && ai < keys.size
+        @action = keys[ai]
+      else
+        @action = b.get_string(t.get_value(:s64, 48), t.get_value(:s64, 56)).force_encoding(Encoding::UTF_8)
+      end
+      true
+    end
+
+    # The data Hash of the message just scanned.
+    #: (IO::Buffer) -> Hash[String, untyped]
+    def table(b)
+      return @data if Native::INTERPRETED
+      t = @tok
       n = t.get_value(:s64, 16)
       h = CableScanner.table
       keys = @keys
@@ -1412,7 +1671,6 @@ module Rusp
           k = keys[ki]
         else
           k = b.get_string(t.get_value(:s64, o + 8), t.get_value(:s64, o + 16)).force_encoding(Encoding::UTF_8).freeze
-          keys << k if ki >= 0 # a key the C table took just now: same index here
         end
         vt = t.get_value(:s64, o + 24)
         if vt == 0
@@ -1428,16 +1686,8 @@ module Rusp
         end
         j += 1
       end
-      a = h["action"]
-      if a.nil?
-        @action = ""
-      elsif a.is_a?(String)
-        @action = a
-      else
-        return false # data["action"].to_s: the generic path
-      end
       @data = h
-      true
+      h
     end
 
     # The envelope [p, e): a subscribe command (then id_off/id_len give
