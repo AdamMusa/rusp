@@ -9,6 +9,9 @@ set -e
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SPINEL="${SPINEL:-$HOME/spinel-src-dl/spinel/spinel}"
 export SPINEL
+# A release binary refuses to serve without SECRET_KEY_BASE; suites that do
+# not test that run their apps with a random secret per boot.
+export SECRET_KEY_BASE_DUMMY=1
 BASE="${RUSP_TEST_PORT:-7400}"
 cd "$ROOT"
 cli/build.sh >/dev/null

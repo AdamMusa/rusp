@@ -14,7 +14,8 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | Variable | Default | |
 |---|---|---|
 | `RUSP_ENV` | `production` for a release binary; `development` under `rusp server` | `development`, `test`, `production` or any `config/environments/<name>.rb`: request logs and exception pages in development, `.env` only there ([deploy.md](deploy.md#production-settings)) |
-| `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from; required in production |
+| `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from. Required outside development and test: without it (or `secret_key_base` in the credentials) the server refuses to start, exit status 78 |
+| `SECRET_KEY_BASE_DUMMY` | | `1`: no secret needed outside development and test; a random one is made per boot (sessions and signed cookies do not survive a restart: for CI, tests and benchmarks) |
 | `SECRET_KEY_BASE_FALLBACKS` | | old secrets, comma-separated, still accepted (key rotation) |
 | `RUSP_MASTER_KEY`, `RUSP_MASTER_KEY_FILE` | `config/master.key` | the credentials key, or the file holding it |
 | `RUSP_DOTENV` | `1` | `0`: do not load `.env` in development |

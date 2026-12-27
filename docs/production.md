@@ -32,7 +32,7 @@ its ranked "What remains" list. This page only links to it.
 | 6 | The JSON request log built a Hash, formatted it with `JSON.generate` and made one `write` per request | High (cost) | **fixed**: formatted in C, written ten times a second, in builds that ask for JSON logs (`config.log_format = :json`) |
 | 7 | No `CREATE INDEX CONCURRENTLY`, and `disable_ddl_transaction!` is a no-op | High for large PostgreSQL tables | handed off (migration format) |
 | 8 | No TLS termination in the binary: a single binary facing clients needed a proxy, and that hop was Rusp's largest cost in the production benchmark | High (cost) | **fixed**: `RUSP_TLS_CERT` with the system's OpenSSL (3cfd1be) |
-| 9 | `SECRET_KEY_BASE` missing in production logs a warning and uses a random secret per boot instead of refusing to start | High | handed off (credentials/security) |
+| 9 | `SECRET_KEY_BASE` missing in production logged a warning and used a random secret per boot instead of refusing to start | High | **fixed**: refuses, exit 78; `SECRET_KEY_BASE_DUMMY=1` for CI |
 | 10 | Outbound `Rusp::HTTP` had no retries; it still has no total deadline or circuit breaker, and it blocks the event loop when called from a request | Medium | retries **fixed** (606416a); the rest open |
 | 11 | No production readiness command (`bin/<app> doctor --production`: secret, hosts, TLS settings, database reachable, migrations, writable paths) | Medium | open |
 | 12 | Unknown `RUSP_*` names (typos) are ignored silently | Medium | open |

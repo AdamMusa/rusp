@@ -15,7 +15,7 @@ module Server
   def self.start(env = {})
     log = File.open(File.join(Dir.tmpdir, "rusp-test-#{PORT}.log"), "w")
     defaults = {
-      "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2",
+      "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2", "SECRET_KEY_BASE" => "i" * 64,
       "RUSP_HEADER_TIMEOUT_MS" => "1500", "RUSP_KEEPALIVE_TIMEOUT_MS" => "3000",
       "RUSP_MAX_BODY_BYTES" => "65536", "RUSP_SHUTDOWN_GRACE_MS" => "3000"
     }
@@ -448,7 +448,7 @@ class SlowReaderTest < Minitest::Test
   def test_a_trickling_non_reader_is_cut_off_at_the_write_timeout
     alt_port = PORT + 1001
     log = File.join(Dir.tmpdir, "rusp-slowreader-#{alt_port}.log")
-    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_WRITE_TIMEOUT_MS" => "2000" }, [BIN, BIN], out: log, err: log)
+    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_WRITE_TIMEOUT_MS" => "2000", "SECRET_KEY_BASE" => "i" * 64 }, [BIN, BIN], out: log, err: log)
     begin
       Timeout.timeout(5) do
         begin
@@ -505,7 +505,7 @@ class GracefulShutdownTest < Minitest::Test
   def test_sigterm_drains_and_exits_zero
     alt_port = PORT + 1000
     log = File.join(Dir.tmpdir, "rusp-shutdown-#{alt_port}.log")
-    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2" }, [BIN, BIN], out: log, err: log)
+    pid = Process.spawn({ "PORT" => alt_port.to_s, "RUSP_WORKERS" => "1", "RUSP_THREADS" => "2", "SECRET_KEY_BASE" => "i" * 64 }, [BIN, BIN], out: log, err: log)
     Timeout.timeout(5) do
       begin
         TCPSocket.new("127.0.0.1", alt_port).close

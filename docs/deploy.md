@@ -45,7 +45,7 @@ What changes in production:
 | request logs | every request | off; `RUSP_LOG=1` turns them on (one write per request) |
 | error pages | exception, message and backtrace | `Internal Server Error` (details in the log) |
 | `.env` | loaded | ignored |
-| `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it a random secret is made per boot (whatever `RUSP_ENV` says), so sessions and CSRF tokens break on every restart; see docs/security.md |
+| `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it the server refuses to start (exit status 78), since a secret made at boot would break sessions and CSRF tokens at every restart; `SECRET_KEY_BASE_DUMMY=1` allows that for CI and benchmarks; see docs/security.md |
 | database | `db/development.sqlite3` | `db/production.sqlite3` (or `DATABASE_PATH`) |
 
 Environment (all optional except the secret):

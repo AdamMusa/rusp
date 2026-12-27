@@ -404,6 +404,18 @@ module Rusp
     # (boot_log): the first log line costs ~0.5 ms (local time zone, the
     # secrets filter) that need not delay the first response.
     serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV[0] == "config" || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
+    # No secret in production: refuse to serve (and a reload's --check
+    # refuses the new program), as sessions, signed cookies and tokens
+    # signed with a secret made at boot break on every restart.
+    # (db: commands and a static export sign nothing that outlives them.)
+    if (serving || ARGV.include?("--check")) && ARGV.none? { |a| a.to_s.start_with?("db:") } && ARGV[0] != "export" &&
+       Rusp.secret_missing?
+      log("cannot start: SECRET_KEY_BASE is not set for the #{ENV["RUSP_ENV"] || "production"} environment. Set SECRET_KEY_BASE " \
+          "to 64 or more random hex characters (openssl rand -hex 64), or secret_key_base in the encrypted credentials " \
+          "(config/credentials.yml.enc with RUSP_MASTER_KEY); SECRET_KEY_BASE_DUMMY=1 uses a random one per boot (for tests " \
+          "and benchmarks: sessions and signed cookies do not survive a restart)")
+      exit(CONFIG_ERROR_STATUS)
+    end
     if serving
       Rusp.secret
     else

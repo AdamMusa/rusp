@@ -127,10 +127,12 @@ module Rusp
   # The secret every key is derived from: SECRET_KEY_BASE (or RUSP_SECRET),
   # else credentials[:secret_key_base]. Without one, a well-known value is
   # used only under RUSP_ENV=test; development keeps a random secret in
-  # tmp/development_secret.txt, and every other environment
-  # -- an unset RUSP_ENV included -- gets a random secret made once per
-  # boot in the master (Rusp.run), so no deployment ever signs with a
-  # public key. See docs/security.md.
+  # tmp/development_secret.txt. Every other environment -- an unset
+  # RUSP_ENV included -- refuses to serve without one (Rusp.run,
+  # secret_missing?), unless SECRET_KEY_BASE_DUMMY=1 asks for a random
+  # secret made once per boot in the master, so no deployment ever signs
+  # with a public key or loses its sessions at a restart unawares. See
+  # docs/security.md.
   def self.secret
     s = ENV["SECRET_KEY_BASE"] || ENV["RUSP_SECRET"]
     return s if s && !s.empty?
@@ -172,6 +174,18 @@ module Rusp
     SecureRandom.hex(64)
   end
 
+  # No secret for an environment other than development and test: neither
+  # SECRET_KEY_BASE (RUSP_SECRET) nor credentials[:secret_key_base], and
+  # no SECRET_KEY_BASE_DUMMY=1. Rusp.run refuses to start then.
+  #: () -> bool
+  def self.secret_missing?
+    s = ENV["SECRET_KEY_BASE"] || ENV["RUSP_SECRET"]
+    return false if s && !s.empty?
+    env = ENV["RUSP_ENV"].to_s
+    return false if env == "development" || env == "test" || ENV["SECRET_KEY_BASE_DUMMY"] == "1"
+    Rusp.credentials_secret_key_base.empty?
+  end
+
   # At boot, before any worker forks: settles the secret once (so every
   # worker shares it) and says when there is none.
   def self.check_secret
@@ -180,7 +194,7 @@ module Rusp
     if s.nil? || s.empty?
       if Rusp.credentials_secret_key_base.empty? && env != "development" && env != "test"
         Rusp.log("WARNING: SECRET_KEY_BASE is not set; using a random secret for this boot " \
-                  "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE.")
+                  "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE.") if ENV["SECRET_KEY_BASE_DUMMY"] != "1" || ARGV.any? { |a| a.to_s.start_with?("db:") }
       end
     elsif s.bytesize < 32
       Rusp.log("WARNING: SECRET_KEY_BASE is shorter than 32 bytes; use 64 random hex characters (openssl rand -hex 64)")

@@ -69,8 +69,12 @@ memory-unsafe and must check every length they are given.
 * `RUSP_ENV=test`: a fixed test secret.
 * `RUSP_ENV=development`: a random secret kept in
   `tmp/development_secret.txt` (mode 600).
-* anything else, an unset `RUSP_ENV` included: a random secret made once
-  in the master before the workers fork, with a warning in the log.
+* anything else, an unset `RUSP_ENV` included: the server refuses to
+  start (exit status 78, with the message saying how to set one), as
+  Rails raises. Before, it made a random secret per boot and logged a
+  warning, so every restart silently logged users out and invalidated
+  signed URLs. `SECRET_KEY_BASE_DUMMY=1` keeps that behavior for CI and
+  benchmarks; `db:` commands and `export` still run without a secret.
   (Earlier versions used the public development secret whenever
   `RUSP_ENV` was not exactly `production`, so a binary started without
   it had forgeable sessions.) A `SECRET_KEY_BASE` shorter than 32 bytes

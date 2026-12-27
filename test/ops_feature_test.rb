@@ -234,6 +234,27 @@ class OpsTest < Minitest::Test
     assert_match(/PORT=70000 is not a TCP port/, File.read(log))
   end
 
+  # Production without SECRET_KEY_BASE (nor credentials' secret_key_base)
+  # refuses to start, as Rails raises; development makes a local one, and
+  # SECRET_KEY_BASE_DUMMY=1 asks for a random one per boot.
+  def test_production_refuses_to_start_without_a_secret
+    log = File.join(@dir, "nosecret.log")
+    env = { "PORT" => (BASE + 9).to_s, "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "RUSP_ENV" => "production",
+            "SECRET_KEY_BASE" => nil, "RUSP_SECRET" => nil, "SECRET_KEY_BASE_DUMMY" => nil, "RUSP_WORKERS" => "1" }
+    pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: @dir)
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    assert_equal 78, st.exitstatus, File.read(log)
+    assert_match(/cannot start: SECRET_KEY_BASE is not set for the production environment/, File.read(log))
+    pid = Process.spawn(env.merge("RUSP_ENV" => nil), [BIN, BIN], out: log, err: log, chdir: @dir) # a release binary's default: production
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    assert_equal 78, st.exitstatus
+    # db: commands still run (they sign nothing that outlives them)
+    out = IO.popen(env.merge("PORT" => nil), [BIN, "db:migrate"], chdir: @dir, err: [:child, :out], &:read)
+    assert $?.success?, out
+    _pid, = start({ "SECRET_KEY_BASE" => nil, "SECRET_KEY_BASE_DUMMY" => "1" }, BASE + 9)
+    assert_equal "200", get(BASE + 9, "/up").code
+  end
+
   def test_sighup_with_a_broken_binary_keeps_serving
     port = BASE + 6
     bin = File.join(@dir, "app")
