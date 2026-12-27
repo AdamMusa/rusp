@@ -449,6 +449,12 @@ Reading them plainly:
   pipelined case.
 * Keeping every trace (100% sampling) costs a further ~0.1–0.2 µs.
 
+In a production app on PostgreSQL (`bench/prod_run.rb`'s mix, one
+worker, instructions counted per process), metrics cost about 6k
+instructions a request: 448k against 442k. A statement seen before is
+counted from a per-process cache of its text's hash. Before that cache,
+fingerprinting every statement of every request cost 15k.
+
 When off, each instrumentation point is a read of one global. When on, a
 request costs three C calls into the shared region, all with integer
 arguments only (begin: one monotonic clock read, a trace id from a

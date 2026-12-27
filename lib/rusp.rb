@@ -45,6 +45,11 @@ $rusp_stopping = false
 # the boot banner's line about it.
 $rusp_db_grow = false
 $rusp_db_banner = ""
+# Stopping, but still serving for RUSP_DRAIN_DELAY_MS: the health check
+# answers 503 so load balancers stop sending (lib/rusp/server/server.rb).
+$rusp_draining = false
+# This binary carries TLS termination (lib/rusp/server/tls_server.rb sets it).
+$rusp_tls_built = false
 # Set by the event loop for the request it dispatches when it can retry
 # it: a write that meets SQLite's lock waits for it at most this many ms
 # (0: not at all), then unwinds the request (Rusp::WriteBusy,
@@ -68,6 +73,13 @@ $rusp_loop = nil
 
 module Rusp
   VERSION = "0.1.0.alpha2"
+  # Exit status of a boot refused for its configuration (a setting that
+  # does not parse; rusp/server/tls_server: a certificate or OpenSSL that
+  # cannot be loaded):
+  # EX_CONFIG, which the documented systemd unit does not restart on
+  # (RestartPreventExitStatus=78), so a bad deploy fails once instead of
+  # looping.
+  CONFIG_ERROR_STATUS = 78
   APP = App.new
   CONFIG = Config.new
 
@@ -431,6 +443,19 @@ module Rusp
     end
     cfg.port = port unless port.nil?
     cfg.host = host unless host.nil?
+    # A certificate given to a binary without TLS would be served as plain
+    # HTTP by an operator who believes TLS is on. (db: commands run in the
+    # tasks binary with the server's environment: not refused there.)
+    if !$rusp_tls_built && (!ENV["RUSP_TLS_CERT"].to_s.empty? || !ENV["RUSP_TLS_KEY"].to_s.empty?) &&
+       ARGV.none? { |a| a.to_s.start_with?("db:") }
+      cfg.errors << "this binary was built without TLS; rebuild with RUSP_TLS=1 (or config.tls_certificate), or unset RUSP_TLS_CERT"
+    end
+    unless cfg.errors.empty?
+      # (before anything starts: a reload's --check fails too, and the
+      # running version keeps serving)
+      cfg.errors.each { |e| log("cannot start: #{e}") }
+      exit(CONFIG_ERROR_STATUS)
+    end
     return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
     dev = ENV["RUSP_ENV"] == "development"
     # RUSP_LOG / RUSP_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default
@@ -448,6 +473,18 @@ module Rusp
     # (boot_log): the first log line costs ~0.5 ms (local time zone, the
     # secrets filter) that need not delay the first response.
     serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV[0] == "config" || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
+    # No secret in production: refuse to serve (and a reload's --check
+    # refuses the new program), as sessions, signed cookies and tokens
+    # signed with a secret made at boot break on every restart.
+    # (db: commands and a static export sign nothing that outlives them.)
+    if (serving || ARGV.include?("--check")) && ARGV.none? { |a| a.to_s.start_with?("db:") } && ARGV[0] != "export" &&
+       Rusp.secret_missing?
+      log("cannot start: SECRET_KEY_BASE is not set for the #{ENV["RUSP_ENV"] || "production"} environment. Set SECRET_KEY_BASE " \
+          "to 64 or more random hex characters (openssl rand -hex 64), or secret_key_base in the encrypted credentials " \
+          "(config/credentials.yml.enc with RUSP_MASTER_KEY); SECRET_KEY_BASE_DUMMY=1 uses a random one per boot (for tests " \
+          "and benchmarks: sessions and signed cookies do not survive a restart)")
+      exit(CONFIG_ERROR_STATUS)
+    end
     if serving
       Rusp.secret
     else

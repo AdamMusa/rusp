@@ -2,7 +2,8 @@
 
 A Rusp app is one executable (`bin/<app>`) plus a SQLite database file.
 Deploying is copying the binary to a Linux server and running it under a
-supervisor; TLS is a reverse proxy's job. A JavaScript frontend (React,
+supervisor. TLS is terminated by a reverse proxy, or by the binary itself
+(see [TLS in the binary](#tls-in-the-binary)). A JavaScript frontend (React,
 Vue, Svelte through Vite) is inside the binary too: the server needs no
 Node, no `node_modules` and no `dist/` (docs/views-and-frontend.md#javascript-frameworks).
 
@@ -47,7 +48,7 @@ What changes in production:
 | request logs | every request | off; `RUSP_LOG=1` turns them on (one write per request) |
 | error pages | exception, message and backtrace | `Internal Server Error` (details in the log) |
 | `.env` | loaded | ignored |
-| `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it a random secret is made per boot (whatever `RUSP_ENV` says), so sessions and CSRF tokens break on every restart; see docs/security.md |
+| `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it the server refuses to start (exit status 78), since a secret made at boot would break sessions and CSRF tokens at every restart; `SECRET_KEY_BASE_DUMMY=1` allows that for CI and benchmarks; see docs/security.md |
 | database | `db/development.sqlite3` | `db/production.sqlite3` (or `DATABASE_PATH`) |
 
 Environment (all optional except the secret):
@@ -117,6 +118,9 @@ KillMode=mixed
 TimeoutStopSec=30
 Restart=always
 RestartSec=1
+# A boot refused for its configuration (a setting that does not parse, a
+# TLS certificate or OpenSSL that cannot be loaded) exits 78: not restarted
+RestartPreventExitStatus=78
 Environment=RUSP_ENV=production PORT=3000 HOST=127.0.0.1
 Environment=DATABASE_PATH=/srv/shop/db/production.sqlite3
 Environment=RUSP_LOG=1 RUSP_LOG_FORMAT=json
@@ -170,6 +174,85 @@ a restart intensity: a group that keeps crashing is marked failed (logged,
 `/up` answers 503) and retried after a cool-down. `bin/shop supervisor`
 prints the tree. See docs/fault-tolerance.md.
 
+## Load balancers and Kubernetes
+
+A load balancer finds out that an instance is going away from its health
+check, so its traffic keeps arriving for a few seconds after SIGTERM. In
+Kubernetes the endpoint removal also races the signal. Set
+`RUSP_DRAIN_DELAY_MS=5000`. On SIGTERM the server then keeps accepting
+and serving for 5 s while `/up` answers **503 `DRAINING`** and every
+response carries `Connection: close`, so clients reconnect elsewhere.
+After that comes the usual drain: stop accepting, finish in-flight
+requests within `RUSP_SHUTDOWN_GRACE_MS`, exit. Give the platform's stop
+timeout room for both (`terminationGracePeriodSeconds`, `docker stop -t`,
+systemd's `TimeoutStopSec`): delay + grace + a few seconds.
+
+```yaml
+# Kubernetes container spec
+env:
+  - { name: RUSP_DRAIN_DELAY_MS, value: "5000" }
+  - { name: HOST, value: "0.0.0.0" }
+readinessProbe: { httpGet: { path: /up, port: 3000 }, periodSeconds: 2, failureThreshold: 1 }
+livenessProbe:  { httpGet: { path: /up, port: 3000 }, periodSeconds: 10, failureThreshold: 3 }
+terminationGracePeriodSeconds: 20
+```
+
+(The liveness probe tolerates the drain: three failures at 10 s
+intervals take longer than the delay.) Behind a proxy on the same host
+with SIGHUP reloads (systemd above, Kamal's proxy), the listening socket
+is never closed, so no delay is needed.
+
+## Migrations beside live traffic
+
+Every server runs pending migrations when it boots, so on PostgreSQL or
+MySQL a fleet that deploys at once would migrate several times over. A
+migration takes the **migration lock** (a PostgreSQL advisory lock, or
+MySQL `GET_LOCK`, per database) and reads the applied versions only once
+it holds it. The other servers wait (at most `RUSP_MIGRATION_LOCK_WAIT_S`,
+600 s) and then find nothing left to do.
+
+While a migration runs, its DDL waits at most
+`RUSP_MIGRATION_LOCK_TIMEOUT_MS` (5 s) for a table lock. An `ALTER TABLE`
+queued behind a long transaction makes every later query on that table
+queue behind it, so an unbounded wait takes the site down. On PostgreSQL
+the migration is rolled back whole (DDL is transactional there) and tried
+again `RUSP_MIGRATION_LOCK_RETRIES` times (3), after 1, 2 and 4 s. If it
+still cannot get the lock, the migration fails, the new release does not
+boot, and the running one keeps serving. MySQL commits DDL statement by
+statement, so a MySQL migration is not retried.
+
+What the lock cannot make safe is up to the migration itself:
+
+* add columns as nullable (or with a constant default) and backfill them
+  in batches from a job, not in the migration;
+* add a column before the code that uses it ships, and remove it a
+  release after the code stops using it (both releases serve during a
+  reload);
+* PostgreSQL: rewriting a large table (changing a column's type) holds
+  its lock for the whole rewrite. Do it as a new column and a backfill.
+
+An index on a large table is built without blocking writes when the
+migration runs outside a transaction:
+
+```ruby
+class AddIndexOnOrdersEmail < ActiveRecord::Migration
+  disable_ddl_transaction!
+
+  def change
+    add_index :orders, :email, algorithm: :concurrently          # PostgreSQL: CREATE INDEX CONCURRENTLY
+    # add_index :orders, :email, algorithm: :inplace, lock: :none  # MySQL: ALGORITHM=INPLACE LOCK=NONE
+  end
+end
+```
+
+`algorithm: :concurrently` inside a transaction (without
+`disable_ddl_transaction!`) stops the migration with a message saying
+so, as Rails does, before PostgreSQL would refuse it. SQLite ignores both
+options. A migration without its transaction commits statement by
+statement and is not retried after a lock timeout. If a concurrent build
+fails, PostgreSQL leaves an invalid index behind: drop it
+(`remove_index ..., algorithm: :concurrently`) and migrate again.
+
 ## Maintenance mode
 
 ```sh
@@ -214,6 +297,44 @@ The runtime image is `debian:bookworm-slim` with `libssl3` and the binary
 (SQLite is compiled in), running as an unprivileged user with the database on the
 `/data` volume and `HEALTHCHECK` on `/up`. `docker stop` sends SIGTERM:
 in-flight requests finish.
+
+## TLS in the binary
+
+A server that faces clients with no proxy in front can terminate TLS
+itself:
+
+```sh
+RUSP_TLS=1 rusp build          # or config.tls_certificate in config/environments/production.rb
+                               # (a binary built without it refuses RUSP_TLS_CERT: exit 78)
+RUSP_TLS_CERT=/etc/letsencrypt/live/shop.example.com/fullchain.pem \
+RUSP_TLS_KEY=/etc/letsencrypt/live/shop.example.com/privkey.pem \
+PORT=443 HOST=0.0.0.0 RUSP_FORCE_SSL=1 bin/shop
+```
+
+TLS 1.2 and 1.3, ALPN `http/1.1`, no renegotiation and no compression.
+The records go through the system's OpenSSL (`libssl3` on Debian and
+Ubuntu, Homebrew's `openssl@3` on macOS), which the server loads with
+`dlopen` when it starts with a certificate. The binary itself links no
+library, and the cryptography is the one the system patches
+(`RUSP_TLS_LIB` names another library). A server without
+`RUSP_TLS_CERT` never loads it, so release binaries still need nothing
+outside the base system. With `RUSP_TLS_CERT` set and no libssl/libcrypto
+3.x or 1.1.1 to load, the boot stops with exit status 78 and a message
+that names what was tried and the package to install (`libssl3`,
+`openssl-libs`, or Homebrew's `openssl@3`); the systemd unit above does
+not restart on 78, and a reload keeps the running version. The master loads the
+certificate once, before it forks; each worker's event loop accepts,
+reads and writes through OpenSSL in C. `request.ssl?` is true.
+
+Renewal: certbot (or any ACME client) renews the files, and a deploy
+hook reloads the server (`systemctl reload shop`, i.e. SIGHUP). The
+reload's `--check` loads the new certificate first, so a broken one
+leaves the running server as it is. Binding port 443 as a non-root user
+needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the systemd unit.
+
+What a proxy still adds: ACME without a cron job, HTTP/2 and 3, and
+compression of dynamic responses. The production benchmark
+(docs/production.md) measures both setups.
 
 ## TLS with Caddy
 

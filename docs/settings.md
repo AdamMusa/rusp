@@ -14,7 +14,8 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | Variable | Default | |
 |---|---|---|
 | `RUSP_ENV` | `production` for a release binary; `development` under `rusp server` | `development`, `test`, `production` or any `config/environments/<name>.rb`: request logs and exception pages in development, `.env` only there ([deploy.md](deploy.md#production-settings)) |
-| `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from; required in production |
+| `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from. Required outside development and test: without it (or `secret_key_base` in the credentials) the server refuses to start, exit status 78 |
+| `SECRET_KEY_BASE_DUMMY` | | `1`: no secret needed outside development and test; a random one is made per boot (sessions and signed cookies do not survive a restart: for CI, tests and benchmarks) |
 | `SECRET_KEY_BASE_FALLBACKS` | | old secrets, comma-separated, still accepted (key rotation) |
 | `RUSP_MASTER_KEY` (or `RAILS_MASTER_KEY`), `RUSP_MASTER_KEY_FILE` | `config/credentials/<env>.key` for `config/credentials/<env>.yml.enc`, else `config/master.key` | the credentials key (32 hex characters; it wins over any key file), or the file holding it ([tooling.md](tooling.md#encrypted-credentials)) |
 | `RUSP_REQUIRE_MASTER_KEY` | | `1` (`config.require_master_key = true`): the app does not boot without the credentials key |
@@ -34,7 +35,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WORKER0_IDLE_S` | `5` (`0` with `RUSP_MIN_WORKERS` set) | worker 0 of the default pool stops after this long quiet too: a quiet server is the master alone, and the next connection forks worker 0 ([performance-memory.md](performance-memory.md)) |
 | `RUSP_WORKER_IDLE_S` | `5` | an extra worker idle this long is stopped |
 | `RUSP_THREADS` | `1` | event loops per worker (`0`: one per core) |
-| `RUSP_ELASTIC` | on | `0`: start all workers at boot instead of as load grows |
+| `RUSP_ELASTIC` | on (off when the server terminates TLS: a TLS connection cannot move between workers) | `0`: start all workers at boot instead of as load grows; every worker accepts |
 | `RUSP_ELASTIC_ACTIVE` | `0` | workers pinned active regardless of load |
 | `RUSP_ELASTIC_LOG` | | `1`: log every worker start and stop |
 | `RUSP_SHARED_CONNECTIONS` | while short of cores | while a worker waits for a core (the kernel's runnable time, 5% of a tick or more), active workers hold duplicates of each other's idle keep-alive connections and serve the waiting requests of a worker that has lost its core; `1`: always; `0`: never; `eager`: always, and a worker that has been inside one pass for 1 ms counts as held up even while it makes progress (a worker on a slower core or in a long request, on a quiet machine too), off by default until it is measured there ([performance-http.md](performance-http.md), Parts 8 and 9) |
@@ -62,6 +63,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WS_IDLE_TIMEOUT_MS` | `60000` | a WebSocket silent for half of this is pinged, and closed when all of it passes (`0` = off) |
 | `RUSP_WRITE_TIMEOUT_MS` | `30000` | a client that reads nothing for this long is dropped |
 | `RUSP_SHUTDOWN_GRACE_MS` | `10000` | time in-flight requests get on shutdown or reload |
+| `RUSP_DRAIN_DELAY_MS` | `0` | on SIGTERM, keep serving this long first, with the health check answering 503 `DRAINING` and every response closing its connection, so a load balancer or Kubernetes takes the instance out of rotation before it stops listening (`5000` behind one; [deploy.md](deploy.md#load-balancers-and-kubernetes)) |
 | `RUSP_MAX_PARAMS`, `RUSP_MAX_JSON_KEYS` | `1000`, `10000` | parameters and JSON keys per request |
 | `RUSP_MAX_MULTIPART_PARTS`, `RUSP_UPLOAD_MEMORY_BYTES` | `128`, 1 MiB | multipart parts; uploads larger than this go to a temp file |
 | `RUSP_PAGE_CACHE_MB` | `16` | memory for cached pages per worker |
@@ -74,7 +76,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 |---|---|---|
 | `RUSP_LOG` | on in development | `1`: log every request |
 | `RUSP_LOG_LEVEL` | `info` (`warn` under test) | `debug`, `info`, `warn`, `error` |
-| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line |
+| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
 | `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement |
 | `RUSP_TELEMETRY` | as `config/telemetry.rb` says | `1`/`0` forces telemetry on or off |
 | `RUSP_TELEMETRY_SAMPLE`, `RUSP_TELEMETRY_SLOW_MS` | | trace sample rate (0 to 1); requests slower than this are always traced |
@@ -113,7 +115,10 @@ has a `config.<tool>.*` setting that writes the variable.
 | Variable | Default | |
 |---|---|---|
 | `RUSP_HOSTS` | any | allowed Host headers (`example.com,.example.com`) |
+| `RUSP_REQUIRE_HOST` | on | an HTTP/1.1 request without a `Host` field is answered 400 (RFC 9112), as is any request with two; `0` accepts a missing one (old clients, hand-written health probes) |
 | `RUSP_FORCE_SSL` | | `1` (TLS terminated in front of the app): HSTS header and secure session cookies; WebSocket origins must be `https://` |
+| `RUSP_TLS_CERT`, `RUSP_TLS_KEY` | | the server terminates TLS itself with this certificate chain and key (PEM; one file may hold both); needs a build with TLS (`RUSP_TLS=1` below, or `config.tls_certificate`, which also sets it): a binary built without it has none of the TLS code and refuses to start when either variable is set (exit status 78) rather than serve plain HTTP ([deploy.md](deploy.md#tls-in-the-binary)) |
+| `RUSP_TLS_LIB` | `libssl.so.3`, `libssl.so.1.1`, Homebrew's `openssl@3` | the OpenSSL library the server loads for TLS. Only a server started with `RUSP_TLS_CERT` loads one; when none can be loaded the boot stops (exit status 78) with what was tried and the package to install (`libssl3` on Debian, Ubuntu and Alpine, `openssl-libs` on Fedora and RHEL, `brew install openssl@3` on macOS) |
 | `RUSP_SESSION_SECURE`, `RUSP_SESSION_EXPIRE_AFTER` | | secure session cookie; sliding expiry in seconds |
 | `RUSP_SECURITY_HEADERS` | on | `0`: no default security headers |
 | `RUSP_CSRF_STRATEGY` | `token` | default CSRF strategy: `token`, `header_only`, `header_or_legacy_token` |
@@ -156,6 +161,9 @@ has a `config.<tool>.*` setting that writes the variable.
 | `RUSP_WRITE_QUEUE` | | `1`: SQLite writers queue in arrival order |
 | `RUSP_QUERY_CACHE` | `1` | `0`: no query cache in controller actions (identical model SELECTs of one action are otherwise read once; any write empties it) |
 | `RUSP_WRITE_BATCH`, `RUSP_WRITE_BATCH_MAX` | , `64` | `1`: group commit of a loop's transactions; most per batch |
+| `RUSP_MIGRATION_LOCK_TIMEOUT_MS` | `5000` | PostgreSQL/MySQL: how long a migration's DDL waits for a table lock before giving up (`lock_timeout`, MySQL `lock_wait_timeout` in whole seconds); `0` = the server's own setting ([deploy.md](deploy.md#migrations-beside-live-traffic)) |
+| `RUSP_MIGRATION_LOCK_RETRIES` | `3` | PostgreSQL: a migration that timed out is rolled back and retried this many times, after 1, 2, 4 ... s |
+| `RUSP_MIGRATION_LOCK_WAIT_S` | `600` | how long a server waits for another one that is migrating the same database (the migration lock) before its boot fails |
 
 [data-layer.md](data-layer.md)
 
@@ -211,6 +219,8 @@ Read by `rusp build`, not by the app:
 | `RUSP_TASKS_BINARY` | unset: `1` for an app with `Rusp::DB.readonly = true`, else `0` | `1`: a database app's release build is two binaries, the server without migrations and `bin/<app>-tasks` with them and the `db:` commands ([deploy.md](deploy.md)) |
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
+| `RUSP_TLS` | `1`: compile TLS termination into the server (it loads the system's OpenSSL when started with `RUSP_TLS_CERT`) |
+| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
 | `RUSP_OFFLINE` | `1`: compile the offline layer in ([offline.md](offline.md)) without `app/views/pwa` or a `Rusp.offline` call |

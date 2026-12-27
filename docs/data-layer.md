@@ -203,9 +203,36 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   `RUSP_PG_PIPELINE` / `RUSP_MYSQL_PIPELINE` cap the queries in flight
   (32 / 8). A query that is slow on the server still holds up the queries
   queued behind it on the same connection (the server runs them in
-  order), but no longer the worker's requests that do not wait on it. TLS
-  to the database is not implemented (use a Unix socket, a private network
-  or a tunnel); `sslmode=require` is refused rather than silently ignored.
+  order), but no longer the worker's requests that do not wait on it.
+
+**TLS to PostgreSQL** follows libpq's `sslmode`, from `config/database.yml`
+or the URL (`DATABASE_URL=postgres://u:p@db.example.com/app?sslmode=verify-full`):
+
+| `sslmode` | |
+|---|---|
+| unset, `disable`, `allow` | plain TCP |
+| `prefer` | TLS when the server offers it, else plain TCP |
+| `require` | TLS without checking the certificate (libpq's meaning; with `sslrootcert`, as `verify-ca`) |
+| `verify-ca` | TLS, the certificate chain checked against the roots |
+| `verify-full` | TLS, the chain and the host name checked: use this one |
+
+`sslrootcert` names a PEM file of roots, such as a cloud provider's CA
+bundle (Amazon RDS's `global-bundle.pem`, for instance); without it the
+system's trust store is used (`SSL_CERT_FILE`). Unix sockets never use
+TLS. The handshake is Rusp's own TLS client (TLS 1.3, or 1.2 with ECDHE
+and AES-GCM), compiled into every PostgreSQL app. A TLS connection runs
+each query directly, without the pipeline above: the event loop wakes on
+a readable socket, and records the client has already read past would
+never wake it. `test/database_adapters_test.rb` runs the modes against a
+server with a certificate from a throwaway CA.
+
+**TLS to MySQL** works the same way with MySQL's names: `ssl_mode`
+`DISABLED` (or unset), `PREFERRED`, `REQUIRED`, `VERIFY_CA`,
+`VERIFY_IDENTITY`, and `sslca` for the roots
+(`mysql2://u:p@db.example.com/app?ssl_mode=VERIFY_IDENTITY&sslca=/etc/ssl/rds.pem`).
+Over TLS, caching_sha2_password's full authentication sends the password
+inside the encrypted connection, so no RSA key exchange (and no
+`get_server_public_key`) is needed.
 
 ### What differs per database
 
@@ -577,7 +604,13 @@ one `create_table` block per table) is written in development after
 and by `db:schema:dump`. `rusp generate migration` writes the class form. Changes SQLite cannot make with `ALTER TABLE` (defaults,
 NULL, type, foreign keys, dropping a referenced column) rebuild the table,
 keeping its rows, indexes and triggers. Each migration runs in its own
-transaction, with foreign keys checked before the commit.
+transaction, with foreign keys checked before the commit. A class that
+calls `disable_ddl_transaction!` in its body runs without one, for
+`add_index ..., algorithm: :concurrently` (PostgreSQL's `CREATE INDEX
+CONCURRENTLY`, refused inside a transaction with a message saying so).
+On MySQL, `add_index` and `remove_index` take `algorithm:` (`:inplace`,
+`:instant`, `:copy`) and `lock:` (`:none`, `:shared`, `:exclusive`).
+SQLite ignores those options (docs/deploy.md#migrations-beside-live-traffic).
 
 Rusp also has a block form, compiled the same way:
 

@@ -69,8 +69,12 @@ memory-unsafe and must check every length they are given.
 * `RUSP_ENV=test`: a fixed test secret.
 * `RUSP_ENV=development`: a random secret kept in
   `tmp/development_secret.txt` (mode 600).
-* anything else, an unset `RUSP_ENV` included: a random secret made once
-  in the master before the workers fork, with a warning in the log.
+* anything else, an unset `RUSP_ENV` included: the server refuses to
+  start (exit status 78, with the message saying how to set one), as
+  Rails raises. Before, it made a random secret per boot and logged a
+  warning, so every restart silently logged users out and invalidated
+  signed URLs. `SECRET_KEY_BASE_DUMMY=1` keeps that behavior for CI and
+  benchmarks; `db:` commands and `export` still run without a secret.
   (Earlier versions used the public development secret whenever
   `RUSP_ENV` was not exactly `production`, so a binary started without
   it had forgeable sessions.) A `SECRET_KEY_BASE` shorter than 32 bytes
@@ -94,7 +98,12 @@ proxy in front could read differently:
   `RUSP_MAX_HEADER_FIELDS` (100) field lines a 431. Before, a bare LF
   inside a value kept a second field hidden from Rusp but visible to a
   LF-tolerant proxy, and reached `request.headers` (and anything echoing
-  it).
+  it);
+* an HTTP/1.1 request without a `Host` field, and any request with more
+  than one, is a 400 (RFC 9112 3.2; the same pass counts the Host lines).
+  Two Host fields are a classic way to make a proxy and the app disagree
+  on which virtual host a request is for. `RUSP_REQUIRE_HOST=0` accepts a
+  missing one, for old clients and hand-written probes.
 
 Limits: `RUSP_MAX_HEADER_BYTES` (32 KB, 431), `RUSP_MAX_BODY_BYTES`
 (8 MB, 413), `RUSP_HEADER_TIMEOUT_MS` (10 s of silence),

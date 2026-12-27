@@ -4128,6 +4128,12 @@ module RuspCLI
           main << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/configuration").dump}\n"
           main << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/compat").dump}\n"
         end
+        if target == File.join(RUSP_HOME, "lib/rusp") && ENV["RUSP_TLS"] == "1" # TLS in the server (lib/rusp/server/tls_server)
+          main << "require_relative #{File.join(RUSP_HOME, "lib/rusp/server/tls_server").dump}\n"
+        end
+        if target == File.join(RUSP_HOME, "lib/rusp") && ENV["RUSP_LOG_FORMAT"] == "json" # (lib/rusp/support/log_json)
+          main << "require_relative #{File.join(RUSP_HOME, "lib/rusp/support/log_json").dump}\n"
+        end
       else
         main << line.gsub("__dir__", dir.dump)
       end
@@ -4799,6 +4805,7 @@ module RuspCLI
     when "cable_adapters" then "cable/adapters"
     when "storage_mirror" then "storage/mirror"
     when "http_client" then "net/http_client"
+    when "tls_server" then "server/tls_server"
     when "markdown" then "view/markdown"
     when "highlight" then "view/highlight"
     when "web_push" then "net/web_push"
@@ -4855,11 +4862,15 @@ module RuspCLI
     used << "static_export" if src.include?("Rusp.export_paths") || $rusp_cli_export == true # (rusp export)
     used << "highlight" if src.include?("Rusp::Highlight") || views.include?("Rusp::Highlight") || views.match?(/\bhighlight\([^)\n]*,\s*:\w/) || src.match?(/\bhighlight\([^)\n]*,\s*:\w/)
     used << "markdown" if src.include?("Rusp::Markdown") || views.include?("Rusp::Markdown") || views.match?(/\bmarkdown[\s(]/)
+    # TLS in the server: asked for at build time (RUSP_TLS=1) or by a config file
+    used << "tls_server" if ENV["RUSP_TLS"] == "1" || src.match?(/\btls_certificate\b/)
+    # JSON request logs formatted in C: asked for at build time or by a config file
+    used << "log_json" if ENV["RUSP_LOG_FORMAT"] == "json" || src.match?(/\blog_format\s*=\s*:?["']?json\b/)
     used
   end
 
   # Services that work without a database (loaded by any app that uses them).
-  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming cable_adapters markdown highlight embedded static_export]
+  NO_DB_SERVICES = %w[totp qr_code health http_client web_push oauth openapi streaming cable_adapters markdown highlight embedded static_export tls_server log_json]
 
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).

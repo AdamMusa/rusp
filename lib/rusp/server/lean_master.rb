@@ -838,7 +838,7 @@ module Rusp
       LeanMaster.put(LeanMaster::K_WORKERS, n)
       LeanMaster.put(LeanMaster::K_MIN_WORKERS, @cfg.min_workers)
       LeanMaster.put(LeanMaster::K_THREADS, @cfg.threads)
-      LeanMaster.put(LeanMaster::K_SHUT_GRACE, @cfg.shutdown_grace_ms)
+      LeanMaster.put(LeanMaster::K_SHUT_GRACE, @cfg.shutdown_grace_ms + @cfg.drain_delay_ms) # (a stop waits out the drain delay too)
       LeanMaster.put(LeanMaster::K_STALL_MS, Supervision.env_i("RUSP_WORKER_STALL_MS", 10_000))
       LeanMaster.put(LeanMaster::K_PORT, @cfg.port)
       LeanMaster.put(LeanMaster::K_LFD, @lfd)

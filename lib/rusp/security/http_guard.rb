@@ -96,9 +96,9 @@ module Rusp
       /* The whole request-head pass of the parser, in one walk over its
          bytes: finds the CRLF CRLF that ends the head starting at off (as
          rusp_head_end did), checks it as rusp_head_valid does, and notes
-         the request line's CRLF and spaces and whether a field line may be
-         a framing field (as rusp_head_scan did; rusp_head_info answers
-         them). A malformed line is refused as soon as it is complete, even
+         the request line's CRLF and spaces, whether a field line may be
+         a framing field (as rusp_head_scan did) and how many Host fields
+         there are (rusp_head_info answers them). A malformed line is refused as soon as it is complete, even
          before the head's end has arrived.
          Answers the offset of the ending CRLF CRLF, or -1 more bytes are
          needed, -2 malformed (400), -3 more than max_fields lines (431). */
@@ -124,7 +124,8 @@ module Rusp
           if (*p == 13) {
             if (p[1] != 10) return 0 - 2;
             long e = (long)(p - 2 - (const unsigned char *)s);
-            rusp_hp_info = e - off >= 0xFFFFF ? -1 : (le | (sp1 << 20) | (sp2 << 40) | (framing << 60));
+            long hb = hosts == 1 ? 1 : hosts > 1 ? 2 : 0;
+            rusp_hp_info = e - off >= 0xFFFFF ? -1 : (le | (sp1 << 20) | (sp2 << 40) | (framing << 60) | (hb << 61));
             return e;
           }
           if (++fields > max_fields) return 0 - 3;
@@ -151,7 +152,8 @@ module Rusp
       }
       /* The last head rusp_head_parse took (relative to its off): bits 0-19
          the request line's CRLF, 20-39 its first space, 40-59 the next one
-         (0xFFFFF: none), bit 60 a field line starting with C, c, T or t;
+         (0xFFFFF: none), bit 60 a field line starting with C, c, T or t,
+         bits 61-62 the Host fields (0 none, 1 one, 2 more than one);
          -1 when the head is too large to encode. */
       long rusp_head_info(void) { return rusp_hp_info; }
 

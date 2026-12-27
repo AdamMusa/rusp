@@ -519,6 +519,8 @@ module Rusp
   # answers a Request, or nil with `status` saying why:
   #   1  the request is not complete yet (wait for more bytes)
   #   4xx/5xx  the bytes are not an acceptable request (answer and close)
+  $rusp_require_host = ENV["RUSP_REQUIRE_HOST"] != "0"
+
   class Parser
     VERBS = ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]
     MAX_CHUNK_LINE = 4096
@@ -577,6 +579,7 @@ module Rusp
       # header loop below is skipped entirely.
       info = HttpGuard.rusp_head_info
       framing = true
+      hosts = 1 # Host fields: 0 none, 1 one, 2 more (unknown for a head too large to encode)
       if info >= 0
         le = off + (info & 0xFFFFF)
         r1 = (info >> 20) & 0xFFFFF
@@ -585,6 +588,7 @@ module Rusp
         sp1 = off + r1
         sp2 = off + r2
         framing = (info >> 60) & 1 == 1
+        hosts = (info >> 61) & 3
       else
         le = data.byteindex("\r\n", off).to_i
         s1 = data.byteindex(" ", off)
@@ -607,6 +611,11 @@ module Rusp
       minor = data.getbyte(sp2 + 8)
       return refuse(505) unless minor == 49 || minor == 48
       version = minor == 49 ? "HTTP/1.1" : "HTTP/1.0"
+      # RFC 9112 3.2: an HTTP/1.1 request without a Host field, and any
+      # request with more than one, is answered 400 (RUSP_REQUIRE_HOST=0
+      # accepts a missing one).
+      # (a second Host field is refused in C already: HttpGuard.rusp_head_parse)
+      return refuse(400) if hosts == 0 && minor == 49 && $rusp_require_host
 
       # Scan header lines only for the framing fields; everything else is
       # left raw for Request#headers.

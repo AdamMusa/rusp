@@ -18,7 +18,10 @@
 # POST) become a GET without a body, 307/308 keep method and body, and an
 # Authorization header is not carried to another host. `timeout:` (seconds,
 # default 10) bounds connecting and each wait for data. Failures raise
-# Rusp::HTTP::Error (Rusp::HTTP::TimeoutError for timeouts).
+# Rusp::HTTP::Error (Rusp::HTTP::TimeoutError for timeouts,
+# Rusp::HTTP::ConnectionError for a refused or broken connection).
+# `retries: 3` tries an idempotent request again after a timeout, a broken
+# connection, a 429, 502, 503 or 504, with backoff (perform_retrying).
 #
 # Calls block the calling process, so from a web worker they hold up its
 # event loop: call slow services from a background job. The client (and its
@@ -75,6 +78,9 @@ module Rusp
   module HTTP
     class Error < Rusp::Error; end
     class TimeoutError < Error; end
+    # The connection failed or broke (refused, reset, unreachable): the
+    # request may be retried (retries:).
+    class ConnectionError < Error; end
 
     def self.public_only=(v)
       $rusp_http_public_only = v == true
@@ -86,31 +92,31 @@ module Rusp
       HTTPNative.rusp_peer_public(fd) == 1
     end
 
-    def self.get(url, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("GET", url, headers: headers, timeout: timeout, redirects: redirects)
+    def self.get(url, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("GET", url, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.head(url, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("HEAD", url, headers: headers, timeout: timeout, redirects: redirects)
+    def self.head(url, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("HEAD", url, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.post(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("POST", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects)
+    def self.post(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("POST", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.put(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("PUT", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects)
+    def self.put(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("PUT", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.patch(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("PATCH", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects)
+    def self.patch(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("PATCH", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.delete(url, json: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("DELETE", url, json: json, headers: headers, timeout: timeout, redirects: redirects)
+    def self.delete(url, json: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("DELETE", url, json: json, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.request(verb, url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
+    def self.request(verb, url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
       hdrs = Params.table
       headers.each { |k, v| hdrs[k.to_s] = v.to_s } if headers
       payload = ""
@@ -124,7 +130,50 @@ module Rusp
       elsif !body.nil?
         payload = body.to_s
       end
-      HTTP.perform(verb, url.to_s, hdrs, payload, timeout.to_f, redirects.to_i)
+      HTTP.perform_retrying(verb, url.to_s, hdrs, payload, timeout.to_f, redirects.to_i, retries.to_i)
+    end
+
+    # retries: n tries a failed request again up to n times, after 0.25,
+    # 0.5, 1 ... s (with jitter, at most 30 s; a 429's or 503's Retry-After
+    # in seconds when it gives one, up to the same cap). Retried: a timeout,
+    # a connection refused or broken, and the answers 429, 502, 503 and 504
+    # -- for GET, HEAD, PUT, DELETE and OPTIONS, and for any request that
+    # carries an Idempotency-Key header (a POST without one could act twice).
+    #: (String, String, Hash[String, String], String, Float, Integer, Integer) -> Rusp::HTTPResponse
+    def self.perform_retrying(verb, url, hdrs, payload, timeout, redirects, retries)
+      return HTTP.perform(verb, url, hdrs, payload, timeout, redirects) if retries <= 0 || !HTTP.idempotent?(verb, hdrs)
+      attempt = 0
+      while true
+        wait = 0.0
+        begin
+          res = HTTP.perform(verb, url, hdrs.dup, payload, timeout, redirects) # (a redirect edits its headers)
+          code = res.status
+          return res unless attempt < retries && (code == 429 || code == 502 || code == 503 || code == 504)
+          wait = HTTP.retry_wait(attempt, res["retry-after"].to_s)
+        rescue TimeoutError, ConnectionError => e
+          raise e unless attempt < retries
+          wait = HTTP.retry_wait(attempt, "")
+        end
+        attempt += 1
+        Kernel.sleep(wait)
+      end
+    end
+
+    #: (String, Hash[String, String]) -> bool
+    def self.idempotent?(verb, hdrs)
+      %w[GET HEAD PUT DELETE OPTIONS].include?(verb) || HTTP.header?(hdrs, "idempotency-key")
+    end
+
+    # Seconds before try attempt + 1.
+    #: (Integer, String) -> Float
+    def self.retry_wait(attempt, retry_after)
+      if retry_after.match?(/\A\d+\z/)
+        s = retry_after.to_f
+        return s > 30.0 ? 30.0 : s
+      end
+      base = 0.25 * (2**attempt)
+      base = 30.0 if base > 30.0
+      base / 2 + rand * base / 2
     end
 
     #: (Hash[String, String], String) -> bool
@@ -216,7 +265,7 @@ module Rusp
       rescue Net::TimeoutError => e
         raise TimeoutError, e.message
       rescue Net::Error => e
-        raise Error, e.message
+        raise ConnectionError, e.message
       end
       begin
         if $rusp_http_public_only && !HTTP.public_peer?(sock.fd)
@@ -248,7 +297,7 @@ module Rusp
       rescue Net::TimeoutError
         raise TimeoutError, "timed out waiting for the response"
       rescue Net::Error => e
-        raise Error, "#{host}: #{e.message}"
+        raise ConnectionError, "#{host}: #{e.message}"
       rescue TLS::Error => e
         raise Error, "TLS error from #{host}: #{e.message}"
       ensure

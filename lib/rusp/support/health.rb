@@ -39,6 +39,15 @@ module Rusp
 
   class HealthController < Controller
     def show
+      # Stopping (RUSP_DRAIN_DELAY_MS): out of rotation, still serving.
+      if $rusp_draining
+        if request.wants_json?
+          render json: { "status" => "draining" }, status: 503
+        else
+          render plain: "DRAINING", status: 503
+        end
+        return
+      end
       results = {}
       ok = true
       if HEALTH[2].to_s == "1"

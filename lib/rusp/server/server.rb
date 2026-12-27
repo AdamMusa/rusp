@@ -75,11 +75,18 @@ module Rusp
                   :keepalive_timeout_ms, :header_timeout_ms, :write_timeout_ms, :ws_idle_timeout_ms,
                   :max_header_bytes, :max_body_bytes, :max_connections,
                   :shutdown_grace_ms, :header_total_ms, :body_min_rate, :recycle_mb, :recycle_idle_s,
-                  :min_workers, :worker_idle_s, :worker0_idle_s
+                  :min_workers, :worker_idle_s, :worker0_idle_s, :drain_delay_ms
+    # Settings that do not parse ("PORT=80a", "RUSP_WORKERS=four"): the
+    # server refuses to start and names each one (Rusp.run). A typo used
+    # to read as 0 -- RUSP_WORKERS=four ran one process, no supervisor.
+    attr_reader :errors #: Array[String]
 
     def initialize
+      @errors = [""]
+      @errors.clear
       @host = ENV["HOST"] || "127.0.0.1"
-      @port = (ENV["PORT"] || "3000").to_i
+      @port = env_i("PORT", 3000)
+      @errors << "PORT=#{@port} is not a TCP port (1-65535)" if @port < 0 || @port > 65_535
       # Default: one single-loop worker process per core. Each has its own
       # heap and GC, and a crash takes down one core's connections, not all.
       # RUSP_WORKERS=1 RUSP_THREADS=N keeps state in one shared process.
@@ -105,6 +112,11 @@ module Rusp
       @max_body_bytes = env_i("RUSP_MAX_BODY_BYTES", 8 * 1024 * 1024)
       @max_connections = env_i("RUSP_MAX_CONNECTIONS", 100_000)
       @shutdown_grace_ms = env_i("RUSP_SHUTDOWN_GRACE_MS", 10_000)
+      # On SIGTERM, keep accepting and serving this long first, with the
+      # health check answering 503 and responses asking clients to close
+      # their connections: a load balancer or Kubernetes takes the instance
+      # out of rotation before it stops listening. Then the drain as usual.
+      @drain_delay_ms = env_i("RUSP_DRAIN_DELAY_MS", 0)
       # Memory release (docs/performance-memory.md): a supervised worker
       # that has answered nothing for RUSP_RECYCLE_IDLE_S seconds, holds
       # no connection, and whose footprint has grown RUSP_RECYCLE_MB past
@@ -136,7 +148,13 @@ module Rusp
     #: (String, Integer) -> Integer
     def env_i(name, default)
       v = ENV[name]
-      v.nil? || v.empty? ? default : v.to_i
+      return default if v.nil? || v.empty?
+      t = v.strip
+      unless t.match?(/\A-?\d+\z/)
+        @errors << "#{name}=#{v.inspect} is not a whole number"
+        return default
+      end
+      t.to_i
     end
   end
 
@@ -486,6 +504,7 @@ module Rusp
       @streams = { "" => 0 } # stream name -> its id on the C side, while subscribed here
       @streams.delete("")
       @stream_names = [""] # ... and back
+      @drain_at = 0 # when a SIGTERM's drain delay (RUSP_DRAIN_DELAY_MS) ends
       @idents = CableIdent.table # identifier -> Rusp::CableIdent, while subscribed
       @idents_raw = CableIdent.table # the same by the identifier as JSON escapes it (CableIdent#raw)
       @idents_by_cid = [CableIdent.new("")] # ... and by its id on the C side
@@ -1055,7 +1074,7 @@ module Rusp
         c.out = out
       end
       len = data.bytesize
-      draining = !@accepting
+      draining = !@accepting || $rusp_draining
       while off < len
         body_join(out) unless @body_pend.empty? # (what follows a body goes after it)
         start = off
@@ -1663,7 +1682,14 @@ module Rusp
         recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
         retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
       end
-      if @accepting && Rusp.stopping?
+      if @accepting && Rusp.stopping? && @drain_at == 0
+        @drain_at = now + @cfg.drain_delay_ms
+        if @cfg.drain_delay_ms > 0
+          $rusp_draining = true
+          Rusp.log("stopping in #{@cfg.drain_delay_ms} ms (RUSP_DRAIN_DELAY_MS); the health check answers 503 meanwhile") if @id == 0 && $rusp_hub_slot <= 0
+        end
+      end
+      if @accepting && @drain_at > 0 && now >= @drain_at
         @accepting = false
         el_leave if @el
         watch_listeners(4)
@@ -1712,7 +1738,7 @@ module Rusp
       # tick runs before they are served -- a connection about to be
       # accepted -- and a loop marked idle is never taken for stuck, even
       # in a long request.)
-      idle = @idle_waits > 0 && !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @n_ws == 0 && @stream_conns.empty? && @park_n == 0 && @accepting && !@retiring && @listening &&
+      idle = @idle_waits > 0 && !@worked && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0) && @n_ws == 0 && @stream_conns.empty? && @park_n == 0 && @accepting && !@retiring && @listening && @drain_at == 0 &&
              @passed_head >= @passed_fd.size
       if idle
         @wait_ms = idle_block_ms(now)
@@ -4399,12 +4425,12 @@ module Rusp
                                           Supervision::PERMANENT, 5000, 0, -1)
         end
       when "jobs"
-        SupervisionNative.rusp_sv_c_add(g, "jobs", Supervision::JOBS, JOBS_IDX, Supervision::PERMANENT, @cfg.shutdown_grace_ms + 5000, 0, -1) if Rusp.jobs_enabled?
+        SupervisionNative.rusp_sv_c_add(g, "jobs", Supervision::JOBS, JOBS_IDX, Supervision::PERMANENT, @cfg.shutdown_grace_ms + @cfg.drain_delay_ms + 5000, 0, -1) if Rusp.jobs_enabled?
       when "web"
         w = 0
         while w < n
           # (a worker enforces RUSP_SHUTDOWN_GRACE_MS itself; the kill is the backstop)
-          SupervisionNative.rusp_sv_c_add(g, "", Supervision::WORKER, w, Supervision::PERMANENT, @cfg.shutdown_grace_ms + 2000, 0, -1)
+          SupervisionNative.rusp_sv_c_add(g, "", Supervision::WORKER, w, Supervision::PERMANENT, @cfg.shutdown_grace_ms + @cfg.drain_delay_ms + 2000, 0, -1)
           w += 1
         end
       end

@@ -1,9 +1,17 @@
 # Security regressions at unit level (docs/security.md); the black-box
 # ones are in test/security_feature_test.rb.
 class SecurityTest < Rusp::TestCase
+  # Every HTTP/1.1 request carries one Host field (a request without it
+  # is a 400): added to each head that has none.
+  def with_host(head)
+    b = head.b
+    return b if b.downcase.include?("\r\nhost:") || !b.include?(" HTTP/1.1\r\n".b)
+    b.sub(" HTTP/1.1\r\n".b, " HTTP/1.1\r\nHost: t\r\n".b)
+  end
+
   def parse_status(head)
     pr = Rusp::Parser.new(8192, 1024)
-    r = pr.parse(head.b, 0)
+    r = pr.parse(with_host(head).b, 0)
     r.nil? ? pr.status : 200
   end
 
@@ -129,7 +137,7 @@ class SecurityTest < Rusp::TestCase
 
   def test_remote_ip_takes_the_entry_the_trusted_proxy_appended
     ENV["RUSP_TRUST_PROXY"] = "1"
-    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6, 203.0.113.9\r\n\r\n".b, 0)
+    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nHost: t\r\nX-Forwarded-For: 6.6.6.6, 203.0.113.9\r\n\r\n".b, 0)
     # the client wrote "6.6.6.6"; the proxy appended the address it saw
     assert_equal "203.0.113.9", r.remote_ip
     ENV["RUSP_PROXY_HOPS"] = "2"
@@ -162,11 +170,11 @@ class SecurityTest < Rusp::TestCase
   end
 
   def test_a_form_value_never_reads_as_json_null
-    r = Rusp::Parser.new(8192, 1024).parse("GET /?t=%00null&u=x HTTP/1.1\r\n\r\n".b, 0)
+    r = Rusp::Parser.new(8192, 1024).parse("GET /?t=%00null&u=x HTTP/1.1\r\nHost: t\r\n\r\n".b, 0)
     pr = Rusp::Params.new(r, nil)
     refute_nil pr[:t]
     assert_equal "x", pr[:u]
-    j = Rusp::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
+    j = Rusp::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
     assert_nil Rusp::Params.new(j, nil)[:t] # JSON null still is nil
   end
 
@@ -176,14 +184,14 @@ class SecurityTest < Rusp::TestCase
   # buffer is resumed, not re-walked (and still decodes exactly).
   def test_chunked_body_grown_in_place_resumes
     pr = Rusp::Parser.new(8192, 1_000_000)
-    full = +"POST /u HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+    full = +"POST /u HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n"
     want = +""
     200.times do |i|
       piece = "p#{i};"
       want << piece
       full << piece.bytesize.to_s(16) << ";ext=1\r\n" << piece << "\r\n"
     end
-    full << "0\r\nTrailer: x\r\n\r\nGET /next HTTP/1.1\r\n\r\n"
+    full << "0\r\nTrailer: x\r\n\r\nGET /next HTTP/1.1\r\nHost: t\r\n\r\n"
     buf = "".b
     got = nil
     i = 0
@@ -341,9 +349,9 @@ class SecurityTest < Rusp::TestCase
   # ---- found by the parser fuzzer -------------------------------------------------
 
   def test_absurd_accept_q_values_do_not_raise
-    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=3e300, application/json;q=-1e400, text/plain;q=nan\r\n\r\n".b, 0)
+    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nHost: t\r\nAccept: text/html;q=3e300, application/json;q=-1e400, text/plain;q=nan\r\n\r\n".b, 0)
     assert_equal :html, r.format
-    r2 = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=0.1, application/json;q=33333333333333333333333333\r\n\r\n".b, 0)
+    r2 = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nHost: t\r\nAccept: text/html;q=0.1, application/json;q=33333333333333333333333333\r\n\r\n".b, 0)
     assert_equal :json, r2.format
   end
 

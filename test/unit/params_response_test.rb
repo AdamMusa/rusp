@@ -1,6 +1,7 @@
 # Rusp::Params and Rusp::Response serialization.
 class ParamsTest < Rusp::TestCase
   def request(raw)
+    raw = raw.b.sub(" HTTP/1.1\r\n".b, " HTTP/1.1\r\nHost: t\r\n".b) unless raw.b.downcase.include?("\r\nhost:")
     Rusp::Parser.new(65536, 65536).parse(raw.b, 0)
   end
 
