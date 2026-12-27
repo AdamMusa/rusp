@@ -372,7 +372,23 @@ module RuspCLI
       next unless l.start_with?("after:")
       out << lower_placement(l.delete_prefix("after:"))
     end
-    out << "Rails.rusp_callbacks_to_app\n"
+    roots = $rusp_cli_ctrl_roots
+    out << "Rails.rusp_callbacks_to_app(#{roots.inspect})\n" unless roots.empty?
+    out
+  end
+
+  # The app's controller classes on the framework's base (their chains
+  # take a gem's base callbacks: lower_boot_lines), from its sources.
+  $rusp_cli_ctrl_roots = [""].first(0)
+
+  #: (Array[String]) -> Array[String]
+  def self.lower_controller_roots(files)
+    out = [""].first(0)
+    files.each do |f|
+      File.read(f).scan(/^\s*class\s+([A-Z][\w:]*)\s*<\s*(?:::)?(?:ActionController::(?:Base|API)|Rusp::Controller)\b/) do |m|
+        out << m[0].to_s unless out.include?(m[0].to_s)
+      end
+    end
     out
   end
 

@@ -238,21 +238,31 @@ module Rails
   # (once; the generated program calls it after the gems are loaded).
   # The controller callbacks a gem's concern declares on the controller
   # base (through a load hook or an include the build placed) are the
-  # app's: they apply to its controllers (ApplicationController's chain),
-  # whose dispatch the build generated with the gem's methods, not to the
-  # framework's own controllers. Marked before the boot lines, moved after.
+  # app's: they apply to its controllers (the chains of the app's classes
+  # on the base, `roots`), whose dispatch the build generated with the
+  # gem's methods, not to the framework's own controllers. Marked before
+  # the boot lines, moved after, each where it was declared.
   def self.rusp_callbacks_mark
     $rusp_rails_cb_mark = Rusp::CALLBACKS.size
     nil
   end
 
-  def self.rusp_callbacks_to_app
-    i = $rusp_rails_cb_mark
-    while i < Rusp::CALLBACKS.size
-      cb = Rusp::CALLBACKS[i]
-      cb.owner = "ApplicationController" if cb.owner == "Rusp::Controller"
-      i += 1
+  def self.rusp_callbacks_to_app(roots)
+    list = Rusp::CALLBACKS
+    out = list.first(0)
+    list.each_with_index do |cb, i|
+      if i < $rusp_rails_cb_mark || cb.owner != "Rusp::Controller"
+        out << cb
+        next
+      end
+      roots.each do |r|
+        c = Rusp::Callback.new(r, cb.kind, cb.name, cb.only, cb.except)
+        c.prepend = cb.prepend
+        out << c
+      end
     end
+    list.clear
+    out.each { |cb| list << cb }
     nil
   end
 
@@ -277,11 +287,5 @@ module Rails
 end
 
 $rusp_rails_cb_mark = 0
-
-module Rusp
-  class Callback
-    attr_writer :owner
-  end
-end
 
 require_relative "action_controller"

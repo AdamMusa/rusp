@@ -1872,6 +1872,7 @@ module RuspCLI
     found.each { |g| g.cext_links.each { |a| $rusp_cli_cext_links << a } }
     gems_scan(found, gems_app_sources(root))
     lower_gems(found) # hook mixins and Zeitwerk loaders resolved at build time (cli/lowering.rb)
+    $rusp_cli_ctrl_roots = lower_controller_roots(gems_app_sources(root))
     $rusp_cli_stdlib_own = gems_stdlib_own(found)
     found.each do |g|
       next if g.bundled || g.dir.empty? || !g.cext.empty? || g.wanted_by != "Gemfile"
