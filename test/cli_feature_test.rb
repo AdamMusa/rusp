@@ -212,7 +212,7 @@ class CliTest < Minitest::Test
     assert st.success?, out
     assert_match(/(?:✓|ok)\s+spinel\s/, out)
     assert_match(/(?:✓|ok)\s+sqlite\s/, out)
-    assert_match "The app builds.", out
+    assert_match "No problems found", out
     out, = rusp("help", "test")
     assert_match "rusp test [FILE[:LINE]", out
     out, = rusp("db:rollback", "--help")

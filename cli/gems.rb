@@ -1281,7 +1281,8 @@ module RuspCLI
   def self.gems_toolchain_print
     if $rusp_cli_rusp_print.empty?
       $rusp_cli_spinel_rev = spinel_revision
-      $rusp_cli_rusp_print = $rusp_cli_spinel_rev + "\n" + gems_fingerprint(Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")).sort)
+      # (Spinel by its revision and its binary: another build of one revision probes again)
+      $rusp_cli_rusp_print = $rusp_cli_spinel_rev + " " + toolchain_identity(spinel_bin) + " " + RUSP_VERSION + "\n" + gems_fingerprint(Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")).sort)
     end
     $rusp_cli_rusp_print
   end

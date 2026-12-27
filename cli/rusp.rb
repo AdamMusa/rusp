@@ -5188,6 +5188,7 @@ module RuspCLI
   end
 
   $rusp_cli_defines = [""].first(0)
+  $rusp_cli_check_deep = false
 
   # `rusp build --dev` uses Spinel's --incremental: unchanged C units come
   # from a cache, so a rebuild after a small edit skips most of the C
@@ -5196,6 +5197,10 @@ module RuspCLI
   # part per core, which measured within noise of a single unit
   # (docs/performance-defaults.md).
   def self.spinel_compile(src, out, incremental)
+    if $rusp_cli_check && !$rusp_cli_check_deep # `rusp check` without --deep: the build's own steps only
+      say "rusp check: build steps ok"
+      exit(0)
+    end
     # A new binary must be a new file: on macOS, overwriting an executable
     # in place can get its next launch SIGKILLed (the kernel still holds
     # the old file's code signature). `rusp check` (spinel -c into
@@ -5204,7 +5209,13 @@ module RuspCLI
     argv = [spinel_bin, src, "-o", out]
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
     argv << "-I" << File.expand_path("lib") if app_lib_root? # `require "x"` finds the app's lib/x.rb
-    argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+    if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+      argv << "--incremental"
+      # its unit cache, one per Spinel binary (unless SPINEL_CACHE_DIR is set)
+      if ENV["SPINEL_CACHE_DIR"].to_s.empty?
+        ENV["SPINEL_CACHE_DIR"] = File.join(RUSP_CACHE_DIR, "spinel-units", Rusp::Digest::SHA256.hexdigest(toolchain_identity(spinel_bin))[0, 16].to_s)
+      end
+    end
     # A release build (rusp build) compiles the C as one unit: Spinel splits
     # a unit of 4 MB or more into parts compiled in parallel, and a split
     # binary is larger (hello by 50 KB, page and CRUD by 233 KB) at the same
@@ -6275,10 +6286,10 @@ module RuspCLI
     "features" => "rusp features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
                   "Lists or switches feature flags (Rusp.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
-    "doctor" => "rusp doctor [--fix] [--json]\n\nThe same as rusp check (rusp help check).",
+    "doctor" => "rusp doctor [--fix] [--json] [--deep]\n\nThe same as rusp check (rusp help check).",
     "spinel:install" => "rusp spinel:install [REVISION]\n\nFetches and builds a Spinel revision into ~/.cache/rusp/spinel/<rev>/ (git clone,\ncheckout, make deps && make; RUSP_SPINEL_REPO names another repository,\nRUSP_SPINEL_CACHE another directory). REVISION defaults to the app's rusp.lock,\noutside an app to the revision this Rusp is verified with. The app's builds\nthen use it automatically (SPINEL still overrides it). See docs/tooling.md,\n\"Pinning Spinel\".",
     "spinel:update" => "rusp spinel:update [REVISION]\n\nMoves rusp.lock to another Spinel (default: the revision this Rusp is verified\nwith), installing it when needed, then rebuilds the app and runs its tests\nwith it. A failed build or test puts the old lock back. Commit rusp.lock after.",
-    "check" => "rusp check [--fix] [--json]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can: clones and\nbuilds the pinned Spinel and Fluxpinel into ~/.cache/rusp/spinel/<rev>/, compiles\nSQLite, writes rusp.lock (no sudo, no system packages, no app code changed).\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the probe of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views) and Spinel's\nfront end over the whole program (`spinel -c`: no C compiler), each refusal as\nfile:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
+    "check" => "rusp check [--fix] [--json] [--deep]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can: clones and\nbuilds the pinned Spinel and Fluxpinel into ~/.cache/rusp/spinel/<rev>/, compiles\nSQLite, writes rusp.lock (no sudo, no system packages, no app code changed).\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the scan of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views). Seconds.\n--deep adds what `rusp build` runs anyway, slow on a big app: the gem probes and\nSpinel's front end over the whole program (`spinel -c`: no C compiler), each\nrefusal as file:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
     "gems:check" => "rusp gems:check [--verbose] [--fast]\n\nRusp supports a gem only if Spinel can compile it into the binary. Resolves\nthe Gemfile (vendor/gems, Rusp's own gems/, then the local RubyGems install;\nnothing is fetched), scans each gem's Ruby (C extensions, eval, ObjectSpace,\nbinding, run-time loading...), then compiles a probe app with each gem and\nreports Spinel's refusals by gem, file and line (cached; --fast skips the probe).\nExits 1 when a gem is refused or missing. `rusp build` stops on the same\nrefusals. See docs/tooling.md#gems.",
     "version" => "rusp version\n\nPrints Rusp's version and the Spinel revision it was verified with.",
     "convert" => "rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check]\n(also: rusp migrate-from-rails)\n\nWrites a Rusp app in NEW_APP from an app in the conventional layout\n(app/, config/, db/, lib/, public/, test/); APP is only read. Starts from\nwhat `rusp new` writes, copies the app's code, rewrites the settings files,\nmigrations, require lines and script commands for Rusp, keeps the gems\nSpinel compiles (removing those Rusp has built in, commenting out the\nrest), then runs `rusp build` and writes CONVERSION.md: what was copied,\nrewritten and left out, and what still needs a human (file:line, with a\nsuggested fix). NEW_APP must be empty or missing, unless --force (which\nwrites over its files). --no-check skips the build. See docs/migrating.md."
@@ -6609,8 +6620,12 @@ module RuspCLI
   end
 
   # The interpreter's environment: Rusp's SQLite as a shared library (its
-  # FFI opens it by name) and RUSP_INTERPRETER (the server re-runs itself
-  # with it on a reload).
+  # FFI opens it by name), RUSP_INTERPRETER (the server re-runs itself
+  # with it on a reload), and FLUXPINEL_CACHE, where Fluxpinel keeps the
+  # framework's C compiled: one directory per interpreter binary and Rusp
+  # version (toolchain_identity), so another Fluxpinel -- even one built
+  # from the same Spinel revision -- never loads objects compiled for a
+  # different one. A FLUXPINEL_CACHE already set is left as it is.
   #: (String) -> void
   def self.interpreter_env(interp)
     die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
@@ -6618,6 +6633,18 @@ module RuspCLI
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
     ENV["RUSP_INTERPRETER"] = interp
+    if ENV["FLUXPINEL_CACHE"].to_s.empty?
+      key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
+      ENV["FLUXPINEL_CACHE"] = File.join(RUSP_CACHE_DIR, "fluxpinel", key) # (Fluxpinel makes it, 0700)
+    end
+  end
+
+  # A compiler's or interpreter's identity for cache keys: its path, size
+  # and modification time (a rebuild or another binary is another key).
+  #: (String) -> String
+  def self.toolchain_identity(bin)
+    return bin + " missing" unless File.file?(bin)
+    bin + " " + File.size(bin).to_s + " " + File.mtime(bin).to_i.to_s
   end
 
   # The command line that runs the app in development: [fluxpinel, script]
@@ -6659,7 +6686,7 @@ module RuspCLI
       ["test [FILE[:LINE]] [-n NAME]", "run the app's tests, on Fluxpinel (alias: t)"],
       ["console [ENV] [--sandbox]", "IRB with the app's models, on Fluxpinel (gem rusp_console; alias: c)"],
       ["build", "compile to bin/<app>: release, whole program, one file to deploy"],
-      ["check [--fix] [--json]", "toolchain and app: every problem with its fix (--fix sets up Spinel...)"]
+      ["check [--fix] [--json] [--deep]", "toolchain and app: every problem with its fix (--deep: Spinel's analysis too)"]
     ])
     usage_section("App:", [
       ["destroy KIND NAME", "undo a generator (alias: d)"],
@@ -6765,7 +6792,8 @@ module RuspCLI
       elsif argv[1].to_s == "--sources"
         build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
       elsif argv[1].to_s == "--check"
-        $rusp_cli_check = true # what `rusp check` runs: the build's steps, then spinel -c (cli/check.rb)
+        $rusp_cli_check = true # what `rusp check` runs: the build's steps, then with --deep spinel -c (cli/check.rb)
+        $rusp_cli_check_deep = argv.include?("--deep")
         build
       else
         build

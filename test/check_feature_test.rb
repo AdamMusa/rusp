@@ -71,6 +71,10 @@ class CheckTest < Minitest::Test
     assert_match(/(?:✓|ok)\s+fluxpinel\s/, out)
     assert_match(/(?:✓|ok)\s+lock\s/, out)
     assert_match(/(?:✓|ok)\s+code\s/, out)
+    assert_match "No problems found", out
+    refute_match "The app builds.", out, "plain rusp check stops before Spinel: it cannot say the app builds"
+    out, st = rusp("check", "--deep")
+    assert st.success?, out
     assert_match "The app builds.", out
     data, st, raw = check_json
     assert st.success?, raw
@@ -136,9 +140,13 @@ class CheckTest < Minitest::Test
     assert_match(%r{vendor/gems/plugger-0\.2\.0/lib/plugger\.rb:3: .*plugger 0\.2\.0: eval}, out)
     # (a model: the build's own model step refuses it before Spinel sees it)
     assert_match(%r{app/models/greeter\.rb:\d+: .*define_method}, out)
-    # without the model: Spinel's own refusal of the controller, file:line: construct (why)
+    # without the model: Spinel's own refusal of the controller, file:line:
+    # construct (why) -- Spinel's analysis runs with --deep only
     File.rename(File.join(APP, "app/models/greeter.rb"), File.join(WORK, "greeter.rb"))
-    out2, st2 = rusp("check")
+    out2, = rusp("check")
+    refute_match "calc_controller", out2 # (the refused gems still fail it)
+    assert_match "rusp check --deep", out2
+    out2, st2 = rusp("check", "--deep")
     refute st2.success?, out2
     assert_match(%r{app/controllers/calc_controller\.rb:4: binding \(a call Spinel does not compile\)}, out2)
     assert_match "fix: pass the values explicitly", out2
