@@ -3794,7 +3794,7 @@ module RuspCLI
             end
           elsif word == "include"
             m[2].to_s.scan(/[A-Z][\w:]*/).each { |inc| info.includes << inc.to_s }
-          elsif word == "etag"
+          elsif word == "rusp_etag" # (an `etag { }` block, as cli/lowering.rb writes it)
             decl_names(m[2].to_s).each { |n| info.etaggers << n unless info.etaggers.include?(n) }
           end
         end
@@ -4174,6 +4174,7 @@ module RuspCLI
       m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
     end
     m << "require_relative #{File.join(lib, "rusp/record/base").dump}\n" if uses_db
+    m << "require_relative #{File.join(lib, "rusp/record/prevent_writes").dump}\n" if uses_db && $rusp_cli_prevent_writes
     # cli/frontend.rb: the Vite tag helpers, the Inertia protocol
     m << "require_relative #{File.join(lib, "rusp/view/vite").dump}\n" if vite_used?
     m << "require_relative #{File.join(lib, "rusp/controller/inertia").dump}\n" if inertia_used?
@@ -4219,7 +4220,6 @@ module RuspCLI
       File.write("build/rack_stack.rb", rack)
       m << "require_relative #{File.join(lib, "rusp/server/rack").dump}\n"
       m << "require_relative #{File.join(root, "build/rack_stack").dump}\n"
-      m = "RUSP_RACK = true\n" + m unless compile # (the interpreter gets no -D switches)
     end
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?

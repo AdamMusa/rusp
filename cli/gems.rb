@@ -272,10 +272,16 @@ module RuspCLI
     out = gems_include_roots
     out << "-c" if ENV["RUSP_GEMS_PROBE"] == "1"
     $rusp_cli_cext_links.each { |a| out << "--link" << a } unless ENV["RUSP_GEMS_PROBE"] == "1"
-    $rusp_cli_gem_defines.each { |d| out << "-D" << d }
-    out << "-D" << "RUSP_RACK=true" if $rusp_cli_rack && ENV["RUSP_GEMS_PROBE"] != "1" # (cli/rack.rb)
-    out << "-D" << "RUSP_PREVENT_WRITES=true" if $rusp_cli_prevent_writes
-    out << "-D" << "RUSP_ETAGS=true" if $rusp_cli_etags # (a controller's etag { } parts: cli/rusp.rb dispatch_code)
+    on = [""].first(0)
+    $rusp_cli_gem_defines.each { |d| on << d }
+    on << "RUSP_PREVENT_WRITES=true" if $rusp_cli_prevent_writes
+    on << "RUSP_ETAGS=true" if $rusp_cli_etags # (a controller's etag { } parts: cli/rusp.rb dispatch_code)
+    # every switch said, on or off: only a -D makes Spinel take the constant
+    # as fixed and fold the other branch away (the binary of an app that uses
+    # none of these is the one it was without them)
+    GEMS_SWITCHES.each do |sw|
+      out << "-D" << (on.include?("#{sw}=true") ? "#{sw}=true" : "#{sw}=false")
+    end
     $rusp_cli_spinel_extra.each { |a| out << a }
     out
   end
@@ -817,6 +823,10 @@ module RuspCLI
     end
     out
   end
+
+  # The compile-time switches the gems and their APIs turn on (-D NAME=true),
+  # each passed off otherwise (gems_include_args).
+  GEMS_SWITCHES = %w[RUSP_PROVIDED_API RUSP_GEM_CURRENT RUSP_ETAGS RUSP_PREVENT_WRITES RUSP_STDLIB_DIGEST RUSP_STDLIB_SECURERANDOM]
 
   # Is this gem's API provided by Rusp (GEMS_RUSP_PROVIDED)?
   #: (String) -> bool

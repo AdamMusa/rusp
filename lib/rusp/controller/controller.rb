@@ -124,21 +124,6 @@ module Rusp
   CALLBACKS = []
   RESCUE_RULES = []
 
-  # Compiled in only for a build whose gems use the provided framework API
-  # (rusp build passes -D RUSP_PROVIDED_API=true, cli/gems.rb): a gem's
-  # renderers (Controller::RENDERERS, lib/rusp/provided/action_controller.rb)
-  # and the callbacks a gem's concern declares on the controller base.
-  RUSP_PROVIDED_API = false unless defined?(RUSP_PROVIDED_API)
-  # ...and one whose gems define CurrentAttributes classes (RUSP_GEM_CURRENT=true).
-  RUSP_GEM_CURRENT = false unless defined?(RUSP_GEM_CURRENT)
-  # ...and one whose controllers declare `etag { }` parts (RUSP_ETAGS=true).
-  RUSP_ETAGS = false unless defined?(RUSP_ETAGS)
-
-  # (the build generates the real one when a gem defines CurrentAttributes: cli/lowering.rb)
-  def self.rusp_reset_gem_current
-    nil
-  end
-
   # Controller classes by name ("Api::PostsController" => the class). Filled
   # with literal assignments: by the code `rusp build` generates for the
   # app's controllers, and by the framework for its own (/up, /rusp/jobs).
@@ -221,13 +206,6 @@ module Rusp
     end
 
     # rescue_from RecordNotFound, with: :not_found  (handler takes the error)
-    # etag { current_user.id }: rusp build makes the block a method
-    # (rusp_etag_...) and generates rusp_etag_parts, which fresh_when and
-    # stale? fold into the ETag; the declaration itself records nothing.
-    def self.etag(*names)
-      nil
-    end
-
     def self.rescue_from(klass, with:)
       RESCUE_RULES << RescueRule.new(self.name, klass, with.to_s)
     end
@@ -390,8 +368,7 @@ module Rusp
 
     #: (Rusp::Request, Hash[String, String], Rusp::Route) -> Rusp::Response
     def rusp_process(request, route_params, route)
-      Rusp.rusp_reset_gem_current if RUSP_GEM_CURRENT # a gem's CurrentAttributes start empty (generated: cli/lowering.rb)
-      @request = request
+      Rusp.rusp_reset_gem_current if RUSP_GEM_CURRENT; @request = request # (a gem's CurrentAttributes start empty: cli/lowering.rb)
       @params = nil
       @rusp_route_params = route_params
       @response = Response.new
@@ -546,7 +523,7 @@ module Rusp
       fl = @flash
       fl.commit if fl
       se = @session
-      se.commit if se && !RUSP_RACK # (with Rack middleware: after the chain, Rusp.rack_dispatch)
+      se.commit if se
     end
 
     # ---- rendering -----------------------------------------------------------
@@ -611,22 +588,7 @@ module Rusp
     # render "posts/show" / render json: {...} / render plain: "..." / render html: "..."
     # In a view: render "posts/post", post: p / render partial: "x", collection: list
     def render(template = nil, json: nil, plain: nil, html: nil, body: nil, status: 200, content_type: nil,
-               location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, **rest)
-      # `render name: obj` for a renderer registered under that name
-      # (RENDERERS, filled by a gem): the block runs on the controller with
-      # the object and the other options
-      if RUSP_PROVIDED_API && !rest.empty? && !RENDERERS.empty?
-        rest.each do |k, v|
-          blk = RENDERERS[k]
-          next if blk.nil?
-          opts = rest.reject { |k2, _v| k2 == k }
-          opts[:status] = status unless status == 200
-          opts[:layout] = layout unless layout.nil?
-          opts[:location] = location unless location.nil?
-          opts[:content_type] = content_type unless content_type.nil?
-          return instance_exec(v, opts, &blk)
-        end
-      end
+               location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, **rest); return nil if RUSP_PROVIDED_API && rusp_custom_render(rest, status, layout, location, content_type)
       unless partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view
         return render_partial_value((partial || template).to_s, collection, locals, object, rest)
       end
@@ -807,11 +769,7 @@ module Rusp
     def fresh_when(record = nil, etag: nil, last_modified: nil, public: false)
       src = +""
       src << Rusp.etag_source(record) unless record.nil?
-      src << "|" << Rusp.etag_source(etag) unless etag.nil?
-      if RUSP_ETAGS && !src.empty?
-        parts = rusp_etag_parts # the class's `etag { }` blocks (generated)
-        src << "|" << parts unless parts.empty?
-      end
+      src << "|" << Rusp.etag_source(etag) unless etag.nil?; src << "|" << rusp_etag_parts if RUSP_ETAGS && !src.empty?
       tag = ""
       unless src.empty?
         src << "|" << $rusp_views_digest
@@ -828,13 +786,6 @@ module Rusp
       h["Cache-Control"] = public ? "public" : "max-age=0, private, must-revalidate" unless h.key?("Cache-Control")
       head(:not_modified) if rusp_fresh?(tag, lm)
       nil
-    end
-
-    # The values of the class's `etag { }` blocks, joined (rusp build
-    # generates it for a controller that declares any).
-    #: () -> String
-    def rusp_etag_parts
-      ""
     end
 
     # if stale?(@post) ... render ... end   (false after answering 304)
@@ -981,13 +932,6 @@ module Rusp
     def session
       s = @session
       return s if s
-      if RUSP_RACK
-        # the one a Rack middleware may have opened (env["rack.session"]):
-        # controller and middleware share it, and it is committed after the chain
-        rs = Rusp.rack_session(@request)
-        @session = rs
-        return rs
-      end
       s = Session.new(cookies)
       @session = s
       s
@@ -1337,5 +1281,44 @@ module Rusp
   def self.escape_html_other(s)
     return s unless s.match?(/[&<>"']/)
     s.gsub("&", "&amp;").gsub("<", "&lt;").gsub(">", "&gt;").gsub("\"", "&quot;").gsub("'", "&#39;")
+  end
+
+  # ---- what gems and their APIs switch on (rusp build passes each -D; off,
+  # the calls above fold away and so does what they call) --------------------
+
+  # A build whose gems use the provided framework API (RUSP_PROVIDED_API=true):
+  # a gem's renderers (Controller::RENDERERS, lib/rusp/provided/action_controller.rb)
+  # and the callbacks a gem's concern declares on the controller base.
+  RUSP_PROVIDED_API = false unless defined?(RUSP_PROVIDED_API)
+  # ...one whose gems define CurrentAttributes classes (RUSP_GEM_CURRENT=true).
+  RUSP_GEM_CURRENT = false unless defined?(RUSP_GEM_CURRENT)
+  # ...one whose controllers declare `etag { }` parts (RUSP_ETAGS=true).
+  RUSP_ETAGS = false unless defined?(RUSP_ETAGS)
+
+  # (the build generates the real one when a gem defines CurrentAttributes: cli/lowering.rb)
+  def self.rusp_reset_gem_current
+    nil
+  end
+
+  class Controller
+    # etag { ... }: rusp build makes the block a method and declares it
+    # (`rusp_etag :rusp_etag_...`, cli/lowering.rb); the declaration records
+    # nothing, the generated rusp_etag_parts reads the methods.
+    def self.rusp_etag(*names)
+      nil
+    end
+
+    # The values of the class's `etag { }` blocks, joined (generated for a
+    # controller that declares any).
+    #: () -> String
+    def rusp_etag_parts
+      ""
+    end
+
+    # `render name: obj` for a renderer a gem registered under that name
+    # (lib/rusp/provided/action_controller.rb redefines it). True when one ran.
+    def rusp_custom_render(rest, status, layout, location, content_type)
+      false
+    end
   end
 end

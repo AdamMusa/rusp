@@ -55,8 +55,6 @@ module Rusp
   end
 
   class ReadOnlyRecord < Error; end
-  # A write inside while_preventing_writes.
-  class ReadOnlyError < Error; end
   class StrictLoadingViolationError < Error; end
   class AssociationTypeMismatch < Error; end
   class DeleteRestrictionError < Error; end

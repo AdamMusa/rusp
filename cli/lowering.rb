@@ -408,7 +408,7 @@ module RuspCLI
   #   around_action { |c, a| t { a.call } }   around_action :rusp_cb_1a2b3c_3; def rusp_cb_1a2b3c_3; c = self; a = proc { yield }; t { a.call }; end
   #   rescue_from E do |e| ... end           rescue_from E, with: :rusp_rescue_1a2b3c_4; def rusp_rescue_1a2b3c_4(e)
   #   rescue_from E, with: ->(e) { x }        rescue_from E, with: :rusp_rescue_1a2b3c_5; def rusp_rescue_1a2b3c_5(e) = (x)
-  #   etag { current_user&.id }               etag :rusp_etag_1a2b3c_6; def rusp_etag_1a2b3c_6 = (current_user&.id)
+  #   etag { current_user&.id }               rusp_etag :rusp_etag_1a2b3c_6; def rusp_etag_1a2b3c_6 = (current_user&.id)
   #
   # if:/unless: take a Symbol or a block without parameters (or with the
   # controller as its one); a declaration this cannot read is left as written.
@@ -527,7 +527,7 @@ module RuspCLI
       elsif (m = code.match(/\A\s*etag\s*(?:\{\s*(.*)\}\s*|do\s*)\z/))
         n += 1
         name = "rusp_etag_#{key}_#{n}"
-        line = m[1].nil? || code.match?(/\bdo\s*\z/) ? "#{ind}etag :#{name}; def #{name}\n" : "#{ind}etag :#{name}; def #{name} = (#{m[1].to_s.strip})\n"
+        line = m[1].nil? || code.match?(/\bdo\s*\z/) ? "#{ind}rusp_etag :#{name}; def #{name}\n" : "#{ind}rusp_etag :#{name}; def #{name} = (#{m[1].to_s.strip})\n"
       end
       out << line
     end

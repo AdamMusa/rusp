@@ -6,8 +6,8 @@
 # Compiled in only for an app or gem that registers one. `rusp build` reads
 # the registrations from the source and writes build/rack_stack.rb, which
 # builds the chain once with literal constructor calls
-# (Rusp::RackStack.build), loads this file, and compiles the request path's
-# Rack branch in (-D RUSP_RACK=true). Every other app has none of it.
+# (Rusp::RackStack.build), and loads this file, which puts the chain in
+# App#call and shares the session with it. Every other app has none of it.
 #
 # The env is a view of the request already parsed (RackEnv): REQUEST_METHOD,
 # PATH_INFO, QUERY_STRING, SERVER_NAME, SERVER_PORT, rack.url_scheme,
@@ -169,6 +169,34 @@ module Rusp
   end
 
   class App
+    # App#call with the Rack chain in front of Rusp's own path. (This file is
+    # loaded only for an app with a chain, so every other app keeps
+    # lib/rusp/controller/app.rb's call as it is; keep the two in step.)
+    #: (Rusp::Request) -> Rusp::Response
+    def call(request)
+      t0 = @log_requests ? Native.rusp_now_ms : 0
+      Telemetry.request_start(request) if $rusp_telemetry # telemetry hook
+      ah = @allowed_hosts
+      if ah && !App.host_allowed?(request.host_name, ah)
+        return error_response(403, "Blocked host: #{request.host_name}", request)
+      end
+      mt = @maintenance
+      if mt
+        mr = Maintenance.response(request, mt)
+        return mr if mr
+      end
+      response = Rusp.rack_dispatch(request)
+      request.cleanup_uploads
+      return response if response.equal?(PARKED) # (run again later: not logged yet)
+      if @log_requests
+        rid = Logging.request_id(request)
+        response.headers["X-Request-Id"] = rid
+        Logging.request(request, response, Native.rusp_now_ms - t0, rid)
+      end
+      Telemetry.request_stop(request, response) if $rusp_telemetry # telemetry hook
+      response
+    end
+
     # The path a request takes without Rack (Rusp.use middleware, CORS,
     # routing, the controller).
     #: (Rusp::Request) -> Rusp::Response
@@ -199,7 +227,37 @@ module Rusp
     s
   end
 
-  # One request through the Rack chain (App#call when RUSP_RACK).
+  class Session
+    # Read from the cookie yet? (A middleware leaves an unread session alone.)
+    def loaded?
+      !@data.nil?
+    end
+
+    # The cookies a commit writes to (the session a Rack middleware opened
+    # before the controller's response existed, committed on the final one).
+    def rusp_cookies=(c)
+      @cookies = c
+    end
+  end
+
+  class Controller
+    # The request's session is the one its Rack middleware share
+    # (env["rack.session"]), committed after the chain (Rusp.rack_dispatch).
+    def session
+      s = @session
+      return s if s
+      s = Rusp.rack_session(@request)
+      @session = s
+      s
+    end
+
+    def rusp_finalize
+      fl = @flash
+      fl.commit if fl # (into the session, which the chain's end commits)
+    end
+  end
+
+  # One request through the Rack chain (App#call, above).
   #: (Rusp::Request) -> Rusp::Response
   def self.rack_dispatch(request)
     $rusp_rack_session = nil

@@ -162,10 +162,7 @@ module Rusp
           next if skipped.include?(cb.name)
           kind = cb.kind
           if kind == "around"
-            id = klass.rusp_around_id(cb.name)
-            # (one a gem's concern declared on the controller base reaches the
-            # controllers rusp build generated dispatch for, not the framework's own)
-            next if RUSP_PROVIDED_API && id < 0 && cb.owner == "Rusp::Controller"
+            id = klass.rusp_around_id(cb.name); next if RUSP_PROVIDED_API && id < 0 && cb.owner == "Rusp::Controller" # (a gem concern's, on the base: the app's controllers only)
             raise BootError, "#{cname}: around_action :#{cb.name} names no method of the controller" if id < 0
             route.around << id
             route.chain_kinds << 2
@@ -173,8 +170,7 @@ module Rusp
             next
           end
           next unless kind == "before" || kind == "after"
-          id = klass.rusp_callback_id(cb.name)
-          next if RUSP_PROVIDED_API && id < 0 && cb.owner == "Rusp::Controller"
+          id = klass.rusp_callback_id(cb.name); next if RUSP_PROVIDED_API && id < 0 && cb.owner == "Rusp::Controller"
           raise BootError, "#{cname}: #{kind}_action :#{cb.name} names no method of the controller" if id < 0
           if kind == "before"
             route.before << id
@@ -235,9 +231,7 @@ module Rusp
       end
       cors = @cors
       mws = @middleware
-      response = if RUSP_RACK
-                   Rusp.rack_dispatch(request) # the app's Rack middleware (lib/rusp/server/rack.rb)
-                 elsif mws.empty?
+      response = if mws.empty?
                    cors.nil? ? dispatch(request) : dispatch_cors(request, cors)
                  else
                    dispatch_middleware(request, mws, cors)
@@ -471,26 +465,12 @@ module Rusp
   # feature (cli/rusp.rb spinel_compile): Inertia pages, `spa "/x"` routes,
   # public/404.html-style error pages. Off, their code folds away.
   RUSP_INERTIA = false unless defined?(RUSP_INERTIA)
-  # Rack middleware registered by the app or a gem: rusp build passes
-  # -D RUSP_RACK=true and loads lib/rusp/server/rack.rb (cli/rack.rb).
-  RUSP_RACK = false unless defined?(RUSP_RACK)
   RUSP_SPA = false unless defined?(RUSP_SPA)
   RUSP_ERROR_PAGES = false unless defined?(RUSP_ERROR_PAGES)
 
   #: (Rusp::Request) -> Rusp::Response?
   def self.inertia_conflict(request)
     nil
-  end
-
-  # (lib/rusp/server/rack.rb redefines these for an app with Rack middleware)
-  #: (Rusp::Request) -> Rusp::Response
-  def self.rack_dispatch(request)
-    Response.new
-  end
-
-  #: (Rusp::Request) -> Rusp::Session
-  def self.rack_session(request)
-    Session.new(Cookies.new(request, Response.new))
   end
 
   #: (String) -> void

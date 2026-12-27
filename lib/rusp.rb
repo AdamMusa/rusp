@@ -31,18 +31,13 @@ require_relative "rusp/view/turbo"
 require_relative "rusp/view/live"
 require_relative "rusp/telemetry/telemetry" # telemetry: events, metrics, traces (off unless enabled)
 
-# Rusp implements these itself (lib/rusp/{json,base64,digest,secure_random}.rb,
-# Ruby over OS APIs, no Spinel packages); application code reaches them
-# under the names it knows. A program whose gems require Spinel's own
-# digest or securerandom (openssl requires digest) keeps those names for
-# them: rusp build passes -D RUSP_STDLIB_DIGEST=true / RUSP_STDLIB_SECURERANDOM=true
-# (cli/gems.rb), and Rusp's code names its own as Rusp::Digest / Rusp::SecureRandom.
-RUSP_STDLIB_DIGEST = false unless defined?(RUSP_STDLIB_DIGEST)
-RUSP_STDLIB_SECURERANDOM = false unless defined?(RUSP_STDLIB_SECURERANDOM)
+# Rusp implements these itself (lib/rusp/{json,base64,digest,secure_random}.rb, Ruby over OS APIs,
+# no Spinel packages); application code reaches them under the names it knows (Digest and SecureRandom
+# stay Spinel's when a gem requires them: -D RUSP_STDLIB_DIGEST / RUSP_STDLIB_SECURERANDOM, cli/gems.rb).
 JSON = Rusp::JSON
 Base64 = Rusp::Base64
-Digest = Rusp::Digest unless RUSP_STDLIB_DIGEST
-SecureRandom = Rusp::SecureRandom unless RUSP_STDLIB_SECURERANDOM
+Digest = Rusp::Digest unless defined?(RUSP_STDLIB_DIGEST) && RUSP_STDLIB_DIGEST
+SecureRandom = Rusp::SecureRandom unless defined?(RUSP_STDLIB_SECURERANDOM) && RUSP_STDLIB_SECURERANDOM
 
 $rusp_stopping = false
 # Set by the event loop for the request it dispatches when it can retry

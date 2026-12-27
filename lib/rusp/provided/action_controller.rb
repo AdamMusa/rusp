@@ -9,6 +9,25 @@ module Rusp
     # `render name: obj` runs the block on the controller (Controller#render).
     RENDERERS = {} #: Hash[Symbol, Proc]
 
+    # render name: obj, through the renderer registered under `name`: the
+    # block runs on the controller with the object and the other options.
+    # True when one ran.
+    def rusp_custom_render(rest, status, layout, location, content_type)
+      return false if rest.empty? || RENDERERS.empty?
+      rest.each do |k, v|
+        blk = RENDERERS[k]
+        next if blk.nil?
+        opts = rest.reject { |k2, _v| k2 == k }
+        opts[:status] = status unless status == 200
+        opts[:layout] = layout unless layout.nil?
+        opts[:location] = location unless location.nil?
+        opts[:content_type] = content_type unless content_type.nil?
+        instance_exec(v, opts, &blk)
+        return true
+      end
+      false
+    end
+
     # helper_method :current_policy / helper MyGem::Helper: a view renders
     # with the controller as its context, so the controller's methods are
     # already the view's (nothing to declare).

@@ -47,12 +47,6 @@ module Rusp
   # statement.
   $rusp_multi_db = false
 
-  # A program that calls while_preventing_writes (rusp build reads the
-  # app's and its gems' code: -D RUSP_PREVENT_WRITES=true); off, the write
-  # path has no check.
-  RUSP_PREVENT_WRITES = false unless defined?(RUSP_PREVENT_WRITES)
-  $rusp_preventing_writes = false if RUSP_PREVENT_WRITES
-
   module DB
     @@conn = nil
     @@pid = 0
@@ -171,24 +165,11 @@ module Rusp
       DB.disconnect_remote
     end
 
-    # while_preventing_writes: a write raises ReadOnlyError (compiled in
-    # only for an app or gem that calls it: -D RUSP_PREVENT_WRITES=true).
-    #: (String) -> void
-    def self.refuse_write(sql)
-      raise ReadOnlyError, "Write query attempted while in readonly mode: #{sql}"
-    end
-
-    #: (String) -> bool
-    def self.write_sql?(sql)
-      sql.match?(/\A\s*(INSERT|UPDATE|DELETE|REPLACE|UPSERT|CREATE|DROP|ALTER|TRUNCATE)\b/i)
-    end
-
     # Rows as Hashes keyed by column name (migrations, framework tables,
     # raw SQL). Models load through `query`, straight off the statement.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
-      DB.refuse_write(sql) if RUSP_PREVENT_WRITES && $rusp_preventing_writes && DB.write_sql?(sql)
-      DB.route(sql, binds) if $rusp_multi_db
+      DB.refuse_write(sql) if RUSP_PREVENT_WRITES && $rusp_preventing_writes && DB.write_sql?(sql); DB.route(sql, binds) if $rusp_multi_db
       DB.qc_write(sql) if $rusp_qc_on # (raw SQL may write)
       @@queries += 1
       return DB.remote_execute(sql, binds) if DB.kind > 0
@@ -448,8 +429,7 @@ module Rusp
     # stepped once off the cached statement, no row list; elsewhere as
     # execute.
     def self.write(sql, binds)
-      DB.refuse_write(sql) if RUSP_PREVENT_WRITES && $rusp_preventing_writes
-      DB.qc_clear if $rusp_qc_on
+      DB.refuse_write(sql) if RUSP_PREVENT_WRITES && $rusp_preventing_writes; DB.qc_clear if $rusp_qc_on
       if DB.kind > 0
         DB.execute(sql, binds)
         return nil
@@ -1456,112 +1436,6 @@ module Rusp
       q = DB.quote_name(t)
       QUOTED_TABLES[t] = q
       q
-    end
-
-    # ActiveRecord::Base.while_preventing_writes { ... }: inside the block
-    # (in this request) a write raises ReadOnlyError; reads run.
-    def self.while_preventing_writes(enabled = true)
-      was = $rusp_preventing_writes
-      $rusp_preventing_writes = enabled
-      begin
-        yield
-      ensure
-        $rusp_preventing_writes = was
-      end
-    end
-
-    def self.preventing_writes?
-      $rusp_preventing_writes
-    end
-
-    # ---- sanitizing SQL fragments ------------------------------------------
-
-    # A user's text for a LIKE pattern, its wildcards taken literally:
-    #   where("title LIKE ?", "%" + sanitize_sql_like(params[:q]) + "%")
-    # The escape character (a backslash unless given) and % and _ get the
-    # escape character in front; pair the pattern with ESCAPE where the
-    # database does not take a backslash by default.
-    #: (String, ?String) -> String
-    def self.sanitize_sql_like(string, escape_character = "\\")
-      out = +""
-      string.to_s.each_char do |ch|
-        out << escape_character if ch == escape_character || ch == "%" || ch == "_"
-        out << ch
-      end
-      out
-    end
-
-    # ["name = ? AND age > ?", name, 18] or ["name = :name", { name: x }]:
-    # the fragment with each bind quoted (an Array as a comma list).
-    #: (Array[untyped]) -> String
-    def self.sanitize_sql_array(ary)
-      sql = ary[0].to_s
-      binds = ary[1..] || []
-      if binds.length == 1 && binds[0].is_a?(Hash)
-        named = binds[0]
-        out = +""
-        i = 0
-        while i < sql.length
-          ch = sql[i]
-          if ch == ":" && sql[i + 1] == ":"
-            out << "::"
-            i += 2
-          elsif ch == ":" && i + 1 < sql.length && sql[i + 1].to_s.match?(/[a-z_]/i)
-            j = i + 1
-            j += 1 while j < sql.length && sql[j].to_s.match?(/\w/)
-            key = sql[(i + 1)...j].to_s
-            found = false
-            v = nil
-            named.each do |k, val|
-              next if found || k.to_s != key
-              found = true
-              v = val
-            end
-            raise ArgumentError, "missing value for :#{key} in #{sql}" unless found
-            out << Record.sanitize_bind(v)
-            i = j
-          else
-            out << ch
-            i += 1
-          end
-        end
-        return out
-      end
-      out = +""
-      n = 0
-      sql.each_char do |ch|
-        if ch == "?"
-          raise ArgumentError, "wrong number of bind variables (#{binds.length} for #{sql.count("?")}) in: #{sql}" if n >= binds.length
-          out << Record.sanitize_bind(binds[n])
-          n += 1
-        else
-          out << ch
-        end
-      end
-      raise ArgumentError, "wrong number of bind variables (#{binds.length} for #{n}) in: #{sql}" if n != binds.length
-      out
-    end
-
-    # A condition as where() takes it: an Array is sanitized
-    # (sanitize_sql_array), a String is kept, nil or "" is nil.
-    def self.sanitize_sql_for_conditions(condition)
-      return nil if condition.nil? || (condition.is_a?(String) && condition.empty?)
-      condition.is_a?(Array) ? sanitize_sql_array(condition) : condition.to_s
-    end
-
-    def self.sanitize_sql(condition)
-      sanitize_sql_for_conditions(condition)
-    end
-
-    # One bind of sanitize_sql_array: quoted, an Array as a comma list
-    # ("NULL" for an empty one).
-    def self.sanitize_bind(v)
-      if v.is_a?(Array)
-        return "NULL" if v.empty?
-        v.map { |x| DB.quote(x) }.join(",")
-      else
-        DB.quote(v)
-      end
     end
 
     # The class at the top of a single-table-inheritance hierarchy (rusp
@@ -4150,5 +4024,115 @@ module Rusp
 
   def self.write_batch_failed?
     DB.batch_take_failed
+  end
+
+  # A program that calls while_preventing_writes (rusp build reads the
+  # app's and its gems' code: -D RUSP_PREVENT_WRITES=true, and loads
+  # lib/rusp/record/prevent_writes.rb); off, the write path has no check.
+  RUSP_PREVENT_WRITES = false unless defined?(RUSP_PREVENT_WRITES)
+
+  module DB
+    # (lib/rusp/record/prevent_writes.rb redefines it: a write raises ReadOnlyError)
+    #: (String) -> void
+    def self.refuse_write(sql)
+      nil
+    end
+
+    #: (String) -> bool
+    def self.write_sql?(sql)
+      sql.match?(/\A\s*(INSERT|UPDATE|DELETE|REPLACE|UPSERT|CREATE|DROP|ALTER|TRUNCATE)\b/i)
+    end
+  end
+
+  class Record
+    # ---- sanitizing SQL fragments ------------------------------------------
+
+    # A user's text for a LIKE pattern, its wildcards taken literally:
+    #   where("title LIKE ?", "%" + sanitize_sql_like(params[:q]) + "%")
+    # The escape character (a backslash unless given) and % and _ get the
+    # escape character in front; pair the pattern with ESCAPE where the
+    # database does not take a backslash by default.
+    #: (String, ?String) -> String
+    def self.sanitize_sql_like(string, escape_character = "\\")
+      out = +""
+      string.to_s.each_char do |ch|
+        out << escape_character if ch == escape_character || ch == "%" || ch == "_"
+        out << ch
+      end
+      out
+    end
+
+    # ["name = ? AND age > ?", name, 18] or ["name = :name", { name: x }]:
+    # the fragment with each bind quoted (an Array as a comma list).
+    #: (Array[untyped]) -> String
+    def self.sanitize_sql_array(ary)
+      sql = ary[0].to_s
+      binds = ary[1..] || []
+      if binds.length == 1 && binds[0].is_a?(Hash)
+        named = binds[0]
+        out = +""
+        i = 0
+        while i < sql.length
+          ch = sql[i]
+          if ch == ":" && sql[i + 1] == ":"
+            out << "::"
+            i += 2
+          elsif ch == ":" && i + 1 < sql.length && sql[i + 1].to_s.match?(/[a-z_]/i)
+            j = i + 1
+            j += 1 while j < sql.length && sql[j].to_s.match?(/\w/)
+            key = sql[(i + 1)...j].to_s
+            found = false
+            v = nil
+            named.each do |k, val|
+              next if found || k.to_s != key
+              found = true
+              v = val
+            end
+            raise ArgumentError, "missing value for :#{key} in #{sql}" unless found
+            out << Record.sanitize_bind(v)
+            i = j
+          else
+            out << ch
+            i += 1
+          end
+        end
+        return out
+      end
+      out = +""
+      n = 0
+      sql.each_char do |ch|
+        if ch == "?"
+          raise ArgumentError, "wrong number of bind variables (#{binds.length} for #{sql.count("?")}) in: #{sql}" if n >= binds.length
+          out << Record.sanitize_bind(binds[n])
+          n += 1
+        else
+          out << ch
+        end
+      end
+      raise ArgumentError, "wrong number of bind variables (#{binds.length} for #{n}) in: #{sql}" if n != binds.length
+      out
+    end
+
+    # A condition as where() takes it: an Array is sanitized
+    # (sanitize_sql_array), a String is kept, nil or "" is nil.
+    def self.sanitize_sql_for_conditions(condition)
+      return nil if condition.nil? || (condition.is_a?(String) && condition.empty?)
+      condition.is_a?(Array) ? sanitize_sql_array(condition) : condition.to_s
+    end
+
+    def self.sanitize_sql(condition)
+      sanitize_sql_for_conditions(condition)
+    end
+
+    # One bind of sanitize_sql_array: quoted, an Array as a comma list
+    # ("NULL" for an empty one).
+    def self.sanitize_bind(v)
+      if v.is_a?(Array)
+        return "NULL" if v.empty?
+        v.map { |x| DB.quote(x) }.join(",")
+      else
+        DB.quote(v)
+      end
+    end
   end
 end

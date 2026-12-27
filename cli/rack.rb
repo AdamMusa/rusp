@@ -22,8 +22,8 @@
 # An anchor that is not in the chain (one of the framework's own middleware
 # names) places the class outermost. A registration with a block, or whose
 # class is not a constant, is reported and left out. With no registration
-# there is no file, no -D RUSP_RACK=true, and the request path is the one
-# every app has.
+# there is no file and lib/rusp/server/rack.rb is not loaded: the request
+# path is the one every app has.
 module RuspCLI
   $rusp_cli_rack = false
   $rusp_cli_prevent_writes = false # (cli/rusp.rb: while_preventing_writes used)

@@ -458,8 +458,9 @@ controller API) answers `session`, `headers["X-Name"]`, `path`, the
 method predicates and `xhr?` from the same env.
 
 An app (and its gems) that registers none has none of this: no stack
-file, and the request path's Rack branch folds away (`-D RUSP_RACK=true`
-only with a chain), so its binary is the same as without the feature.
+file and no Rack code (lib/rusp/server/rack.rb, which puts the chain in
+the request path, is loaded only with a chain), so its binary is the same
+as without the feature.
 
 ## Controller callbacks
 
