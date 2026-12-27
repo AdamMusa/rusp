@@ -24,6 +24,7 @@ Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and
 
 - **One style for every command**: a right-aligned status column coloured per word (`create`, `identical`, `skip`, `conflict`...), checklists with the fix under each problem in `rusp check` and `rusp doctor`, a Next steps frame after `rusp new`, elapsed times and sizes. Colour only on a terminal, never with `NO_COLOR` or `RUSP_NO_COLOR`; ASCII marks outside a UTF-8 locale.
 - **Setting Rusp up says what it does.** A command run before the setup says what Rusp needs and how big it is, and on a terminal asks "Download now? [Y/n]". Each download shows its progress (size, bar, percentage, speed) and then that it was verified; a dropped connection, a timeout or a server error is retried, and Spinel is never built from source without saying so.
+- `rusp upgrade 0.1.0.alpha3` adds `gem "rusp_linter"` and `gem "rusp_console"` to the app's development group when its Gemfile lacks them, and moving back to an earlier version takes them out.
 
 ### How the release is checked
 
