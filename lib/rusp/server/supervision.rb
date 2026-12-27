@@ -345,8 +345,39 @@ module Rusp
 
       static int sv_alive(int64_t pid) { return pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM); }
 
+      /* Has the lock's holder died? Gone, or a zombie: a process that
+         exited but is not reaped yet still answers kill(pid, 0), and the
+         one that would reap it may be the master spinning here -- waiting
+         for it would never end. */
+      static int sv_holder_dead(int64_t pid) {
+        if (pid <= 0) return 0;
+        if (kill((pid_t)pid, 0) != 0) return errno == ESRCH;
+      #if defined(__APPLE__)
+      #ifndef SZOMB
+      #define SZOMB 5 /* <sys/proc.h>: exited, not yet reaped */
+      #endif
+        struct proc_bsdinfo bi;
+        if (proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof bi) == (int)sizeof bi)
+          return bi.pbi_status == SZOMB;
+        return 0;
+      #elif defined(__linux__)
+        char path[64], buf[256];
+        snprintf(path, sizeof path, "/proc/%lld/stat", (long long)pid);
+        FILE *f = fopen(path, "r");
+        if (!f) return 0;
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        char *rp = strrchr(buf, ')'); /* (the command may hold spaces and parentheses) */
+        return rp && rp[1] == ' ' && rp[2] == 'Z';
+      #else
+        return 0;
+      #endif
+      }
+
       /* The table's lock: held for a few loads and stores, never across a
-         call that can block; a holder that died is taken over. */
+         call that can block; a holder that died (or is a zombie) is taken
+         over. */
       static void sv_lock(sv_board *b) {
         int64_t me = (int64_t)getpid();
         int spins = 0;
@@ -355,7 +386,7 @@ module Rusp
           if (__atomic_compare_exchange_n(&b->lock, &z, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
           if (++spins >= 1000) {
             spins = 0;
-            if (z > 0 && kill((pid_t)z, 0) != 0 && errno == ESRCH)
+            if (sv_holder_dead(z))
               __atomic_compare_exchange_n(&b->lock, &z, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
             sched_yield();
           }

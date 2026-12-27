@@ -3,4 +3,4 @@
 # the app to another one (docs/tooling.md, "Pinning Spinel").
 spinel 76523c459a8b15a454449bb0f5e19cba3f3333af
 spinel_repo https://github.com/matz/spinel.git
-rusp 0.1.0.alpha1
+rusp 0.1.0.alpha2

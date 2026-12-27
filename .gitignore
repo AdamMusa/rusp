@@ -50,6 +50,16 @@ bench/bun-hello/
 bench/loadgen/
 bench/wsload/
 bench/crudload/
+# the supervision/concurrency rivals and their load generator (bench/sup_run.rb)
+bench/conc-go/
+bench/conc-rust/
+bench/conc-elixir/
+bench/conc-c/
+bench/fault-go/
+bench/fault-rust/
+bench/fault-phoenix/
+bench/fault-c/
+bench/supload/
 
 # Local tools, not published: the Facet->Rusp rename and the comment cleanup (their tables quote the old text).
 script/strip_framework_comparisons.rb

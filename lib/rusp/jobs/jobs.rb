@@ -928,10 +928,14 @@ module Rusp
 
       static volatile sig_atomic_t rusp_jobs_asked;
       static void rusp_jobs_on_signal(int sig) { (void)sig; rusp_jobs_asked = 1; }
+      /* the master that listens, recorded before it forks: its workers
+         inherit it */
+      static pid_t rusp_jobs_master;
 
       /* Master: SIGUSR2 (from a worker that queued a job) asks for the
          job runner. 0, or -1 if the handler could not be installed. */
       long rusp_jobs_listen(void) {
+        rusp_jobs_master = getpid();
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
         sa.sa_handler = rusp_jobs_on_signal;
@@ -947,10 +951,14 @@ module Rusp
          it stays ignored until the new program installs its handler. */
       long rusp_jobs_ignore(void) { return signal(SIGUSR2, SIG_IGN) == SIG_ERR ? -1 : 0; }
 
-      /* Worker: wake the master (its parent) after queueing a job. */
+      /* Worker: wake the master after queueing a job -- the one recorded
+         at listen, and only while it is still this process's parent: a
+         worker whose master died was reparented, and the process that
+         adopted it (init, a service manager) must not get the signal. */
       long rusp_jobs_wake(void) {
-        pid_t p = getppid();
-        return p > 1 ? (long)kill(p, SIGUSR2) : -1;
+        pid_t m = rusp_jobs_master;
+        if (m <= 1 || getppid() != m) return -1;
+        return (long)kill(m, SIGUSR2);
       }
     C
 
