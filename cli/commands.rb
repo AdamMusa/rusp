@@ -11,7 +11,7 @@
 #   - commands done here: about, notes, stats, secret, log:clear,
 #     tmp:clear, middleware, initializers, time:zones, boot,
 #     unused_routes, test:<folder>, db:migrate:reset, db:seed:replant,
-#     db:system:change, credentials:fetch, credentials:keys;
+#     db:system:change (credentials:* are cli/credentials.rb);
 #   - commands with nothing to do in a Rusp app answer with one line
 #     saying what to use instead, and exit 0 (POINTERS).
 module RuspCLI
@@ -61,7 +61,6 @@ module RuspCLI
     ["db:schema:cache:dump", "the schema is compiled into the binary from db/migrate, so there is no schema cache file"],
     ["db:schema:cache:clear", "the schema is compiled into the binary from db/migrate, so there is no schema cache file"],
     ["db:test:prepare", "rusp test builds a fresh database from the migrations on every run"],
-    ["credentials:diff", "config/credentials.yml.enc stays encrypted in git; rusp credentials:show prints it decrypted"],
     ["encrypted:edit", "Rusp keeps secrets in one encrypted file: rusp credentials:edit"],
     ["encrypted:show", "Rusp keeps secrets in one encrypted file: rusp credentials:show"],
     ["test:generators", "an app has no generators of its own: Rusp's are built into the rusp command"]
@@ -106,7 +105,7 @@ module RuspCLI
     when "about" then cmd_about
     when "notes" then cmd_notes(rest)
     when "stats" then cmd_stats
-    when "secret" then say(Rusp::Credentials.generate_key + Rusp::Credentials.generate_key)
+    when "secret" then say(Rusp::Credentials.generate_secret)
     when "log:clear" then cmd_log_clear
     when "tmp:clear" then cmd_tmp_clear
     when "middleware" then cmd_middleware
@@ -122,8 +121,6 @@ module RuspCLI
     when "db:migrate:reset" then cmd_db_steps(["db:drop", "db:create", "db:migrate"])
     when "db:seed:replant" then cmd_db_steps(["db:reset"])
     when "db:system:change" then cmd_db_system_change(rest)
-    when "credentials:fetch" then cmd_credentials_fetch(rest)
-    when "credentials:keys" then cmd_credentials_keys
     else
       line = pointer_line(base)
       return false if line.empty?
@@ -661,7 +658,7 @@ module RuspCLI
     !File.read(file).match?(/^\s*def\s+#{action}\b/)
   end
 
-  # ---- runner, dbconsole, credentials options --------------------------------------
+  # ---- runner and dbconsole options ---------------------------------------------
 
   # rusp runner [-e ENV] CODE | FILE | - : -e sets RUSP_ENV, "-" reads the
   # code from standard input.
@@ -725,32 +722,6 @@ module RuspCLI
       i += 1
     end
     out
-  end
-
-  # credentials:edit / credentials:show -e ENV: one file serves every environment.
-  #: (Array[String]) -> void
-  def self.credentials_options(argv)
-    argv.each_with_index do |a, i|
-      next unless a == "-e" || a == "--environment" || a.start_with?("--environment=")
-      env = a.include?("=") ? a.split("=")[1].to_s : argv[i + 1].to_s
-      say "        note  one encrypted file, config/credentials.yml.enc, serves every environment; settings for #{env} alone go in config/environments/#{env}.rb"
-    end
-  end
-
-  #: (Array[String]) -> void
-  def self.cmd_credentials_fetch(args)
-    path = args[0].to_s
-    die("usage: rusp credentials:fetch PATH (e.g. aws.access_key_id)") if path.empty?
-    die("no config/credentials.yml.enc (rusp credentials:edit creates it)") unless File.exist?("config/credentials.yml.enc")
-    data = Rusp::Credentials.parse(credentials_plain(credentials_key(false)))
-    die("no #{path} in the credentials (rusp credentials:keys lists them)") unless data.key?(path)
-    say data[path].to_s
-  end
-
-  #: () -> void
-  def self.cmd_credentials_keys
-    die("no config/credentials.yml.enc (rusp credentials:edit creates it)") unless File.exist?("config/credentials.yml.enc")
-    Rusp::Credentials.parse(credentials_plain(credentials_key(false))).keys.sort.each { |k| say k }
   end
 
   # ---- db -------------------------------------------------------------------------
@@ -1184,8 +1155,9 @@ module RuspCLI
     "db:migrate:redo" => "rusp db:migrate:redo [STEP=n]\n\nRolls back the last n migrations (default 1) and applies them again.",
     "db:migrate:up" => "rusp db:migrate:up VERSION=x\n\nApplies one migration.",
     "db:migrate:down" => "rusp db:migrate:down VERSION=x\n\nUndoes one migration.",
-    "credentials:fetch" => "rusp credentials:fetch PATH\n\nPrints one value of the decrypted credentials (aws.access_key_id for a nested key).",
-    "credentials:keys" => "rusp credentials:keys\n\nLists the paths of the keys in the decrypted credentials.",
+    "credentials:fetch" => "rusp credentials:fetch PATH [-e ENV]\n\nPrints one value of the decrypted credentials (aws.access_key_id for a nested key).",
+    "credentials:keys" => "rusp credentials:keys [-e ENV]\n\nLists the paths of the keys in the decrypted credentials.",
+    "credentials:diff" => "rusp credentials:diff --enroll | --disenroll | PATH\n\n--enroll adds the credentials files to .gitattributes (diff=rails_credentials), and\nrusp credentials:edit then sets up the git diff driver, so `git diff` shows them\ndecrypted; --disenroll takes them out. With PATH, prints the file decrypted (what git runs).",
     "help" => "rusp help [COMMAND]   (also: rusp COMMAND --help, -h)\n\nThe list of commands, or one command's details."
   }
 

@@ -74,10 +74,10 @@ assets:reveal:full | pointer | app/assets, app/javascript, public/
 boot | implemented | rusp boot: build, then bin/<app> --check
 cache_digests:dependencies | pointer | keys digest all of app/
 cache_digests:nested_dependencies | pointer | keys digest all of app/
-credentials:diff | pointer | rusp credentials:show
+credentials:diff | done | rusp credentials:diff --enroll | --disenroll | PATH
 credentials:edit | done | rusp credentials:edit
-credentials:edit --environment | pointer | a note: one file for every environment
-credentials:fetch | implemented | rusp credentials:fetch PATH
+credentials:edit --environment | done | rusp credentials:edit -e ENV: config/credentials/ENV.yml.enc and ENV.key
+credentials:fetch | done | rusp credentials:fetch PATH
 credentials:keys | implemented | rusp credentials:keys
 credentials:show | done | rusp credentials:show
 db:create | done | rusp db:create

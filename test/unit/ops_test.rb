@@ -1,25 +1,74 @@
 # Credentials, logging helpers, .env parsing and the test DSL's helpers.
+
+# Credentials: the file format (AES-128-GCM over a Marshal-serialized
+# String, base64(ciphertext)--base64(iv)--base64(tag)), checked against
+# files another stack's encrypted-file writer produced; the format of
+# earlier Rusp versions (AES-256-GCM, 64-character key); the YAML reader;
+# per-environment files; the store's API.
 class CredentialsTest < Rusp::TestCase
+  # throwaway keys and the files they encrypt (test/fixtures/rails_credentials,
+  # test/credentials_feature_test.rb says how they were made)
   KEY = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+  KEY16 = "c315c9871d277a9c8f923224894bd652"
+  # written as a fresh file is: the contents a UTF-8 String (I"..." :E true)
+  WRITTEN = "H2gTF6YPNaYUdYFCe3V9qZ81rMVpnd4tlj+zP+fRSMuErjlbq0vykZBumZmint4BpSAbQbdEa1DgutGrxCgwBCHNuIY4m1hDvs6A--9u6+eEaa8aG1VMg4--9l2GHZ7rYDxFZjv2vRcGjQ=="
+  # saved after an edit: the editor's file read back as bytes ("...", no encoding)
+  EDITED = "5wPpcmYsTOuKbx41ECViT0qNFfGLQKld9P3b4BPEqZpyPlM=--imHRi3MYLw/y18eM--4ThB1TrPCoia+KT+O9L8Rg=="
+
+  def test_files_written_elsewhere_decrypt
+    assert_equal "api_key: sk_live_production\naws:\n  access_key_id: AKIAPRODUCTION\n", Rusp::Credentials.decrypt(WRITTEN, KEY16)
+    plain = Rusp::Credentials.decrypt(EDITED, KEY16)
+    assert_equal "token: \u00e9t\u00e9\nnested:\n  deep: x\n", plain
+    assert_equal "\u00e9t\u00e9", Rusp::Credentials.parse(plain)["token"]
+    assert_equal "x", Rusp::Credentials.parse(plain)["nested.deep"]
+  end
 
   def test_round_trip
-    blob = Rusp::Credentials.encrypt("api_key: s3cret\n", KEY)
+    k = Rusp::Credentials.generate_key
+    blob = Rusp::Credentials.encrypt("api_key: s3cret\n", k)
     assert_equal 3, blob.split("--").size
-    assert_equal "api_key: s3cret\n", Rusp::Credentials.decrypt(blob, KEY)
-    refute_equal blob, Rusp::Credentials.encrypt("api_key: s3cret\n", KEY), "a fresh IV every time"
+    assert_equal 12, Base64.strict_decode64(blob.split("--")[1].to_s).bytesize
+    assert_equal "api_key: s3cret\n", Rusp::Credentials.decrypt(blob, k)
+    refute_equal blob, Rusp::Credentials.encrypt("api_key: s3cret\n", k), "a fresh IV every time"
+    long = "x: " + ("\u00e9" * 400) + "\n"
+    assert_equal long, Rusp::Credentials.decrypt(Rusp::Credentials.encrypt(long, k), k)
+    # the earlier format, under a 64-character key
+    old = Rusp::Credentials.encrypt("api_key: s3cret\n", KEY)
+    assert_equal "api_key: s3cret\n", Rusp::Credentials.decrypt(old, KEY)
+  end
+
+  def test_marshal_of_one_string
+    assert_equal "\x04\x08I\"\x07hi\x06:\x06ET".b, Rusp::Credentials.marshal_string("hi")
+    assert_equal "\x04\x08I\"\x00\x06:\x06ET".b, Rusp::Credentials.marshal_string("")
+    assert_equal "\x7f".b, Rusp::Credentials.marshal_int(122)
+    assert_equal "\x01\x7b".b, Rusp::Credentials.marshal_int(123)
+    assert_equal "\x02\x2c\x01".b, Rusp::Credentials.marshal_int(300)
+    assert_equal "\x03\x00\x00\x01".b, Rusp::Credentials.marshal_int(65536)
+    [0, 1, 122, 123, 255, 256, 300, 65535, 65536, 70000].each do |n|
+      s = "a" * n
+      assert_equal s, Rusp::Credentials.unmarshal_string(Rusp::Credentials.marshal_string(s))
+    end
+    assert_equal "hi", Rusp::Credentials.unmarshal_string("\x04\x08\"\x07hi".b)          # binary
+    assert_equal "hi", Rusp::Credentials.unmarshal_string("\x04\x08I\"\x07hi\x06:\x06EF".b) # US-ASCII
+    assert_equal "hi", Rusp::Credentials.unmarshal_string("\x04\x08I\"\x07hi\x06:\x0dencoding\"\x0eShift_JIS".b)
+    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.unmarshal_string("\x04\x08i\x06".b) }
+    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.unmarshal_string("\x04\x08\"\x0ahi".b) }
   end
 
   def test_wrong_key_or_tampering_is_detected
-    blob = Rusp::Credentials.encrypt("a: 1\n", KEY)
-    other = "f" * 64
-    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt(blob, other) }
+    k = Rusp::Credentials.generate_key
+    blob = Rusp::Credentials.encrypt("a: 1\n", k)
+    e = assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt(blob, "f" * 32) }
+    assert_match "Perhaps you passed the wrong key?", e.message
+    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt(WRITTEN, "f" * 32) }
     parts = blob.split("--")
     ct = Base64.strict_decode64(parts[0].to_s)
     ct.setbyte(0, ct.getbyte(0) ^ 1)
     forged = Base64.strict_encode64(ct) + "--" + parts[1].to_s + "--" + parts[2].to_s
-    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt(forged, KEY) }
-    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt("garbage", KEY) }
-    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt(blob, "short") }
+    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt(forged, k) }
+    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt("garbage", k) }
+    e = assert_raises(Rusp::CredentialsError) { Rusp::Credentials.decrypt(blob, "short") }
+    assert_equal "Encryption key must be exactly 32 characters.", e.message
   end
 
   def test_parse_flat_and_nested
@@ -31,20 +80,88 @@ class CredentialsTest < Rusp::TestCase
     assert_equal "1", h["after"]
   end
 
-  def test_store_reads_the_embedded_file
-    ENV["RUSP_MASTER_KEY"] = KEY
-    Rusp::Credentials.embed(Rusp::Credentials.encrypt("api_key: k1\nsmtp:\n  password: pw\n", KEY))
+  def test_parse_deeper_yaml
+    h = Rusp::Credentials.parse("stripe:\n  keys:\n    publishable: pk\n  hook: wh\npem: |\n  -----BEGIN-----\n  two\n\nfold: >-\n  one\n  two\nhosts:\n- a\n- 'b'\nempty:\nnone: ~\nesc: \"a\\tb\\u00e9\"\nit: 'it''s'\n")
+    assert_equal "pk", h["stripe.keys.publishable"]
+    assert_equal "wh", h["stripe.hook"]
+    assert_equal "-----BEGIN-----\ntwo\n", h["pem"]
+    assert_equal "one two", h["fold"]
+    assert_equal "a", h["hosts.0"]
+    assert_equal "b", h["hosts.1"]
+    assert_nil h["empty"]
+    assert_nil h["none"]
+    assert_equal "a\tb\u00e9", h["esc"]
+    assert_equal "it's", h["it"]
+    assert_raises(Rusp::CredentialsError) { Rusp::Credentials.parse("just text\n") }
+  end
+
+  def test_the_store
+    s = Rusp::CredentialStore.new(Rusp::Credentials.parse("api_key: k\naws:\n  id: AK\n  blank: ''\nstripe:\n  keys:\n    pub: pk\n"), "")
+    assert_equal "k", s[:api_key]
+    assert_equal "k", s["api_key"]
+    assert_nil s[:aws]
+    assert_equal "AK", s.dig(:aws, :id)
+    assert_equal "pk", s.dig(:stripe, :keys, :pub)
+    assert_equal "AK", s.section(:aws)[:id]
+    assert_equal "pk", s.section(:stripe).section(:keys)[:pub]
+    assert_equal ["api_key", "aws", "stripe"], s.keys
+    assert_equal ["id", "blank"], s.section(:aws).keys
+    assert s.key?(:aws)
+    assert s.key?(:api_key)
+    refute s.key?(:nope)
+    assert_equal "k", s.fetch(:api_key)
+    assert_equal "d", s.fetch(:nope, "d")
+    assert_raises(KeyError) { s.fetch(:nope) }
+    assert_equal "AK", s.section(:aws).value!("id")
+    assert_raises(KeyError) { s.section(:aws).value!("blank") }
+    assert_raises(KeyError) { s.section!("nope") }
+    assert s.value?("api_key")
+    refute s.section(:aws).value?("blank")
+    assert_equal "AK", s.section(:aws).to_h["id"]
+  end
+
+  def test_the_environment_file_wins
+    ENV["RUSP_MASTER_KEY"] = KEY16
+    ENV["RUSP_ENV"] = "test"
+    Rusp::Credentials.embed(Rusp::Credentials.encrypt("api_key: k1\nsmtp:\n  password: pw\n", KEY16))
     assert_equal "k1", Rusp.credentials[:api_key]
     assert_equal "pw", Rusp.credentials.dig(:smtp, :password)
     assert_nil Rusp.credentials[:missing]
-    assert_raises(Rusp::CredentialsError) { Rusp.credentials.fetch(:missing) }
+    assert_raises(KeyError) { Rusp.credentials.fetch(:missing) }
+    Rusp::Credentials.embed_env("production", WRITTEN)
+    assert_equal "k1", Rusp.credentials[:api_key], "test reads the main file"
+    ENV["RUSP_ENV"] = "production" # (as a production boot, which reads the files once)
+    Rusp::Credentials.embed_env("production", WRITTEN)
+    assert_equal "sk_live_production", Rusp.credentials[:api_key], "production reads its own file, and only it"
+    assert_nil Rusp.credentials.dig(:smtp, :password)
+    assert_equal "config/credentials/production.yml.enc", Rusp::Credentials.current_file[0]
+    ENV["RUSP_MASTER_KEY"] = "f" * 32
+    Rusp::Credentials.embed_env("production", WRITTEN)
+    e = assert_raises(Rusp::CredentialsError) { Rusp.credentials }
+    assert_equal "Couldn't decrypt config/credentials/production.yml.enc. Perhaps you passed the wrong key?", e.message
     ENV["RUSP_MASTER_KEY"] = ""
+    ENV["RUSP_MASTER_KEY_FILE"] = "no/such.key"
+    Rusp::Credentials.embed_env("production", WRITTEN)
+    assert_nil Rusp.credentials[:api_key], "no key: no credentials"
+    ENV["RUSP_REQUIRE_MASTER_KEY"] = "1"
+    Rusp::Credentials.embed_env("production", WRITTEN)
+    e = assert_raises(Rusp::CredentialsError) { Rusp.credentials }
+    assert_match "Missing encryption key to decrypt file with.", e.message
+    assert_match "no/such.key", e.message
+  ensure
+    ENV["RUSP_REQUIRE_MASTER_KEY"] = ""
+    ENV["RUSP_MASTER_KEY_FILE"] = ""
+    ENV["RUSP_MASTER_KEY"] = ""
+    ENV["RUSP_ENV"] = "test"
+    Rusp::Credentials.embed_env("production", "")
+    Rusp::Credentials.embed("")
   end
 
   def test_generated_keys
     k = Rusp::Credentials.generate_key
-    assert_match(/\A[0-9a-f]{64}\z/, k)
+    assert_match(/\A[0-9a-f]{32}\z/, k)
     refute_equal k, Rusp::Credentials.generate_key
+    assert_match(/\A[0-9a-f]{128}\z/, Rusp::Credentials.generate_secret)
   end
 end
 

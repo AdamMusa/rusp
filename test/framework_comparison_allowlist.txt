@@ -44,3 +44,6 @@ examples/campfire/**/*  /\/rails\/active_storage[\w\/]*/  -- the file URLs the o
 cli/{rusp,convert}.rb  /migrate-from-rails/  -- the alias name of rusp convert
 test/convert_feature_test.rb  /.*/  -- the expected result of converting such an app: its gem, file and command names
 test/fixtures/rails_app/**/*  /.*/  -- the app rusp convert's test converts, comments as that framework's generator writes them
+
+# ---- encrypted credentials: the file format Rusp shares with that framework (lib/rusp/crypto/credentials.rb)
+test/credentials_feature_test.rb  /.*/  -- the interoperability test: names the library that wrote its fixtures and that it round-trips files with

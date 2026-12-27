@@ -10,7 +10,7 @@ module RuspCLI
   CONFIG_SETTINGS = %w[log_level log_format log_requests log_sql show_exceptions consider_all_requests_local hosts
                        force_ssl assume_ssl trust_proxy proxy_hops cache_store asset_host port bind workers threads
                        time_zone database_path database_url migrate_on_boot session_secure session_expire_after
-                       security_headers jobs_inline cable_origins set
+                       security_headers jobs_inline cable_origins require_master_key set
                        action_mailer.delivery_method action_mailer.smtp_settings action_mailer.default_url_options
                        action_mailer.show_previews active_storage.service active_storage.root public_file_server.headers]
 
@@ -618,9 +618,7 @@ module RuspCLI
     write(".github/workflows/ci.yml", CI_WORKFLOW)
     write_bin_scripts(name)
     # encrypted credentials with a secret_key_base, as `rusp credentials:edit` makes them
-    key = credentials_key(true)
-    File.write("config/credentials.yml.enc", Rusp::Credentials.encrypt(CREDENTIALS_TEMPLATE + "secret_key_base: #{Rusp::Credentials.generate_key}#{Rusp::Credentials.generate_key}\n", key) + "\n")
-    say "      create  config/credentials.yml.enc"
+    credentials_new_app # cli/credentials.rb
     write_deploy_files(name)
   end
 

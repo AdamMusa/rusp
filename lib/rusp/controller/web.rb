@@ -147,6 +147,12 @@ module Rusp
     ""
   end
 
+  # Redefined by rusp/credentials (config.require_master_key).
+  #: () -> void
+  def self.credentials_boot_check
+    nil
+  end
+
   #: () -> String
   def self.fallback_secret
     c = Rusp.credentials_secret_key_base

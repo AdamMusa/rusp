@@ -49,7 +49,8 @@ if READY
   File.write(File.join(SRC, "storage/development.sqlite3"), "data")
   FileUtils.mkdir_p(File.join(SRC, "node_modules/left-pad"))
   File.write(File.join(SRC, "node_modules/left-pad/index.js"), "module.exports = 1\n")
-  File.write(File.join(SRC, "config/master.key"), "0" * 32)
+  # credentials as `bin/rails credentials:edit` writes them (and their keys, not checked in)
+  FileUtils.cp_r(File.join(ROOT, "test/fixtures/rails_credentials/config/."), File.join(SRC, "config"))
   File.chmod(0o755, File.join(SRC, "bin/rails"), File.join(SRC, "bin/setup"), File.join(SRC, "bin/dev"))
   # the gems, laid out as a RubyGems directory
   %w[shouty-1.2.0 tinydep-0.3.0 fastparse-0.1.0].each do |g|
@@ -99,7 +100,17 @@ class ConvertTest < Minitest::Test
        tmp/cache/x storage/development.sqlite3 log/development.log].each do |f|
       refute File.exist?(File.join(DEST, f)), "#{f} is left out"
     end
-    refute_equal "0" * 32, read("config/master.key").strip, "the old key is left out; config/master.key is Rusp's own"
+    # the credentials and their keys, as they are: Rusp reads that format
+    %w[config/credentials.yml.enc config/master.key config/credentials/production.yml.enc config/credentials/production.key].each do |f|
+      assert_equal File.binread(File.join(SRC, f)), File.binread(File.join(DEST, f)), "#{f} is copied as it is"
+    end
+    assert_equal 0o600, File.stat(File.join(DEST, "config/credentials/production.key")).mode & 0o777
+    assert_match "/config/credentials/*.key", read(".gitignore")
+    out, st = Open3.capture2e(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil, "RUSP_ENV" => nil), RUSP, "credentials:show", chdir: DEST)
+    assert st.success?, out
+    assert_match "api_key: sk_test_rails_51", out
+    out, = Open3.capture2e(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil), RUSP, "credentials:fetch", "aws.access_key_id", "-e", "production", chdir: DEST)
+    assert_equal "AKIAPRODUCTION\n", out
     refute Dir.exist?(File.join(DEST, "app/views/pwa")), "no empty folder"
     refute Dir.exist?(File.join(DEST, "node_modules"))
   end
@@ -177,6 +188,8 @@ class ConvertTest < Minitest::Test
     assert_match "* `shouty`: Spinel compiles it", REPORT
     assert_match(/\| db\/migrate\/20250101000000_create_notes\.rb \| ActiveRecord::Migration\[x\.y\] -> ActiveRecord::Migration \|/, REPORT)
     assert_match "| `rusp build` | builds |", REPORT
+    refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Left out.*?(?=\n## |\z)/m].to_s, "the credentials are not left out")
+    refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Rusp's own file kept.*?(?=\n## |\z)/m].to_s)
     assert_match "cd #{DEST}", REPORT
     assert_match(/\d+ files converted automatically/, OUT)
     assert_match "rusp build: builds", OUT

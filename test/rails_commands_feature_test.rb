@@ -291,7 +291,13 @@ class RailsCommandsTest < Minitest::Test
     assert_match(/^secret_key_base$/, rusp!("credentials:keys"))
     out, st = rusp("credentials:fetch", "no.such.key")
     refute st.success?
-    assert_match "one encrypted file", rusp!("credentials:show", "-e", "production")
+    assert_match "secret_key_base: ", rusp!("credentials:show", "-e", "production"), "no file of its own: the main one"
+    rusp!("credentials:edit", "-e", "production", env: { "EDITOR" => "true", "VISUAL" => nil })
+    assert File.exist?(File.join(APP, "config/credentials/production.yml.enc"))
+    assert File.exist?(File.join(APP, "config/credentials/production.key"))
+    refute_equal rusp!("credentials:show"), rusp!("credentials:show", "-e", "production"), "now its own file"
+    assert_match "Enrolled", rusp!("credentials:diff", "--enroll")
+    assert_match "Disenrolled", rusp!("credentials:diff", "--disenroll")
 
     rusp!("db:system:change", "--to=postgresql")
     assert_match 'gem "rusp_pg"', read("Gemfile")

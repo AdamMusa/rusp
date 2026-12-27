@@ -57,8 +57,7 @@ module RuspCLI
     "db/cable_migrate" => "Solid Cable's tables: Rusp creates its broadcast table itself",
     "lib/templates" => "templates for the interpreter's generators (rusp generate has its own)",
     "lib/generators" => "generators for the interpreter's command line",
-    "spec" => "RSpec specs: Rusp runs the Minitest-style tests in test/ (port them there)",
-    "config/credentials" => "per-environment credentials in the interpreter's format (AES-128): re-create them with `rusp credentials:edit`"
+    "spec" => "RSpec specs: Rusp runs the Minitest-style tests in test/ (port them there)"
   }
 
   # Files left out, with the reason.
@@ -104,7 +103,6 @@ module RuspCLI
     "config/brakeman.ignore" => "a scanner of the gem bundle",
     "config/ci.rb" => "a CI runner's configuration",
     "config/deploy.yml" => "Kamal's configuration: a Rusp app deploys as one binary (docs/deploy.md)",
-    "config/master.key" => "the key of the old credentials file, which Rusp does not read (see config/credentials.yml.enc)",
     "config/recurring.yml" => "Solid Queue's recurring jobs: Rusp's are config/schedule.rb (docs/jobs.md)",
     "db/cache_schema.rb" => "Solid Cache's schema: Rusp creates its cache table itself",
     "db/queue_schema.rb" => "Solid Queue's schema: Rusp creates its job tables itself",
@@ -223,6 +221,7 @@ module RuspCLI
     "db:setup" => "db:reset", "db:create" => "db:migrate", "db:schema:load" => "db:migrate",
     "routes" => "routes", "runner" => "runner", "r" => "runner", "generate" => "generate", "g" => "generate",
     "destroy" => "destroy", "d" => "destroy", "credentials:edit" => "credentials:edit", "credentials:show" => "credentials:show",
+    "credentials:diff" => "credentials:diff", "credentials:fetch" => "credentials:fetch",
     "assets:precompile" => "build", "about" => "doctor"
   }
 
@@ -389,9 +388,20 @@ module RuspCLI
     when "bin/setup", "bin/dev"
       return "rusp:a stock script of the old stack; Rusp's runs bin/rusp" if File.exist?(dest) && convert_stock_script?(rel)
     when "config/credentials.yml.enc"
-      convert_human(rel, "credentials in the interpreter's format (AES-128, Marshal)", "Rusp cannot read them: copy the values (`bin/rails credentials:show` in the old app) into `rusp credentials:edit`")
-      return File.exist?(dest) ? "rusp:not readable by Rusp (another key length and format); Rusp's new credentials file is kept" : "not readable by Rusp (another key length and format)"
+      # read as it is; the key that goes with it replaces the one `rusp new` made
+      unless File.exist?(File.join($cv_src, "config/master.key"))
+        own = File.join($cv_dest, "config/master.key")
+        File.delete(own) if File.exist?(own)
+        convert_human(rel, "credentials whose key is not in config/master.key", "put the key in config/master.key, or in RAILS_MASTER_KEY (or RUSP_MASTER_KEY) where the app runs")
+      end
+      return ""
     end
+    if rel == "config/master.key" && !File.exist?(File.join($cv_src, "config/credentials.yml.enc"))
+      # the key of no main file: the one `rusp new` encrypted goes with the key it replaces
+      own = File.join($cv_dest, "config/credentials.yml.enc")
+      File.delete(own) if File.exist?(own)
+    end
+    return "" if convert_credentials_file?(rel)
     if rel.start_with?("config/") && !rel.start_with?("config/locales/") && !rel.start_with?("config/environments/") &&
        !rel.start_with?("config/initializers/") && !CONVERT_CONFIG_FILES.include?(rel)
       return rel.match?(/\Aconfig\/deploy\.[\w-]+\.yml\z/) ? "Kamal's configuration: a Rusp app deploys as one binary (docs/deploy.md)" :
@@ -411,6 +421,12 @@ module RuspCLI
       return "not part of the app's code: Rusp does not read it"
     end
     ""
+  end
+
+  # The encrypted credentials and their keys: Rusp reads them as they are.
+  #: (String) -> bool
+  def self.convert_credentials_file?(rel)
+    rel == "config/master.key" || rel.match?(%r{\Aconfig/credentials/[\w.-]+\.(yml\.enc|key)\z})
   end
 
   CONVERT_CONFIG_FILES = %w[config/application.rb config/routes.rb config/database.yml config/storage.yml config/cable.yml
@@ -454,6 +470,7 @@ module RuspCLI
     unless convert_text_path?(rel)
       convert_copy_bytes(from, to)
       $cv_copied << rel
+      convert_key_file(rel, to) if rel.end_with?(".key") && convert_credentials_file?(rel)
       return
     end
     src = File.read(from)
@@ -473,6 +490,18 @@ module RuspCLI
     else
       $cv_rewritten << [rel, $cv_notes.uniq.join("; ")]
     end
+  end
+
+  # A credentials key: readable by its owner only, and never committed.
+  #: (String, String) -> void
+  def self.convert_key_file(rel, to)
+    File.chmod(0o600, to)
+    gi = File.join($cv_dest, ".gitignore")
+    return unless File.exist?(gi)
+    text = File.read(gi)
+    pattern = "/#{File.dirname(rel)}/*.key"
+    return if text.include?("/" + rel) || text.include?(pattern)
+    File.write(gi, text + (text.end_with?("\n") ? "" : "\n") + pattern + "\n")
   end
 
   # Files a transform may change (the rest are copied byte for byte).

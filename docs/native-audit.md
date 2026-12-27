@@ -66,7 +66,7 @@ drivers under `test/`). What it executes, and why it stays:
 | `spinel APP -o OUT [--link lib] [--incremental]` | `cli/rusp.rb:4061-4078` | Spinel is the compiler; Rusp is "Ruby compiled by Spinel" |
 | `sh vendor/sqlite/build.sh` (runs `cc` once) | `cli/rusp.rb:4084`, `4783` | builds the vendored SQLite archive once per checkout |
 | `IO.popen([spinel, "-v"])` | `cli/rusp.rb:4054` | version check |
-| `$EDITOR` | `cli/rusp.rb:4654` | `credentials:edit` |
+| `$VISUAL`, `$EDITOR` | `cli/credentials.rb` | `credentials:edit` |
 | the app binary (`exec`, `Process.spawn`) | `cli/rusp.rb:4313, 4361, 4859, 4865` | `rusp routes/db:*/runner/server` run the compiled app |
 | Fluxpinel (`Process.spawn(interp, main)`) | `cli/rusp.rb:4775-4826` | development only: `rusp server` interprets the app for instant reloads when Fluxpinel exists, else recompiles (`--incremental`). `rusp build` always compiles. The framework's C fragments keep a `Native::INTERPRETED` fallback for this mode. |
 
