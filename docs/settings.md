@@ -31,7 +31,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_MIN_WORKERS` | unset: every worker forked at boot | set: on-demand workers, this many kept running when idle and more forked as load grows ([performance-http.md](performance-http.md#the-default-worker-pool)) |
 | `RUSP_WORKER_IDLE_S` | `5` | an extra worker idle this long is stopped |
 | `RUSP_THREADS` | `1` | event loops per worker (`0`: one per core) |
-| `RUSP_ELASTIC` | on | `0`: start all workers at boot instead of as load grows |
+| `RUSP_ELASTIC` | on (off when the server terminates TLS: a TLS connection cannot move between workers) | `0`: start all workers at boot instead of as load grows; every worker accepts |
 | `RUSP_ELASTIC_ACTIVE` | `0` | workers pinned active regardless of load |
 | `RUSP_ELASTIC_LOG` | | `1`: log every worker start and stop |
 | `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |

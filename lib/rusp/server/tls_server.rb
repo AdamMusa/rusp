@@ -346,6 +346,12 @@ module Rusp
     if !ENV["RUSP_TLS_CERT"].to_s.empty? && !commands
       begin
         TLSServer.setup
+        # A TLS session cannot move to another worker, so the elastic
+        # controller's way of evening out connections (moving idle ones)
+        # is off; instead every worker accepts and the board keeps the
+        # accepts even. (Left to one worker, 64 connections shared its one
+        # database connection: a sixth of the throughput.)
+        ENV["RUSP_ELASTIC"] = "0" if ENV["RUSP_ELASTIC"].to_s.empty?
       rescue BootError => e
         log("cannot start: #{e.message}")
         exit(CONFIG_ERROR_STATUS)
