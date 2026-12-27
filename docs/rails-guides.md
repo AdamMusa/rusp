@@ -47,8 +47,10 @@ Three differences apply to every guide:
   `bin/setup`, a Gemfile with the adapter gem, `public/`, `test/`.
   `bin/rusp` is the app's command; there is no `bin/rails`.
 * `bin/setup`, `bin/rusp generate scaffold Post title:string body:text`,
-  `bin/dev`: `rusp server` rebuilds the app on every change; the first
-  build takes a while ([tooling.md](tooling.md#incremental-builds)).
+  `bin/dev`: `rusp server` runs the app on Spinel's interpreter and reloads
+  it on every change; `rusp db:migrate`, `test`, `console` and `runner` run
+  on it too, so nothing is compiled until `rusp build`
+  ([tooling.md](tooling.md#development-commands-fluxpinel-nothing-compiled)).
 * SQLite is compiled into the binary; there is no separate database server to install.
 * Moving an existing app: [migrating.md](migrating.md).
 
@@ -290,11 +292,15 @@ Three differences apply to every guide:
 
 [Rails guide: Testing](https://guides.rubyonrails.org/testing.html). **Same, with differences.**
 
-* `rusp test` compiles and runs `test/**/*_test.rb`, with Minitest's
-  assertions and output. `ActiveSupport::TestCase`,
-  `ActionDispatch::IntegrationTest` and `ActionDispatch::SystemTestCase`
-  are Rusp's test classes.
-* `assert_difference` takes a lambda, not a string.
+* `rusp test` runs `test/**/*_test.rb` unchanged on Spinel's interpreter
+  (nothing is compiled), with Minitest's assertions and output, in random
+  order (`--seed N`).
+  `Minitest::Test`, `ActiveSupport::TestCase`,
+  `ActionDispatch::IntegrationTest`, `ActionController::TestCase` and
+  `ActionDispatch::SystemTestCase` are Rusp's test classes; `test "..."
+  do`, `setup`/`teardown` blocks, `assert_select`, `assert_difference`
+  and `assert_changes` (strings too), `assert_enqueued_jobs` and the URL
+  helpers work. `gem "minitest"` in the test group is accepted.
 * A test method must be defined in the class that runs it; inherited test methods do not run.
 * System tests drive the page without a browser (`driven_by` is accepted
   and ignored), so JavaScript does not run.
@@ -392,7 +398,8 @@ And commands Rails does not have:
 | `rusp upgrade [VERSION]` (`rusp update`) | moves the app to another Rusp version with its Spinel; `--dry-run` first; going back is immediate ([tooling.md](tooling.md#rusp-upgrade)) |
 | `rusp spinel:install [REV]`, `rusp spinel:update [REV]` | builds the Spinel `rusp.lock` pins; moves the lock to another revision, rebuilds and tests ([tooling.md](tooling.md#pinning-spinel)) |
 
-* `rusp console` runs the app on Spinel's interpreter, Fluxpinel, which `rusp check --fix` installs with Spinel.
+* `rusp console` runs the app on Spinel's interpreter, Fluxpinel, which `rusp check --fix` installs with Spinel; it is the rusp_console gem's (development group).
+* rubocop and brakeman: `rusp lint` (the rusp_linter gem) checks for what Spinel cannot compile, security basics and leftovers, with `--fix`.
 * On a server, the binary runs its own tasks: `bin/<app> db:migrate`, `bin/<app> down`.
 * [tooling.md](tooling.md#the-cli).
 

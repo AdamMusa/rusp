@@ -33,7 +33,7 @@ module Rusp
     attr_accessor :hook #: Rusp::RequestHook?
     attr_accessor :allowed_hosts #: Array[String]?
     attr_accessor :maintenance #: Rusp::MaintenanceState?
-    attr_reader :middleware #: Array[Rusp::Middleware]
+    attr_reader :middleware # Rusp::Middleware objects (a boxed array: Rusp.use adds to it from outside the class)
 
     # What dispatch answers for a request whose write was parked: no
     # response is written; the loop keeps the request and runs it again.
@@ -218,6 +218,22 @@ module Rusp
 
     #: (Rusp::Request) -> Rusp::Response
     def call(request)
+      return call_unwatched(request) unless $rusp_request_watched
+      t0 = Time.now.to_f
+      response = call_unwatched(request)
+      events_request(request, response, t0)
+      response
+    end
+
+    # A request has been answered: rusp/events redefines this (http.request
+    # events); a no-op here. A redefinition, not an alias chain (see
+    # DB.sql_ran).
+    #: (Rusp::Request, Rusp::Response, Float) -> void
+    def events_request(request, response, t0)
+      nil
+    end
+
+    def call_unwatched(request)
       t0 = @log_requests ? Native.rusp_now_ms : 0
       Telemetry.request_start(request) if $rusp_telemetry # telemetry hook
       ah = @allowed_hosts
@@ -313,8 +329,20 @@ module Rusp
       response
     end
 
+    # The routes as a table: Prefix (right-aligned), Verb, URI Pattern,
+    # Controller#Action, under a header.
     def routes_table
-      @router.routes.map(&:to_s).join("\n")
+      rows = [["Prefix", "Verb", "URI Pattern", "Controller#Action"]]
+      @router.routes.each { |r| rows << r.table_row }
+      w0 = 0
+      w1 = 0
+      w2 = 0
+      rows.each do |r|
+        w0 = r[0].length if r[0].length > w0
+        w1 = r[1].length if r[1].length > w1
+        w2 = r[2].length if r[2].length > w2
+      end
+      rows.map { |r| "#{r[0].rjust(w0)} #{r[1].ljust(w1)} #{r[2].ljust(w2)} #{r[3]}" }.join("\n")
     end
 
     private
@@ -324,11 +352,11 @@ module Rusp
       verb = request.request_method
       # HTML forms tunnel PATCH/PUT/DELETE through POST with `_method`.
       if verb == "POST" && !request.body.empty?
-        ct = request.content_type
+        kind = request.rusp_body_kind # (judged in C: no Content-Type String for a JSON body)
         override = nil
-        if ct == "application/x-www-form-urlencoded"
-          override = Params.parse_query(request.body, Params.table)["_method"]
-        elsif ct == "multipart/form-data"
+        if kind == 1
+          override = Params.form_value(request.body, "_method")
+        elsif kind == 3
           override = request.multipart.fields["_method"]
         end
         verb = override.upcase if override && %w[PATCH PUT DELETE].include?(override.upcase)
@@ -350,21 +378,18 @@ module Rusp
       route = @router.static_route(verb, path)
       route_params = Params::NONE
       if route.nil?
-        rp = Params.table
         # "/posts/1.json": route without the format suffix (an implicit
         # "(.:format)"), and remember the format for respond_to.
         fmt = Request.path_format(path)
         if fmt
           bare = path[0, path.rindex(".").to_i].to_s
           route = @router.static_route(verb, bare)
-          route = @router.dynamic_route(verb, bare, rp) if route.nil?
-          if route
-            request.format = fmt
-          else
-            rp = Params.table
-          end
+          route = @router.dynamic_match(verb, bare, request) if route.nil?
+          request.format = fmt if route
         end
-        route = @router.dynamic_route(verb, path, rp) if route.nil?
+        # (the dynamic segments stay where they are in the path: the
+        # request reads one when the action asks for it)
+        route = @router.dynamic_match(verb, path, request) if route.nil?
         if route.nil?
           if verb == "GET" || verb == "HEAD"
             spa = @router.spa_file
@@ -379,8 +404,11 @@ module Rusp
           end
           return error_response(404, "Not Found", request)
         end
-        route_params = rp
-        request.path_params = rp
+        # A Hash only where something renames or reads them all at once:
+        # request constraints (the alternatives name the segments their
+        # own way), or a match Router#walk answered.
+        rp = route.req_constrained ? request.path_params : request.rusp_built_path_params
+        route_params = rp unless rp.nil?
       end
       if route.req_constrained # subdomain:, host:, a lambda, api_version
         route = @router.request_route(route, request, path, route_params)

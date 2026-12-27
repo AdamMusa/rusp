@@ -15,8 +15,11 @@
 # revision that lacks it too. The install records where its Spinel is
 # from in .rusp-repository: PINNED_REPOSITORY (the pin's repository, when
 # REPOSITORY is a mirror or a local copy of it), else REPOSITORY.
-# Prints the installed spinel's path on stdout.
+# Prints the installed spinel's path on stdout. With RUSP_STAGES=1 (the
+# gem's launcher) it also marks each stage on stderr ("::rusp-stage clone",
+# deps, spinel, fluxpinel) and lets git report its clone progress.
 set -e
+stage() { if [ -n "$RUSP_STAGES" ]; then echo "::rusp-stage $1" >&2; fi; }
 unset SPINEL # Spinel's own Makefiles read SPINEL as their checkout
 # Spinel's build scripts read UTF-8 files: Ruby must not default to US-ASCII
 # when the locale is unset (a bare shell, CI)
@@ -39,6 +42,7 @@ fluxpinel() {
     cp -R "$REPO/fluxpinel/deps/libs" "$1/fluxpinel/deps/"
     echo "rusp: Fluxpinel's libraries from $REPO/fluxpinel/deps/libs" >&2
   fi
+  stage fluxpinel
   echo "rusp: building Fluxpinel in $1 (make fluxpinel; a few minutes, once)" >&2
   (cd "$1" && make fluxpinel >&2)
 }
@@ -72,8 +76,13 @@ fi
 mkdir -p "$ROOT"
 TMP="$ROOT/.build-$$"
 trap 'rm -rf "$TMP"' EXIT INT TERM
+stage clone
 echo "rusp: fetching Spinel $REV from $REPO" >&2
-git clone --quiet "$REPO" "$TMP"
+if [ -n "$RUSP_STAGES" ]; then
+  git clone --progress "$REPO" "$TMP"
+else
+  git clone --quiet "$REPO" "$TMP"
+fi
 cd "$TMP"
 git -c advice.detachedHead=false checkout --quiet "$REV"
 FULL="$(git rev-parse HEAD)"
@@ -90,7 +99,9 @@ if [ -f "$REPO/Makefile" ]; then
   done
 fi
 echo "rusp: building Spinel $(echo "$FULL" | cut -c1-12) (make deps && make; several minutes, once)" >&2
+stage deps
 make deps >&2
+stage spinel
 make >&2
 [ -x "$TMP/spinel" ] || { echo "rusp: the build finished without $TMP/spinel" >&2; exit 1; }
 cd "$ROOT"

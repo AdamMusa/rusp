@@ -247,7 +247,7 @@ module RuspCLI
         out << [base + "index.html", dev_index, "", "no-cache"]
       end
       File.write("build/vite.rb", code)
-      say "    frontend  #{dir}/ served by Vite's dev server at #{devserver}"
+      status("frontend", "#{dir}/ served by Vite's dev server at #{devserver}")
       return out
     end
     frontend_require_packages(dir, pm)
@@ -259,7 +259,7 @@ module RuspCLI
     mkdir_p("build/frontend")
     fresh = File.exist?(stampf) && File.read(stampf) == stamp && Dir.exist?(dist) && (!vite || File.exist?(tsv))
     if fresh
-      say "    frontend  #{dir}/ unchanged since the last build"
+      status("frontend", "#{dir}/ unchanged since the last build")
     elsif vite
       js = frontend_js(pm)
       bin = File.join(root, "node_modules/vite/bin/vite.js")
@@ -267,16 +267,16 @@ module RuspCLI
       env = { "RUSP_VITE_USER_CONFIG" => File.expand_path(frontend_vite_config(dir)), "RUSP_VITE_ROOT" => root,
               "RUSP_VITE_OUT_DIR" => dist, "RUSP_VITE_MANIFEST" => tsv, "NODE_ENV" => "production" }
       File.delete(tsv) if File.exist?(tsv)
-      say "    frontend  vite build (#{js}) in #{dir}/"
+      status("frontend", "vite build (#{js}) in #{dir}/")
       t0 = Time.now
       ok = frontend_run(env, [js, bin, "build", "--config", frontend_wrapper(dir), "--logLevel", "warn"], root)
       die("frontend build failed (see above)") unless ok && File.exist?(tsv)
-      say "    frontend  built in #{(Time.now - t0).round(1)}s"
+      status("frontend", "built in #{(Time.now - t0).round(1)}s")
       File.write(stampf, stamp)
     else
       # Any other frontend: its own build script, output in dist/ (or
       # build/, or package.json's "rusp": { "outDir": "..." }).
-      say "    frontend  #{pm} run build in #{dir}/"
+      status("frontend", "#{pm} run build in #{dir}/")
       ok = frontend_run({ "NODE_ENV" => "production" }, [pm, "run", "build"], root)
       die("frontend build failed (see above)") unless ok
       od = File.read(File.join(dir, "package.json")).match(/"outDir"\s*:\s*"([^"]+)"/)
@@ -331,7 +331,7 @@ module RuspCLI
       end
       out << [url, f, gz, cc]
     end
-    say "    frontend  #{out.size} files embedded under #{base}" unless dev
+    status("frontend", "#{out.size} files embedded under #{base}") unless dev
     out
   end
 
@@ -399,8 +399,8 @@ module RuspCLI
     return 0 if dir.empty? || ENV["RUSP_VITE"] == "0"
     pm = frontend_package_manager(dir)
     unless Dir.exist?(File.join(dir, "node_modules"))
-      say "        note  #{dir}/node_modules is missing, so the frontend's dev server is not started:"
-      say "              (cd #{dir} && #{frontend_install_command(pm)})"
+      status("note", "#{dir}/node_modules is missing, so the frontend's dev server is not started:")
+      status("", "(cd #{dir} && #{frontend_install_command(pm)})")
       return 0
     end
     root = File.expand_path(dir)

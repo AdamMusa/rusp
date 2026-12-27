@@ -230,7 +230,7 @@ module RuspCLI
       full = spinel_full_rev(bin, have)
       origin = spinel_origin(bin)
       lock_write(".", full, origin.empty? ? pinned_spinel_repo : origin)
-      say "      create  rusp.lock (Spinel #{full[0, 12]}, the one in use; commit it like Gemfile.lock)"
+      status("create", "rusp.lock (Spinel #{full[0, 12]}, the one in use; commit it like Gemfile.lock)")
       return ""
     end
     return "" if ENV["RUSP_SPINEL_UNLOCKED"] == "1"
@@ -251,13 +251,28 @@ module RuspCLI
     die(problem) unless problem.empty?
     want = lock_spinel(".")
     have = spinel_revision
+    spinel_override_note(want)
     origin = spinel_origin(spinel_bin)
     off_repo = !lock_spinel_repo(".").empty? && !origin.empty? && !same_repo?(lock_spinel_repo("."), origin)
     if ENV["RUSP_SPINEL_UNLOCKED"] == "1" && (!spinel_matches?(have, want) || off_repo)
-      $stderr.puts "rusp: warning: RUSP_SPINEL_UNLOCKED=1: building with Spinel #{have} (#{spinel_bin}#{off_repo ? ", from #{origin}" : ""}), " \
+      warn_msg "RUSP_SPINEL_UNLOCKED=1: building with Spinel #{have} (#{spinel_bin}#{off_repo ? ", from #{origin}" : ""}), " \
                    "not #{want[0, 12]} from rusp.lock (the lock is unchanged)"
     end
   end
+
+  # SPINEL set: that Spinel compiles, analyses and runs everything (its
+  # Fluxpinel too: dev_interpreter looks beside it), never the one rusp.lock
+  # pins. Said once per command when it is not the pinned install itself.
+  #: (String) -> void
+  def self.spinel_override_note(want)
+    return if ENV["SPINEL"].to_s.empty? || $rusp_cli_spinel_noted
+    $rusp_cli_spinel_noted = true
+    pin = want.empty? ? pinned_spinel : want
+    bin = spinel_bin
+    return if !pin.empty? && bin == spinel_cached(pin)
+    status("spinel", "#{bin} (overrides #{want.empty? ? "the pinned" : "rusp.lock's"} #{pin[0, 10]})")
+  end
+  $rusp_cli_spinel_noted = false
 
   #: (String, String, String) -> String
   def self.spinel_mismatch_message(want, have, bin)
@@ -307,7 +322,7 @@ module RuspCLI
     rev = pinned_spinel if rev.empty?
     die("usage: rusp spinel:install [REVISION]  (a commit hash, 7 to 40 hex digits)") unless rev.match?(/\A[0-9a-f]{7,40}\z/)
     f = spinel_install_rev(rev)
-    say "      spinel  #{f}"
+    status("spinel", "#{f}")
     want = lock_spinel(".")
     if !want.empty? && spinel_matches?(rev, want)
       say(ENV["SPINEL"].to_s.empty? ? "              this app's builds use it (rusp.lock)" : "              this app's builds use it once SPINEL is unset (SPINEL overrides it)")
@@ -341,7 +356,7 @@ module RuspCLI
       return
     end
     lock_write(".", full, pinned_spinel_repo)
-    say "      update  rusp.lock: Spinel #{old.empty? ? "(none)" : old[0, 12]} -> #{full[0, 12]} (#{pinned_spinel_repo})"
+    status("update", "rusp.lock: Spinel #{old.empty? ? "(none)" : old[0, 12]} -> #{full[0, 12]} (#{pinned_spinel_repo})")
     ENV["SPINEL"] = bin # the build and the tests below run with the new Spinel
     ok = system(RUSP_CLI, "build")
     ok = system(RUSP_CLI, "test") if ok && !test_files.empty?
@@ -355,7 +370,7 @@ module RuspCLI
       die("Spinel #{full[0, 12]}: the #{test_files.empty? ? "build" : "build or the tests"} failed (above); rusp.lock is unchanged" +
           (old.empty? ? "" : " (Spinel #{old[0, 12]})"))
     end
-    say "              built#{test_files.empty? ? "" : " and tested"} with Spinel #{full[0, 12]}. Commit rusp.lock."
+    status("", "built#{test_files.empty? ? "" : " and tested"} with Spinel #{full[0, 12]}. Commit rusp.lock.")
   end
 
 end

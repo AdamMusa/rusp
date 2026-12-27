@@ -129,8 +129,8 @@ class SpinelLockTest < Minitest::Test
     # without SPINEL the app uses it
     out, = rusp("doctor", env: { "SPINEL" => nil, "PORT" => "10210" })
     # (rusp doctor is rusp check)
-    assert_match(/ok\s+spinel\s+\h+ \(#{Regexp.escape(bin)}\), the revision of rusp\.lock/, out)
-    assert_match(/ok\s+lock\s+rusp\.lock pins Spinel #{lock_rev[0, 12]}/, out)
+    assert_match(/(?:✓|ok)\s+spinel\s+\h+ \(#{Regexp.escape(bin)}\), the revision of rusp\.lock/, out)
+    assert_match(/(?:✓|ok)\s+lock\s+rusp\.lock pins Spinel #{lock_rev[0, 12]}/, out)
     # installed already: nothing to do
     out, st = rusp("spinel:install", env: { "SPINEL" => nil })
     assert st.success?, out

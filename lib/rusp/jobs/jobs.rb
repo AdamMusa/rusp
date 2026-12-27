@@ -1010,15 +1010,10 @@ module Rusp
   end
 
   # The job tables exist before any worker forks (so a request can enqueue
-  # before the runner has booted).
-  class << self
-    alias_method :rusp_boot_database_without_jobs, :boot_database
-  end
-
-  def self.boot_database(migrate)
-    n = rusp_boot_database_without_jobs(migrate)
-    Jobs.setup! unless DB.readonly? # a read-only database holds no job queue
-    n
+  # before the runner has booted): a writable database's boot_database ends
+  # with this hook.
+  def self.after_boot_database
+    Jobs.setup!
   end
 end
 

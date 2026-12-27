@@ -586,6 +586,57 @@ module Rusp
         return (long)write((int)fd, &c, 1);
       }
 
+      /* ---- zero-downtime reload (SIGHUP), in C ----
+         `[interp] bin --check` in a child: 1 when it boots and exits 0. */
+      long rusp_sv_reexec_check(const char *interp, const char *bin) {
+        pid_t p = fork();
+        if (p < 0) return 0;
+        if (p == 0) {
+          if (interp && *interp) execlp(interp, interp, bin, "--check", (char *)NULL);
+          else execl(bin, bin, "--check", (char *)NULL);
+          _exit(127);
+        }
+        int st = 0;
+        while (waitpid(p, &st, 0) < 0) if (errno != EINTR) return 0;
+        return WIFEXITED(st) && WEXITSTATUS(st) == 0 ? 1 : 0;
+      }
+
+      /* exec `[interp] bin args...` (args: the program's arguments joined
+         by \x1f) with the listening socket and the processes to drain in
+         its environment. Returns only when exec failed (errno), with the
+         environment as it was. */
+      long rusp_sv_reexec(const char *interp, const char *bin, long lfd, const char *pids, const char *args) {
+        char fd[24];
+        snprintf(fd, sizeof fd, "%ld", lfd);
+        setenv("RUSP_LISTEN_FD", fd, 1);
+        setenv("RUSP_OLD_PIDS", pids, 1);
+        size_t n = 0;
+        for (const char *c = args; *c; c++) if (*c == '\x1f') n++;
+        char **av = calloc(n + 4, sizeof *av);
+        char *buf = strdup(args);
+        if (!av || !buf) { unsetenv("RUSP_LISTEN_FD"); unsetenv("RUSP_OLD_PIDS"); return ENOMEM; }
+        size_t k = 0;
+        int with_interp = interp && *interp;
+        av[k++] = (char *)(with_interp ? interp : bin);
+        if (with_interp) av[k++] = (char *)bin;
+        if (*buf) {
+          char *s = buf;
+          for (char *c = buf; ; c++) {
+            if (*c == '\x1f' || *c == 0) { int end = *c == 0; *c = 0; av[k++] = s; s = c + 1; if (end) break; }
+          }
+        }
+        av[k] = NULL;
+        fflush(stderr);
+        if (with_interp) execvp(interp, av); else execv(bin, av);
+        int e = errno;
+        free(av); free(buf);
+        unsetenv("RUSP_LISTEN_FD");
+        unsetenv("RUSP_OLD_PIDS");
+        return e;
+      }
+
+      const char *rusp_sv_strerror(long e) { return strerror((int)e); }
+
       long rusp_sv_sleep(long fd, long ms) {
         if (fd < 0) { struct pollfd n = { -1, 0, 0 }; poll(&n, 0, (int)ms); return 0; }
         struct pollfd p = { (int)fd, POLLIN, 0 };
@@ -1606,6 +1657,9 @@ module Rusp
     ffi_func :rusp_sv_req_done, [:long, :long, :long, :long, :str], :long
     ffi_func :rusp_sv_req_sweep, [:long], :long
     ffi_func :rusp_sv_wake, [:long], :long
+    ffi_func :rusp_sv_reexec_check, [:str, :str], :long, blocking: true
+    ffi_func :rusp_sv_reexec, [:str, :str, :long, :str, :str], :long
+    ffi_func :rusp_sv_strerror, [:long], :str
     ffi_func :rusp_sv_sleep, [:long, :long], :long, blocking: true
     ffi_func :rusp_sv_task_claim, [:long, :str], :long
     ffi_func :rusp_sv_task_finish, [:long, :long, :long, :long], :long
