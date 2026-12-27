@@ -81,6 +81,8 @@ module Rusp
     include Enumerable
 
     # @rbs @loaded: Array[Rusp::Record]?
+    # @rbs @limit: Integer
+    # @rbs @offset: Integer
 
     # The empty lists a new relation starts with, shared (never changed:
     # a relation copies a list before its first change, own_arrays).

@@ -956,9 +956,9 @@ module Rusp
         start = off
         req = @parser.parse(data, off)
         if req.nil?
-          st = @parser.status
-          break if st == 1
-          error_to(out, st)
+          pst = @parser.status # (its own name: `st` below holds a BodyStream, and one local of two kinds is untyped)
+          break if pst == 1
+          error_to(out, pst)
           c.closing = true
           off = len
           break

@@ -222,6 +222,7 @@ module Rusp
     attr_accessor :content_type #: String
     # @rbs @body: String
     # @rbs @scratch: bool
+    # @rbs @status: Integer
     # A body produced while it is written (lib/rusp/server/stream.rb): a
     # large file, a streaming action. nil for every other response.
     attr_accessor :stream #: Rusp::BodyStream?
@@ -380,8 +381,7 @@ module Rusp
     #: (untyped) -> Integer
     def self.code_for(status)
       return code_for_symbol(status) if status.is_a?(Symbol)
-      i = KNOWN_CODES.index(status)
-      return KNOWN_CODES[i] if i
+      KNOWN_CODES.each { |c| return c if status == c }
       # another three-digit code, as given (Rack passes any through)
       c = 100
       while c < 1000
