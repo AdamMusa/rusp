@@ -441,7 +441,7 @@ module Rusp
 
     #: (untyped) -> String?
     def [](name)
-      header(name.to_s.downcase)
+      header((name.is_a?(String) ? name : "#{name}").downcase)
     end
 
     # One header by its lower-case name, without building the Hash of all
