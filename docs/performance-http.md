@@ -1375,6 +1375,34 @@ active (pinned, run 2) the p99 fell by 15% and the rate rose by 24% in
 every round. The controller now remembers a step cut short and finishes
 it once the forked workers have booted, as a probe of its own.
 
+With that fix built, at load 38-104 (sequential, the same cluster): the
+step from 17 to 24 workers is finished and then undone by its probe at
+this load (the rate did not rise), and pinning 24 no longer changes the
+p99. What does is parking itself. With `RUSP_DB_PARK=0` (a query blocks
+its worker, which other workers then see held up and serve around,
+Part 8) the p99 falls by 30-70% in every round:
+
+| run | load | | p50 | p99 | p99.9 | req/s |
+|---|---|---|--:|--:|--:|--:|
+| 1 (3 rounds) | 68-104 | Rusp, parking (default) | 0.58 ms | 111.3 ms | 383.6 ms | 16,417 |
+| | | Rusp, `RUSP_DB_PARK=0` | 1.86 ms | 33.5 ms | 233.9 ms | 18,219 |
+| | | Go (pgx) | 6.54 ms | 65.5 ms | 94.7 ms | 5,749 |
+| 2 (4 rounds) | 50-64 | Rusp, parking (default) | 0.61 ms | 116.2 ms | 386.4 ms | 14,603 |
+| | | Rusp, `RUSP_DB_PARK=0` | 2.12 ms | 68.3 ms | 243.2 ms | 12,301 |
+| | | Go (pgx) | 5.06 ms | 86.8 ms | 148.9 ms | 6,449 |
+| | | Rust (sqlx) | 8.84 ms | 77.3 ms | 148.8 ms | 5,296 |
+
+Without parking Rusp leads Go and Rust on p99 at twice their rate and a
+quarter of their p50 or less, and trails them on p99.9. With parking the
+slow 1% is Rusp's alone: neither the load generator (the same with its
+collector off), nor the number of backends (48 single-connection workers
+did worse than 24), nor the rate (8 workers at Go's rate kept a p99 of
+165 ms) explains it; a parked request cannot be served by another worker,
+and its worker, waiting on the database, does not look held up. The
+default is left as it is while parking moves to C coroutines; the next
+measurement is that branch, with and without pipelined queries per
+backend, against `RUSP_DB_PARK=0`.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
