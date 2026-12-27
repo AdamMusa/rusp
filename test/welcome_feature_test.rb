@@ -108,8 +108,11 @@ class WelcomeTest < Minitest::Test
       assert_match "data-copy=\"bin/rusp generate scaffold Post title:string body:text\"", page
       assert_match "href=\"https://guides.rubyonrails.org/\"", page
       assert_match "docs/rails-guides.md", page
-      assert_match %r{<a class="card-row" href="/rusp/dashboard">.*Dashboard}, page, "the dashboard a development build mounts"
-      refute_match "href=\"/admin\"", page, "no admin panel in this app's routes"
+      # the tools a new app's routes mount (rusp new: /admin, /dashboard, /jobs, /mail in development)
+      assert_match %r{<a class="card-row" href="/admin">.*Admin}, page, "the admin panel the routes mount"
+      assert_match %r{<a class="card-row" href="/dashboard">.*Dashboard}, page, "the dashboard the routes mount"
+      assert_match %r{<a class="card-row" href="/jobs">.*Jobs}, page, "the job monitor the routes mount"
+      assert_match %r{<a class="card-row" href="/mail">.*Mail}, page, "the mail inbox development mounts"
       # one response: inline CSS, SVG and script; no fonts, stylesheets or scripts to fetch
       assert_match "<style nonce=", page
       assert_match "prefers-color-scheme:dark", page
