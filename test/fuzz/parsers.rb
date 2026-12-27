@@ -259,6 +259,7 @@ driver = <<~RUBY
   end
 
   def fz_http(data)
+    $rusp_require_host = false # (inputs without a Host field still reach the deeper paths)
     pr = Rusp::Parser.new(8192, 65_536)
     off = 0
     n = 0
@@ -330,7 +331,7 @@ driver = <<~RUBY
   end
 
   def fz_cookies(data)
-    head = ("GET / HTTP/1.1\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
+    head = ("GET / HTTP/1.1\\r\\nHost: t\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
     r = Rusp::Parser.new(70_000, 1024).parse(head, 0)
     return if r.nil?
     c = Rusp::Cookies.new(r, Rusp::Response.new)

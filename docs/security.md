@@ -94,7 +94,12 @@ proxy in front could read differently:
   `RUSP_MAX_HEADER_FIELDS` (100) field lines a 431. Before, a bare LF
   inside a value kept a second field hidden from Rusp but visible to a
   LF-tolerant proxy, and reached `request.headers` (and anything echoing
-  it).
+  it);
+* an HTTP/1.1 request without a `Host` field, and any request with more
+  than one, is a 400 (RFC 9112 3.2; the same pass counts the Host lines).
+  Two Host fields are a classic way to make a proxy and the app disagree
+  on which virtual host a request is for. `RUSP_REQUIRE_HOST=0` accepts a
+  missing one, for old clients and hand-written probes.
 
 Limits: `RUSP_MAX_HEADER_BYTES` (32 KB, 431), `RUSP_MAX_BODY_BYTES`
 (8 MB, 413), `RUSP_HEADER_TIMEOUT_MS` (10 s of silence),

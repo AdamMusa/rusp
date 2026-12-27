@@ -50,7 +50,7 @@ end
 
 class LoggingTest < Rusp::TestCase
   def request(extra)
-    Rusp::Parser.new(65536, 65536).parse("GET / HTTP/1.1\r\n#{extra}\r\n".b, 0)
+    Rusp::Parser.new(65536, 65536).parse("GET / HTTP/1.1\r\nHost: t\r\n#{extra}\r\n".b, 0)
   end
 
   def test_request_ids

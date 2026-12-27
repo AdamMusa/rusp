@@ -86,6 +86,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | Variable | Default | |
 |---|---|---|
 | `RUSP_HOSTS` | any | allowed Host headers (`example.com,.example.com`) |
+| `RUSP_REQUIRE_HOST` | on | an HTTP/1.1 request without a `Host` field is answered 400 (RFC 9112), as is any request with two; `0` accepts a missing one (old clients, hand-written health probes) |
 | `RUSP_FORCE_SSL` | | `1` (TLS terminated in front of the app): HSTS header and secure session cookies |
 | `RUSP_SESSION_SECURE`, `RUSP_SESSION_EXPIRE_AFTER` | | secure session cookie; sliding expiry in seconds |
 | `RUSP_SECURITY_HEADERS` | on | `0`: no default security headers |

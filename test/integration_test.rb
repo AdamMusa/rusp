@@ -374,6 +374,16 @@ class HttpProtocolTest < Minitest::Test
     assert_equal 431, c.read_response.status
   end
 
+  # RFC 9112 3.2: an HTTP/1.1 request needs exactly one Host field.
+  def test_missing_or_repeated_host_is_400
+    c = Client.new
+    c.raw("GET /posts/1 HTTP/1.1\r\nAccept: */*\r\n\r\n")
+    assert_equal 400, c.read_response.status
+    c2 = Client.new
+    c2.raw("GET /posts/1 HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n")
+    assert_equal 400, c2.read_response.status
+  end
+
   def test_oversized_body_413
     c = Client.new
     c.raw("POST /posts HTTP/1.1\r\nHost: x\r\nContent-Length: 999999\r\n\r\n")
