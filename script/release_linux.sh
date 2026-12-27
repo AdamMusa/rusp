@@ -11,7 +11,7 @@
 set -eu
 dnf -y -q module enable ruby:3.3
 # (perl with all its core modules: OpenSSL's and libxcrypt's build scripts use them)
-dnf -y -q install ruby rubygems rubygem-json git-core patch xz which file perl perl-IPC-Cmd
+dnf -y -q install ruby rubygems rubygem-json git-core patch xz which file pkgconf-pkg-config perl perl-IPC-Cmd
 # Only the static archives of script/release_static_deps.sh may satisfy
 # -lffi, -lssl and -lcrypto: no development package of the system's own.
 dnf -y -q remove libffi-devel openssl-devel >/dev/null 2>&1 || true

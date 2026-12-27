@@ -49,13 +49,24 @@ export LIBRARY_PATH="$STATIC/lib${LIBRARY_PATH:+:$LIBRARY_PATH}"
 export PKG_CONFIG_PATH="$STATIC/lib/pkgconfig"
 unset SPINEL
 # shellcheck disable=SC2086
-(cd "$SP" &&
-  make deps $MAKEVARS &&
-  make -j"$JOBS" $MAKEVARS &&
-  make fluxpinel LINK_STATIC="$STATIC" $MAKEVARS &&
-  ./spinel -v)
-[ -f "$SP/packages/openssl/sp_openssl.o" ] || { echo "release_build: Spinel built without its openssl package" >&2; exit 1; }
-[ -f "$SP/packages/ffi/sp_ffi.o" ] || { echo "release_build: Spinel built without its ffi package" >&2; exit 1; }
+(cd "$SP" && make deps $MAKEVARS && make -j"$JOBS" $MAKEVARS)
+# both packages are built only where their library is found: say why not
+for pkg in openssl ffi; do
+  [ -f "$SP/packages/$pkg/sp_$pkg.o" ] && continue
+  echo "release_build: Spinel built without its $pkg package; the probe says:" >&2
+  printf '#include <openssl/ssl.h>\n#include <ffi.h>\nint main(void){return 0;}\n' > "$WORK/probe.c"
+  cc "$WORK/probe.c" -lssl -lcrypto -lffi -ldl -lpthread -o "$WORK/probe" >&2 || true
+  (cd "$SP" && cc -fsyntax-only -Ilib -Ipackages/$pkg "packages/$pkg/sp_$pkg.c") >&2 || true
+  pkg-config --cflags --libs libffi >&2 || true
+  exit 1
+done
+# shellcheck disable=SC2086
+if ! (cd "$SP" && make fluxpinel LINK_STATIC="$STATIC" $MAKEVARS && ./spinel -v); then
+  for f in "$SP/fluxpinel/build/link.log" "$SP/fluxpinel/build/compile.log"; do
+    [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }
+  done
+  exit 1
+fi
 
 ruby "$ROOT/script/release_toolchain.rb" --spinel "$SP" --no-framework \
   --out "$OUT" --toolchain "$OUT/toolchain-$PLATFORM.json"
