@@ -594,7 +594,9 @@ the generated dispatch: about a second) and run it on Spinel's
 interpreter, Fluxpinel, which `rusp check --fix` installs with Spinel.
 Rusp's native code (the vendored SQLite, built once as a shared library,
 the crypto, the escapers) runs as its C, compiled once into Fluxpinel's
-cache. So a command starts in seconds, as in Rails:
+cache (`FLUXPINEL_CACHE`; by default one directory per Fluxpinel binary
+and Rusp version under the Rusp cache, so another interpreter never loads
+objects built for a different one). So a command starts in seconds, as in Rails:
 
 | on a fresh `rusp new` app with a scaffold | compiled (before) | Fluxpinel |
 |---|---|---|
@@ -617,8 +619,10 @@ generates, the gems and Spinel's packages are shown with `--verbose`.
 Without Fluxpinel these commands stop and say how to install it (`rusp
 check --fix`); they never compile the app instead. `rusp build --dev`
 still writes a development binary on request (`build/<app>-dev`, with
-Spinel's `--incremental`: unchanged C units come from `~/.cache/spinel`;
-`RUSP_INCREMENTAL=0` turns that off).
+Spinel's `--incremental`: unchanged C units come from a cache kept per
+Spinel binary under the Rusp cache, or `SPINEL_CACHE_DIR`;
+`RUSP_INCREMENTAL=0` turns that off). The gem probes' cached verdicts are
+keyed by the Spinel binary too: another Spinel probes and builds again.
 
 ### `rusp console`
 

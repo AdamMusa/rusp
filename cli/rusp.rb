@@ -5149,7 +5149,13 @@ module RuspCLI
     argv = [spinel_bin, src, "-o", out]
     gems_include_args.each { |a| argv << a } # -I <gem>/lib per resolved gem (cli/gems.rb)
     argv << "-I" << File.expand_path("lib") if app_lib_root? # `require "x"` finds the app's lib/x.rb
-    argv << "--incremental" if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+    if incremental && ENV["RUSP_INCREMENTAL"] != "0"
+      argv << "--incremental"
+      # its unit cache, one per Spinel binary (unless SPINEL_CACHE_DIR is set)
+      if ENV["SPINEL_CACHE_DIR"].to_s.empty?
+        ENV["SPINEL_CACHE_DIR"] = File.join(RUSP_CACHE_DIR, "spinel-units", Rusp::Digest::SHA256.hexdigest(toolchain_identity(spinel_bin))[0, 16].to_s)
+      end
+    end
     $rusp_cli_defines.each { |d| argv << "-D" << d }
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
     # once from vendor/sqlite. --link quotes the path (spaces are fine).
@@ -6313,8 +6319,12 @@ module RuspCLI
   end
 
   # The interpreter's environment: Rusp's SQLite as a shared library (its
-  # FFI opens it by name) and RUSP_INTERPRETER (the server re-runs itself
-  # with it on a reload).
+  # FFI opens it by name), RUSP_INTERPRETER (the server re-runs itself
+  # with it on a reload), and FLUXPINEL_CACHE, where Fluxpinel keeps the
+  # framework's C compiled: one directory per interpreter binary and Rusp
+  # version (toolchain_identity), so another Fluxpinel -- even one built
+  # from the same Spinel revision -- never loads objects compiled for a
+  # different one. A FLUXPINEL_CACHE already set is left as it is.
   #: (String) -> void
   def self.interpreter_env(interp)
     die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
@@ -6322,6 +6332,18 @@ module RuspCLI
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
     ENV["RUSP_INTERPRETER"] = interp
+    if ENV["FLUXPINEL_CACHE"].to_s.empty?
+      key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
+      ENV["FLUXPINEL_CACHE"] = File.join(RUSP_CACHE_DIR, "fluxpinel", key) # (Fluxpinel makes it, 0700)
+    end
+  end
+
+  # A compiler's or interpreter's identity for cache keys: its path, size
+  # and modification time (a rebuild or another binary is another key).
+  #: (String) -> String
+  def self.toolchain_identity(bin)
+    return bin + " missing" unless File.file?(bin)
+    bin + " " + File.size(bin).to_s + " " + File.mtime(bin).to_i.to_s
   end
 
   # The command line that runs the app in development: [fluxpinel, script]
