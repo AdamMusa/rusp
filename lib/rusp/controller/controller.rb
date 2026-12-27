@@ -138,6 +138,19 @@ module Rusp
 
   class Controller
     attr_reader :request, :response, :action_name
+
+    # `sleep` in an action: a request running on a coroutine (RUSP_PARK=1,
+    # or a parked database request) parks for that long and its worker
+    # serves its other connections meanwhile; anywhere else it sleeps, as
+    # Kernel#sleep does.
+    def sleep(seconds)
+      if Rusp::Co.current >= 0
+        Rusp.sleep_ms((seconds.to_f * 1000).to_i)
+      else
+        Kernel.sleep(seconds)
+      end
+      seconds
+    end
     # @rbs @request: Rusp::Request
     # @rbs @action_name: String
     # @rbs @performed: bool
