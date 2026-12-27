@@ -171,7 +171,8 @@ module Rusp
     # @rbs @slots: Array[Integer]
     # @rbs @keys: Array[String]
     # @rbs @enum_at: Array[bool]
-    # @rbs @includes: Array[Rusp::JsonInclude]
+    # (@includes holds Rusp::JsonInclude objects, a boxed array: read
+    # outside the class.)
 
     def initialize(klass, info, only, except, include)
       @info = info

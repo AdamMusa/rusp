@@ -41,7 +41,8 @@ module Rusp
     # @rbs @by_id: Hash[untyped, Rusp::Record]
     # @rbs @keys: Array[Integer]
     # @rbs @at: Array[Integer]
-    # @rbs @found: Array[Rusp::Record]
+    # (@found holds the records, a boxed array: they are handed to the
+    # loaded associations.)
 
     #: (Rusp::Association?, Rusp::TableInfo, Integer, untyped) -> void
     def initialize(assoc, info, offset, target)

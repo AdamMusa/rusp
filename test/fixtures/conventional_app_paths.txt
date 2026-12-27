@@ -18,7 +18,7 @@
 .github/workflows/ci.yml	kept	installs Rusp, runs rusp check --fix (the toolchain and the build check) and rusp test on every push
 .rubocop.yml	left-out	the linter is rusp lint (gem rusp_linter), with no configuration file
 .ruby-version	left-out	Spinel compiles the app; no interpreter version to pin
-Gemfile	kept	names the database adapter gem (rusp_sqlite; rusp_pg or rusp_mysql with --database) and the development gems (rusp_linter, rusp_hot_reload, rusp_console, rusp_lsp)
+Gemfile	kept	names the database adapter gem (rusp_sqlite; rusp_pg or rusp_mysql with --database) and the development gems (rusp_linter, rusp_console, rusp_lsp)
 README.md	kept	the commands a developer needs on day one
 Rakefile	replaced	rusp task NAME (and rusp tasks) runs lib/tasks/*.rake
 app/assets/images/.keep	left-out	empty folder; Rusp reads app/assets/images when it has files
@@ -109,6 +109,7 @@ test/system/.keep	left-out	installer; empty folder
 .gitignore	rusp	keeps build output, databases and the master key out of git
 .dockerignore	rusp	with the Dockerfile
 Dockerfile	rusp	builds the binary and a small image to deploy it
+rusp.lock	rusp	the Spinel revision the app is built with (and its gems' versions), committed like a lockfile
 app/controllers/pages_controller.rb	rusp	the start page
 app/views/pages/home.html.erb	rusp	the start page
 test/controllers/pages_controller_test.rb	rusp	a first test for rusp test

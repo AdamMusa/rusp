@@ -74,7 +74,8 @@ module Rusp
   class Errors
     include Enumerable
 
-    # @rbs @list: Array[Rusp::ErrorEntry]
+    # (@list holds Rusp::ErrorEntry objects, a boxed array: the entries
+    # are handed out by each, to_a and the Enumerable methods.)
 
     def initialize(base = nil)
       @base = base

@@ -210,7 +210,7 @@ class UpgradeTest < Minitest::Test
     assert_match(/^rusp #{Regexp.escape(V2)}$/, lock)
     assert_match "gem \"rusp\", \"#{V2}\"", File.read(File.join(Up::APP, "Gemfile"))
     assert_match "Breaking changes:", out
-    assert_match "The app builds.", out
+    assert_match "No problems found", out
     assert_match "Commit rusp.lock and the Gemfile.", out
     out, = Up.rusp("--version")
     assert_match "Rusp #{V2}", out # the app's version is the one in use here

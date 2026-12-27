@@ -135,7 +135,7 @@ class LintTest < Minitest::Test
     app([["Gemfile", gemfile], ["config/routes.rb", "Rusp.routes do\nend\n"], ["app/models/a.rb", "x.send(name)\n"]])
   end
 
-  DEV = "gem \"rusp_sqlite\"\n\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_hot_reload\"\n  gem \"rusp_console\"\nend\n"
+  DEV = "gem \"rusp_sqlite\"\n\ngroup :development do\n  gem \"rusp_linter\"\n  gem \"rusp_console\"\nend\n"
 
   def test_lint_and_console_need_their_gem
     need_cli
@@ -152,31 +152,5 @@ class LintTest < Minitest::Test
     out, st = Open3.capture2e(env, RUSP, "lint", chdir: with)
     assert_equal 1, st.exitstatus, out
     assert_match "app/models/a.rb:1: spinel/send: ", out
-  end
-
-  # rusp server says how to get reload on save before its first build (the
-  # process is stopped there: no compile).
-  def test_server_without_hot_reload_says_how_to_get_it
-    need_cli
-    bare = rusp_app("gem \"rusp_sqlite\"\n")
-    r, w = IO.pipe
-    pid = Process.spawn({ "RUSP_SKIP_SPINEL_CHECK" => "1", "PORT" => "9579" }, RUSP, "server", chdir: bare, out: w, err: w, pgroup: true)
-    w.close
-    text = +""
-    begin
-      Timeout.timeout(60) do
-        text << r.readpartial(4096) until text.include?("development group")
-      end
-    rescue EOFError, Timeout::Error
-      nil
-    ensure
-      begin
-        Process.kill("TERM", -pid)
-      rescue Errno::ESRCH
-        nil
-      end
-      Process.wait(pid)
-    end
-    assert_match "every change recompiles (about a minute). For reload on save: add gem \"rusp_hot_reload\"", text
   end
 end

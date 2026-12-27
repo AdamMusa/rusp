@@ -58,3 +58,11 @@ script/rename_to_rusp.rb
 # gem build rusp.gemspec, script/release_gem.rb
 *.gem
 pkg/
+
+# rusp.lock that rusp build writes in the example apps and test fixtures (each
+# build pins the Spinel in use; an app of your own commits its rusp.lock)
+examples/**/rusp.lock
+test/fixtures/**/rusp.lock
+# what rusp build and rusp server write in an example app (log/build.log, the
+# development log)
+examples/**/log/

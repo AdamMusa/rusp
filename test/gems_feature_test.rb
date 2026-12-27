@@ -240,7 +240,7 @@ class GemsTest < Minitest::Test
     assert st.success?, out
     assert_match "fixed  Gemfile: added gem \"rusp_pg\" (the postgresql adapter)", out
     assert_equal "gem \"rusp_pg\"\ngem \"rusp_sqlite\"\n", File.read(File.join(dir, "Gemfile"))
-    assert_match(/ok\s+rusp_pg [\d.]+: the integration `pg` \(gems\/rusp_pg\)/, out)
+    assert_match(/ok\s+rusp_pg \d[\w.]*: the integration `pg` \(gems\/rusp_pg\)/, out) # (a prerelease too: 0.1.0.alpha2)
     # a driver gem's line: refused, and --fix puts the adapter gem in its place
     File.write(File.join(dir, "Gemfile"), "gem \"pg\", \"~> 1.5\" # the database\ngem \"sqlite3\"\n")
     out, st = rusp(dir, "gems:check", "--fast")
@@ -274,9 +274,10 @@ class GemsTest < Minitest::Test
     out, st = rusp(dir, "gems:check", "--fix", "--fast")
     assert st.success?, out
     assert_match "removed gem \"brakeman\" (gem \"rusp_linter\" is there)", out
+    assert_match "removed gem \"spring\" (rusp server reloads on save)", out
     assert_equal "gem \"rusp_sqlite\"\n\ngroup :development, :test do\n  gem \"rusp_linter\"\nend\n\ngroup :development do\n" \
-                 "  gem \"rusp_console\"\n  gem \"rusp_hot_reload\", group: :development\nend\n", File.read(File.join(dir, "Gemfile"))
-    assert_match "3 only in other groups (development, test)", out
+                 "  gem \"rusp_console\"\nend\n", File.read(File.join(dir, "Gemfile"))
+    assert_match "2 only in other groups (development, test)", out
   end
 
   def test_a_build_needs_the_adapter_gem_database_yml_uses
@@ -302,7 +303,7 @@ class GemsTest < Minitest::Test
     assert_match "gem \"rusp_sqlite\"", File.read(File.join(lite, "Gemfile"))
     refute File.exist?(File.join(lite, "config/database.yml")), "SQLite needs no database.yml"
     out, = rusp(lite, "gems:check", "--fast")
-    assert_match(/ok\s+rusp_sqlite [\d.]+: the integration `sqlite`/, out)
+    assert_match(/ok\s+rusp_sqlite \d[\w.]*: the integration `sqlite`/, out)
   end
 
   def test_build_stops_on_a_refused_gem_before_compiling
@@ -369,7 +370,6 @@ class GemsTest < Minitest::Test
     File.write(File.join(dir, "Gemfile"), File.read(File.join(dir, "Gemfile")) + <<~GEMFILE)
       group :development do
         gem "rusp_linter"
-        gem "rusp_hot_reload"
         gem "rusp_console"
         gem "rusp_lsp"
         gem "no_such_gem"
