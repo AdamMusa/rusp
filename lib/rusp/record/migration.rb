@@ -243,7 +243,7 @@ module Rusp
       if v.is_a?(SqlLiteral) then "(" + v.sql + ")"
       elsif v == true then DB.kind == 1 ? "TRUE" : "1"
       elsif v == false then DB.kind == 1 ? "FALSE" : "0"
-      elsif v.is_a?(Integer) || v.is_a?(Float) then String(v) # (no send: see Response.code_for)
+      elsif v.is_a?(Integer) || v.is_a?(Float) then v.to_s
       else "'" + v.to_s.gsub("'", "''") + "'"
       end
     end

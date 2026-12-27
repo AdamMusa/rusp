@@ -1,9 +1,9 @@
 # The framework's own types hold whatever else the program defines: a class
 # of the app (or of a gem, or of a Spinel package such as openssl's BN)
 # whose `to_i` returns a value Spinel cannot type does not widen Rusp's
-# Integers. Rusp's code converts an Integer it has narrowed with
-# Integer(x), not x.to_i: under an is_a?(Integer) guard Spinel still takes
-# every class's to_i as a candidate of the send.
+# Integers. Response.code_for answers with literals and KNOWN_CODES, never
+# the untyped value given nor `.to_i` of it (whose candidates are every
+# class's to_i, under an is_a?(Integer) guard too).
 #
 #   ruby test/typing_feature_test.rb
 require "minitest/autorun"
@@ -27,6 +27,15 @@ class TypingTest < Minitest::Test
   def setup
     skip "bin/rusp is not built (cli/build.sh)" unless File.executable?(RUSP)
     skip "Spinel not found" unless File.executable?(spinel_path)
+  end
+
+  # code_for's Symbol arms and KNOWN_CODES are STATUS_CODES, written out.
+  def test_code_for_is_the_status_table
+    src = File.read(File.join(ROOT, "lib/rusp/server/response.rb"))
+    table = src[/STATUS_CODES = \{(.*?)\n  \}/m, 1].scan(/(\w+): (\d+)/).map { |k, v| [k, v.to_i] }
+    arms = src.scan(/^      when :(\w+) then (\d+)$/).map { |k, v| [k, v.to_i] }
+    assert_equal table, arms
+    assert_equal table.map(&:last).uniq.sort, src[/KNOWN_CODES = \[([^\]]*)\]/, 1].split(", ").map(&:to_i)
   end
 
   def test_an_untyped_to_i_elsewhere_leaves_rusps_integers_typed

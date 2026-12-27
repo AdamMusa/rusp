@@ -436,7 +436,7 @@ module Rusp
     def self.db_scalar(v)
       return nil if v.nil?
       return v.to_s if v.is_a?(String)
-      return Integer(v) if v.is_a?(Integer) # (Integer(v): a send there would have every class's to_i as a candidate)
+      return v.to_i if v.is_a?(Integer)
       return v.to_f if v.is_a?(Float)
       return true if v == true
       return false if v == false
@@ -494,7 +494,7 @@ module Rusp
         v
       when "float", "decimal"
         return v if v.is_a?(Float)
-        return Float(v) if v.is_a?(Integer) # (Float(v), as above)
+        return v.to_f if v.is_a?(Integer)
         s = v.to_s.strip
         return nil if s.empty?
         return s.to_f if s.match?(/\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z/)

@@ -367,15 +367,82 @@ module Rusp
       h
     end
 
+    # The codes of STATUS_CODES, in order (an Integer status is answered
+    # from here, not as it came: see code_for).
+    KNOWN_CODES = [100, 200, 201, 202, 203, 204, 205, 206, 300, 301, 302, 303, 304, 307, 308, 400, 401, 402, 403, 404, 405, 406, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 421, 422, 423, 428, 429, 431, 451, 500, 501, 502, 503, 504, 505]
+
+    # :ok -> 200, 404 -> 404. Every answer is an Integer literal or one read
+    # from KNOWN_CODES, never the value given: a status arrives untyped, and
+    # handing it back (or `.to_i` on it, whose candidates are every class's
+    # to_i) would box the Integer Response keeps; STATUS_CODES' values are
+    # boxed too (a Symbol-keyed Hash's). The Symbol arms are STATUS_CODES'
+    # entries, one per line (test/typing_feature_test.rb checks they match).
     #: (untyped) -> Integer
     def self.code_for(status)
-      # (Integer(status), not status.to_i: under an is_a?(Integer) guard Spinel
-      # still takes every class's to_i as a candidate of the send, and one
-      # that returns untyped widens this Integer)
-      return Integer(status) if status.is_a?(Integer)
-      code = STATUS_CODES[status]
-      raise ArgumentError, "unknown status: #{status.inspect}" if code.nil?
-      code.to_i
+      return code_for_symbol(status) if status.is_a?(Symbol)
+      i = KNOWN_CODES.index(status)
+      return KNOWN_CODES[i] if i
+      # another three-digit code, as given (Rack passes any through)
+      c = 100
+      while c < 1000
+        return c if status == c
+        c += 1
+      end
+      raise ArgumentError, "unknown status: #{status.inspect}"
+    end
+
+    #: (Symbol) -> Integer
+    def self.code_for_symbol(status)
+      case status
+      when :continue then 100
+      when :ok then 200
+      when :created then 201
+      when :accepted then 202
+      when :non_authoritative_information then 203
+      when :no_content then 204
+      when :reset_content then 205
+      when :partial_content then 206
+      when :multiple_choices then 300
+      when :moved_permanently then 301
+      when :found then 302
+      when :see_other then 303
+      when :not_modified then 304
+      when :temporary_redirect then 307
+      when :permanent_redirect then 308
+      when :bad_request then 400
+      when :unauthorized then 401
+      when :payment_required then 402
+      when :forbidden then 403
+      when :not_found then 404
+      when :method_not_allowed then 405
+      when :not_acceptable then 406
+      when :request_timeout then 408
+      when :conflict then 409
+      when :gone then 410
+      when :length_required then 411
+      when :precondition_failed then 412
+      when :payload_too_large then 413
+      when :content_too_large then 413
+      when :uri_too_long then 414
+      when :unsupported_media_type then 415
+      when :range_not_satisfiable then 416
+      when :expectation_failed then 417
+      when :misdirected_request then 421
+      when :unprocessable_entity then 422
+      when :unprocessable_content then 422
+      when :locked then 423
+      when :precondition_required then 428
+      when :too_many_requests then 429
+      when :request_header_fields_too_large then 431
+      when :unavailable_for_legal_reasons then 451
+      when :internal_server_error then 500
+      when :not_implemented then 501
+      when :bad_gateway then 502
+      when :service_unavailable then 503
+      when :gateway_timeout then 504
+      when :http_version_not_supported then 505
+      else raise ArgumentError, "unknown status: #{status.inspect}"
+      end
     end
 
     # The commonest response -- 200, no fields of its own, no cookies, kept

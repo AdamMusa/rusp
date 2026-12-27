@@ -371,11 +371,12 @@ module Rusp
     end
 
     # (limit and offset keep a site relation's StreamMemo: its SQL stops before them)
-    def limit(n);  r = spawn; r.set_limit(n.nil? ? -1 : Integer(n)); r.rusp_memo = @memo; r; end
-    def offset(n); r = spawn; r.set_offset(n.nil? ? -1 : Integer(n)); r.rusp_memo = @memo; r; end
-    # (Integer(n): "10" -> 10 and an Integer as it is, as limit/offset take
-    # them, and the stored value always a plain Integer -- n.to_i on a value
-    # Spinel cannot type would box it, every class's to_i being a candidate)
+    def limit(n);  r = spawn; r.set_limit(n.nil? ? -1 : (n.is_a?(String) ? Integer(n) : n)); r.rusp_memo = @memo; r; end
+    def offset(n); r = spawn; r.set_offset(n.nil? ? -1 : (n.is_a?(String) ? Integer(n) : n)); r.rusp_memo = @memo; r; end
+    # (a String parsed as an Integer literal, "10" -> 10; an Integer as it is,
+    # so a caller's Integer stays a plain one in @limit/@offset -- n.to_i on
+    # a value Spinel cannot type would box it, every class's to_i being a
+    # candidate)
 
     # select(:id, :title) / select("COUNT(*) AS n") / select { |b| ... } (loads, then filters)
     def select(*cols, &blk)
