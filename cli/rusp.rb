@@ -5244,6 +5244,17 @@ module RuspCLI
     # without the event loop's WebSocket paths: RUSP_WEBSOCKETS=false
     # folds them away (~270 KB of a hello app's 2.6 MB).
     argv << "-D" << "RUSP_WEBSOCKETS=false" unless websockets_used?(src)
+    # An app whose own code waits in a request (sleep in a controller,
+    # Rusp.sleep_ms, tasks, channels, Live/SSE streams) runs its requests
+    # on coroutines by default, so those waits park instead of holding the
+    # worker (lib/rusp/server/park.rb); RUSP_PARK=0/1 at run time still
+    # decides. Other apps keep the plain path: a coroutine per request
+    # costs a hello request about a fifth more instructions.
+    why = park_point_used(src)
+    unless why.empty?
+      argv << "-D" << "RUSP_PARK_DEFAULT=true"
+      status("parking", "on (app uses #{why}; RUSP_PARK=0 turns it off)") unless $rusp_cli_check
+    end
     # Embedded files served as public/ always was (no gzip copies, per-file
     # Cache-Control or public_file_server headers): the extra paths fold away.
     argv << "-D" << "RUSP_ASSET_EXTRAS=false" unless asset_extras_used?
@@ -5314,6 +5325,31 @@ module RuspCLI
       end
     end
     false
+  end
+
+  # The park points an app's own code names: what makes RUSP_PARK its
+  # default. Read from the program's files but the framework's own (which
+  # define them), comment lines left out. Answers what was found first
+  # ("" for none).
+  PARK_POINT_CALL = /\bRusp\.(sleep_ms|spawn)\b|\bRusp::(Task|TaskChannel|SSE|Streaming)\b|\bActionController::Live\b|\bsend_stream\b|\bresponse\.stream\b/
+  CONTROLLER_SLEEP = /(\A|[\s;(])sleep[\s(]/
+
+  def self.park_point_used(src)
+    lib = File.join(RUSP_HOME, "lib") + "/"
+    integrations = File.join(lib, "rusp/integrations") + "/"
+    program_files(src).each do |f|
+      next if f.start_with?(lib) && !f.start_with?(integrations)
+      next unless File.file?(f)
+      controller = f.include?("/app/controllers/") || f.end_with?("_controller.rb")
+      File.read(f).split("\n").each do |line|
+        code = line.lstrip
+        next if code.start_with?("#")
+        m = line.match(PARK_POINT_CALL)
+        return m[0] if m
+        return "sleep in a controller" if controller && line.match?(CONTROLLER_SLEEP)
+      end
+    end
+    ""
   end
 
   # Does any file the program loads (the app's, an integration's) declare

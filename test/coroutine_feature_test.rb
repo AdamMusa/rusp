@@ -98,7 +98,8 @@ class CoroutineTest < Minitest::Test
 end
 
 # The same engine inside the server: bench/fault-rusp built by bin/rusp,
-# every request on a coroutine (RUSP_PARK=1), one worker.
+# one worker. Its code names park points (Rusp.sleep_ms, sleep in its
+# actions), so rusp build turns parking on by default: no RUSP_PARK here.
 class CoroutineServerTest < Minitest::Test
   RUSP = File.join(ROOT, "bin/rusp")
   APP = File.join(ROOT, "bench/fault-rusp/app.rb")
@@ -125,7 +126,7 @@ class CoroutineServerTest < Minitest::Test
     skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
     bin, log = self.class.server_bin
     assert bin, "bench/fault-rusp did not build:\n#{log}"
-    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_PARK" => "1" }.merge(env), bin,
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "1" }.merge(env), bin,
                         out: File::NULL, err: File::NULL, pgroup: true)
     Timeout.timeout(30) do
       begin
@@ -159,6 +160,13 @@ class CoroutineServerTest < Minitest::Test
     end
   end
 
+  def test_build_turns_parking_on
+    skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
+    bin, log = self.class.server_bin
+    assert bin, log
+    assert_match(/parking\s+on \(app uses /, log)
+  end
+
   def test_overflow_is_a_500_compact
     assert_overflow_contained({})
   end
@@ -168,11 +176,30 @@ class CoroutineServerTest < Minitest::Test
   end
 
   # Parked requests overlap: 40 requests that each wait 300 ms on one
-  # worker take about 300 ms, not 12 s.
+  # worker take about 300 ms, not 12 s -- Rusp.sleep_ms, and the plain
+  # `sleep` of an action.
   def test_waits_overlap
+    assert_overlap("/sleep?ms=300")
+  end
+
+  def test_controller_sleep_overlaps
+    assert_overlap("/block?ms=300")
+  end
+
+  # RUSP_PARK=0 overrides the build's default: the plain sleep blocks.
+  def test_park_off_blocks
+    with_server("RUSP_PARK" => "0") do
+      t0 = Time.now
+      threads = Array.new(6) { Thread.new { get("/block?ms=300")[0] } }
+      assert_equal [200] * 6, threads.map(&:value)
+      assert Time.now - t0 >= 1.5, "#{(Time.now - t0).round(2)} s: the sleeps overlapped with parking off"
+    end
+  end
+
+  def assert_overlap(path)
     with_server({}) do
       t0 = Time.now
-      threads = Array.new(40) { Thread.new { get("/sleep?ms=300")[0] } }
+      threads = Array.new(40) { Thread.new { get(path)[0] } }
       codes = threads.map(&:value)
       assert_equal [200] * 40, codes
       assert Time.now - t0 < 6, "#{(Time.now - t0).round(2)} s for 40 overlapping 300 ms waits"
