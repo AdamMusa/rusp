@@ -453,13 +453,33 @@ module Rusp
         end
       end
       return if @performed
-      # Implicit render: posts#index renders posts/index.
-      vn = route.view_name
+      default_render
+    end
+
+    # The implicit render, when the action rendered nothing: posts#index
+    # renders posts/index, else 204. A controller (or a concern it
+    # includes) may define its own default_render; `super` renders as here.
+    def default_render
+      vn = @route.view_name
       if rusp_view?(vn)
         render(vn)
       else
         head(:no_content)
       end
+    end
+
+    # The instance variables the action set, by name without the @ (for a
+    # presenter that renders with them). `rusp build` generates the method
+    # over the variables the app's controllers assign when the app calls it.
+    def view_assigns
+      h = {}
+      h
+    end
+
+    # What templates render with: the controller itself (views are its
+    # methods, and helpers are in reach).
+    def view_context
+      self
     end
 
     # Keeps a cache_page response (rusp/controller/page_cache, loaded with
@@ -497,13 +517,7 @@ module Rusp
         i += 1
       end
       rusp_action(route.action_id)
-      unless @performed
-        if rusp_view?(@controller_path + "/" + @action_name)
-          render(@action_name)
-        else
-          head(:no_content)
-        end
-      end
+      default_render unless @performed
       rusp_run_afters(route, start, n)
       true
     end

@@ -5,8 +5,12 @@
 # a gem Spinel compiles (shouty, with its dependency tinydep), a C extension
 # (fastparse) and a gem Rusp replaces under its own API (devise); an import
 # map with a package vendored as a folder (vendor/javascript/highlight.js/);
-# two packs (packs/blog, packs/shop: a model, a controller, a view and
-# routes each) added to the app's code folders by config/application.rb. The fixture
+# two packs (packs/blog, packs/shop: a model, a controller, a view, routes
+# and migrations each; a test and a concern overriding default_render with
+# view_assigns and view_context in blog, plain code in shop/app/services)
+# added by config/application.rb's config.paths loop, and a flat code
+# folder (extras/) in config.autoload_paths. rusp build reads those Rails
+# settings itself, so convert leaves them as written. The fixture
 # gems come from a scratch RubyGems directory (RUSP_GEM_PATH).
 #
 # A second fixture, test/fixtures/rails_inertia_app, is an Inertia + React
@@ -102,7 +106,9 @@ class ConvertTest < Minitest::Test
        app/javascript/application.js vendor/javascript/highlight.js/core.js vendor/javascript/highlight.js/languages/ruby.js
        packs/blog/app/models/post.rb packs/blog/app/controllers/posts_controller.rb packs/blog/app/views/posts/index.html.erb
        packs/blog/config/routes.rb packs/shop/app/models/item.rb packs/shop/app/controllers/shop/items_controller.rb
-       packs/shop/app/views/shop/items/index.html.erb packs/shop/config/routes.rb].each do |f|
+       packs/shop/app/views/shop/items/index.html.erb packs/shop/config/routes.rb packs/blog/db/migrate/20250102000000_create_posts.rb
+       packs/shop/db/migrate/20250103000000_create_items.rb packs/blog/test/models/post_test.rb packs/shop/app/services/price_formatter.rb
+       extras/item_badge.rb].each do |f|
       assert File.exist?(File.join(DEST, f)), "#{f} is copied"
     end
     # what `rusp new` writes, which the app had no version of
@@ -132,8 +138,11 @@ class ConvertTest < Minitest::Test
     refute_match "Bundler", app
     refute_match "load_defaults", app
     refute_match "autoload_lib", app
-    assert_match "Rusp.app_folders \"packs/*/app\"", app, "the packs' code folders"
-    refute_match "config.paths", app
+    # the code paths stay as written: rusp build reads them
+    assert_match "Dir[root.join(\"packs/*\")].select { |path| File.directory?(path) }.sort.each do |pack|", app
+    assert_match "config.paths[\"app\"] << File.join(pack, \"app\")", app
+    assert_match "config.paths[\"db/migrate\"] << File.join(pack, \"db/migrate\")", app
+    assert_match "config.autoload_paths << Rails.root.join(\"extras\")", app
     dev = read("config/environments/development.rb")
     assert_match "Rusp.configure do |config|", dev
     refute_match "enable_reloading", dev
@@ -244,8 +253,16 @@ class ConvertTest < Minitest::Test
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/shop/items"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "<h1>Shop pack</h1>", res.body
-      assert_match "Mug (1200 cents)", res.body # the seed, through the pack model's method
+      assert_match "Mug (1200 cents) [premium]", res.body # the seed, the pack model's method, its app/services and extras/ code
       assert_match "Items: 1", res.body
+      # default_render overridden in a concern; view_assigns and view_context
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/posts/summary"))
+      assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
+      assert_equal "assigns: heading,posts; context: true", res.body
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/posts"))
+      assert_match "<h1>Blog pack</h1>", res.body, "super: the template, as before"
+      out, st = Open3.capture2e(env, bin, "db:status", chdir: DEST)
+      assert_match "20250103000000", out, "the pack's own db/migrate"
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)
@@ -314,5 +331,13 @@ class ConvertTest < Minitest::Test
     assert File.exist?(File.join(IDEST, "lib/ext/greeting.rb"))
     refute_match(/^\| config\/initializers\/hooks\.rb \|/, IREPORT, "not left out")
     refute_match "hooks.rb", IREPORT[/## Needs a human.*?## Rewritten/m].to_s
+  end
+
+  # rusp test runs the tests beside each pack (packs/blog/test).
+  def test_k_pack_tests_run
+    out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_GEM_PATH" => GEMS }, File.join(DEST, "bin/rusp"), "test", "packs/blog/test", "-v", chdir: DEST)
+    assert st.success?, out
+    assert_match(/^PostTest#\S.* = \d+ ms = \.$/, out)
+    refute_match(/^NoteTest#/, out, "only the pack's folder was asked for")
   end
 end

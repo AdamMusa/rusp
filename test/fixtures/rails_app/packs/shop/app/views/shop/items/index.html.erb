@@ -1,5 +1,5 @@
 <h1>Shop pack</h1>
 <% @items.each do |item| %>
-  <p><%= item.label %></p>
+  <p><%= item.label %> [<%= ItemBadge.for(item) %>]</p>
 <% end %>
 <p>Items: <%= @items.count %></p>

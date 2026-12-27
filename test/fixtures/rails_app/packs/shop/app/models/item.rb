@@ -1,5 +1,5 @@
 class Item < ApplicationRecord
   def label
-    "#{name} (#{price_cents} cents)"
+    "#{name} (#{PriceFormatter.cents(price_cents)})"
   end
 end

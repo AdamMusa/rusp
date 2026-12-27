@@ -1643,7 +1643,7 @@ module RuspCLI
   # Every database's migrations: db/migrate, then each named database's
   # (db/<name>_migrate, or the migrations_paths of config/database.yml).
   def self.all_migration_files
-    files = Dir.glob("db/migrate/*.rb").sort
+    files = migration_files
     dirs = Dir.glob("db/*_migrate").sort
     if File.exist?("config/database.yml")
       File.read("config/database.yml").scan(/^\s*migrations_paths:\s*["']?([\w\/.-]+)/).each do |x|
@@ -2605,7 +2605,7 @@ module RuspCLI
   def self.gen_rewrite_migrations
     files = gen_strings
     mkdir_p("build/migrate")
-    Dir.glob("db/migrate/*.rb").sort.each do |f|
+    migration_files.each do |f|
       src = File.read(f)
       cm = src.match(/^\s*class\s+([A-Z]\w*)\s*<\s*ActiveRecord::Migration(\[[\d.]+\])?/)
       if cm.nil?
@@ -4018,7 +4018,34 @@ module RuspCLI
     code << dispatch_code(ctrl)
     srcs = (app_glob("app/**/*.rb") + app_glob("app/**/*.erb") + Dir.glob("lib/**/*.rb")).sort
     code << "\n" << route_helper_code(srcs)
+    code << view_assigns_code(ctrl)
     File.write("build/dispatch.rb", code)
+  end
+
+  # Instance variables of Rusp's own controller (not the app's assigns).
+  CONTROLLER_IVARS = %w[request response params performed action_name controller_path route cookies session flash
+                        rendering_view rusp_format rusp_route_params rusp_page_key rusp_page_version]
+
+  # Controller#view_assigns over every instance variable the app's
+  # controllers (and their concerns) assign, those set by this request
+  # (non-nil) in a Hash by name: only when the app calls view_assigns.
+  #: (Array[String]) -> String
+  def self.view_assigns_code(ctrl)
+    used = app_glob("app/**/*.rb").any? { |f| File.read(f).match?(/\bview_assigns\b/) }
+    return "" unless used
+    names = gen_strings
+    ctrl.each do |f|
+      next unless File.file?(f)
+      File.read(f).scan(/@([a-z_]\w*)\s*(?:\|\|=|=(?![=~>]))/).each do |x|
+        n = x[0].to_s
+        names << n unless names.include?(n) || CONTROLLER_IVARS.include?(n) || n.start_with?("rusp_") || n.start_with?("_")
+      end
+    end
+    code = +"\n# Controller#view_assigns: the instance variables the app's controllers assign.\n"
+    code << "class Rusp::Controller\n  def view_assigns\n    h = {}\n"
+    names.sort.each { |n| code << "    h[#{n.dump}] = @#{n} unless @#{n}.nil?\n" }
+    code << "    h\n  end\nend\n"
+    code
   end
 
   # `rusp build app.rb [-o OUT]`: a single-file app (examples/hello,
@@ -4081,12 +4108,32 @@ module RuspCLI
   # ---- the app's code folders ------------------------------------------------------
 
   # app/ and the folders the app adds in the same layout (models/,
-  # controllers/, views/, jobs/... under each), in order: the literal globs
-  # of `Rusp.app_folders "components/*/app"` in config/*.rb (a no-op when
-  # the app runs), then packs/*/app (the packs layout). Their code is
-  # compiled exactly like app/'s.
+  # controllers/, views/, jobs/... under each), in order: those
+  # config/application.rb adds (config.paths["app"] << ..., read at build
+  # time by rails_path_config, cli/environments.rb), the literal globs of
+  # `Rusp.app_folders "components/*/app"` in config/*.rb (a no-op when the
+  # app runs), then packs/*/app (the packs layout). Their code is compiled
+  # exactly like app/'s.
   $rusp_cli_app_roots = [""].first(0)
   $rusp_cli_app_roots_dir = ""
+  $rusp_cli_path_config = [["", ""]].first(0)
+  $rusp_cli_path_config_dir = ""
+
+  # rails_path_config of the app here, read once per app.
+  #: () -> Array[Array[String]]
+  def self.app_path_config
+    here = Dir.pwd
+    return $rusp_cli_path_config if $rusp_cli_path_config_dir == here
+    $rusp_cli_path_config_dir = here
+    $rusp_cli_path_config = rails_path_config(".")
+    $rusp_cli_path_config
+  end
+
+  # The paths of one kind ("app", "code", "migrate", "routes") the app's config adds.
+  #: (String) -> Array[String]
+  def self.app_paths_of(kind)
+    app_path_config.select { |p| p[0] == kind }.map { |p| p[1].to_s }
+  end
 
   #: () -> Array[String]
   def self.app_roots
@@ -4094,6 +4141,7 @@ module RuspCLI
     return $rusp_cli_app_roots if $rusp_cli_app_roots_dir == here
     $rusp_cli_app_roots_dir = here
     roots = ["app"]
+    app_paths_of("app").each { |d| roots << d unless roots.include?(d) }
     globs = [""].first(0)
     Dir.glob("config/*.rb").sort.each do |f|
       File.read(f).each_line do |l|
@@ -4131,7 +4179,8 @@ module RuspCLI
   end
 
   # The routes files of the other app folders (the config/routes.rb beside
-  # each), loaded after config/routes.rb.
+  # each) and those config.paths["config/routes.rb"] adds, loaded after
+  # config/routes.rb.
   #: () -> Array[String]
   def self.app_routes_files
     out = [""].first(0)
@@ -4140,7 +4189,47 @@ module RuspCLI
       f = File.join(File.dirname(r), "config/routes.rb")
       out << f if File.file?(f)
     end
+    app_paths_of("routes").each { |f| out << f unless out.include?(f) || f == "config/routes.rb" }
     out
+  end
+
+  # Folders of an app folder that Rusp compiles by kind; any other folder
+  # under app/ (services/, presenters/...) holds plain code.
+  APP_KINDS = %w[admin assets channels components controllers helpers jobs listeners live mailboxes mailers middleware
+                 models notifications policies resources validators views javascript frontend]
+
+  # The Ruby files of plain code: the other folders of every app folder
+  # (app/services/...) and the folders config.autoload_paths /
+  # eager_load_paths / config.paths.add name, loaded after the models.
+  #: () -> Array[String]
+  def self.app_code_files
+    out = [""].first(0)
+    app_roots.each do |r|
+      Dir.children(r).sort.each do |c|
+        d = File.join(r, c)
+        next unless File.directory?(d) && !APP_KINDS.include?(c)
+        Dir.glob(File.join(d, "**/*.rb")).sort.each { |f| out << f }
+      end
+    end
+    app_paths_of("code").each { |d| Dir.glob(File.join(d, "**/*.rb")).sort.each { |f| out << f unless out.include?(f) } }
+    out
+  end
+
+  # Every migration of the primary database: db/migrate, the db/migrate
+  # beside each other app folder, and the folders
+  # config.paths["db/migrate"] adds; in version order.
+  #: () -> Array[String]
+  def self.migration_files
+    dirs = ["db/migrate"]
+    app_roots.each do |r|
+      next if r == "app"
+      d = File.join(File.dirname(r), "db/migrate")
+      dirs << d if File.directory?(d) && !dirs.include?(d)
+    end
+    app_paths_of("migrate").each { |d| dirs << d unless dirs.include?(d) }
+    files = [""].first(0)
+    dirs.each { |d| Dir.glob(File.join(d, "*.rb")).each { |f| files << f } }
+    files.sort_by { |f| File.basename(f) }
   end
 
   def self.ruby_files(dir, first = nil)
@@ -4169,7 +4258,7 @@ module RuspCLI
     root = Dir.pwd
     lib = File.join(RUSP_HOME, "lib")
     models = ruby_files("app/models", "application_record.rb")
-    migrations = Dir.glob("db/migrate/*.rb").sort
+    migrations = migration_files
     uses_db = !models.empty? || !migrations.empty?
     # model code -> plain Ruby (build/models), migrations -> build/migrate
     fns = uses_db ? gen_preprocess_models : [[""]].first(0)
@@ -4241,7 +4330,7 @@ module RuspCLI
     m << compile_initializers(root)
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
-    (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs", "application_job.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || jobs_used?)) } +
+    (ruby_files("app/validators") + models + ruby_files("app/resources") + app_code_files + ruby_files("app/jobs", "application_job.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || jobs_used?)) } +
      ruby_files("app/mailers", "application_mailer.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || mailer_used?)) } + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
      compat_channel_files + # application_cable/* first (cli/compat.rb)
      ruby_files("app/controllers", "application_controller.rb") +
@@ -4356,7 +4445,7 @@ module RuspCLI
   # generators in the same second never collide.
   def self.migration_version
     v = Time.now.utc.strftime("%Y%m%d%H%M%S").to_i
-    Dir.glob("db/migrate/*.rb").each do |f|
+    migration_files.each do |f|
       n = File.basename(f).split("_").first.to_i
       v = n + 1 if n >= v
     end
@@ -5466,6 +5555,11 @@ module RuspCLI
 
   def self.test_files
     files = Dir.glob("test/**/*_test.rb").sort
+    # the tests beside each other app folder (packs/blog/test)
+    app_roots.each do |r|
+      next if r == "app"
+      Dir.glob(File.join(File.dirname(r), "test/**/*_test.rb")).sort.each { |f| files << f unless f.include?("/test/fixtures/") }
+    end
     files.reject { |f| f.start_with?("test/fixtures/") }
   end
 
