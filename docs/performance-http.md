@@ -1536,6 +1536,33 @@ quietest of the session):
 Ahead of Go and level with Rust on p99, at 1.6-2.0 times their rate and a
 half to a third of their p50; behind both on p99.9.
 
+**The slowest 0.1%.** A scratch build logged every pass with the time its
+worker spent blocked on its database connection, and every connection's
+owner (and every borrow) by client port; the load generator dumped every
+request at or above its p99.9 with its port. Matched to its owner's passes
+(load ~20, 203 requests at 180 ms or more): 85% spent most of their time
+waiting on the database (89% of their time in all), 14% in a pass the
+worker was preempted in, GC under 1%. The waits are not one backend: 725
+passes waited 100 ms or more, and in a single 200 ms window up to 21 of
+the 24 workers waited 50 ms or more at once -- the machine's 8 cores held
+24 backends and 24 workers. With fewer active workers, the backends
+compete less (load 22-60, 2-3 rounds):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| 24 workers (3 a core, all active) | 1.82 ms | 25.7 ms | 255.8 ms (253-258) | 18,498 |
+| 16 workers (2 a core) | 2.63 ms | 23.2 ms | 161.9 ms | 16,841 |
+| 8 workers (1 a core) | 2.89 ms | 22.8 ms | 101.6 ms (84-132) | 15,684 |
+| 24 workers, 8 active (`RUSP_ELASTIC_ACTIVE=8`) | 3.02 ms | 26.9 ms | 106.3 ms (97-127) | 14,162 |
+| Go (pgx, 24 connections) | 3.93 ms | 25.3 ms | 44.1 ms | 11,955 |
+| Rust (sqlx, 24 connections) | 5.66 ms | 23.8 ms | 90.6 ms | 9,517 |
+
+Eight workers cut p99.9 by 2.5 times for 15% of the rate and 60% more
+p50, and leave it twice Go's. Nothing is changed yet: with a database on
+another machine the extra workers are what overlaps the network's round
+trips, so the count wants the controller (stop adding database workers
+once the rate stops rising), not a fixed default.
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
