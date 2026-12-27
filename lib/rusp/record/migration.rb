@@ -1817,22 +1817,50 @@ module Rusp
   end
 
   # A worker is one event loop, and a PostgreSQL/MySQL query blocks it
-  # until the server answers: while it waits, its core would sit idle and
-  # its other connections wait with it. So a server-database app runs
-  # RUSP_DB_WORKERS_PER_CORE (default 3) workers per core -- each with
-  # its own connection -- and the
-  # cores stay busy with the requests of the workers that are not waiting.
-  # (Elastic workers still use only as many as the load needs; the
-  # database's max_connections must allow one connection per worker.)
+  # until the server answers (each worker has its own connection; the
+  # others serve its connections meanwhile, shared connections). With the
+  # database on this machine its backends need the same cores: one worker
+  # per core, as more only queue the backends behind each other (24
+  # workers on 8 cores: p99.9 2.5 times that of 8 at 15% more requests).
+  # With the database on another machine a worker waits a round trip per
+  # query, and more workers overlap those waits: up to
+  # RUSP_DB_WORKERS_PER_CORE (3) per core, which the elastic controller
+  # starts at one per core and grows a core's worth at a time only while
+  # each step raises the rate by 10% without a worse p99 ($rusp_db_grow).
+  # An explicit RUSP_DB_WORKERS_PER_CORE (or RUSP_WORKERS) is taken as it
+  # is; RUSP_DB_LOCAL overrides where the database is thought to be. The database's max_connections must allow one connection per
+  # worker.
   def self.default_workers
     n = Native.rusp_ncpu
     return n if DB.kind == 0
-    k = (ENV["RUSP_DB_WORKERS_PER_CORE"] || "3").to_i
+    given = ENV["RUSP_DB_WORKERS_PER_CORE"].to_s
+    on_here = DB.on_this_machine? # (RUSP_DB_LOCAL overrides the address)
+    local = given.empty? && on_here
+    k = local ? 1 : (given.empty? ? 3 : given.to_i)
     k = 1 if k < 1
     # (at most 60, or one per core beyond that: the workers' shared board
     # keeps per-worker bits in 64-bit masks)
     cap = n > 60 ? n : 60
-    n * k > cap ? cap : n * k
+    w = n * k > cap ? cap : n * k
+    $rusp_db_grow = given.empty? && !local && w > n
+    mode = Rusp.park_requests? ? "queries parked and pipelined" : "queries block"
+    $rusp_db_banner = if local
+                        "database on this machine: #{w} workers, #{mode}"
+                      elsif $rusp_db_grow
+                        "remote database: elastic #{n}-#{w} workers, #{mode}"
+                      else
+                        "database #{on_here ? "on this machine" : "remote"}: #{w} workers (RUSP_DB_WORKERS_PER_CORE=#{k}), #{mode}"
+                      end
+    w
+  end
+
+  # (RUSP_WORKERS set: default_workers did not run, and did not say)
+  #: (Rusp::Config) -> String
+  def self.db_banner(cfg)
+    return $rusp_db_banner if !$rusp_db_banner.empty? || DB.kind == 0
+    mode = Rusp.park_requests? ? "queries parked and pipelined" : "queries block"
+    where = DB.on_this_machine? ? "on this machine" : "remote"
+    "database #{where}: #{cfg.workers} workers (RUSP_WORKERS), #{mode}"
   end
 
   def self.master_tick(now_ms)

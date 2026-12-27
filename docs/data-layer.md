@@ -192,10 +192,13 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   has arrived, and each request is woken as its answer completes, in the
   order sent. A transaction first waits (parked) for the pipeline to
   empty and then runs alone; preparing a statement, `exec`, DDL and the
-  catalog queries drain it first. Parking is opt-in (`RUSP_DB_PARK=1`)
-  with PostgreSQL (a blocking query had a quarter of parking's p99 at the
-  same rate, performance-http.md Part 9) and MySQL (with many workers its
-  parked path cost more CPU than it saved, docs/performance-data.md; `RUSP_DB_POOL=n` gives a worker n
+  catalog queries drain it first. Parking is on by default when the
+  database is on another machine (one connection overlaps the round trips
+  of many requests) and off when it is on this one (its backends need the
+  cores, and a blocking query had a quarter of parking's p99 at the same
+  rate, performance-http.md Part 9); `RUSP_DB_PARK=1`/`0` decides instead
+  (MySQL: with many workers its parked path cost more CPU than it saved,
+  docs/performance-data.md; `RUSP_DB_POOL=n` gives a worker n
   connections for parked reads),
   `RUSP_PG_PIPELINE` / `RUSP_MYSQL_PIPELINE` cap the queries in flight
   (32 / 8). A query that is slow on the server still holds up the queries

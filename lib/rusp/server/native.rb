@@ -153,6 +153,23 @@ module Rusp
       static int64_t *rusp_pass_word = 0;
       #define RUSP_PROGRESS() do { if (rusp_pass_word) __atomic_store_n(&rusp_pass_word[1], rusp_pass_word[1] + 1, __ATOMIC_RELAXED); } while (0)
       long rusp_wait_beat(long addr) { rusp_pass_word = (int64_t *)(intptr_t)addr; return 0; }
+      /* Pass times (from a wait's return to the next wait, passes that had
+         events), counted into the worker's histogram on the elastic board
+         (RUSP_EL_PH buckets, two per power of two of microseconds) when
+         rusp_wait_hist set one: the elastic controller compares the p99
+         before and after a step (a database app's growth). */
+      static uint32_t *rusp_pass_hist = 0;
+      static _Thread_local uint64_t rusp_pass_t1 = 0;
+      static _Thread_local int rusp_pass_had = 0;
+      long rusp_wait_hist(long addr) { rusp_pass_hist = (uint32_t *)(intptr_t)addr; return 0; }
+      static void rusp_pass_count(uint64_t t0) {
+        if (!rusp_pass_hist || !rusp_pass_had || rusp_pass_t1 == 0 || t0 < rusp_pass_t1) return;
+        uint64_t us = (t0 - rusp_pass_t1) / 1000;
+        int b = 0;
+        if (us >= 1) { int m = 63 - __builtin_clzll(us); b = 2 * m + (m > 0 ? (int)((us >> (m - 1)) & 1) : 0) + 1; }
+        if (b > 47) b = 47;
+        __atomic_fetch_add(&rusp_pass_hist[b], 1, __ATOMIC_RELAXED);
+      }
       static void rusp_pass_store(uint64_t ns, int waiting) {
         if (rusp_pass_word) __atomic_store_n(rusp_pass_word, (int64_t)(((ns / 1000) << 1) | (uint64_t)waiting), __ATOMIC_RELAXED);
       }
@@ -166,6 +183,7 @@ module Rusp
         int32_t *o = out; int n;
         if (max > 1024) max = 1024;
         uint64_t t0 = rusp_mono_ns();
+        rusp_pass_count(t0);
         if (timeout_ms != 0) rusp_pass_store(t0, 1);
       #ifdef RUSP_KQUEUE
         struct kevent evs[1024];
@@ -174,6 +192,7 @@ module Rusp
         uint64_t t1 = rusp_mono_ns();
         rusp_pass_store(t1, 0);
         rusp_waited_ns += t1 - t0;
+        rusp_pass_t1 = t1; rusp_pass_had = n > 0;
         for (int i = 0; i < n; i++) {
           int k = evs[i].filter == EVFILT_WRITE ? 2 : 1;
           if (evs[i].flags & EV_ERROR) k |= 4;
@@ -185,6 +204,7 @@ module Rusp
         uint64_t t1 = rusp_mono_ns();
         rusp_pass_store(t1, 0);
         rusp_waited_ns += t1 - t0;
+        rusp_pass_t1 = t1; rusp_pass_had = n > 0;
         for (int i = 0; i < n; i++) {
           int k = 0; uint32_t e = evs[i].events;
           if (e & (EPOLLIN | EPOLLRDHUP)) k |= 1;
@@ -1024,6 +1044,7 @@ module Rusp
     ffi_func :rusp_unsent, [:long], :long
     ffi_func :rusp_shutdown, [:long], :long
     ffi_func :rusp_wait_beat, [:long], :long
+    ffi_func :rusp_wait_hist, [:long], :long
     ffi_func :rusp_getpid, [], :long
     ffi_func :rusp_getppid, [], :long
     ffi_func :rusp_restore_priority, [], :long

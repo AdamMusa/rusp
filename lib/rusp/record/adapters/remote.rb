@@ -236,10 +236,10 @@ module Rusp
     # queries in flight are answered.
     #: (Rusp::SQLite::Statement, Array[untyped]) -> void
     def run(st, binds)
-      # (a server database's queries park only with RUSP_DB_PARK=1: a request
+      # (a server database's queries park as Rusp.db_park? says: a request
       # on a coroutine for its other waits -- RUSP_PARK=1 -- still waits for
       # its queries in place, which measured the shorter tail)
-      if @pipe_max > 0 && $rusp_db_park && Rusp.parking? && DB.transaction_depth == 0 && !@in_txn
+      if @pipe_max > 0 && Rusp.db_park? && Rusp.parking? && DB.transaction_depth == 0 && !@in_txn
         # (a statement's first run prepares it on the server first: a short
         # round trip of its own, with nothing else in flight)
         ok = pipe_ok?(st, binds)
@@ -991,5 +991,17 @@ module Rusp
       out << "\n"
     end
     out
+  end
+  module DB
+    # The server database is on this machine: a Unix socket, localhost, a
+    # loopback address, or a name that resolves to one of this machine's
+    # interfaces (default_workers: extra workers would only compete with
+    # its backends for the same cores).
+    #: () -> bool
+    def self.server_local?
+      c = DB.config
+      return true unless c.socket.empty?
+      DBNet.rusp_dbn_host_local(c.host) == 1
+    end
   end
 end

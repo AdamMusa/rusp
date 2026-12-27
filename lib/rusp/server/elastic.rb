@@ -98,7 +98,11 @@ module Rusp
            the descriptors it can still take from others, plus one (0: not
            published yet), rusp_el_set_room. parked: its requests parked
            right now (waiting on the database or a timer), rusp_el_set_parked. */
-        int64_t pass, prog; int32_t pid; int32_t room; int32_t parked; int32_t pad3; } rusp_el_w;
+        int64_t pass, prog; int32_t pid; int32_t room; int32_t parked; int32_t pad3;
+        /* ph: the loop's pass times, RUSP_EL_PH buckets (native.rb's
+           rusp_pass_count), counted only for a database app that grows
+           past one worker per core (ElasticControl). */
+        uint32_t ph[48]; } rusp_el_w;
       /* Shared keep-alive connections (EventLoop "Connections another
          worker can serve"): RUSP_SH_PER slots per worker, after the
          workers. word: gen << 32 | owner << 16 | holder << 8 | state;
@@ -255,6 +259,26 @@ module Rusp
       long rusp_el_set_pid(long b, long i, long pid) { __atomic_store_n(&rusp_el_wk(b, i)->pid, (int32_t)pid, __ATOMIC_RELEASE); return 0; }
       /* Where rusp_wait stores worker i's pass word (Native.rusp_wait_beat). */
       long rusp_el_pass_addr(long b, long i) { return (long)(intptr_t)&rusp_el_wk(b, i)->pass; }
+      long rusp_el_ph_addr(long b, long i) { return (long)(intptr_t)rusp_el_wk(b, i)->ph; }
+      /* The p99 bucket of every worker's passes since the last call (two
+         buckets per power of two of microseconds: bucket k >= 1 starts at
+         2^((k-1)/2) us, times 1.5 for even k); -1 with fewer than 200. */
+      static uint64_t rusp_el_ph_prev[48];
+      long rusp_el_ph_window(long b) {
+        uint64_t d[48], tot = 0;
+        long n = rusp_el_h(b)->nworkers;
+        for (int k = 0; k < 48; k++) {
+          uint64_t c = 0;
+          for (long j = 0; j < n; j++) c += __atomic_load_n(&rusp_el_wk(b, j)->ph[k], __ATOMIC_RELAXED);
+          d[k] = c >= rusp_el_ph_prev[k] ? c - rusp_el_ph_prev[k] : 0;
+          rusp_el_ph_prev[k] = c;
+          tot += d[k];
+        }
+        if (tot < 200) return -1;
+        uint64_t want = tot - tot / 100, run = 0;
+        for (int k = 0; k < 48; k++) { run += d[k]; if (run >= want) return k; }
+        return 47;
+      }
       long rusp_el_set_parked(long b, long i, long n) {
         if (b == 0) return 0;
         __atomic_store_n(&rusp_el_wk(b, i)->parked, (int32_t)(n < 0 ? 0 : n), __ATOMIC_RELAXED); return 0;
@@ -901,6 +925,8 @@ module Rusp
     ffi_func :rusp_el_set_pid, [:long, :long, :long], :long
     ffi_func :rusp_el_set_room, [:long, :long, :long], :long
     ffi_func :rusp_el_set_parked, [:long, :long, :long], :long
+    ffi_func :rusp_el_ph_addr, [:long, :long], :long
+    ffi_func :rusp_el_ph_window, [:long], :long
     ffi_func :rusp_el_parked, [:long, :long], :long
     ffi_func :rusp_el_fd_room, [:long, :long], :long
     ffi_func :rusp_el_lost, [], :long
@@ -1139,8 +1165,18 @@ module Rusp
       # The workers the last step meant to activate when some of them were not
       # running yet (forked on demand, still booting): 0 when none are owed.
       @short = 0
+      # A database app on another machine (Rusp.db_grow, rusp/record):
+      # up to one worker per core as any app, then one more per core at a
+      # time, each step kept only if the rate rose by DB_STEP_GAIN and the
+      # p99 of the loops' passes did not get worse (@db_probe).
+      @db_grow = $rusp_db_grow
+      @ncpu = Native.rusp_ncpu
+      @db_probe = false
+      @p99_before = -1
       @verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
     end
+
+    DB_STEP_GAIN = 1.10
 
     #: (Integer) -> void
     def tick(now)
@@ -1196,6 +1232,26 @@ module Rusp
       if @probing
         return if now < @probe_until
         @probing = false
+        if @db_probe
+          @db_probe = false
+          p99 = ElasticNative.rusp_el_ph_window(base)
+          keep = rate >= @rate_before * DB_STEP_GAIN && (p99 < 0 || @p99_before < 0 || p99 <= @p99_before)
+          Rusp.log("elastic: database step to #{k} worker(s) #{keep ? "kept" : "undone"} (rate #{@rate_before.to_i} -> #{rate.to_i}/s, " \
+                   "pass p99 bucket #{@p99_before} -> #{p99})") if @verbose
+          if keep
+            @backoff_ms = 5000
+            @sat_ticks = sat ? 2 : 0
+          else
+            set(@k_before)
+            @short = 0
+            @backoff_until = now + @backoff_ms
+            @backoff_ms = [@backoff_ms * 2, 30_000].min
+            @fail_rate = @rate_before
+            @sat_ticks = 0
+          end
+          @low_ticks = 0
+          return
+        end
         # More workers paid off, or the load is WebSockets (they do not
         # move, so only new ones can use the added worker): keep it.
         # (Or the rate rose a little and every active worker is still
@@ -1277,6 +1333,19 @@ module Rusp
         # the cores the machine's other processes are taking.
         @step = @workers - 1 if k == 1 && @step == 1 && (cost >= 20.0 || http >= 512 || starving)
         n = k + @step
+        if @db_grow
+          # Up to one worker per core as any app (the first step goes
+          # straight there); past it one more per core, kept only if it
+          # pays (@db_probe, above), over a longer probe.
+          if k < @ncpu
+            n = @ncpu if n > @ncpu || k == 1
+          else
+            n = k + @ncpu
+            @db_probe = true
+            @p99_before = ElasticNative.rusp_el_ph_window(base)
+            @probe_until = now + 1000
+          end
+        end
         n = @workers if n > @workers
         target = n
         n = live if n > live

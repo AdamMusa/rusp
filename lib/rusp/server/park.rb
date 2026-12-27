@@ -164,7 +164,8 @@ module Rusp
 
   $rusp_park_on = false # this loop runs requests that may block parkable
   $rusp_park_all = ENV["RUSP_PARK"] == "1" # every request on a coroutine
-  $rusp_db_park = ENV["RUSP_DB_PARK"] == "1" # a server database's queries park (else each waits in place)
+  $rusp_db_park = ENV["RUSP_DB_PARK"] == "1" # a server database's queries park (else each waits in place): Rusp.db_park? decides it
+  $rusp_db_park_known = false
   $rusp_park_cur = nil # the parkable request running now (nil: none)
 
   # Inside a request that can be parked? (On its coroutine, outside any
@@ -325,6 +326,15 @@ module Rusp
   #: (Integer) -> void
   def self.park_ticket_drop(t)
     nil
+  end
+
+  # Do this app's requests wait on a server database in place (a
+  # PostgreSQL/MySQL query that blocks its worker, not parked)? Its
+  # workers then share their connections whatever the machine's load: a
+  # worker waiting on a query has the others serve its ready ones.
+  #: () -> bool
+  def self.db_blocks?
+    false
   end
 
   # Does this app have requests that may block on a database? (Or wait

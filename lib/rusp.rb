@@ -40,6 +40,11 @@ Digest = Rusp::Digest
 SecureRandom = Rusp::SecureRandom
 
 $rusp_stopping = false
+# A server-database app's worker count (rusp/record's default_workers):
+# grow past one worker per core only while it pays (ElasticControl), and
+# the boot banner's line about it.
+$rusp_db_grow = false
+$rusp_db_banner = ""
 # Set by the event loop for the request it dispatches when it can retry
 # it: a write that meets SQLite's lock waits for it at most this many ms
 # (0: not at all), then unwinds the request (Rusp::WriteBusy,
@@ -203,6 +208,13 @@ module Rusp
   # spend part of each request waiting on their database socket).
   def self.default_workers
     Native.rusp_ncpu
+  end
+
+  # The boot log's line about a server database (rusp/record): where it
+  # is, how many workers, whether queries park.
+  #: (Rusp::Config) -> String
+  def self.db_banner(cfg)
+    $rusp_db_banner
   end
 
   def self.jobs_enabled?
@@ -393,6 +405,8 @@ module Rusp
     else
       log(boot_line(cfg))
     end
+    b = Rusp.db_banner(cfg)
+    log(b) unless b.empty?
     $stdout.flush
   end
 

@@ -595,6 +595,7 @@ module Rusp
       @passed_head = 0
       # Shared connections (see "Shared connections" below).
       @sh = @el && SHARE && !Native::INTERPRETED
+      @db_share = @sh && Rusp.db_blocks? # (sh_sharing?)
       @sh_pid = 0
       @shbuf = IO::Buffer.new(192 * 4) # descriptors, slots, generations (rusp_el_send_shared)
       @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) offered by rusp_sh_look
@@ -2578,6 +2579,7 @@ module Rusp
       # Counted as available from the start (the board's heartbeat).
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, 0, @n_ws, 0, @work)
       ElasticNative.rusp_el_set_accepting($rusp_el_base, $rusp_hub_slot, 1)
+      Native.rusp_wait_hist(ElasticNative.rusp_el_ph_addr($rusp_el_base, $rusp_hub_slot)) if $rusp_db_grow
       sh_join
       fd = ElasticNative.rusp_el_inbox($rusp_el_base, $rusp_hub_slot)
       return if fd < 0
@@ -2732,6 +2734,9 @@ module Rusp
       # 12% of each other).
       slack = share / 8
       slack = 4 if slack < 4
+      # (requests that wait on a server database hold their worker for the
+      # whole round trip: an uneven share is an idle worker beside a queue)
+      slack = (share / 8 > 1 ? share / 8 : 1) if @db_share
       return if http <= share + slack
       el_move(acc, http - share, share, now)
     end
@@ -3262,11 +3267,13 @@ module Rusp
     # Share this tick's idle connections? Only while this loop waits for
     # a core (the kernel's runnable time, SH_RUN_MIN of the last tick), or
     # has SH_PARKED requests or more parked on its database connection
-    # (the others then serve its ready ones on theirs: rusp_sh_stuck): on a
-    # quiet machine with nothing parked nothing is shared.
+    # (the others then serve its ready ones on theirs: rusp_sh_stuck), or
+    # its requests wait on a server database in place (Rusp.db_blocks?: a
+    # worker inside a query has the others serve its ready ones): on a quiet
+    # machine with nothing parked and no database waits nothing is shared.
     #: () -> bool
     def sh_sharing?
-      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
+      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @db_share || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
     end
 
     # Nothing of the connection left in this process?

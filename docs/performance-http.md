@@ -1536,6 +1536,102 @@ quietest of the session):
 Ahead of Go and level with Rust on p99, at 1.6-2.0 times their rate and a
 half to a third of their p50; behind both on p99.9.
 
+**The slowest 0.1%.** A scratch build logged every pass with the time its
+worker spent blocked on its database connection, and every connection's
+owner (and every borrow) by client port; the load generator dumped every
+request at or above its p99.9 with its port. Matched to its owner's passes
+(load ~20, 203 requests at 180 ms or more): 85% spent most of their time
+waiting on the database (89% of their time in all), 14% in a pass the
+worker was preempted in, GC under 1%. The waits are not one backend: 725
+passes waited 100 ms or more, and in a single 200 ms window up to 21 of
+the 24 workers waited 50 ms or more at once -- the machine's 8 cores held
+24 backends and 24 workers. With fewer active workers, the backends
+compete less (load 22-60, 2-3 rounds):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| 24 workers (3 a core, all active) | 1.82 ms | 25.7 ms | 255.8 ms (253-258) | 18,498 |
+| 16 workers (2 a core) | 2.63 ms | 23.2 ms | 161.9 ms | 16,841 |
+| 8 workers (1 a core) | 2.89 ms | 22.8 ms | 101.6 ms (84-132) | 15,684 |
+| 24 workers, 8 active (`RUSP_ELASTIC_ACTIVE=8`) | 3.02 ms | 26.9 ms | 106.3 ms (97-127) | 14,162 |
+| Go (pgx, 24 connections) | 3.93 ms | 25.3 ms | 44.1 ms | 11,955 |
+| Rust (sqlx, 24 connections) | 5.66 ms | 23.8 ms | 90.6 ms | 9,517 |
+
+Eight workers cut p99.9 by 2.5 times for 15% of the rate and 60% more
+p50, and leave it twice Go's. Nothing is changed yet: with a database on
+another machine the extra workers are what overlaps the network's round
+trips, so the count wants the controller (stop adding database workers
+once the rate stops rising), not a fixed default.
+
+**Now the default.** A database on this machine (a Unix socket, localhost,
+a loopback address, or a name that resolves to one of its interfaces;
+`RUSP_DB_LOCAL` overrides the guess) gets one worker per core. A remote
+one gets up to `RUSP_DB_WORKERS_PER_CORE` (3) per core, which the elastic
+controller starts at one per core and grows a core's worth at a time,
+keeping a step only if the rate rose by 10% and the p99 of the loops'
+passes did not get worse (a pass-time histogram per worker on the board,
+counted in `rusp_wait`, only for such an app). An explicit
+`RUSP_DB_WORKERS_PER_CORE` or `RUSP_WORKERS` is taken as it is. The boot
+log says which: `database on this machine: 8 workers`, `remote database:
+elastic 8-24 workers`. Two more changes came with it: workers that wait
+on a server database in place share their connections whatever the
+machine's load (a worker inside a query has the others serve its ready
+ones), and they even out their connections from one over an equal share
+(it took four, so 64 connections stayed 8 to a worker after a step to 16).
+
+Local cluster, three rounds at load 25-32:
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp, default (8 workers) | 2.60 ms | 17.8 ms | 58.2 ms (48-62) | 17,819 |
+| Rusp, `RUSP_DB_WORKERS_PER_CORE=3` (24, the old default) | 1.87 ms | 19.8 ms | 177.6 ms | 20,296 |
+| Go (pgx, 24 connections) | 3.56 ms | 20.7 ms | 41.6 ms | 14,081 |
+| Rust (sqlx, 24 connections) | 5.52 ms | 16.6 ms | 37.1 ms | 10,058 |
+
+The p99.9 falls to a third for 12% of the rate; Rusp leads Go on p50, p99
+and rate and Rust on p50 and rate, is within 7% of Rust's p99, and is
+behind both on p99.9 (58 against 42 and 37 ms).
+
+A remote database, simulated by a proxy on loopback that delays every
+chunk by 1 ms each way (`select 1` 4.4 ms through it), `RUSP_DB_LOCAL=0`:
+the controller went 8 -> 16 (rate 822 -> 1,540/s, pass p99 better: kept)
+-> 24 (1,717 -> 2,400/s: kept). Two rounds with 8 s of warm-up: elastic
+2,171 req/s, p99 137 ms; fixed at 8 workers 938 and 203 ms; fixed at 24
+2,920 and 102 ms; Go 3,419 and 87 ms (its goroutines overlap 64 requests
+on 24 connections; Rusp's ceiling is 24 requests in flight).
+
+That ceiling is what parking removes: a parked request lets its worker
+read the next, and one connection pipelines the queries of many. Through
+the same proxy, two rounds after 15 s of warm-up (p50, p99, p99.9, req/s):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| Rusp, parking, 8 workers | 5.30-5.38 ms | 20.2-20.9 ms | 29.2-39.1 ms | 10,642-10,756 |
+| Rusp, parking, elastic | 5.31-5.38 ms | 21.3-22.2 ms | 33.2-35.9 ms | 10,543-10,782 |
+| Rusp, blocking, elastic | 22.4-24.1 ms | 57.4-63.6 ms | 63.1-96.6 ms | 2,258-2,326 |
+| Rusp, blocking, 24 workers | 18.2-19.7 ms | 54.2-64.8 ms | 93.0-104.5 ms | 3,011-3,469 |
+| Go (pgx, 24 connections) | 16.7-17.1 ms | 52.7-72.0 ms | 112.1-112.4 ms | 3,126-3,378 |
+
+Parking serves 3.2-3.4 times Go's requests at a third of its p50 and p99
+and a quarter to a third of its p99.9. So the mode follows the database
+too: on this machine queries block (one worker per core); on another
+they park and pipeline (elastic from one worker per core). `RUSP_DB_PARK`
+decides instead when set, and the boot log says which mode
+(`... workers, queries block` / `... queries parked and pipelined`).
+
+With both defaults built (two rounds each, load 25-47; remote through the
+proxy after 15 s of warm-up, `RUSP_DB_LOCAL=0` since the proxy is on
+loopback):
+
+| | p50 | p99 | p99.9 | req/s |
+|---|--:|--:|--:|--:|
+| remote: Rusp (parks, elastic) | 6.13 ms | 19.0 ms | 56.2 ms | 9,615 |
+| remote: Go (pgx) | 16.42 ms | 62.7 ms | 109.6 ms | 3,852 |
+| remote: Rust (sqlx) | 53.96 ms | 166.5 ms | 253.4 ms | 1,110 |
+| local: Rusp (blocks, 8 workers) | 2.91 ms | 23.8 ms | 80.6 ms | 19,064 |
+| local: Go (pgx) | 4.02 ms | 33.4 ms | 74.3 ms | 11,641 |
+| local: Rust (sqlx) | 6.27 ms | 32.2 ms | 107.8 ms | 9,371 |
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine
