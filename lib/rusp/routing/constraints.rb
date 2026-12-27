@@ -49,6 +49,7 @@ module Rusp
       v == @text
     end
 
+    #: () -> String
     def describe
       "#{@kind}: #{@re ? @re.inspect : @text.inspect}"
     end
@@ -69,6 +70,7 @@ module Rusp
       false
     end
 
+    #: () -> String
     def describe
       "lambda"
     end
@@ -111,6 +113,7 @@ module Rusp
       ""
     end
 
+    #: () -> String
     def describe
       "api_version: #{@version}#{@default ? " (default)" : ""}"
     end

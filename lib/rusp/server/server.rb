@@ -152,7 +152,9 @@ module Rusp
     # one buffer of the socket's own still being added to (not frozen).
     # nil until a socket first has more than `out` queued.
     attr_accessor :q #: Array[String]?
+
     # @rbs @hq: Integer
+
     # A response body still being produced (lib/rusp/server/stream.rb):
     # while set, the connection is paused for further requests.
     attr_accessor :stream #: Rusp::BodyStream?
@@ -2670,10 +2672,6 @@ module Rusp
       el_check(now)
     end
 
-    # Takes this worker's role: accept new connections or not; hand idle
-    # HTTP connections to the workers that do, or even them out between
-    # those.
-    #: (Integer) -> void
     # May this worker take the next connection? (Elastic gate: at most the
     # accepting workers' mean plus a little.) Also publishes its count.
     #: () -> bool

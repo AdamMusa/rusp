@@ -1006,9 +1006,7 @@ module Rusp
       # model (by its TableInfo serial) that last loaded rows from it.
       attr_accessor :load_key, :load_map, :load_full
       # Record.load_joined's column segments for this statement's rows.
-      attr_accessor :join_segs
-
-      # @rbs @join_segs: Array[Rusp::JoinSeg]
+      attr_accessor :join_segs # Rusp::JoinSeg list (a boxed array: Record.load_joined sets and reads it)
 
       # @rbs @names: Array[String]?
       # @rbs @load_map: Array[Integer]?

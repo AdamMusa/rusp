@@ -244,14 +244,13 @@ module Rusp
   # first call and kept (a few per process, found by comparing the options
   # with copies of those they were made for).
   #
-  # @heads and @plans are its own arrays, filled and read only by its
-  # instance methods (a copy of the relation's associations, compared by
-  # same_heads?; each include's plan, read by plan_at), so they are the
-  # unboxed arrays their declarations ask for.
+  # @plans is its own array, filled and read only by its instance methods
+  # (plan_at, whole_row_desc), so it is the unboxed array its declaration
+  # asks for. @heads is the relation's own list of associations (a boxed
+  # array), compared by same_heads?.
   class StreamJson
     attr_reader :info, :uses, :plan, :keys, :at, :head_cols, :row_desc
 
-    # @rbs @heads: Array[Rusp::Association]
     # @rbs @uses: Array[String]
     # @rbs @keys: Array[String]
     # @rbs @plans: Array[Rusp::JsonPlan]
@@ -263,12 +262,7 @@ module Rusp
     #: (untyped, Array[Rusp::Association], untyped, untyped, untyped, Array[Rusp::JsonInclude]) -> void
     def initialize(klass, heads, only, except, include, incs)
       @info = klass.table_info
-      @heads = Record.association_list
-      j = 0
-      while j < heads.size
-        @heads.push(heads[j])
-        j += 1
-      end
+      @heads = heads
       @only = JsonPlan.opt_copy(only)
       @except = JsonPlan.opt_copy(except)
       @include = JsonPlan.opt_copy(include)
@@ -309,7 +303,8 @@ module Rusp
     # objects, in the same order)?
     #: (Array[Rusp::Association]) -> bool
     def same_heads?(heads)
-      return false unless heads.size == @heads.length
+      return true if heads.equal?(@heads)
+      return false unless heads.size == @heads.size
       i = 0
       while i < heads.size
         return false unless heads[i].equal?(@heads[i])

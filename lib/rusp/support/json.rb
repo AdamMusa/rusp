@@ -544,9 +544,6 @@ module Rusp
       out
     end
 
-    # s as a JSON string literal, in Ruby (Escape.json_str_into's fallback,
-    # and its whole job under an interpreter).
-    #: (String) -> String
     # JSON.escape_html_entities = false: < > & and U+2028/U+2029 go out
     # raw, for
     # an API whose JSON is never embedded in HTML. On by default.

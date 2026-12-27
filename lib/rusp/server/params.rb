@@ -366,8 +366,6 @@ module Rusp
     end
     alias to_s inspect
 
-    # Percent-decoding for query strings and form bodies ("+" is a space).
-    #: (String) -> String
     # (A byte test, not a regexp: a method that matches one saves and
     # restores the match registers on every call.)
     #: (Integer) -> bool

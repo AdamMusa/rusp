@@ -166,7 +166,7 @@ module Rusp
   end
 
   module PageCache
-    ENTRIES = {} #: Hash[String, Rusp::PageEntry]
+    ENTRIES = {} # key => Rusp::PageEntry (a constant's type comes from its value)
     $rusp_page_cache_bytes = 0
     $rusp_page_cache_budget = -1
     $rusp_page_cache_version = 0 # the version of every entry

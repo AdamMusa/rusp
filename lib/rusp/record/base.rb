@@ -230,7 +230,7 @@ module Rusp
     # Outside actions it is off (one global test per query). Writes by
     # other processes during the action are not seen.
     # RUSP_QUERY_CACHE=0 turns it off.
-    QC = {} #: Hash[String, Array[Rusp::Record]]
+    QC = {} # SQL and binds => Array[Rusp::Record] (a constant's type comes from its value)
     QC_MAX = 256 # entries per action, then it starts over
     $rusp_qc_default = ENV["RUSP_QUERY_CACHE"] != "0"
 
@@ -1860,7 +1860,9 @@ module Rusp
     end
 
     # find(id) with nothing to scope it: one cached statement, no Relation.
-    #: (untyped) -> Rusp::Record
+    # (Spinel copies it into each model, so its return is left to
+    # inference; the parameter is typed.)
+    # @rbs id: untyped
     def self.find_one(id)
       raise RecordNotFound, "Couldn't find #{name} without an ID" if id.nil?
       found = load_records(table_info.find_sql, [Record.id_value(id)])
@@ -1914,7 +1916,10 @@ module Rusp
     end
 
     # The rows an INSERT ... RETURNING made, as records (DB.write_rows).
-    #: (Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
+    # (Copied into each model: the return is left to inference.)
+    # @rbs info0: Rusp::TableInfo
+    # @rbs sql: String
+    # @rbs binds: Array[untyped]
     def self.load_rows_written(info0, sql, binds)
       info = Record.table_info_cast(info0)
       out = Record.record_list
@@ -1931,7 +1936,10 @@ module Rusp
       out
     end
 
-    #: (Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
+    # (Copied into each model: the return is left to inference.)
+    # @rbs info0: Rusp::TableInfo
+    # @rbs sql: String
+    # @rbs binds: Array[untyped]
     def self.load_rows_with(info0, sql, binds)
       # (Spinel copies this method into each model -- it calls the model's
       # own rusp_blank -- and the copies take their arguments boxed: the
