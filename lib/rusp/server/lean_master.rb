@@ -1006,6 +1006,7 @@ module Rusp
       # (before any process starts: whether an enqueue wakes the master for a
       # lazily started job runner; the database step can still find jobs waiting)
       jobs_at_boot = Rusp.jobs_runner_at_boot?
+      Rusp.before_fork # (what a fork of the master in Ruby inherits: workers leave the WAL to the checkpointer)
       open_listener
 
       LeanMaster.put(LeanMaster::K_WORKERS, n)
@@ -1097,6 +1098,7 @@ module Rusp
       $rusp_db_setup = LeanMaster.get(LeanMaster::K_DB_DONE) == 1 ? 0 : LeanMaster.get(LeanMaster::K_DB_SETUP)
       $rusp_db_step = 0
       Rusp.jobs_lazy!(LeanMaster.get(LeanMaster::K_JOBS_LAZY) == 1)
+      Rusp.before_fork
     end
   end
 end
