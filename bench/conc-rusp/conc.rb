@@ -83,36 +83,34 @@ when "pingpong"
   m = ARGV[1].to_i
   a = Rusp::TaskChannel.new
   b = Rusp::TaskChannel.new
-  pong = Rusp::Task.spawn do
+  Rusp.spawn do
     m.times { b.push(a.pop) }
     nil
   end
   t0 = now_ns
-  ping = Rusp::Task.spawn do
+  Rusp.spawn do
     m.times { |i| a.push(i); b.pop }
     nil
   end
-  ping.join
-  pong.join
+  Rusp::Co.run_all
   t1 = now_ns
-  puts "{\"mode\":\"pingpong\",\"m\":#{m},\"ns_per_roundtrip\":#{fmt((t1 - t0).to_f / m)},\"note\":\"two tasks, one Rusp::TaskChannel per direction\"}"
+  puts "{\"mode\":\"pingpong\",\"m\":#{m},\"ns_per_roundtrip\":#{fmt((t1 - t0).to_f / m)},\"note\":\"two Rusp.spawn coroutines, one Rusp::TaskChannel per direction\"}"
 when "ring"
   n = ARGV[1].to_i
   m = ARGV[2].to_i
   chans = [] #: Array[Rusp::TaskChannel]
   n.times { chans << Rusp::TaskChannel.new }
   hops = 0
-  done = Rusp::TaskChannel.new
   n.times do |i|
     inbox = chans[i]
     out = chans[(i + 1) % n]
-    Rusp::Task.spawn do
+    Rusp.spawn do
       loop do
         tok = inbox.pop
         break if tok.nil? || tok < 0
         hops += 1
         if hops >= m
-          done.push(1)
+          chans.each { |c| c.close }
           break
         end
         out.push(tok + 1)
@@ -120,15 +118,10 @@ when "ring"
       nil
     end
   end
-  Rusp::Co.run_ready
+  Rusp::Co.run_ready # every node parks on its inbox
   t0 = now_ns
-  starter = Rusp::Task.spawn do
-    chans[0].push(0)
-    done.pop
-    chans.each { |c| c.push(-1) }
-    nil
-  end
-  starter.join
+  chans[0].push(0)
+  Rusp::Co.run_all
   t1 = now_ns
   puts "{\"mode\":\"ring\",\"n\":#{n},\"m\":#{m},\"ns_per_hop\":#{fmt((t1 - t0).to_f / m)}}"
 when "fanout"

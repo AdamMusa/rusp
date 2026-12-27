@@ -941,18 +941,27 @@ Spinel fiber (state for `Fiber` semantics, thread interrupts and storage
 that a parked request never uses) and an Enumerator and a block per
 request.
 
-- **Compact parking** (the default). Every coroutine the loop resumes
-  runs on one shared 1 MB run stack, which has a guard. When it parks,
-  the bytes it used (from its stack pointer to the top) are copied out,
-  and on resume they are copied back to the same addresses. A parked
+- **Compact parking** (the default). Coroutines run on four shared 1 MB
+  run stacks, each with a guard; a coroutine stays bound to the one it
+  started on. A parked coroutine's frames stay in place until another
+  coroutine needs its stack. Then the bytes it used (from its stack
+  pointer to the top) are copied out, and on resume they are copied back
+  to the same addresses. Two coroutines that hand work to each other (a
+  request and its task, a ping and a pong) therefore switch without
+  copying. A parked
   coroutine therefore costs its depth, not a page of stack: a task parked
   on a `Rusp::TaskChannel` keeps 1,824 bytes. While it is parked, the GC reads
   its roots (root frames included) and its proc-return chain through the
   copy, translating each address on the run stack to the same offset in
   the copy.
-- **Private stacks.** A coroutine first started inside another one (a
-  Live stream begun inside a parked request) gets a stack of its own, as
-  every coroutine does with `RUSP_CO_COMPACT=0`. These are mmap'd
+- **Batches.** The coroutines the scheduler resumes one after another
+  hand the runtime's state straight to each other. The loop's own roots
+  and handlers are saved once at the start of the batch and put back once
+  at the end. A task's wait and wake go to C directly; only a parked
+  request or a Live stream is dispatched through its Ruby owner.
+- **Private stacks.** A coroutine started while every run stack holds a
+  running coroutine (nested resumes) gets a stack of its own, as every
+  coroutine does with `RUSP_CO_COMPACT=0`. These are mmap'd
   (`RUSP_CO_STACK_KB`, 256 KB of virtual space, 128 KB at least) with a
   PROT_NONE guard, and finished ones go back to a warm pool
   (`RUSP_CO_POOL`, 64).
@@ -995,6 +1004,24 @@ Ruby objects (its job, the block and its captures) and allocator slack.
 `RUSP_CO_FRAMES=n` prints the frames a parked coroutine keeps, with their
 sizes. A `Rusp::Task` adds its object and one more handler (its rescue,
 which keeps the exception for `#value`).
+
+Against the other stacks, measured with `bench/sup_run.rb` (one round,
+load average about 150). These are instructions retired by the whole
+process and its peak memory footprint, figures the load does not change:
+
+| | Rusp | Go | Rust (tokio) | Elixir (BEAM) | C (stackless) |
+|---|---:|---:|---:|---:|---:|
+| memory per parked unit, 100,000 units | **1.83 KB** | 2.76 KB | 0.33 KB | 2.81 KB | 0.05 KB |
+| instructions, `pingpong 1000000` | 2.30 G | 2.63 G | 2.06 G | 8.18 G | 0.07 G |
+| instructions, `ring 1000 1000000` | 1.84 G | 1.64 G | 1.32 G | 5.62 G | 0.04 G |
+| instructions, `fanout 10000 20` | **0.69 G** | 2.24 G | 1.22 G | 15.9 G | 0.21 G |
+| instructions, `restart one_for_all 100 20` | **39 M** | 58 M | 44 M | 2.72 G | 2.76 G (fork) |
+| instructions, `storm 5 1000 20000` | **112 M** | 268 M | 4.97 G | 9.94 G | 24.5 G (fork) |
+| restart one_for_all, 100 children (median) | 85 µs | 70 µs | 80 µs | 424 µs | 450 ms (fork) |
+
+The last row is wall-clock time, and at that load it is indicative only.
+Bold marks the cases where Rusp retired the fewest instructions of the
+four managed runtimes.
 
 `Rusp.spawn { ... }` (fire and forget), `Rusp::Task.spawn { ... }` and
 `Rusp::TaskChannel` run on the same engine,

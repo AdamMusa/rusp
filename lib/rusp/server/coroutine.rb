@@ -178,7 +178,9 @@ module Rusp
         unsigned char queued;       /* on a ready queue */
         unsigned char cancel;       /* cancel requested: its park answers CO_CANCELLED */
         unsigned char external;     /* resumed by its owner (a parked request's loop), not rusp_co_run */
-        unsigned char compact;      /* runs on the shared run stack */
+        unsigned char compact;      /* runs on a shared run stack */
+        signed char rs;             /* which one (its frames' addresses are that stack's) */
+        unsigned char resident;     /* parked with its frames still in place there (no copy yet) */
       } rusp_co;
 
       static rusp_co **rusp_co_tab;           /* by handle */
@@ -202,9 +204,24 @@ module Rusp
          addresses when resumed. A parked coroutine then costs what it
          used, not a page or more of stack. */
       static int rusp_co_compact_on;
-      static char *rusp_co_run_map, *rusp_co_run_lo, *rusp_co_run_hi; static size_t rusp_co_run_size = 1024 * 1024;
-      static rusp_co *rusp_co_on_run;         /* whose frames are on the run stack now (NULL: none) */
+      static size_t rusp_co_run_size = 1024 * 1024;
+      /* A few run stacks: a parked coroutine's frames stay where they are
+         until another coroutine bound to the same stack needs it, and only
+         then are they copied out (evicted). Two coroutines handing work to
+         each other (a request and its task, a ping and a pong) then switch
+         with no copy at all; the rest pay one copy out and one in. */
+      #define RUSP_CO_RS 4
+      typedef struct { char *lo, *hi; rusp_co *owner; long used; } rusp_co_rs_t;
+      static rusp_co_rs_t rusp_co_rss[RUSP_CO_RS];
+      static int rusp_co_nrs;
+      static long rusp_co_rs_tick;
       static long rusp_co_saved_bytes;        /* in all copies of parked coroutines */
+      /* A batch (rusp_co_run): coroutines resumed one after another from the
+         loop hand the runtime's state straight to each other; the loop's own
+         roots and handlers, saved at the first, are put back once, at the
+         end (home_stale: the globals hold the last coroutine's, already
+         saved). Nothing that can collect runs in between. */
+      static int rusp_co_batch, rusp_co_home_stale;
       static int rusp_co_dump_frames = -1;    /* RUSP_CO_FRAMES=n: the frames of the first n parks, to stderr */
 
       /* ---- shadow roots ------------------------------------------------------ */
@@ -296,7 +313,7 @@ module Rusp
           rusp_co *c = rusp_co_tab[i];
           if (!c || c == rusp_co_cur) continue;
           if (c->state != CO_PARKED && c->state != CO_RUNNING) continue; /* RUNNING here: suspended in a resume */
-          if (c->compact && c->state == CO_PARKED && c != rusp_co_on_run) { rusp_co_mark_parked_compact(c); continue; }
+          if (c->compact && c->state == CO_PARKED && !c->resident) { rusp_co_mark_parked_compact(c); continue; }
           rusp_co_roots_mark(c->roots, c->nroots);
           if (c->exc) sp_exc_ctx_mark(c->exc);
         }
@@ -428,11 +445,14 @@ module Rusp
       #ifdef MAP_STACK
           fl |= MAP_STACK;
       #endif
-          char *m = (char *)mmap(NULL, len, PROT_READ | PROT_WRITE, fl, -1, 0);
-          if (m != MAP_FAILED && mprotect(m, rusp_co_guard, PROT_NONE) == 0) {
-            rusp_co_run_map = m; rusp_co_run_lo = m + rusp_co_guard; rusp_co_run_hi = m + len;
-            rusp_co_compact_on = 1;
+          for (int i = 0; i < RUSP_CO_RS; i++) {
+            char *m = (char *)mmap(NULL, len, PROT_READ | PROT_WRITE, fl, -1, 0);
+            if (m == MAP_FAILED) break;
+            if (mprotect(m, rusp_co_guard, PROT_NONE) != 0) { munmap(m, len); break; }
+            rusp_co_rss[i].lo = m + rusp_co_guard; rusp_co_rss[i].hi = m + len; rusp_co_rss[i].owner = NULL;
+            rusp_co_nrs++;
           }
+          rusp_co_compact_on = rusp_co_nrs > 0;
         }
         rusp_co_home_exc = sp_exc_ctx_new();
         rusp_co_empty_exc = sp_exc_ctx_new();
@@ -468,7 +488,7 @@ module Rusp
         }
         if (!rusp_co_compact_on && !c->map && !rusp_co_map(c)) { c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++; return -1; }
         c->slot = (int)slot; c->state = CO_FRESH; c->resumer = NULL; c->next_free = NULL;
-        c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->external = 0; c->compact = 0; c->saved = 0;
+        c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->external = 0; c->compact = 0; c->saved = 0; c->rs = -1; c->resident = 0;
         rusp_co_live++; rusp_co_spawns++;
         if (rusp_co_live > rusp_co_peak) rusp_co_peak = rusp_co_live;
         return c->id;
@@ -480,13 +500,55 @@ module Rusp
         c->state = CO_FREE; c->nroots = 0; c->queued = 0; c->wake_at = 0;
         if (c->err) { free(c->err); c->err = NULL; }
         if (c->compact) {
-          if (rusp_co_on_run == c) rusp_co_on_run = NULL;
+          if (c->rs >= 0 && rusp_co_rss[c->rs].owner == c) rusp_co_rss[c->rs].owner = NULL;
+          c->resident = 0;
           rusp_co_saved_bytes -= (long)c->saved; c->saved = 0;
           if (c->save_cap > 16 * 1024) { free(c->save); c->save = NULL; c->save_cap = 0; }
         }
         rusp_co_live--;
         if (rusp_co_pooled >= rusp_co_pool_max) rusp_co_unmap(c); /* (the struct stays: its handle may be reused) */
         c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++;
+      }
+
+      /* The parked coroutine whose frames sit on its run stack: copied out
+         to its own buffer, the stack free for another. */
+      static void rusp_co_evict(rusp_co *o) {
+        size_t used = (size_t)(o->hi - (char *)o->sp);
+        if (o->save_cap < used || o->save_cap > 4 * used + 4096) {
+          size_t cap = (used + 15) & ~(size_t)15;
+          char *nb = (char *)realloc(o->save, cap);
+          if (!nb) { fputs("rusp: out of memory (parked coroutine)\\n", stderr); _exit(70); }
+          o->save = nb; o->save_cap = (unsigned)cap;
+        }
+        memcpy(o->save, o->sp, used);
+        o->saved = (unsigned)used; rusp_co_saved_bytes += (long)used;
+        o->resident = 0;
+        rusp_co_rss[o->rs].owner = NULL;
+        if (rusp_co_dump_frames > 0) { rusp_co_dump_frames--; rusp_co_frames(o); }
+      }
+      /* Makes run stack i free for c: 1, or 0 when a running coroutine
+         (one suspended in a resume) holds it. */
+      static int rusp_co_rs_claim(int i, rusp_co *c) {
+        rusp_co *o = rusp_co_rss[i].owner;
+        if (o && o != c) {
+          if (o->state != CO_PARKED || !o->resident) return 0;
+          rusp_co_evict(o);
+        }
+        rusp_co_rss[i].owner = c;
+        rusp_co_rss[i].used = ++rusp_co_rs_tick;
+        return 1;
+      }
+      /* The run stack a fresh coroutine is bound to: a free one, else the
+         one used least recently whose resident coroutine can be evicted;
+         -1 when all are held by running coroutines. */
+      static int rusp_co_rs_pick(void) {
+        int best = -1;
+        for (int i = 0; i < rusp_co_nrs; i++) {
+          rusp_co *o = rusp_co_rss[i].owner;
+          if (!o) return i;
+          if (o->state == CO_PARKED && o->resident && (best < 0 || rusp_co_rss[i].used < rusp_co_rss[best].used)) best = i;
+        }
+        return best;
       }
 
       /* Runs the coroutine until it parks or ends: 1 parked, 0 finished,
@@ -500,29 +562,36 @@ module Rusp
         if (sp_fiber_current != sp_fiber_worker_root()) return -2;
         rusp_co *r = rusp_co_cur;
         if (c->state == CO_FRESH) {
-          /* compact when the run stack is free (resumed from the loop);
-             one first resumed inside another coroutine gets a stack of its own */
-          c->compact = rusp_co_compact_on && !rusp_co_on_run;
-          if (!c->compact && !c->map && !rusp_co_map(c)) return -2;
-        } else if (c->compact && rusp_co_on_run) return -2; /* the run stack holds another's live frames */
+          /* on a run stack that can be had; one started while every run
+             stack holds a running coroutine (nested resumes) gets a stack of
+             its own */
+          int i = rusp_co_compact_on ? rusp_co_rs_pick() : -1;
+          c->compact = i >= 0; c->rs = (signed char)i; c->resident = 0;
+          if (c->compact) rusp_co_rs_claim(i, c);
+          else if (!c->map && !rusp_co_map(c)) return -2;
+        } else if (c->compact && !c->resident && !rusp_co_rs_claim(c->rs, c)) return -2; /* its stack holds a running coroutine */
+        else if (c->compact) rusp_co_rss[c->rs].used = ++rusp_co_rs_tick;
         if (c->state == CO_PARKED) rusp_co_parked--;
         /* the resumer's roots and handlers out, the coroutine's in */
-        if (r) rusp_co_roots_save(&r->roots, &r->nroots, &r->rcap);
-        else rusp_co_roots_save(&rusp_co_home_roots, &rusp_co_home_nroots, &rusp_co_home_rcap);
+        if (r) { rusp_co_roots_save(&r->roots, &r->nroots, &r->rcap); sp_exc_ctx_save(r->exc); }
+        else if (!rusp_co_home_stale) {
+          rusp_co_roots_save(&rusp_co_home_roots, &rusp_co_home_nroots, &rusp_co_home_rcap);
+          sp_exc_ctx_save(rusp_co_home_exc);
+        }
+        rusp_co_home_stale = 0;
         rusp_co_roots_load(c->roots, c->nroots);
-        if (r) sp_exc_ctx_save(r->exc); else sp_exc_ctx_save(rusp_co_home_exc);
         if (c->state == CO_FRESH) {
           if (!c->exc) c->exc = sp_exc_ctx_new();
           sp_exc_ctx_load(rusp_co_empty_exc);
-          if (c->compact) { c->lo = rusp_co_run_lo; c->hi = rusp_co_run_hi; rusp_co_on_run = c; }
+          if (c->compact) { c->lo = rusp_co_rss[c->rs].lo; c->hi = rusp_co_rss[c->rs].hi; }
           else { c->lo = c->map + rusp_co_guard; c->hi = c->map + rusp_co_guard + rusp_co_stack; }
           rusp_co_prime(c);
         } else {
-          if (c->compact) {
-            memcpy(c->sp, c->save, c->saved); /* (the run stack is free: checked above) */
+          if (c->compact && !c->resident) {
+            memcpy(c->sp, c->save, c->saved); /* (its stack is claimed: checked above) */
             rusp_co_saved_bytes -= (long)c->saved; c->saved = 0;
-            rusp_co_on_run = c;
           }
+          c->resident = 0;
           sp_exc_ctx_load(c->exc);
         }
         char *slo = sp_thread_stack_lo, *shi = sp_thread_stack_hi;
@@ -534,26 +603,15 @@ module Rusp
         rusp_co_cur = r;
         sp_thread_stack_lo = slo; sp_thread_stack_hi = shi;
         sp_exc_ctx_save(c->exc);
-        if (r) sp_exc_ctx_load(r->exc); else sp_exc_ctx_load(rusp_co_home_exc);
         if (c->state == CO_PARKED) rusp_co_roots_save(&c->roots, &c->nroots, &c->rcap);
         else c->nroots = 0;
         if (c->compact) {
-          if (c->state == CO_PARKED) {
-            size_t used = (size_t)(c->hi - (char *)c->sp);
-            if (c->save_cap < used || c->save_cap > 4 * used + 4096) {
-              size_t cap = (used + 15) & ~(size_t)15;
-              char *nb = (char *)realloc(c->save, cap);
-              if (!nb) { fputs("rusp: out of memory (parked coroutine)\\n", stderr); _exit(70); }
-              c->save = nb; c->save_cap = (unsigned)cap;
-            }
-            memcpy(c->save, c->sp, used);
-            c->saved = (unsigned)used; rusp_co_saved_bytes += (long)used;
-            if (rusp_co_dump_frames > 0) { rusp_co_dump_frames--; rusp_co_frames(c); }
-          }
-          rusp_co_on_run = NULL;
+          if (c->state == CO_PARKED) c->resident = 1; /* (its frames stay; copied out when the stack is wanted) */
+          else rusp_co_rss[c->rs].owner = NULL;
         }
-        if (r) rusp_co_roots_load(r->roots, r->nroots);
-        else rusp_co_roots_load(rusp_co_home_roots, rusp_co_home_nroots);
+        if (r) { sp_exc_ctx_load(r->exc); rusp_co_roots_load(r->roots, r->nroots); }
+        else if (rusp_co_batch) rusp_co_home_stale = 1; /* (put back at the batch's end) */
+        else { sp_exc_ctx_load(rusp_co_home_exc); rusp_co_roots_load(rusp_co_home_roots, rusp_co_home_nroots); }
         c->resumer = NULL;
         if (c->state == CO_PARKED) { rusp_co_parked++; return 1; }
         long res = c->state == CO_DONE ? 0 : -1;
@@ -655,6 +713,15 @@ module Rusp
         rusp_co *c = rusp_co_get(h);
         return c ? rusp_co_ready(c, CO_WOKEN) : 0;
       }
+      /* Rusp::Co.wake's first step: a coroutine the scheduler runs is
+         queued here (1, or 0 when it was not waiting); 2 when its owner
+         must wake it (a parked request, a Live stream). */
+      long rusp_co_wake_fast(long h) {
+        rusp_co *c = rusp_co_get(h);
+        if (!c) return 0;
+        if (c->external) return 2;
+        return rusp_co_ready(c, CO_WOKEN);
+      }
       /* h is resumed by its owner: woken or timed out, it goes on the
          queue rusp_co_ext_next drains instead of being run here. */
       long rusp_co_external(long h) {
@@ -735,6 +802,15 @@ module Rusp
         return rusp_co_park();
       }
 
+      /* Rusp::Co.wait's first step: a coroutine the scheduler runs parks
+         here (rusp_co_park_ms's answer); -3 when its owner parks it. */
+      long rusp_co_wait_fast(long ms) {
+        rusp_co *c = rusp_co_cur;
+        if (!c) return 0;
+        if (c->external) return -3;
+        return rusp_co_park_ms(ms);
+      }
+
       /* Moves due timers to the ready queue, then resumes ready coroutines
          (those woken meanwhile too) until the queue is empty or `budget`
          resumes ran. Answers how many ran. Finished coroutines' handles go
@@ -744,9 +820,17 @@ module Rusp
          side to free (Rusp::Co.run_ready) */
       static long *rusp_co_fs; static long rusp_co_fs_n, rusp_co_fs_cap;
       long rusp_co_failed_slot(void) { return rusp_co_fs_n > 0 ? rusp_co_fs[--rusp_co_fs_n] : -1; }
+      static void rusp_co_home_back(void) {
+        if (!rusp_co_home_stale) return;
+        sp_exc_ctx_load(rusp_co_home_exc);
+        rusp_co_roots_load(rusp_co_home_roots, rusp_co_home_nroots);
+        rusp_co_home_stale = 0;
+      }
       long rusp_co_run(long budget) {
         rusp_co_timers_due();
         long ran = 0;
+        int nested = rusp_co_cur != NULL; /* (from a coroutine: no batching) */
+        if (!nested) rusp_co_batch = 1;
         while (rusp_co_rq_head < rusp_co_rq_tail && ran < budget) {
           long h = rusp_co_rq[rusp_co_rq_head % rusp_co_rq_cap];
           rusp_co_rq_head++;
@@ -767,6 +851,7 @@ module Rusp
             rusp_co_free(h);
           }
         }
+        if (!nested) { rusp_co_batch = 0; rusp_co_home_back(); }
         if (rusp_co_rq_head == rusp_co_rq_tail) rusp_co_rq_head = rusp_co_rq_tail = 0;
         return ran;
       }
@@ -874,6 +959,8 @@ module Rusp
       long rusp_co_slot(long h) { (void)h; return -1; }
       long rusp_co_can_park(long h) { (void)h; return 0; }
       long rusp_co_wake(long h) { (void)h; return 0; }
+      long rusp_co_wake_fast(long h) { (void)h; return 0; }
+      long rusp_co_wait_fast(long ms) { (void)ms; return 0; }
       long rusp_co_cancel(long h) { (void)h; return 0; }
       long rusp_co_external(long h) { (void)h; return 0; }
       long rusp_co_ext_next(void) { return -1; }
@@ -899,6 +986,8 @@ module Rusp
     ffi_func :rusp_co_slot, [:long], :long
     ffi_func :rusp_co_can_park, [:long], :long
     ffi_func :rusp_co_wake, [:long], :long
+    ffi_func :rusp_co_wake_fast, [:long], :long
+    ffi_func :rusp_co_wait_fast, [:long], :long
     ffi_func :rusp_co_cancel, [:long], :long
     ffi_func :rusp_co_external, [:long], :long
     ffi_func :rusp_co_ext_next, [], :long
@@ -998,17 +1087,20 @@ module Rusp
     # own stack, or inside an Enumerator).
     #: (Integer) -> Integer
     def self.wait(ms)
-      h = Co.current
-      return 0 if h < 0
-      job = CO_JOBS[Co.rusp_co_slot(h)]
-      return 0 if job.nil?
-      job.co_wait(ms)
+      r = Co.rusp_co_wait_fast(ms) # (a task or spawn: parked in C, no dispatch)
+      if r == -3
+        job = CO_JOBS[Co.rusp_co_slot(Co.rusp_co_current)]
+        return 0 if job.nil?
+        return job.co_wait(ms)
+      end
+      raise Cancelled, "cancelled" if r == CANCELLED
+      r
     end
 
     # Wakes the coroutine h if it waits (through the job it runs).
     #: (Integer) -> void
     def self.wake(h)
-      return nil if h < 0
+      return nil if h < 0 || Co.rusp_co_wake_fast(h) != 2
       s = Co.rusp_co_slot(h)
       return nil if s < 0
       job = CO_JOBS[s]

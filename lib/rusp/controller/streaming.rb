@@ -253,6 +253,7 @@ module Rusp
       co = Co.spawn(slot)
       if co >= 0
         @co = co
+        Co.rusp_co_external(co) # (resumed by pump and abort, not by the task scheduler)
       else
         me = self
         @fiber = Enumerator.new do |y|
