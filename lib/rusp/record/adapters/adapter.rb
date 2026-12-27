@@ -535,6 +535,7 @@ module Rusp
     @@pool = [RemoteDB.new]
     @@pool.clear
     @@pool_pid = 0
+    CORKED = [] # connections with pipelined queries queued (cork_note)
     POOL_SIZE = (ENV["RUSP_DB_POOL"] || "1").to_i
 
     # The connection a parked request's read goes to (DB.remote when there
@@ -584,6 +585,22 @@ module Rusp
     # The event loop's call when a remote connection's socket is readable
     # while parked requests wait on it (Rusp.park_fd_ready).
     #: (Integer) -> void
+    # A connection with pipelined queries queued (RemoteBase#cork_flush).
+    #: (untyped) -> void
+    def self.cork_note(conn)
+      CORKED << conn
+      nil
+    end
+
+    #: () -> void
+    def self.cork_flush_all
+      return nil if CORKED.empty?
+      list = CORKED.dup
+      CORKED.clear
+      list.each { |c| c.cork_flush }
+      nil
+    end
+
     def self.remote_fd_ready(fd)
       pid = Native.rusp_getpid
       r = @@remote
@@ -869,5 +886,12 @@ module Rusp
   #: (Integer) -> void
   def self.park_fd_ready(fd)
     DB.remote_fd_ready(fd)
+  end
+
+  # The queries this loop's parked requests queued, out (one write per
+  # connection): before the loop sleeps.
+  #: () -> void
+  def self.park_flush
+    DB.cork_flush_all
   end
 end

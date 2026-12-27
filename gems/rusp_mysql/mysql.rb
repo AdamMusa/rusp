@@ -1177,9 +1177,10 @@ module Rusp
         k == 1 && !binds.empty?
       end
 
-      #: (Rusp::SQLite::Statement, Array[untyped]) -> void
+      #: (Rusp::SQLite::Statement, Array[untyped]) -> bool
       def send_pipelined(st, binds)
         send_execute(st, binds)
+        false
       end
 
       #: (Rusp::SQLite::Statement) -> void

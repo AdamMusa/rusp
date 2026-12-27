@@ -347,6 +347,13 @@ module Rusp
     nil
   end
 
+  # What parked requests queued for the database goes out (the database
+  # layer's queries of one pass in one write per connection).
+  #: () -> void
+  def self.park_flush
+    nil
+  end
+
   class EventLoop
     # ---- parked requests (see lib/rusp/server/park.rb) -------------------------
 
@@ -572,6 +579,7 @@ module Rusp
     # the order they were woken, and answer those that finished.
     #: (Integer) -> void
     def park_pass(now)
+      Rusp.park_flush # (the queries the pass's requests queued as they parked)
       if $rusp_co_state == 1
         Co.run_ready # (tasks: their timers, and the ones parked requests wait for)
         while (h = Co.rusp_co_ext_next) >= 0
@@ -624,6 +632,7 @@ module Rusp
         end
         list.clear
       end
+      Rusp.park_flush # (and those the requests resumed here queued)
       @wait_ms = park_wait_ms(now)
     end
 
