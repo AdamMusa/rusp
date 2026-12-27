@@ -1,6 +1,7 @@
-# TLS to the database server, for the PostgreSQL client: `sslmode` in
-# config/database.yml or DATABASE_URL (?sslmode=verify-full), as libpq
-# reads it:
+# TLS to the database server, for the PostgreSQL and MySQL clients:
+# `sslmode` in config/database.yml or DATABASE_URL (?sslmode=verify-full),
+# as libpq reads it (MySQL's ssl_mode DISABLED, PREFERRED, REQUIRED,
+# VERIFY_CA and VERIFY_IDENTITY mean the same; its CA file is `sslca`):
 #
 #   disable, allow (or unset)   plain TCP
 #   prefer                      TLS if the server offers it, else plain TCP
@@ -84,31 +85,31 @@ module Rusp
     end
   end
 
-  # Starts TLS on a fresh PostgreSQL connection (SSLRequest, then the
-  # handshake) as `mode` asks; answers the socket to use from now on.
-  #: (Rusp::DBSocket, String, String, String, Integer) -> Rusp::DBSocket
-  def self.db_tls_start(sock, host, mode, rootcert, timeout_ms)
-    verify = case mode
-             when "verify-full" then 0
-             when "verify-ca" then 1
-             when "require" then rootcert.empty? ? 2 : 1
-             when "prefer" then 2
-             else
-               raise ConnectionNotEstablished, "sslmode=#{mode}: not one of disable, allow, prefer, require, verify-ca, verify-full"
-             end
-    sock.send_bytes(DBSocket.be32(8) + DBSocket.be32(80_877_103)) # SSLRequest
-    sock.fill_to(1)
-    answer = sock.read_u8
-    if answer != 83 # 'S'
-      return sock if answer == 78 && mode == "prefer" # 'N': no TLS here, plain TCP
-      sock.shut
-      raise ConnectionNotEstablished, "sslmode=#{mode}: the database server does not accept TLS connections"
+  # How much of the server's certificate to check for an sslmode
+  # (PostgreSQL's names) or ssl_mode (MySQL's): 0 the chain and the host
+  # name, 1 the chain, 2 nothing (encryption only).
+  #: (String, String) -> Integer
+  def self.db_tls_verify(mode, rootcert)
+    case mode.downcase.tr("_", "-")
+    when "verify-full", "verify-identity" then 0
+    when "verify-ca" then 1
+    when "require", "required" then rootcert.empty? ? 2 : 1
+    when "prefer", "preferred" then 2
+    else
+      raise ConnectionNotEstablished, "sslmode=#{mode}: not one of disable, prefer, require, verify-ca, verify-full " \
+                                      "(MySQL: DISABLED, PREFERRED, REQUIRED, VERIFY_CA, VERIFY_IDENTITY)"
     end
-    # Nothing may follow the 'S' before the handshake: bytes that did were
-    # sent by someone in the middle, to be read as if they came over TLS.
+  end
+
+  # The TLS handshake on a connected socket, as `verify` asks (see
+  # db_tls_verify); answers the socket to use from now on.
+  #: (Rusp::DBSocket, String, Integer, String, Integer) -> Rusp::DBSocket
+  def self.db_tls_wrap(sock, host, verify, rootcert, timeout_ms)
+    # Nothing may come before the handshake: bytes that did were sent by
+    # someone in the middle, to be read as if they had come over TLS.
     if sock.available > 0
       sock.shut
-      raise ConnectionNotEstablished, "the database server sent unencrypted data after accepting TLS"
+      raise ConnectionNotEstablished, "the database server sent unencrypted data before the TLS handshake"
     end
     store = X509::TrustStore.new
     begin
@@ -134,5 +135,21 @@ module Rusp
       sock.shut
       raise ConnectionNotEstablished, "TLS with the database at #{host} failed: #{e.message}"
     end
+  end
+
+  # Starts TLS on a fresh PostgreSQL connection (SSLRequest, then the
+  # handshake) as `mode` asks; answers the socket to use from now on.
+  #: (Rusp::DBSocket, String, String, String, Integer) -> Rusp::DBSocket
+  def self.db_tls_start(sock, host, mode, rootcert, timeout_ms)
+    verify = Rusp.db_tls_verify(mode, rootcert)
+    sock.send_bytes(DBSocket.be32(8) + DBSocket.be32(80_877_103)) # SSLRequest
+    sock.fill_to(1)
+    answer = sock.read_u8
+    if answer != 83 # 'S'
+      return sock if answer == 78 && mode == "prefer" # 'N': no TLS here, plain TCP
+      sock.shut
+      raise ConnectionNotEstablished, "sslmode=#{mode}: the database server does not accept TLS connections"
+    end
+    Rusp.db_tls_wrap(sock, host, verify, rootcert, timeout_ms)
   end
 end

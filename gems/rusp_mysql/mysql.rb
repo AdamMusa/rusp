@@ -17,7 +17,7 @@
 # The session runs with sql_mode ANSI_QUOTES (double-quoted identifiers,
 # as SQLite and PostgreSQL), PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and
 # strict mode, time_zone +00:00 and utf8mb4, so the ORM's SQL is the same
-# on all three databases. Not done: TLS, compression, LOCAL INFILE.
+# on all three databases. TLS: rusp/db_tls (ssl_mode). Not done: compression, LOCAL INFILE.
 # (its core libraries come first: the `needs` lines of integration.rusp)
 
 module Rusp
@@ -327,6 +327,7 @@ module Rusp
     CLIENT_LONG_FLAG = 0x4
     CLIENT_CONNECT_WITH_DB = 0x8
     CLIENT_PROTOCOL_41 = 0x200
+    CLIENT_SSL = 0x800
     CLIENT_TRANSACTIONS = 0x2000
     CLIENT_SECURE_CONNECTION = 0x8000
     CLIENT_MULTI_STATEMENTS = 0x10000
@@ -494,6 +495,7 @@ module Rusp
         @status = 0
         @thread_id = 0
         @unix = false
+        @tls = false
         @sock = DBSocket.new(-1, 1000)
         # parked requests' executions in flight at once (RemoteBase#run_pipelined;
         # see pipe_ok? for why more than one is allowed)
@@ -661,12 +663,6 @@ module Rusp
             host = "127.0.0.1"
           end
         end
-        mode = c.sslmode.downcase
-        # Fail closed: any mode that asks for TLS (required, verify_ca,
-        # verify_identity, in any case) is refused, never downgraded.
-        unless mode.empty? || mode == "disabled" || mode == "preferred"
-          raise ConnectionNotEstablished, "ssl_mode=#{mode}: Rusp's MySQL client does not speak TLS (use a local socket or a tunnel)"
-        end
         @unix = !unix.empty?
         @sock = DBSocket.open_to(host, port, unix, c.connect_timeout * 1000)
         handshake(c)
@@ -680,6 +676,7 @@ module Rusp
         set_multi(false) # see $rusp_sql_multi
         c.variables.each do |k, v|
           next if k == "get_server_public_key"
+          next if k == "sslca" || k == "ssl_ca" || k == "sslrootcert" || k == "sslcert" || k == "sslkey" || k == "sslverify" # (client-side TLS settings)
           next if k == "sql_mode" || k == "pool" || k == "timeout" || k == "reconnect" || k == "prepared_statements" || k == "flags" || k == "collation"
           exec("SET SESSION " + k + " = " + (v.match?(/\A-?\d+\z/) ? v : "'" + v.gsub("'", "''") + "'"))
         end
@@ -721,6 +718,26 @@ module Rusp
                 CLIENT_PLUGIN_AUTH | CLIENT_PLUGIN_AUTH_LENENC
         flags |= CLIENT_DEPRECATE_EOF if (caps & CLIENT_DEPRECATE_EOF) != 0
         flags |= CLIENT_CONNECT_WITH_DB unless c.database.empty?
+        # ssl_mode PREFERRED, REQUIRED, VERIFY_CA, VERIFY_IDENTITY: an
+        # SSLRequest, then the handshake, then the login over TLS
+        # (rusp/db_tls; never over a Unix socket). A mode that asks for TLS
+        # from a server without it fails; only PREFERRED goes on in clear.
+        mode = c.sslmode.downcase
+        if !@unix && !mode.empty? && mode != "disabled" && mode != "disable"
+          rootcert = (c.variables["sslca"] || c.variables["ssl_ca"] || c.variables["sslrootcert"]).to_s
+          verify = Rusp.db_tls_verify(mode, rootcert)
+          if (caps & CLIENT_SSL) != 0
+            flags |= CLIENT_SSL
+            write_packet(Wire.le(flags, 4) + Wire.le(16777216, 4) + 255.chr + ("\0" * 23).b)
+            name = c.host.empty? ? "localhost" : c.host
+            @sock = Rusp.db_tls_wrap(@sock, name, verify, rootcert, c.connect_timeout * 1000)
+            @tls = @sock.tls?
+            @pipe_max = 0 if @tls # (see rusp/db_tls: no pipelining over TLS)
+          elsif mode != "preferred" && mode != "prefer"
+            @sock.shut
+            raise ConnectionNotEstablished, "ssl_mode=#{mode}: the MySQL server does not accept TLS connections"
+          end
+        end
         @deprecate_eof = (flags & CLIENT_DEPRECATE_EOF) != 0
         @get_key = c.variables["get_server_public_key"] == "true"
         user = c.username.empty? ? "root" : c.username
@@ -760,7 +777,7 @@ module Rusp
             when "mysql_native_password" then write_packet(MySQL.native_auth(c.password, scramble))
             when "caching_sha2_password" then write_packet(MySQL.sha2_auth(c.password, scramble))
             when "mysql_clear_password"
-              raise ConnectionNotEstablished, "MySQL: refusing to send a cleartext password over TCP" unless @unix
+              raise ConnectionNotEstablished, "MySQL: refusing to send a cleartext password over TCP" unless @unix || @tls
               write_packet(c.password.b + 0.chr)
             else
               raise ConnectionNotEstablished, "MySQL: unsupported authentication plugin #{plugin}"
@@ -781,10 +798,11 @@ module Rusp
       end
 
       # caching_sha2_password's full authentication: the password in clear
-      # over a Unix socket; over TCP, encrypted with the server's RSA key.
+      # over a Unix socket or TLS; over plain TCP, encrypted with the
+      # server's RSA key.
       #: (String, String) -> void
       def full_auth(password, scramble)
-        if @unix
+        if @unix || @tls
           write_packet(password.b + 0.chr)
           return nil
         end

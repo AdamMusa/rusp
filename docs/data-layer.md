@@ -221,9 +221,15 @@ and AES-GCM), compiled into every PostgreSQL app. A TLS connection runs
 each query directly, without the pipeline above: the event loop wakes on
 a readable socket, and records the client has already read past would
 never wake it. `test/database_adapters_test.rb` runs the modes against a
-server with a certificate from a throwaway CA. MySQL has no TLS yet:
-`ssl_mode=REQUIRED` is refused rather than silently ignored (use a Unix
-socket, a private network or a tunnel).
+server with a certificate from a throwaway CA.
+
+**TLS to MySQL** works the same way with MySQL's names: `ssl_mode`
+`DISABLED` (or unset), `PREFERRED`, `REQUIRED`, `VERIFY_CA`,
+`VERIFY_IDENTITY`, and `sslca` for the roots
+(`mysql2://u:p@db.example.com/app?ssl_mode=VERIFY_IDENTITY&sslca=/etc/ssl/rds.pem`).
+Over TLS, caching_sha2_password's full authentication sends the password
+inside the encrypted connection, so no RSA key exchange (and no
+`get_server_public_key`) is needed.
 
 ### What differs per database
 

@@ -583,6 +583,36 @@ class DatabaseAdaptersTest < Minitest::Test
     end
   end
 
+  # ssl_mode on MySQL: the server's auto-generated certificates (made by
+  # --initialize in its data directory), and a user that must use TLS and
+  # has never logged in, so caching_sha2_password asks for the password
+  # itself, which the client sends over TLS (no RSA key exchange).
+  def test_mysql_tls
+    need(:mysql)
+    ca = File.join(MyServer::DATA, "ca.pem")
+    skip "this mysqld made no certificates" unless File.exist?(ca)
+    MyServer.sql("DROP USER IF EXISTS 'rusp_tls'@'%'; CREATE USER 'rusp_tls'@'%' IDENTIFIED WITH caching_sha2_password BY 'tlspw' REQUIRE SSL; " \
+                 "GRANT ALL ON *.* TO 'rusp_tls'@'%'")
+    fresh_db(:mysql)
+    url = ->(q) { "mysql2://rusp_tls:tlspw@127.0.0.1:#{MY_PORT}/rusp_adapters?#{q}" }
+    out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=DISABLED") }, ok: false)
+    refute ok, out
+    out, = app_cmd(:mysql, "db:migrate", env: { "DATABASE_URL" => url.call("ssl_mode=REQUIRED") })
+    assert_match(/migration\(s\) applied/, out)
+    out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_CA&sslca=#{ca}") })
+    assert_match(/up\s+20261223000300/, out)
+    # the auto-generated certificate names no host
+    out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_IDENTITY&sslca=#{ca}") }, ok: false)
+    refute ok, out
+    assert_match(/TLS with the database at 127\.0\.0\.1 failed: certificate verify failed: certificate is for/, out)
+    s = AppServer.new(:mysql, BASE + 8, env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_CA&sslca=#{ca}") })
+    begin
+      assert_equal "Mysql2", s.check("info")["adapter"]
+    ensure
+      s.stop
+    end
+  end
+
   def test_postgresql_migration_locks
     need(:pg)
     run_migration_locks(:pg)

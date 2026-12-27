@@ -503,4 +503,15 @@ module Rusp
     sock.shut
     raise ConnectionNotEstablished, "sslmode=#{mode}: this build has no TLS client for the database"
   end
+
+  #: (Rusp::DBSocket, String, Integer, String, Integer) -> Rusp::DBSocket
+  def self.db_tls_wrap(sock, host, verify, rootcert, timeout_ms)
+    sock.shut
+    raise ConnectionNotEstablished, "this build has no TLS client for the database"
+  end
+
+  #: (String, String) -> Integer
+  def self.db_tls_verify(mode, rootcert)
+    raise ConnectionNotEstablished, "ssl_mode=#{mode}: this build has no TLS client for the database"
+  end
 end
