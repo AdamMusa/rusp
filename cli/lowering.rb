@@ -286,6 +286,7 @@ module RuspCLI
       roots = g.require_paths.map { |p| File.join(g.dir, p) }.select { |r| Dir.exist?(r) }
       files = roots.flat_map { |r| Dir.glob(File.join(r, "**/*.rb")) }.sort
       defined = [""].first(0)
+      ossl = lower_openssl?(g, files)
       edits = [["", ""]].first(0) # [file, new source]
       extra = [["", "", ""]].first(0) # [root, generated file, source]
       files.each do |f|
@@ -294,6 +295,7 @@ module RuspCLI
         src = File.read(f)
         blocks = lower_controller_blocks(src, cb_key(f)) # a concern's callbacks given as blocks
         blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
+        blocks = lower_openssl(blocks) if ossl
         next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || src.include?("initializer") || blocks != src
         if defined.empty?
           files.each { |x| lower_constants(File.read(x).lines).each { |c| defined << c[0].to_s } }
@@ -324,6 +326,31 @@ module RuspCLI
       extra.each { |x| File.write(File.join(dest, x[0].to_s.delete_prefix(g.dir + "/"), x[1].to_s), x[2].to_s) }
       g.lowered_dir = dest
     end
+  end
+
+  # The OpenSSL a gem uses, when it is all Rusp's own (lib/rusp/provided/
+  # openssl.rb): its `require "openssl"` then loads that file, not Spinel's
+  # openssl package (which brings a second Digest and widens the program's
+  # types beside Rusp).
+  OPENSSL_BY_RUSP = ["OpenSSL::Random.random_bytes"]
+
+  #: (RuspCLI::GemFound, Array[String]) -> bool
+  def self.lower_openssl?(g, files)
+    req = false
+    other = false
+    files.each do |f|
+      next unless g.paths.empty? || g.paths.include?(f)
+      src = File.read(f)
+      req = true if src.match?(/^\s*require\s*\(?\s*["']openssl["']/)
+      src.scan(/OpenSSL(?:::\w+)*(?:\.\w+)?/).each { |m| other = true unless OPENSSL_BY_RUSP.include?(m.to_s) }
+    end
+    req && !other
+  end
+
+  #: (String) -> String
+  def self.lower_openssl(src)
+    line = "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/openssl").dump}"
+    src.lines.map { |l| l.match?(/\A\s*require\s*\(?\s*["']openssl["']\s*\)?\s*\z/) ? l[/\A\s*/].to_s + line + "\n" : l }.join
   end
 
   # A gem's `class X < ActiveSupport::CurrentAttributes`: each `attribute

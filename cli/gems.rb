@@ -805,10 +805,12 @@ module RuspCLI
     found.each do |g|
       next if g.bundled || g.dir.empty?
       files = g.paths.empty? ? g.require_paths.flat_map { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")) } : g.paths
+      ossl = lower_openssl?(g, files.select { |f| File.file?(f) })
       files.each do |f|
         next unless File.file?(f)
         src = File.read(f)
-        out << "Digest" if src.match?(/\brequire\s*\(?\s*["'](digest|openssl)["']/) && !out.include?("Digest")
+        # (a gem whose OpenSSL is all Rusp's own loads none of the package: cli/lowering.rb)
+        out << "Digest" if (src.match?(/\brequire\s*\(?\s*["']digest["']/) || (src.match?(/\brequire\s*\(?\s*["']openssl["']/) && !ossl)) && !out.include?("Digest")
         out << "SecureRandom" if src.match?(/\brequire\s*\(?\s*["']securerandom["']/) && !out.include?("SecureRandom")
       end
     end
