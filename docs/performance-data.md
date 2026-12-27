@@ -929,3 +929,44 @@ p99 18.8 -> 9.2 ms; MySQL c=16: 4,614 -> 8,820, p99 9.5 -> 3.4 ms).
   elastic controller off does not remove it. The p99 target -- at or
   below the best rival -- was not met in these runs, and they cannot say
   whether it is met on a quiet machine.
+
+## C coroutines
+
+A parked request, a Live stream and a `Rusp::Task` each run on a C
+coroutine (`lib/rusp/server/coroutine.rb`). It is a stack of its own and
+a saved stack pointer, switched by a few lines of assembly (aarch64 and
+x86_64: the callee-saved registers and sp, no system call). Until
+2026-12-27 these ran on Spinel's Enumerator stacks, which carry a full
+Spinel fiber (state for `Fiber` semantics, thread interrupts and storage
+that a parked request never uses) and an Enumerator and a block per
+request.
+
+- **Stacks** are mmap'd (`RUSP_CO_STACK_KB`, 256 KB of virtual space
+  each) with a PROT_NONE guard below. A finished coroutine's stack goes
+  back to a warm pool (`RUSP_CO_POOL`, 64). A spawn from the pool makes no
+  system call, and a parked coroutine costs only the pages it touched.
+- **What a switch carries.** The switch carries the GC's shadow root stack
+  (each coroutine has its own, from index 0) and the exception context
+  (the armed rescue/ensure handlers, catch and break scopes, the
+  proc-return chain), the way Spinel's own fibers do. While a coroutine is
+  parked, a GC hook marks its saved roots, chained after Spinel's hook.
+- **Overflow.** While a coroutine runs, the thread's stack bounds are its
+  own. A recursion that runs into the guard therefore raises
+  SystemStackError inside that request: the request answers 500 and the
+  worker carries on.
+- **No FFI copies.** No switch happens inside an FFI call that borrows a
+  String, so Spinel keeps passing Strings to C uncopied. A `Fiber.new` or
+  an `ffi_callback` would make Spinel copy every String argument
+  program-wide.
+- **Entry.** The trampoline enters Ruby by calling `Rusp.co_entry`
+  directly, under its generated C name. `test/coroutine_feature_test.rb`
+  compiles that call on every run, so a change in Spinel's naming fails
+  the build instead of misbehaving.
+- **Fallback.** `RUSP_CO=0`, and threaded builds (`RUSP_THREADS` > 1),
+  keep the Enumerator stacks.
+
+`Rusp::Task.spawn { ... }` and `Rusp::Channel` run on the same engine,
+scheduled by a FIFO ready queue and a timer heap in C. While parked
+requests wait, the loop runs them in its park pass. `Task#value` parks the
+caller, not the loop. `Task#cancel` raises `Rusp::Cancelled` at the
+task's park point, so its ensure blocks run.

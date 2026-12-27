@@ -839,6 +839,7 @@ module Rusp
   # for its turn on the writers' queue (Rusp::DB.park_wait, park_turn,
   # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
   def self.park_requests?
+    return true if $rusp_park_all
     return ENV["RUSP_DB_PARK"] == "1" if DB.mysql?
     return ENV["RUSP_DB_PARK"] != "0" if DB.kind > 0
     !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"
@@ -846,7 +847,7 @@ module Rusp
 
   #: (bool) -> bool
   def self.park_request?(get)
-    DB.kind > 0 || !get
+    DB.kind > 0 || !get || $rusp_park_all
   end
 
   #: () -> bool

@@ -1,0 +1,1265 @@
+# C coroutines: the event loop's unit of concurrency.
+#
+# A coroutine is a C stack of its own and a saved stack pointer, switched
+# by a few lines of assembly (the callee-saved registers and sp, nothing
+# else: no system call, no signal mask). Ruby code runs on it as on any
+# other stack; where it would wait (a database answer, a timer, a channel)
+# it parks, and the loop runs its other connections until something wakes
+# it. Parked requests (lib/rusp/server/park.rb), Live streams
+# (lib/rusp/controller/streaming.rb) and Rusp::Task run on them.
+#
+# Stacks are mmap'd with a PROT_NONE guard below them and kept in a pool:
+# a finished coroutine's stack goes back warm and the next spawn takes it
+# without a system call. A stack is virtual space until touched, so what a
+# parked coroutine costs is the depth it reached (a page or two), not the
+# size of the mapping. While a coroutine runs, the thread's stack bounds
+# (sp_thread_stack_lo/hi) are its own: a recursion that runs into the
+# guard raises SystemStackError inside the coroutine (Spinel's fault
+# handler reads those bounds), the allocator's headroom check measures the
+# right stack, and backtraces stop at the coroutine's first frame.
+#
+# A switch carries what Spinel keeps per stack, as its own fibers do:
+#   * the GC's shadow root stack: each coroutine has its own, from index 0,
+#     saved and loaded at each switch; while it is parked a GC hook marks
+#     its saved roots (and the loop's, while a coroutine runs);
+#   * the exception context: armed rescue/ensure handlers, catch and
+#     break scopes, the proc-return chain (sp_exc_ctx save/load).
+# Nothing is switched inside an FFI call that borrows a String's buffer:
+# park and resume take no String, so no C code ever holds one across a
+# switch and Spinel's FFI string arguments stay uncopied (a Fiber.new or
+# an ffi_callback in the program would make Spinel copy every one).
+#
+# Entering Ruby on a fresh stack: the trampoline calls Rusp.co_entry(slot)
+# directly, by the C name Spinel gives it (sp_Rusp_s_co_entry), declared
+# below with the signature Spinel generates for it. If that name or
+# signature ever changes the program does not compile (a conflicting or
+# missing definition), so it can never misbehave at run time;
+# test/coroutine_feature_test.rb builds it on every run.
+#
+# Threaded builds (RUSP_THREADS > 1 runs loops on Spinel's threads, whose
+# roots and handlers are per thread and published at safepoints) keep the
+# Enumerator stacks: Rusp::Co.on? is false there, as with RUSP_CO=0.
+module Rusp
+  # Raised at a coroutine's park point when it is cancelled
+  # (Rusp::Task#cancel) or its wait times out; ensure blocks run.
+  class Cancelled < StandardError; end
+  # A push to a closed channel, or a wait off any coroutine.
+  class ChannelError < StandardError; end
+
+  module Co
+    ffi_source <<~C
+      #include <sys/mman.h>
+      #include <string.h>
+      #include <stdlib.h>
+      #include <stdint.h>
+      #include <unistd.h>
+      #include <time.h>
+      #include <fcntl.h>
+      #include <errno.h>
+
+      /* The Ruby method every coroutine starts in (Rusp.co_entry below).
+         Spinel names a module's singleton method sp_<Module>_s_<name> and
+         gives this one an Integer in and an Integer out; a mismatch is a
+         compile error here, never a wrong call. */
+      static sp_int sp_Rusp_s_co_entry(sp_int lv_slot);
+
+      long rusp_co_clock_ms(void) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+      }
+
+      #ifndef SP_THREADS
+      #define RUSP_CO_OK 1
+      #else
+      #define RUSP_CO_OK 0
+      #endif
+
+      #if RUSP_CO_OK && (defined(__aarch64__) || defined(__x86_64__)) && !defined(_WIN32)
+
+      void *sp_exc_ctx_new(void);
+      void sp_exc_ctx_free(void *p);
+      void sp_exc_ctx_save(void *p);
+      void sp_exc_ctx_load(void *p);
+      void sp_exc_ctx_mark(void *p);
+      void sp_exc_arm(jmp_buf b);
+      void sp_exc_disarm(void);
+      const char *sp_exc_cur_cls(void);
+
+      /* ---- the switch -------------------------------------------------------
+         rusp_co_swap(save, to): pushes the callee-saved registers on the
+         running stack, stores sp in *save, loads `to` as sp, pops that
+         stack's registers and returns into it. A fresh stack is primed so
+         its first switch "returns" into rusp_co_boot. */
+      #define RUSP_CO_STR_(x) #x
+      #define RUSP_CO_STR(x) RUSP_CO_STR_(x)
+      #ifdef __USER_LABEL_PREFIX__
+      #define RUSP_CO_SYM RUSP_CO_STR(__USER_LABEL_PREFIX__) "rusp_co_swap"
+      #else
+      #define RUSP_CO_SYM "rusp_co_swap"
+      #endif
+      #ifdef __APPLE__
+      #define RUSP_CO_HIDE ".private_extern " RUSP_CO_SYM "\\n"
+      #define RUSP_CO_TYPE ""
+      #else
+      #define RUSP_CO_HIDE ".hidden " RUSP_CO_SYM "\\n"
+      #define RUSP_CO_TYPE ".type " RUSP_CO_SYM ", @function\\n"
+      #endif
+      void rusp_co_swap(void **save, void *to);
+      #if defined(__aarch64__)
+      __asm__(".text\\n.p2align 2\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
+              "  sub sp, sp, #160\\n"
+              "  stp x19, x20, [sp, #0]\\n"
+              "  stp x21, x22, [sp, #16]\\n"
+              "  stp x23, x24, [sp, #32]\\n"
+              "  stp x25, x26, [sp, #48]\\n"
+              "  stp x27, x28, [sp, #64]\\n"
+              "  stp x29, x30, [sp, #80]\\n"
+              "  stp d8, d9, [sp, #96]\\n"
+              "  stp d10, d11, [sp, #112]\\n"
+              "  stp d12, d13, [sp, #128]\\n"
+              "  stp d14, d15, [sp, #144]\\n"
+              "  mov x9, sp\\n"
+              "  str x9, [x0]\\n"
+              "  mov sp, x1\\n"
+              "  ldp x19, x20, [sp, #0]\\n"
+              "  ldp x21, x22, [sp, #16]\\n"
+              "  ldp x23, x24, [sp, #32]\\n"
+              "  ldp x25, x26, [sp, #48]\\n"
+              "  ldp x27, x28, [sp, #64]\\n"
+              "  ldp x29, x30, [sp, #80]\\n"
+              "  ldp d8, d9, [sp, #96]\\n"
+              "  ldp d10, d11, [sp, #112]\\n"
+              "  ldp d12, d13, [sp, #128]\\n"
+              "  ldp d14, d15, [sp, #144]\\n"
+              "  add sp, sp, #160\\n"
+              "  ret\\n");
+      #else
+      __asm__(".text\\n.p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
+              "  pushq %rbp\\n"
+              "  pushq %rbx\\n"
+              "  pushq %r12\\n"
+              "  pushq %r13\\n"
+              "  pushq %r14\\n"
+              "  pushq %r15\\n"
+              "  movq %rsp, (%rdi)\\n"
+              "  movq %rsi, %rsp\\n"
+              "  popq %r15\\n"
+              "  popq %r14\\n"
+              "  popq %r13\\n"
+              "  popq %r12\\n"
+              "  popq %rbx\\n"
+              "  popq %rbp\\n"
+              "  ret\\n");
+      #endif
+
+      enum { CO_FREE = 0, CO_FRESH = 1, CO_RUNNING = 2, CO_PARKED = 3, CO_DONE = 4, CO_FAILED = 5 };
+      /* why a park ended (rusp_co_park's answer) */
+      enum { CO_WOKEN = 1, CO_CANCELLED = 2, CO_TIMEDOUT = 3 };
+
+      typedef struct rusp_co {
+        void *sp;                   /* saved stack pointer while not running */
+        char *map; char *lo; char *hi; /* the mapping (guard first), the usable stack */
+        void ***roots; int nroots, rcap; /* its shadow roots while not running */
+        void *exc;                  /* its exception context */
+        struct rusp_co *resumer;    /* who resumed it (NULL: the loop) */
+        struct rusp_co *next_free;  /* the pool */
+        long id;                    /* its handle: index in rusp_co_tab */
+        long slot;                  /* the Ruby job it runs (Rusp.co_entry's argument) */
+        long gen;                   /* bumped at each park: stale timers and wakes are ignored */
+        long wake_at;               /* its timer's deadline (ms), 0: none */
+        int state;
+        int why;                    /* what ended its park */
+        int queued;                 /* on the ready queue */
+        int cancel;                 /* cancel requested: its park answers CO_CANCELLED */
+        int external;               /* resumed by its owner (a parked request's loop), not rusp_co_run */
+        const char *err;            /* class of an exception that escaped it */
+      } rusp_co;
+
+      static rusp_co **rusp_co_tab;           /* by handle */
+      static long rusp_co_n, rusp_co_cap;     /* handles made, table size */
+      static rusp_co *rusp_co_pool;           /* finished, stack kept */
+      static long rusp_co_pooled, rusp_co_pool_max = 64;
+      static size_t rusp_co_stack = 256 * 1024, rusp_co_guard = 64 * 1024;
+      static rusp_co *rusp_co_cur;            /* running (NULL: the loop) */
+      static void *rusp_co_home_sp;           /* the loop's sp while a coroutine runs */
+      static void ***rusp_co_home_roots; static int rusp_co_home_nroots, rusp_co_home_rcap;
+      static void *rusp_co_home_exc;          /* the loop's exception context while a coroutine runs */
+      static void *rusp_co_empty_exc;         /* never saved into: a fresh coroutine's */
+      static int rusp_co_ready_flag;          /* initialised and usable */
+      static long rusp_co_live, rusp_co_parked, rusp_co_mapped, rusp_co_spawns, rusp_co_switches, rusp_co_peak;
+      static void (*rusp_co_prev_hook)(void);
+
+      /* ---- shadow roots ------------------------------------------------------ */
+      static void rusp_co_roots_save(void ****buf, int *n, int *cap) {
+        int total = sp_gc_nroots;
+        if (*cap < total) {
+          int nc = total < 64 ? 64 : total * 2;
+          void ***nb = (void ***)realloc(*buf, sizeof(void **) * (size_t)nc);
+          if (!nb) { fputs("rusp: out of memory (coroutine roots)\\n", stderr); _exit(70); }
+          *buf = nb; *cap = nc;
+        }
+        int n1 = total < SP_GC_STACK_MAX ? total : SP_GC_STACK_MAX;
+        if (n1 > 0) memcpy(*buf, sp_gc_roots, sizeof(void **) * (size_t)n1);
+        if (total > n1) memcpy(*buf + n1, sp_gc_roots_ext, sizeof(void **) * (size_t)(total - n1));
+        *n = total;
+      }
+      static void rusp_co_roots_load(void ***buf, int n) {
+        int n1 = n < SP_GC_STACK_MAX ? n : SP_GC_STACK_MAX;
+        if (n1 > 0) memcpy(sp_gc_roots, buf, sizeof(void **) * (size_t)n1);
+        if (n > n1) {
+          if (!sp_gc_roots_ext_reserve(n)) { fputs("rusp: out of memory (coroutine roots)\\n", stderr); _exit(70); }
+          memcpy(sp_gc_roots_ext, buf + n1, sizeof(void **) * (size_t)(n - n1));
+        }
+        sp_gc_nroots = n;
+      }
+      static void rusp_co_roots_mark(void ***buf, int n) {
+        for (int i = 0; i < n; i++) {
+          void **e = buf[i];
+          if ((uintptr_t)e & (uintptr_t)3) sp_gc_mark_root_entry(e);
+          else { void *o = *e; if (o) sp_gc_mark(o); }
+        }
+      }
+      /* Every stack not running now is a root: the loop's (while a
+         coroutine runs), each parked coroutine's, and each coroutine
+         suspended in a resume of another. */
+      static void rusp_co_gc_hook(void) {
+        if (rusp_co_prev_hook) rusp_co_prev_hook();
+        if (rusp_co_cur) {
+          rusp_co_roots_mark(rusp_co_home_roots, rusp_co_home_nroots);
+          if (rusp_co_home_exc) sp_exc_ctx_mark(rusp_co_home_exc);
+        }
+        for (long i = 0; i < rusp_co_n; i++) {
+          rusp_co *c = rusp_co_tab[i];
+          if (!c || c == rusp_co_cur) continue;
+          if (c->state != CO_PARKED && c->state != CO_RUNNING) continue; /* RUNNING here: suspended in a resume */
+          rusp_co_roots_mark(c->roots, c->nroots);
+          if (c->exc) sp_exc_ctx_mark(c->exc);
+        }
+      }
+      static void rusp_co_dummy_body(sp_Fiber *f) { (void)f; }
+
+      /* ---- stacks ------------------------------------------------------------ */
+      static size_t rusp_co_page(void) { long p = sysconf(_SC_PAGESIZE); return p > 0 ? (size_t)p : 4096; }
+      static int rusp_co_map(rusp_co *c) {
+        size_t len = rusp_co_guard + rusp_co_stack;
+        int fl = MAP_PRIVATE | MAP_ANON;
+      #ifdef MAP_STACK
+        fl |= MAP_STACK;
+      #endif
+      #ifdef MAP_NORESERVE
+        fl |= MAP_NORESERVE;
+      #endif
+        char *m = (char *)mmap(NULL, len, PROT_READ | PROT_WRITE, fl, -1, 0);
+        if (m == MAP_FAILED) return 0;
+        if (mprotect(m, rusp_co_guard, PROT_NONE) != 0) { munmap(m, len); return 0; }
+        c->map = m; c->lo = m + rusp_co_guard; c->hi = m + len;
+        rusp_co_mapped++;
+        return 1;
+      }
+      static void rusp_co_unmap(rusp_co *c) {
+        if (!c->map) return;
+        munmap(c->map, rusp_co_guard + rusp_co_stack);
+        c->map = c->lo = c->hi = NULL;
+        rusp_co_mapped--;
+      }
+
+      static void rusp_co_boot(void);
+      static void rusp_co_prime(rusp_co *c) {
+        uintptr_t top = ((uintptr_t)c->hi - 16) & ~(uintptr_t)15;
+      #if defined(__aarch64__)
+        /* the switch's frame: x19..x30 then d8..d15; lr (slot 11) is the
+           entry, fp (slot 10) zero so an unwinder stops here */
+        void **s = (void **)(top - 160);
+        for (int i = 0; i < 20; i++) s[i] = 0;
+        s[11] = (void *)rusp_co_boot;
+        c->sp = s;
+      #else
+        /* rbp rbx r12..r15 popped, then `ret` into the entry with
+           rsp % 16 == 8, as after a call; a zero return address above it */
+        void **s = (void **)top;
+        *--s = 0;
+        *--s = (void *)rusp_co_boot;
+        for (int i = 0; i < 6; i++) *--s = 0;
+        c->sp = s;
+      #endif
+      }
+
+      /* The first code a coroutine runs. Never returns: it ends by
+         switching back to its resumer for good. */
+      static void rusp_co_boot(void) {
+        rusp_co *volatile c = rusp_co_cur;
+        jmp_buf base;
+        if (setjmp(base) == 0) {
+          sp_exc_arm(base);
+          sp_Rusp_s_co_entry((sp_int)c->slot);
+          sp_exc_disarm();
+          c->state = CO_DONE;
+        } else {
+          /* an exception no rescue in it took (SystemStackError, an
+             Exception that is not a StandardError, a raise in an ensure) */
+          c->err = sp_exc_cur_cls();
+          c->state = CO_FAILED;
+        }
+        rusp_co *r = c->resumer;
+        rusp_co_swap(&c->sp, r ? r->sp : rusp_co_home_sp);
+        abort(); /* (never resumed again) */
+      }
+
+      /* ---- the API ----------------------------------------------------------- */
+      #define rusp_co_now_ms rusp_co_clock_ms
+
+      /* stack_kb (0: 256), pool (stacks kept warm; <0: 64). 1 when usable. */
+      long rusp_co_init(long stack_kb, long pool) {
+        if (rusp_co_ready_flag) return 1;
+        size_t pg = rusp_co_page();
+        if (stack_kb > 0) rusp_co_stack = (size_t)stack_kb * 1024;
+        rusp_co_stack = (rusp_co_stack + pg - 1) / pg * pg;
+        if (rusp_co_stack < 4 * pg) rusp_co_stack = 4 * pg;
+        rusp_co_guard = (rusp_co_guard + pg - 1) / pg * pg;
+        if (pool >= 0) rusp_co_pool_max = pool;
+        rusp_co_home_exc = sp_exc_ctx_new();
+        rusp_co_empty_exc = sp_exc_ctx_new();
+        /* Spinel installs its own suspended-fibers hook only when there is
+           none, at its first fiber: make one now (it is collected), so its
+           hook is in place to be chained before this one goes in. */
+        if (!sp_gc_mark_suspended_fibers_hook) (void)sp_Fiber_new(rusp_co_dummy_body);
+        rusp_co_prev_hook = sp_gc_mark_suspended_fibers_hook;
+        sp_gc_mark_suspended_fibers_hook = rusp_co_gc_hook;
+        rusp_co_ready_flag = 1;
+        return 1;
+      }
+      long rusp_co_available(void) { return rusp_co_ready_flag; }
+
+      /* A coroutine that will run Rusp.co_entry(slot) at its first resume:
+         its handle, or -1 (no memory for a stack). */
+      long rusp_co_spawn(long slot) {
+        if (!rusp_co_ready_flag) return -1;
+        rusp_co *c = rusp_co_pool;
+        if (c) { rusp_co_pool = c->next_free; rusp_co_pooled--; }
+        else {
+          c = (rusp_co *)calloc(1, sizeof(rusp_co));
+          if (!c) return -1;
+          if (!rusp_co_map(c)) { free(c); return -1; }
+          if (rusp_co_n == rusp_co_cap) {
+            long nc = rusp_co_cap ? rusp_co_cap * 2 : 256;
+            rusp_co **nt = (rusp_co **)realloc(rusp_co_tab, sizeof(rusp_co *) * (size_t)nc);
+            if (!nt) { rusp_co_unmap(c); free(c); return -1; }
+            rusp_co_tab = nt; rusp_co_cap = nc;
+          }
+          c->id = rusp_co_n;
+          rusp_co_tab[rusp_co_n++] = c;
+        }
+        if (!c->map && !rusp_co_map(c)) { c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++; return -1; }
+        c->slot = slot; c->state = CO_FRESH; c->resumer = NULL; c->next_free = NULL;
+        c->nroots = 0; c->gen++; c->wake_at = 0; c->why = 0; c->queued = 0; c->cancel = 0; c->err = NULL; c->external = 0;
+        rusp_co_live++; rusp_co_spawns++;
+        if (rusp_co_live > rusp_co_peak) rusp_co_peak = rusp_co_live;
+        return c->id;
+      }
+
+      static rusp_co *rusp_co_get(long h) { return h >= 0 && h < rusp_co_n ? rusp_co_tab[h] : NULL; }
+
+      static void rusp_co_release(rusp_co *c) {
+        c->state = CO_FREE; c->nroots = 0; c->queued = 0; c->wake_at = 0;
+        rusp_co_live--;
+        if (rusp_co_pooled >= rusp_co_pool_max) rusp_co_unmap(c); /* (the struct stays: its handle may be reused) */
+        c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++;
+      }
+
+      /* Runs the coroutine until it parks or ends: 1 parked, 0 finished,
+         -1 an exception escaped it (rusp_co_error names its class), -2 it
+         cannot be resumed (not parked, or asked from inside a Spinel
+         fiber). Resuming from inside another coroutine nests: a park of
+         the inner one comes back here. */
+      long rusp_co_resume(long h) {
+        rusp_co *c = rusp_co_get(h);
+        if (!c || (c->state != CO_FRESH && c->state != CO_PARKED)) return -2;
+        if (sp_fiber_current != sp_fiber_worker_root()) return -2;
+        rusp_co *r = rusp_co_cur;
+        if (c->state == CO_PARKED) rusp_co_parked--;
+        /* the resumer's roots and handlers out, the coroutine's in */
+        if (r) rusp_co_roots_save(&r->roots, &r->nroots, &r->rcap);
+        else rusp_co_roots_save(&rusp_co_home_roots, &rusp_co_home_nroots, &rusp_co_home_rcap);
+        rusp_co_roots_load(c->roots, c->nroots);
+        if (r) sp_exc_ctx_save(r->exc); else sp_exc_ctx_save(rusp_co_home_exc);
+        if (c->state == CO_FRESH) {
+          if (!c->exc) c->exc = sp_exc_ctx_new();
+          sp_exc_ctx_load(rusp_co_empty_exc);
+          rusp_co_prime(c);
+        } else sp_exc_ctx_load(c->exc);
+        char *slo = sp_thread_stack_lo, *shi = sp_thread_stack_hi;
+        sp_thread_stack_lo = c->lo; sp_thread_stack_hi = c->hi;
+        c->resumer = r; c->state = CO_RUNNING; c->queued = 0;
+        rusp_co_cur = c; rusp_co_switches++;
+        rusp_co_swap(r ? &r->sp : &rusp_co_home_sp, c->sp);
+        /* back: it parked or ended */
+        rusp_co_cur = r;
+        sp_thread_stack_lo = slo; sp_thread_stack_hi = shi;
+        sp_exc_ctx_save(c->exc);
+        if (r) sp_exc_ctx_load(r->exc); else sp_exc_ctx_load(rusp_co_home_exc);
+        if (c->state == CO_PARKED) rusp_co_roots_save(&c->roots, &c->nroots, &c->rcap);
+        else c->nroots = 0;
+        if (r) rusp_co_roots_load(r->roots, r->nroots);
+        else rusp_co_roots_load(rusp_co_home_roots, rusp_co_home_nroots);
+        c->resumer = NULL;
+        if (c->state == CO_PARKED) { rusp_co_parked++; return 1; }
+        long res = c->state == CO_DONE ? 0 : -1;
+        if (res == 0) rusp_co_release(c);
+        else { c->state = CO_DONE; c->nroots = 0; } /* failed: released by rusp_co_free once its error is read */
+        return res;
+      }
+
+      /* A failed coroutine's handle back to the pool (after rusp_co_error). */
+      long rusp_co_free(long h) {
+        rusp_co *c = rusp_co_get(h);
+        if (!c || c->state != CO_DONE) return 0;
+        rusp_co_release(c);
+        return 1;
+      }
+
+      const char *rusp_co_error(long h) {
+        rusp_co *c = rusp_co_get(h);
+        return c && c->err ? c->err : "";
+      }
+
+      /* Parks the running coroutine: back to its resumer until resumed.
+         Answers why it was resumed (1 woken, 2 cancelled, 3 timed out), or
+         0 when there is nothing to park (not on a coroutine, or inside a
+         Spinel fiber it resumed: the caller then waits as it otherwise
+         would). */
+      long rusp_co_park(void) {
+        rusp_co *c = rusp_co_cur;
+        if (!c || sp_fiber_current != sp_fiber_worker_root()) return 0;
+        if (c->cancel) { c->cancel = 0; return CO_CANCELLED; }
+        c->state = CO_PARKED; c->why = CO_WOKEN;
+        rusp_co *r = c->resumer;
+        rusp_co_swap(&c->sp, r ? r->sp : rusp_co_home_sp);
+        c->gen++; c->wake_at = 0;
+        if (c->cancel) { c->cancel = 0; return CO_CANCELLED; }
+        return c->why;
+      }
+
+      /* The running coroutine's handle, -1 on the loop's stack. */
+      long rusp_co_current(void) { return rusp_co_cur ? rusp_co_cur->id : -1; }
+      /* The job slot a live coroutine runs (-1: none). */
+      long rusp_co_slot(long h) {
+        rusp_co *c = rusp_co_get(h);
+        return c && c->state != CO_FREE && c->state != CO_DONE ? c->slot : -1;
+      }
+
+      /* May the coroutine h park now (it is the one running, outside any
+         Spinel fiber)? */
+      long rusp_co_can_park(long h) {
+        return rusp_co_cur && rusp_co_cur->id == h && sp_fiber_current == sp_fiber_worker_root();
+      }
+
+      /* ---- the scheduler: a ready queue and a timer heap ------------------
+         For coroutines the loop schedules itself (Rusp::Task): a woken one
+         goes on the FIFO ready queue, a sleeping one on the timer heap;
+         rusp_co_run resumes what is due. */
+      static long *rusp_co_rq; static long rusp_co_rq_head, rusp_co_rq_tail, rusp_co_rq_cap;
+      /* woken coroutines their owner resumes (rusp_co_ext_next) */
+      static long *rusp_co_xq; static long rusp_co_xq_n, rusp_co_xq_cap;
+      typedef struct { long at; long h; long gen; } rusp_co_timer_t;
+      static rusp_co_timer_t *rusp_co_th; static long rusp_co_th_n, rusp_co_th_cap;
+      static void rusp_co_th_pop(void);
+
+      static int rusp_co_rq_push(long h) {
+        if (rusp_co_rq_tail - rusp_co_rq_head == rusp_co_rq_cap) {
+          long nc = rusp_co_rq_cap ? rusp_co_rq_cap * 2 : 1024;
+          long *nq = (long *)malloc(sizeof(long) * (size_t)nc);
+          if (!nq) return 0;
+          for (long i = rusp_co_rq_head; i < rusp_co_rq_tail; i++) nq[i - rusp_co_rq_head] = rusp_co_rq[i % (rusp_co_rq_cap ? rusp_co_rq_cap : 1)];
+          free(rusp_co_rq);
+          rusp_co_rq_tail -= rusp_co_rq_head; rusp_co_rq_head = 0;
+          rusp_co_rq = nq; rusp_co_rq_cap = nc;
+        }
+        rusp_co_rq[rusp_co_rq_tail % rusp_co_rq_cap] = h;
+        rusp_co_rq_tail++;
+        return 1;
+      }
+
+      /* Makes a parked coroutine ready (its park answers `why`): 1 when
+         queued, 0 when it was not waiting. */
+      static long rusp_co_ready(rusp_co *c, int why) {
+        if ((c->state != CO_PARKED && c->state != CO_FRESH) || c->queued) return 0;
+        if (c->external) {
+          if (rusp_co_xq_n == rusp_co_xq_cap) {
+            long nc = rusp_co_xq_cap ? rusp_co_xq_cap * 2 : 256;
+            long *nq = (long *)realloc(rusp_co_xq, sizeof(long) * (size_t)nc);
+            if (!nq) return 0;
+            rusp_co_xq = nq; rusp_co_xq_cap = nc;
+          }
+          rusp_co_xq[rusp_co_xq_n++] = c->id;
+          c->queued = 1; c->why = why;
+          return 1;
+        }
+        if (!rusp_co_rq_push(c->id)) return 0;
+        c->queued = 1; c->why = why;
+        return 1;
+      }
+      long rusp_co_wake(long h) {
+        rusp_co *c = rusp_co_get(h);
+        return c ? rusp_co_ready(c, CO_WOKEN) : 0;
+      }
+      /* h is resumed by its owner: woken or timed out, it goes on the
+         queue rusp_co_ext_next drains instead of being run here. */
+      long rusp_co_external(long h) {
+        rusp_co *c = rusp_co_get(h);
+        if (!c) return 0;
+        c->external = 1;
+        return 1;
+      }
+      /* The next woken external coroutine (oldest first), -1: none. */
+      static long rusp_co_xq_head;
+      long rusp_co_ext_next(void) {
+        while (rusp_co_xq_head < rusp_co_xq_n) {
+          long h = rusp_co_xq[rusp_co_xq_head++];
+          rusp_co *c = rusp_co_get(h);
+          if (c && c->queued && c->state == CO_PARKED) { c->queued = 0; return h; }
+        }
+        rusp_co_xq_head = rusp_co_xq_n = 0;
+        return -1;
+      }
+      /* Due timers onto their queues (without running anything). */
+      static void rusp_co_timers_due(void) {
+        if (!rusp_co_th_n) return;
+        long now = rusp_co_now_ms();
+        while (rusp_co_th_n && rusp_co_th[0].at <= now) {
+          rusp_co_timer_t t = rusp_co_th[0];
+          rusp_co_th_pop();
+          rusp_co *c = rusp_co_get(t.h);
+          if (c && c->gen == t.gen && c->state == CO_PARKED) rusp_co_ready(c, CO_TIMEDOUT);
+        }
+      }
+
+      /* Cancels h: its current or next park raises Rusp::Cancelled. */
+      long rusp_co_cancel(long h) {
+        rusp_co *c = rusp_co_get(h);
+        if (!c || c->state == CO_FREE || c->state == CO_DONE) return 0;
+        c->cancel = 1;
+        if (c->state == CO_PARKED) rusp_co_ready(c, CO_CANCELLED);
+        return 1;
+      }
+
+      static void rusp_co_th_push(long at, long h, long gen) {
+        if (rusp_co_th_n == rusp_co_th_cap) {
+          long nc = rusp_co_th_cap ? rusp_co_th_cap * 2 : 256;
+          rusp_co_timer_t *nt = (rusp_co_timer_t *)realloc(rusp_co_th, sizeof(*nt) * (size_t)nc);
+          if (!nt) return;
+          rusp_co_th = nt; rusp_co_th_cap = nc;
+        }
+        long i = rusp_co_th_n++;
+        while (i > 0) {
+          long p = (i - 1) / 2;
+          if (rusp_co_th[p].at <= at) break;
+          rusp_co_th[i] = rusp_co_th[p]; i = p;
+        }
+        rusp_co_th[i].at = at; rusp_co_th[i].h = h; rusp_co_th[i].gen = gen;
+      }
+      static void rusp_co_th_pop(void) {
+        rusp_co_timer_t last = rusp_co_th[--rusp_co_th_n];
+        long i = 0;
+        for (;;) {
+          long l = 2 * i + 1;
+          if (l >= rusp_co_th_n) break;
+          long m = (l + 1 < rusp_co_th_n && rusp_co_th[l + 1].at < rusp_co_th[l].at) ? l + 1 : l;
+          if (rusp_co_th[m].at >= last.at) break;
+          rusp_co_th[i] = rusp_co_th[m]; i = m;
+        }
+        if (rusp_co_th_n > 0) rusp_co_th[i] = last;
+      }
+
+      /* Parks the running coroutine for at most ms (ms < 0: no limit).
+         Answers as rusp_co_park; 3 when the time ran out. */
+      long rusp_co_park_ms(long ms) {
+        rusp_co *c = rusp_co_cur;
+        if (!c) return 0;
+        if (ms >= 0) {
+          c->wake_at = rusp_co_now_ms() + ms;
+          rusp_co_th_push(c->wake_at, c->id, c->gen);
+        }
+        return rusp_co_park();
+      }
+
+      /* Moves due timers to the ready queue, then resumes ready coroutines
+         (those woken meanwhile too) until the queue is empty or `budget`
+         resumes ran. Answers how many ran. Finished coroutines' handles go
+         back to the pool; a failed one is reported through Rusp.co_failed
+         by its Ruby side before it is freed. */
+      long rusp_co_run(long budget) {
+        rusp_co_timers_due();
+        long ran = 0;
+        while (rusp_co_rq_head < rusp_co_rq_tail && ran < budget) {
+          long h = rusp_co_rq[rusp_co_rq_head % rusp_co_rq_cap];
+          rusp_co_rq_head++;
+          rusp_co *c = rusp_co_get(h);
+          if (!c || !c->queued || (c->state != CO_PARKED && c->state != CO_FRESH)) continue;
+          ran++;
+          long st = rusp_co_resume(h);
+          if (st < 0) rusp_co_free(h); /* (its Ruby side saw the error: Rusp::Task#co_run rescues everything it can) */
+        }
+        if (rusp_co_rq_head == rusp_co_rq_tail) rusp_co_rq_head = rusp_co_rq_tail = 0;
+        return ran;
+      }
+
+      /* Milliseconds until the first timer (-1: none; 0: something is ready). */
+      long rusp_co_next_ms(void) {
+        if (rusp_co_rq_head < rusp_co_rq_tail || rusp_co_xq_head < rusp_co_xq_n) return 0;
+        while (rusp_co_th_n) {
+          rusp_co *c = rusp_co_get(rusp_co_th[0].h);
+          if (c && c->gen == rusp_co_th[0].gen && c->state == CO_PARKED) break;
+          rusp_co_th_pop(); /* (stale: woken or cancelled since) */
+        }
+        if (!rusp_co_th_n) return -1;
+        long d = rusp_co_th[0].at - rusp_co_now_ms();
+        return d < 0 ? 0 : d;
+      }
+
+      /* ---- wakes from other threads ------------------------------------------
+         C code running on another thread (a CPU pool doing a bcrypt) wakes
+         the coroutine waiting for it with rusp_co_notify(h): the handle goes
+         down a pipe whose read end the event loop watches, and the loop
+         wakes it (Rusp::Co.drain_notify). The write end blocks rather than
+         lose a wake; the read end never blocks the loop. */
+      static int rusp_co_np[2] = {-1, -1};
+      long rusp_co_notify_fd(void) {
+        if (rusp_co_np[0] < 0) {
+          int p[2];
+          if (pipe(p) != 0) return -1;
+          fcntl(p[0], F_SETFL, fcntl(p[0], F_GETFL) | O_NONBLOCK);
+          fcntl(p[0], F_SETFD, FD_CLOEXEC);
+          fcntl(p[1], F_SETFD, FD_CLOEXEC);
+          rusp_co_np[0] = p[0]; rusp_co_np[1] = p[1];
+        }
+        return rusp_co_np[0];
+      }
+      long rusp_co_notify(long h) {
+        if (rusp_co_np[1] < 0) return 0;
+        long v = h;
+        for (;;) {
+          ssize_t w = write(rusp_co_np[1], &v, sizeof v);
+          if (w == (ssize_t)sizeof v) return 1;
+          if (w < 0 && errno == EINTR) continue;
+          return 0;
+        }
+      }
+      /* The next handle sent down the pipe, -1 when it is empty. */
+      long rusp_co_notify_next(void) {
+        if (rusp_co_np[0] < 0) return -1;
+        long v;
+        ssize_t r = read(rusp_co_np[0], &v, sizeof v);
+        return r == (ssize_t)sizeof v ? v : -1;
+      }
+
+      /* 0 live, 1 parked, 2 stacks mapped, 3 pooled, 4 spawns, 5 switches,
+         6 peak live, 7 stack bytes, 8 guard bytes, 9 ready queued, 10 timers */
+      long rusp_co_stat(long k) {
+        switch (k) {
+        case 0: return rusp_co_live; case 1: return rusp_co_parked; case 2: return rusp_co_mapped;
+        case 3: return rusp_co_pooled; case 4: return rusp_co_spawns; case 5: return rusp_co_switches;
+        case 6: return rusp_co_peak; case 7: return (long)rusp_co_stack; case 8: return (long)rusp_co_guard;
+        case 9: return rusp_co_rq_tail - rusp_co_rq_head; case 10: return rusp_co_th_n;
+        default: return -1;
+        }
+      }
+
+      #else /* threaded build or another CPU: no C coroutines (the Enumerator path) */
+      long rusp_co_init(long stack_kb, long pool) { (void)stack_kb; (void)pool; return 0; }
+      long rusp_co_available(void) { return 0; }
+      long rusp_co_spawn(long slot) { (void)slot; return -1; }
+      long rusp_co_resume(long h) { (void)h; return -2; }
+      long rusp_co_free(long h) { (void)h; return 0; }
+      const char *rusp_co_error(long h) { (void)h; return ""; }
+      long rusp_co_park(void) { return 0; }
+      long rusp_co_park_ms(long ms) { (void)ms; return 0; }
+      long rusp_co_current(void) { return -1; }
+      long rusp_co_slot(long h) { (void)h; return -1; }
+      long rusp_co_can_park(long h) { (void)h; return 0; }
+      long rusp_co_wake(long h) { (void)h; return 0; }
+      long rusp_co_cancel(long h) { (void)h; return 0; }
+      long rusp_co_external(long h) { (void)h; return 0; }
+      long rusp_co_ext_next(void) { return -1; }
+      long rusp_co_run(long budget) { (void)budget; return 0; }
+      long rusp_co_next_ms(void) { return -1; }
+      long rusp_co_stat(long k) { (void)k; return 0; }
+      long rusp_co_notify_fd(void) { return -1; }
+      long rusp_co_notify(long h) { (void)h; return 0; }
+      long rusp_co_notify_next(void) { return -1; }
+      #endif
+    C
+
+    ffi_func :rusp_co_init, [:long, :long], :long
+    ffi_func :rusp_co_available, [], :long
+    ffi_func :rusp_co_spawn, [:long], :long
+    ffi_func :rusp_co_resume, [:long], :long
+    ffi_func :rusp_co_free, [:long], :long
+    ffi_func :rusp_co_error, [:long], :str
+    ffi_func :rusp_co_park, [], :long
+    ffi_func :rusp_co_park_ms, [:long], :long
+    ffi_func :rusp_co_current, [], :long
+    ffi_func :rusp_co_slot, [:long], :long
+    ffi_func :rusp_co_can_park, [:long], :long
+    ffi_func :rusp_co_wake, [:long], :long
+    ffi_func :rusp_co_cancel, [:long], :long
+    ffi_func :rusp_co_external, [:long], :long
+    ffi_func :rusp_co_ext_next, [], :long
+    ffi_func :rusp_co_run, [:long], :long
+    ffi_func :rusp_co_next_ms, [], :long
+    ffi_func :rusp_co_stat, [:long], :long
+    ffi_func :rusp_co_clock_ms, [], :long
+    ffi_func :rusp_co_notify_fd, [], :long
+    ffi_func :rusp_co_notify_next, [], :long
+
+    WOKEN = 1
+    CANCELLED = 2
+    TIMEDOUT = 3
+
+    # Coroutines on? Decided once, at the first use: RUSP_CO=0 keeps
+    # Enumerator stacks; RUSP_CO_STACK_KB sizes the stacks (default 256);
+    # RUSP_CO_POOL is how many finished stacks are kept warm (default 64).
+    #: () -> bool
+    def self.on?
+      s = $rusp_co_state
+      return s == 1 if s != 0
+      ok = ENV["RUSP_CO"] != "0" && Co.rusp_co_init(ENV["RUSP_CO_STACK_KB"].to_i, (ENV["RUSP_CO_POOL"] || "-1").to_i) == 1
+      $rusp_co_state = ok ? 1 : 2
+      ok
+    end
+
+    # A job's slot in Rusp::CO_JOBS (what Rusp.co_entry runs).
+    #: (untyped) -> Integer
+    def self.attach(job)
+      free = CO_FREE_SLOTS
+      if free.empty?
+        CO_JOBS << job
+        CO_JOBS.size - 1
+      else
+        s = free.pop
+        CO_JOBS[s] = job
+        s
+      end
+    end
+
+    #: (Integer) -> void
+    def self.detach(slot)
+      return if slot < 0 || CO_JOBS[slot].nil?
+      CO_JOBS[slot] = nil
+      CO_FREE_SLOTS << slot
+      nil
+    end
+
+    # A coroutine for the job in `slot`: its handle, or -1 (none: the
+    # caller runs the job another way).
+    #: (Integer) -> Integer
+    def self.spawn(slot)
+      return -1 unless on?
+      Co.rusp_co_spawn(slot)
+    end
+
+    # The running coroutine's handle (-1: the loop's own stack).
+    #: () -> Integer
+    def self.current
+      $rusp_co_state == 1 ? Co.rusp_co_current : -1
+    end
+
+    # Runs the loop-scheduled coroutines that are due (Rusp::Task); the
+    # event loop calls it each pass, a program without one calls
+    # Rusp::Co.run_all.
+    #: () -> Integer
+    def self.run_ready
+      $rusp_co_state == 1 ? Co.rusp_co_run(1 << 20) : 0
+    end
+
+    # Runs scheduled coroutines until none is ready and no timer is set
+    # (a program whose only "loop" is its tasks: a script, a benchmark).
+    #: () -> void
+    def self.run_all
+      return nil unless $rusp_co_state == 1
+      loop do
+        Co.rusp_co_run(1 << 20)
+        d = Co.rusp_co_next_ms
+        break if d < 0
+        sleep(d / 1000.0) if d > 0
+      end
+      nil
+    end
+
+    # Parks the running coroutine until something wakes it (Co.wake), at
+    # most ms milliseconds (-1: no limit). The job it runs decides how: a
+    # parked request through the loop's park lists, a task through the C
+    # scheduler. Answers WOKEN or TIMEDOUT (a wait may also end early:
+    # callers check their condition again), raises Rusp::Cancelled when
+    # cancelled, and answers 0 when there is nothing to park (the loop's
+    # own stack, or inside an Enumerator).
+    #: (Integer) -> Integer
+    def self.wait(ms)
+      h = Co.current
+      return 0 if h < 0
+      job = CO_JOBS[Co.rusp_co_slot(h)]
+      return 0 if job.nil?
+      job.co_wait(ms)
+    end
+
+    # Wakes the coroutine h if it waits (through the job it runs).
+    #: (Integer) -> void
+    def self.wake(h)
+      return nil if h < 0
+      s = Co.rusp_co_slot(h)
+      return nil if s < 0
+      job = CO_JOBS[s]
+      job.co_wake(h) unless job.nil?
+      nil
+    end
+
+    # Wakes the coroutines other threads asked for (rusp_co_notify), when
+    # the loop sees the notify pipe readable.
+    #: () -> void
+    def self.drain_notify
+      while (h = Co.rusp_co_notify_next) >= 0
+        Co.wake(h)
+      end
+      nil
+    end
+
+    # Live coroutines, parked ones, stacks mapped, pooled, spawns,
+    # switches, peak, stack and guard bytes (for the dashboard and tests).
+    #: () -> Hash[String, Integer]
+    def self.stats
+      h = {} #: Hash[String, Integer]
+      %w[live parked mapped pooled spawns switches peak stack_bytes guard_bytes ready timers].each_with_index do |k, i|
+        h[k] = Co.rusp_co_stat(i)
+      end
+      h
+    end
+  end
+
+  # What each slot's coroutine runs: a ParkedRequest, a LiveStream, a Task
+  # (anything with co_run, co_wait and co_wake), nil when free.
+  CO_JOBS = []
+  CO_FREE_SLOTS = [0]
+  CO_FREE_SLOTS.pop
+  $rusp_co_state = 0 # 0: not decided, 1: on, 2: off
+
+  # Where every coroutine starts (the C trampoline calls it by name), and
+  # what an Enumerator stack runs when coroutines are off. A negative slot
+  # does nothing: the call at load below keeps the method in every build.
+  #: (Integer) -> Integer
+  def self.co_entry(slot)
+    return 0 if slot < 0
+    job = CO_JOBS[slot]
+    return 0 if job.nil?
+    job.co_run
+    Co.detach(slot)
+    0
+  end
+  Rusp.co_entry(-1)
+
+  # A unit of work on its own C coroutine, scheduled by the event loop
+  # (Rusp::Co.run_ready each pass) -- for fan-out and background work that
+  # waits:
+  #
+  #   tasks = urls.map { |u| Rusp::Task.spawn { fetch(u) } }
+  #   bodies = tasks.map(&:value)          # parks the caller, not the loop
+  #
+  # An exception that escapes the block ends the task, not the loop: it is
+  # kept and raised by #value (#error names it). #cancel raises
+  # Rusp::Cancelled at the task's park point, so its ensure blocks run.
+  # Without coroutines (RUSP_CO=0, a threaded build) the block runs at
+  # once, inline.
+  class Task
+    attr_reader :error # the exception that ended it, or nil
+    attr_reader :handle #: Integer
+    attr_accessor :watcher # the Rusp::TaskSupervisor it is a child of (nil: none)
+    attr_accessor :child_ix #: Integer # its place among the supervisor's children
+
+    #: () { () -> untyped } -> Rusp::Task
+    def self.spawn(&blk)
+      t = Task.new(blk)
+      t.start
+      t
+    end
+
+    def initialize(blk)
+      @blk = blk
+      @result = nil
+      @error = nil
+      @done = false
+      @handle = -1
+      @watcher = nil
+      @child_ix = -1
+      @joiners = [0]
+      @joiners.pop
+    end
+
+    # A task supervised from the start (Rusp::TaskSupervisor).
+    def self.spawn_child(blk, sup, ix)
+      t = Task.new(blk)
+      t.watcher = sup
+      t.child_ix = ix
+      t.start
+      t
+    end
+
+    #: () -> void
+    def start
+      if Co.on?
+        slot = Co.attach(self)
+        h = Co.spawn(slot)
+        if h >= 0
+          @handle = h
+          Co.rusp_co_wake(h) # (queued: the loop's next pass starts it)
+          return nil
+        end
+        Co.detach(slot)
+      end
+      co_run
+      nil
+    end
+
+    # ---- its coroutine's side (Rusp.co_entry, Co.wait, Co.wake) ----
+
+    def co_run
+      begin
+        @result = @blk.call
+      rescue => e
+        @error = e
+      end
+      @done = true
+      js = @joiners
+      @joiners = [0]
+      @joiners.pop
+      js.each { |h| Co.wake(h) }
+      w = @watcher
+      w.child_exited(self) unless w.nil?
+      nil
+    end
+
+    #: (Integer) -> Integer
+    def co_wait(ms)
+      r = Co.rusp_co_park_ms(ms)
+      raise Cancelled, "cancelled" if r == Co::CANCELLED
+      r
+    end
+
+    #: (Integer) -> void
+    def co_wake(h)
+      Co.rusp_co_wake(h)
+      nil
+    end
+
+    # ---- the caller's side ----
+
+    #: () -> bool
+    def done?
+      @done
+    end
+
+    def alive?
+      !@done
+    end
+
+    # Waits for the task (parking the caller when it runs on a coroutine,
+    # else running the scheduled coroutines until this one is done) and
+    # answers its result, raising what ended it.
+    def value
+      join
+      e = @error
+      raise e unless e.nil?
+      @result
+    end
+
+    #: () -> Rusp::Task
+    def join
+      until @done
+        me = Co.current
+        if me >= 0
+          @joiners << me
+          Co.wait(-1)
+        else
+          Co.rusp_co_run(1 << 20)
+          next if @done
+          d = Co.rusp_co_next_ms
+          break if d < 0
+          sleep(d / 1000.0) if d > 0
+        end
+      end
+      self
+    end
+
+    # Raises Rusp::Cancelled at its park point (its ensure blocks run).
+    #: () -> bool
+    def cancel
+      return false if @done || @handle < 0
+      Co.rusp_co_cancel(@handle) == 1
+    end
+  end
+
+  # A supervisor of tasks, in process: its children are Rusp::Tasks, and
+  # when one ends with an exception it is restarted by the strategy --
+  #   :one_for_one   only that child;
+  #   :one_for_all   every child (the others are cancelled first: their
+  #                  ensure blocks run, then all start again in order);
+  #   :rest_for_one  that child and the ones declared after it.
+  # More than max_restarts restarts within within_ms and the supervisor
+  # gives up: every child is cancelled and #failed? answers true (the
+  # restart intensity; a crash loop is stopped, not retried forever).
+  # Per child, restart: :permanent restarts after any exit, :transient
+  # (the default) only after an exception, :temporary never.
+  #
+  #   sup = Rusp::TaskSupervisor.new(strategy: :rest_for_one)
+  #   sup.child(:feed) { consume(feed) }
+  #   sup.child(:indexer) { index(queue) }
+  #   sup.start
+  #
+  # For children in processes of their own (a crash that takes the
+  # process down), use Rusp.supervise (docs/fault-tolerance.md).
+  class TaskSupervisor
+    ONE_FOR_ONE = 0
+    ONE_FOR_ALL = 1
+    REST_FOR_ONE = 2
+    PERMANENT = 0
+    TRANSIENT = 1
+    TEMPORARY = 2
+
+    attr_reader :restarts #: Integer
+    attr_reader :last_error # what the last crash raised
+
+    def initialize(strategy: :one_for_one, max_restarts: 3, within_ms: 5000)
+      st = strategy.to_s
+      @strategy = st == "one_for_all" ? ONE_FOR_ALL : (st == "rest_for_one" ? REST_FOR_ONE : ONE_FOR_ONE)
+      @max = max_restarts
+      @within = within_ms
+      @names = [""]
+      @names.pop
+      @bodies = [proc { nil }]
+      @bodies.pop
+      @policy = [0]
+      @policy.pop
+      @tasks = [Task.new(proc { nil })]
+      @tasks.pop
+      @stopping = [false] # per child: cancelled by the supervisor (its exit is no crash)
+      @stopping.pop
+      @times = [0] # recent restart times, oldest first
+      @times.pop
+      @pending = 0 # children being stopped before a group restart
+      @restart_from = -1 # the first child the group restart starts again
+      @restarts = 0
+      @failed = false
+      @last_error = nil
+    end
+
+    #: (untyped, ?restart: untyped) { () -> untyped } -> Rusp::TaskSupervisor
+    def child(name, restart: :transient, &blk)
+      r = restart.to_s
+      @names << name.to_s
+      @bodies << blk
+      @policy << (r == "permanent" ? PERMANENT : (r == "temporary" ? TEMPORARY : TRANSIENT))
+      @tasks << Task.new(blk)
+      @stopping << false
+      self
+    end
+
+    # Starts every child, in order.
+    def start
+      i = 0
+      while i < @names.size
+        start_child(i)
+        i += 1
+      end
+      self
+    end
+
+    #: () -> bool
+    def failed?
+      @failed
+    end
+
+    # The running task of the child (by name), or nil.
+    def [](name)
+      i = @names.index(name.to_s)
+      i.nil? ? nil : @tasks[i]
+    end
+
+    # Cancels every child, the last first.
+    def stop
+      i = @tasks.size - 1
+      while i >= 0
+        t = @tasks[i]
+        unless t.done?
+          @stopping[i] = true
+          t.cancel
+        end
+        i -= 1
+      end
+      nil
+    end
+
+    # (Rusp::Task#co_run, on the exiting child's coroutine)
+    #: (Rusp::Task) -> void
+    def child_exited(t)
+      i = t.child_ix
+      return nil if i < 0 || i >= @tasks.size || !@tasks[i].equal?(t)
+      if @stopping[i]
+        @stopping[i] = false
+        @pending -= 1 if @pending > 0
+        start_group if @pending == 0 && @restart_from >= 0
+        return nil
+      end
+      crashed = !t.error.nil?
+      pol = @policy[i]
+      return nil if @failed || pol == TEMPORARY || (pol == TRANSIENT && !crashed)
+      @last_error = t.error if crashed
+      return give_up unless note_restart
+      if @strategy == ONE_FOR_ONE
+        start_child(i)
+        return nil
+      end
+      # the others go first (from the last), then the group starts again
+      from = @strategy == ONE_FOR_ALL ? 0 : i
+      @restart_from = from
+      j = @tasks.size - 1
+      while j >= from
+        tj = @tasks[j]
+        if j != i && !tj.done?
+          @stopping[j] = true
+          @pending += 1
+          tj.cancel
+        end
+        j -= 1
+      end
+      start_group if @pending == 0
+      nil
+    end
+
+    private
+
+    def start_child(i)
+      @tasks[i] = Task.spawn_child(@bodies[i], self, i)
+      nil
+    end
+
+    def start_group
+      from = @restart_from
+      @restart_from = -1
+      i = from
+      while i < @tasks.size
+        start_child(i) if @tasks[i].done?
+        i += 1
+      end
+      nil
+    end
+
+    # One more restart: false when it is past the intensity.
+    #: () -> bool
+    def note_restart
+      now = Co.rusp_co_clock_ms
+      t = @times
+      t.shift while !t.empty? && now - t[0] >= @within
+      t << now
+      @restarts += 1
+      t.size <= @max
+    end
+
+    def give_up
+      @failed = true
+      stop
+      nil
+    end
+  end
+
+  # A FIFO between coroutines: #pop parks the caller while it is empty,
+  # #push wakes the first waiter. A capacity > 0 bounds it: #push parks
+  # while it is full (backpressure).
+  class Channel
+    #: (?Integer) -> void
+    def initialize(capacity = 0)
+      @cap = capacity
+      @buf = [nil]
+      @buf.pop
+      @head = 0
+      @takers = [0]
+      @takers.pop
+      @givers = [0]
+      @givers.pop
+      @closed = false
+    end
+
+    # Values waiting in it.
+    #: () -> Integer
+    def queued
+      @buf.size - @head
+    end
+
+    def closed?
+      @closed
+    end
+
+    def push(v)
+      raise ChannelError, "push to a closed channel" if @closed
+      while @cap > 0 && queued >= @cap
+        me = Co.current
+        raise ChannelError, "channel full and not on a coroutine" if me < 0
+        @givers << me
+        Co.wait(-1)
+        raise ChannelError, "push to a closed channel" if @closed
+      end
+      @buf << v
+      Co.wake(@takers.shift) unless @takers.empty?
+      self
+    end
+
+    # The next value; nil once closed and empty. Waits at most ms (-1: no
+    # limit), then raises Rusp::Cancelled.
+    def pop(ms = -1)
+      deadline = ms < 0 ? 0 : Co.rusp_co_clock_ms + ms
+      while queued == 0
+        return nil if @closed
+        me = Co.current
+        raise ChannelError, "channel empty and not on a coroutine" if me < 0
+        left = -1
+        if ms >= 0
+          left = deadline - Co.rusp_co_clock_ms
+          if left <= 0
+            @takers.delete(me)
+            raise Cancelled, "timed out after #{ms} ms"
+          end
+        end
+        @takers << me unless @takers.include?(me)
+        Co.wait(left)
+      end
+      v = @buf[@head]
+      @buf[@head] = nil
+      @head += 1
+      if @head > 64 && @head * 2 > @buf.size
+        @buf = @buf[@head..] || []
+        @head = 0
+      end
+      Co.wake(@givers.shift) unless @givers.empty?
+      v
+    end
+
+    def close
+      @closed = true
+      ts = @takers + @givers
+      @takers.clear
+      @givers.clear
+      ts.each { |h| Co.wake(h) }
+      nil
+    end
+  end
+
+  # Parks the running coroutine for ms milliseconds while the loop runs;
+  # on the loop's own stack, sleeps.
+  #: (Integer) -> void
+  def self.sleep_ms(ms)
+    deadline = Co.rusp_co_clock_ms + ms
+    while (left = deadline - Co.rusp_co_clock_ms) > 0
+      if Co.wait(left) == 0
+        sleep(left / 1000.0)
+        break
+      end
+    end
+    nil
+  end
+end
