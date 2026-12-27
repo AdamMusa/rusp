@@ -125,6 +125,39 @@ module RuspCLI
   # One app file's lines with the run-time names rewritten (the same
   # source when it has none). Records the sites.
   #: (String, String) -> String
+  # A line with its String literals masked, each to the same length: the
+  # text as "_", an interpolation's code kept (a send in it is rewritten too).
+  #: (String) -> String
+  def self.rt_mask_strings(code)
+    code.gsub(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/) do |q|
+      if q.start_with?("\"") && q.include?("\#{")
+        out = +"\""
+        depth = 0
+        i = 1
+        while i < q.length - 1
+          c = q[i].to_s
+          if depth == 0 && c == "#" && q[i + 1] == "{"
+            out << "\#{"
+            depth = 1
+            i += 2
+            next
+          end
+          if depth > 0
+            depth += 1 if c == "{"
+            depth -= 1 if c == "}"
+            out << c
+          else
+            out << "_"
+          end
+          i += 1
+        end
+        out << "\""
+      else
+        "\"" + ("_" * (q.length - 2)) + "\""
+      end
+    end
+  end
+
   def self.rt_rewrite(src, file)
     return src unless src.match?(/constantize|const_get|public_send|\bsend\b|__send__|to_sym|\.intern\b/)
     lines = src.lines
@@ -133,10 +166,7 @@ module RuspCLI
     out = +""
     lines.each_with_index do |raw, i|
       line = raw
-      code = gen_strip_comment(raw.chomp).gsub(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/) do |q|
-        # (same length; an interpolated String keeps a "#": its value is computed)
-        q.include?("\#{") && q.start_with?("\"") ? "\"#" + ("_" * (q.length - 3)) + "\"" : "\"" + ("_" * (q.length - 2)) + "\""
-      end
+      code = rt_mask_strings(gen_strip_comment(raw.chomp))
       dm = code.match(/\A\s*def\s+(self\.)?[a-z_]/)
       in_cdef = !dm[1].to_s.empty? if dm
       if code.match?(/\.(safe_)?constantize\b/)
@@ -251,19 +281,21 @@ module RuspCLI
         body << "    when #{(c + "=").dump} then self.#{c} = args[0]\n" unless cands.include?(c + "=")
       end
       body << "    else\n"
-      if known && side == "instance" && rt_model?(owner, supers)
-        # a model's attributes by name: the readers and writers the build generates
-        body << "      n = name.to_s\n"
-        body << "      return attribute_before_type_cast(n.delete_suffix(\"_before_type_cast\")) if n.end_with?(\"_before_type_cast\")\n"
-        body << "      return read_attribute(n) if args.empty? && has_attribute?(n)\n"
-        body << "      return write_attribute(n.chomp(\"=\"), args[0]) if n.end_with?(\"=\") && args.size == 1 && has_attribute?(n.chomp(\"=\"))\n"
-      end
-      body << "      raise NoMethodError, \"undefined method '\#{name}' for \#{inspect}\"\n    end\n"
+      # a model's attributes by name: the readers and writers the build generates
+      attrs = +"      n = name.to_s\n"
+      attrs << "      return attribute_before_type_cast(n.delete_suffix(\"_before_type_cast\")) if n.end_with?(\"_before_type_cast\")\n"
+      attrs << "      return read_attribute(n) if args.empty? && has_attribute?(n)\n"
+      attrs << "      return write_attribute(n.chomp(\"=\"), args[0]) if n.end_with?(\"=\") && args.size == 1 && has_attribute?(n.chomp(\"=\"))\n"
+      raise_line = "      raise NoMethodError, \"undefined method '\#{name}' for \#{inspect}\"\n    end\n"
       out << "# #{site[3]}\n"
       if known
+        body << attrs if side == "instance" && rt_model?(owner, supers)
+        body << raise_line
         out << "#{kinds[owner]} #{owner}\n  def #{side == "class" ? "self." : ""}#{name}(name, *args, &blk)\n#{body}  end\nend\n\n"
       else
-        out << "class Object\n  def #{name}(name, *args, &blk)\n#{body}  end\nend\n\n"
+        out << "class Object\n  def #{name}(name, *args, &blk)\n#{body}#{raise_line}  end\nend\n\n"
+        # (a receiver of no known class may be a record: its attributes answer too)
+        out << "class Rusp::Record\n  def #{name}(name, *args, &blk)\n#{body}#{attrs}#{raise_line}  end\nend\n\n" if kinds.keys.any? { |k| rt_model?(k, supers) }
       end
     end
     out

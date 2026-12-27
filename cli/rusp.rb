@@ -4232,8 +4232,9 @@ module RuspCLI
      compat_channel_files + # application_cable/* first (cli/compat.rb)
      ruby_files("app/controllers", "application_controller.rb") +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
-      if !f.start_with?("build/") && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
+      if !f.start_with?("build/") && !f.start_with?("app/controllers/") && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
         # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
+        # (a controller's below, with its blocks lowered)
         src = File.read(f)
         out = rt_rewrite(src, f)
         if out != src && !f.start_with?("app/controllers/")
