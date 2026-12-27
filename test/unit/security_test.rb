@@ -382,4 +382,30 @@ class SecurityTest < Rusp::TestCase
     Rusp::Image.max_memory = old
     assert_equal old, Rusp::Image.max_memory
   end
+
+  # The public_only SSRF guard judged IPv6 forms that carry an IPv4
+  # address as public: 64:ff9b::10.0.0.1 reaches 10.0.0.1 through NAT64
+  # (an IPv6-only subnet with DNS64), ::10.0.0.1 and 6to4 likewise.
+  def test_ssrf_guard_sees_ipv4_inside_ipv6
+    v6 = lambda do |s|
+      out = "".b
+      s.split(":", -1).each { |g| out << [g.to_i(16)].pack("n") }
+      out
+    end
+    ip = lambda { |b| Rusp::HTTPNative.rusp_ip_public(b, b.bytesize) }
+    assert_equal 1, ip.call([93, 184, 216, 34].pack("C*"))
+    [[10, 0, 0, 1], [127, 0, 0, 1], [169, 254, 169, 254], [198, 18, 0, 1], [192, 0, 0, 8], [203, 0, 113, 5]].each do |a|
+      assert_equal 0, ip.call(a.pack("C*")), a.join(".")
+    end
+    assert_equal 1, ip.call(v6.call("2606:2800:220:1:248:1893:25c8:1946"))
+    assert_equal 0, ip.call(v6.call("64:ff9b:0:0:0:0:a00:1")), "NAT64 of 10.0.0.1"
+    assert_equal 1, ip.call(v6.call("64:ff9b:0:0:0:0:5db8:d822")), "NAT64 of a public address"
+    assert_equal 0, ip.call(v6.call("0:0:0:0:0:0:a00:1")), "::10.0.0.1"
+    assert_equal 0, ip.call(v6.call("0:0:0:0:0:ffff:7f00:1")), "::ffff:127.0.0.1"
+    assert_equal 0, ip.call(v6.call("2002:a9fe:a9fe:0:0:0:0:1")), "6to4 of 169.254.169.254"
+    assert_equal 0, ip.call(v6.call("64:ff9b:1:0:0:0:0:1")), "local-use NAT64"
+    assert_equal 0, ip.call(v6.call("0:0:0:0:0:0:0:1"))
+    assert_equal 0, ip.call(v6.call("fd00:0:0:0:0:0:0:1"))
+    assert_equal 0, ip.call(v6.call("fec0:0:0:0:0:0:0:1"))
+  end
 end
