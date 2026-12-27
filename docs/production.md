@@ -1,0 +1,176 @@
+# Running Rusp in production: audit
+
+This page checks Rusp against what teams running Rails, Phoenix or Go
+services in production expect. For each area it lists what Rusp has,
+what is missing, how much that matters, and what this round changed. It
+was written from the code (`lib/rusp`, `cli/`) and the deploy docs
+([deploy.md](deploy.md), [settings.md](settings.md),
+[fault-tolerance.md](fault-tolerance.md),
+[telemetry-and-dashboard.md](telemetry-and-dashboard.md)).
+
+Severity:
+
+* **Critical**: a common production setup cannot run, or one fault takes
+  the site down.
+* **High**: an operator will hit it in the first weeks, and the fix is a
+  workaround outside Rusp.
+* **Medium**: expected by mature teams; workarounds are routine.
+* **Low**: nice to have.
+
+Security is audited separately in [security.md](security.md), including
+its ranked "What remains" list. This page only links to it.
+
+## Top gaps
+
+| # | Gap | Severity | State |
+|---|---|---|---|
+| 1 | No TLS to PostgreSQL or MySQL: `sslmode=require` is refused, and managed databases (RDS with `rds.force_ssl`, Azure, Neon, Supabase, Heroku) require TLS | Critical for managed databases | open: see [Reliability](#reliability) |
+| 2 | Migrations had no cross-server lock and no lock timeout: a fleet booting together migrated in parallel, and an `ALTER TABLE` stuck behind a long transaction blocked its table | High | **fixed** (1bd0873) |
+| 3 | SIGTERM closed the listener at once: behind a load balancer or in Kubernetes, requests in the seconds before the health check noticed were refused | High | **fixed**: `RUSP_DRAIN_DELAY_MS` (ad2a9b3) |
+| 4 | A server setting that did not parse read as 0 (`RUSP_WORKERS=four` meant no supervisor) | High | **fixed** (2cc4111) |
+| 5 | HTTP/1.1 requests without `Host` were accepted (RFC 9112 requires 400); two `Host` fields were accepted | High (raised by the security audit) | **fixed** (8d9db24) |
+| 6 | The JSON request log builds a Hash, formats it with `JSON.generate` and makes one `write` per request | High (cost) | see [Performance](#performance-in-production-conditions) |
+| 7 | No `CREATE INDEX CONCURRENTLY`, and `disable_ddl_transaction!` is a no-op | High for large PostgreSQL tables | handed off (migration format) |
+| 8 | No TLS termination in the binary. TLS is a proxy's job (Caddy, nginx, a cloud load balancer) | Medium | decision below |
+| 9 | `SECRET_KEY_BASE` missing in production logs a warning and uses a random secret per boot instead of refusing to start | High | handed off (credentials/security) |
+| 10 | Outbound `Rusp::HTTP` has a per-wait timeout but no total deadline, retries or circuit breaker, and it blocks the event loop when called from a request | Medium | open |
+| 11 | No production readiness command (`bin/<app> doctor --production`: secret, hosts, TLS settings, database reachable, migrations, writable paths) | Medium | open |
+| 12 | Unknown `RUSP_*` names (typos) are ignored silently | Medium | open |
+
+## Deploys
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| Zero-downtime restarts | SIGHUP: `--check` of the new binary, re-exec in place (same PID, inherited listening socket), new workers before old ones drain; tested under load in `test/ops_feature_test.rb` ([deploy.md](deploy.md#zero-downtime-deploys-sighup)) | none | - |
+| Graceful drain | SIGTERM: stop accepting, close idle keep-alive connections, finish in-flight work within `RUSP_SHUTDOWN_GRACE_MS`, tell WebSocket clients to reconnect; the supervision tree stops in reverse order | Before this round, no delay before the listener closed | **fixed**: `RUSP_DRAIN_DELAY_MS` keeps serving with `/up` at 503 `DRAINING` and `Connection: close` on responses |
+| Health and readiness | `GET /up` (200; 503 while a supervision group is failed), `Rusp.health_check database: true`, custom probes, JSON details | Liveness and readiness share one endpoint. That is enough: readiness fails while draining or failed, and liveness tolerates three misses | Low |
+| Dockerfile | Two-stage (Spinel + build, then `debian:bookworm-slim`), unprivileged user, `/data` volume, `HEALTHCHECK` on `/up` | It installs `libssl3`, which the binary does not link. `STOPSIGNAL` is left at the default (SIGTERM, correct) | Low |
+| systemd | A documented unit with `ExecReload` (HUP), `KillMode=mixed`, hardening, `LimitNOFILE` | none | - |
+| Kamal / other | Kamal is treated as a dev tool in the Gemfile. A Rusp app runs under kamal-proxy like any container (it checks `/up`) | No `config/deploy.yml` template or doc section | Low |
+| Kubernetes | Documented this round ([deploy.md](deploy.md#load-balancers-and-kubernetes)): probes, drain delay, grace period | none | - |
+| Migration safety | Migrations at boot run once before the workers fork; a failure stops the boot | Before this round: no lock across servers and no lock timeout. Still missing: concurrent index builds and checks that refuse dangerous operations (a type change that rewrites a table, a column removed while code still uses it) | lock and timeout **fixed**; concurrent indexes and refusals High/Medium, handed off |
+| Rollbacks | `bin/<app> db:rollback`, `rusp upgrade` back to a version, previous binary plus SIGHUP | none | - |
+
+## Configuration and secrets
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| Per-environment config | `config/environments/<env>.rb` compiled in; environment variables override them; `bin/<app> config` shows each value and its source | none | - |
+| Credentials | `config/credentials.yml.enc` + `RUSP_MASTER_KEY` | Rails-format credentials are another agent's work | handed off |
+| 12-factor | Everything is an environment variable; `DATABASE_URL`; logs to stderr | none | - |
+| Validation at boot | Boot errors for routes, callbacks and migrations; `database.yml` checked by `rusp check` | Before this round, unparseable numbers read as 0. Still missing: unknown `RUSP_*` names are not reported, and production does not refuse to boot without `SECRET_KEY_BASE` | numbers **fixed**; names Medium; secret handed off |
+
+## TLS and HTTP
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| TLS termination | None in the binary. [deploy.md](deploy.md#tls-with-caddy) documents Caddy (ACME, HTTP/2 and 3, renewal) | In-binary TLS, ACME | Medium (decision below) |
+| HTTP/1.1 conformance | Strict head parser (smuggling, obs-fold, bare CR/LF, field limits), pipelining, chunked bodies, 100-field and 32 KB limits; Host now required ([security.md](security.md)) | none known | - |
+| Keep-alive limits | Idle timeout (`RUSP_KEEPALIVE_TIMEOUT_MS`), header timeouts (per read and total), write timeout, connection cap per loop | No requests-per-connection cap. A proxy in front recycles its connections itself | Low |
+| HTTP/2 | None | Leave it to the proxy (decision below) | Low |
+| Compression | Static assets are gzipped at build and served with a strong ETag per encoding; cached pages keep a gzip copy | Dynamic responses are not compressed. The proxy does it (`encode zstd gzip`) | Low |
+| Static caching | Fingerprinted assets `immutable`; others an hour; `public_file_server.headers` | none | - |
+| Behind a proxy | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` (X-Forwarded-For hops), `X-Forwarded-Proto` for `request.ssl?` | none | - |
+| Host authorization | `config.hosts` / `RUSP_HOSTS` (403), subdomain wildcards | none | - |
+
+**In-binary TLS: decision.** Rails (Puma's SSL is rarely used), Phoenix
+and Go teams alike usually terminate TLS at a load balancer or proxy that
+also does ACME, HTTP/2 and 3, and compression. In-process TLS matters
+for a single binary on a single host without a proxy. For Rusp it would
+mean either a hand-written TLS 1.3 server (Rusp's TLS client already has
+the AES-GCM, X25519 and P-256 primitives, but a server is a separate,
+security-critical state machine plus an ACME client) or loading the
+system's libssl at run time. The production benchmark below measures
+what the proxy costs Rusp against servers that terminate TLS themselves.
+That cost is the case for doing it, and it is listed as the next engine
+item rather than built in this round.
+
+**HTTP/2: decision.** Its gains (multiplexing, header compression) show
+over high-latency client links with many requests per page. Between a
+proxy and the app, on loopback or inside a data centre, HTTP/1.1
+keep-alive connections carry the same traffic, and nginx, Caddy and
+cloud load balancers speak HTTP/1.1 upstream by default. Rusp leaves
+HTTP/2 and HTTP/3 to the proxy.
+
+## Observability
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| Structured logs | `RUSP_LOG_FORMAT=json`: time, level, pid, msg; request lines with request id, method, path, status, duration_ms, filtered query, user agent | The request line costs a Hash, `JSON.generate` and a `write(2)` per request (see the benchmark); `duration_ms` is whole milliseconds | High (cost) |
+| Request ids | `X-Request-Id` accepted when sane, else generated; echoed; in log lines and traces | none | - |
+| Log levels, rotation | `RUSP_LOG_LEVEL`; logs go to stderr (journald, Docker and Kubernetes collect and rotate them) | No log file of its own, so nothing to rotate (by design) | - |
+| Metrics | Prometheus text at `/rusp/metrics` (per route, status classes, latency histograms, SQL, jobs, cache, WebSockets, process); OTLP metrics | No StatsD/DogStatsD (OTLP and Prometheus cover the usual collectors) | Low |
+| Tracing | W3C `traceparent`, sampled traces, OTLP export from the job runner | none | - |
+| Error reporting | Sentry-compatible envelope endpoint (Sentry, GlitchTip, Bugsink) | Apps without a database (no job runner) report nothing | Low |
+| Dashboard | `/rusp/dashboard` | Another agent is building `/dashboard` | handed off |
+| Slow queries | SQL fingerprints and time in telemetry; slow requests always traced (`RUSP_TELEMETRY_SLOW_MS`) | No slow-SQL log line with a threshold of its own | Medium |
+
+## Reliability
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| Request timeout | A stuck event loop is killed after `RUSP_WORKER_STALL_MS` (10 s) and its worker replaced | No per-request deadline that cancels one request alone | Medium |
+| DB timeouts | `connect_timeout` (5 s), `read_timeout` (30 s); PostgreSQL `statement_timeout` and any other server setting pass through from `database.yml` keys | none | - |
+| Outbound HTTP | `timeout:` per connect and per wait, SSRF guard | Total deadline, retries with backoff, circuit breaker; blocking in a request worker | Medium |
+| Backpressure | Paused reads while output is backed up, WebSocket backlog limit, connection caps, elastic workers | none | - |
+| Memory limits | `RUSP_WORKER_MAX_MB` (drain and replace), idle recycling | none | - |
+| Crash loops | Restart intensity per supervision group, cool-down, `/up` 503 while failed | none | - |
+| Pool sizing | `RUSP_DB_POOL`, workers per core for server databases | none | - |
+| Replicas / failover | `connects_to` with replica roles, shards | No automatic failover or replica lag checks; DNS failover works through reconnects | Medium |
+| SQLite in production | WAL, `synchronous=NORMAL`, busy timeout 5 s, checkpointer in the master, write queue / group commit | Backups are a `sqlite3 .backup` or Litestream recipe, not built in | Medium |
+| PostgreSQL / MySQL reconnects | A dropped connection is replaced between requests; idle connections are checked; tested across server restarts | none | - |
+| TLS to the database | none | `sslmode=require`/`verify-full` refused (fails closed) | **Critical** for managed databases |
+
+## Background jobs
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| Durability | Rows in the database (or Redis); a dead runner's jobs return to the queue | none | - |
+| Retries | `retry_on`, exponential/polynomial/fixed waits, `discard_on` | No jitter in the backoff | Low |
+| Idempotency | `unique_for` (same arguments) | none | - |
+| Concurrency limits | Queues per runner (`RUSP_QUEUES`) | No per-class concurrency limit | Medium |
+| Scheduled / recurring | `set(wait:)`, `config/schedule.rb` | none | - |
+| Dead letters | `dead` state, retry/discard from the job monitor | none | - |
+| Hung jobs | The runner is supervised | No per-job timeout | Medium |
+
+## Caching
+
+Memory (per worker, LRU), SQLite (shared by workers) and Redis stores;
+`race_condition_ttl`; `cache_page`; ETags and `fresh_when`
+([caching.md](caching.md)). Nothing missing for production. Invalidation
+is key-based, as in Rails.
+
+## Security defaults
+
+See [security.md](security.md) (the security audit of `lib/rusp`, with
+its ranked remaining items). From this audit: the missing-Host 400 is
+now the default (fixed here). The error budget and bcrypt-off-the-loop
+items went to the concurrency agent, and the development dashboard's
+exposure went to the modules agent.
+
+## Upgrades
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| `rusp upgrade` | Version moves with verified toolchain, CHANGELOG between versions, back is a rollback | none | - |
+| Deprecations | none | No deprecation warnings at build | Medium (before 1.0) |
+| Stable API for 0.x | none written | A promise (what may change in a 0.x minor, how it is announced) | Medium |
+
+## Operations
+
+| Item | What Rusp has | Missing | Severity |
+|---|---|---|---|
+| `rusp check` | Toolchain, gems, config files, the build's static checks | No production-environment check of a running deploy (secret, hosts, database reachable, pending migrations, writable paths) | Medium |
+| Runbooks | Deploy, reload, maintenance mode, supervision tree ([deploy.md](deploy.md), [fault-tolerance.md](fault-tolerance.md)) | Incident runbooks (crash loop, database down, disk full) | Low |
+| Backup / restore | One paragraph (sqlite3 `.backup`, Litestream) | A restore procedure and PostgreSQL/MySQL pointers | Medium |
+| Performance tuning | [performance-defaults.md](performance-defaults.md) and the performance pages | none | - |
+
+## Performance in production conditions
+
+`bench/prod_run.rb` in the benchmark checkout (spec: `bench/prod/SPEC.md`)
+runs the room page, its JSON, a write and the health check in a fixed mix
+over TLS, with JSON access logs, request ids and Prometheus metrics
+scraped every second, against PostgreSQL. It compares Rusp with Rust
+(axum + sqlx + rustls), Go (net/http + pgx + crypto/tls), Bun (Bun.serve +
+Bun.sql), Phoenix (Bandit + Ecto) and hand-written C (OpenSSL + libpq),
+each set up the way its community runs it.
