@@ -31,7 +31,7 @@ module Rusp
     def self.sql_done(sql, t0)
       rusp_sql_done_untraced(sql, t0)
       return nil unless $rusp_telemetry && !$rusp_tm_quiet
-      Telemetry.db_query(sql.to_s, ((Time.now.to_f - t0) * 1_000_000.0).to_i, 0)
+      Telemetry.db_query(sql.to_s, TelemetryNative.rusp_tm_wall_us - (t0 * 1_000_000.0).to_i, 0)
       nil
     end
   end

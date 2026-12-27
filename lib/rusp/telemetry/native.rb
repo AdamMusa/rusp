@@ -898,8 +898,45 @@ module Rusp
         return 1;
       }
 
+      /* Statements already fingerprinted by this process: the SQL text's
+         64-bit hash (8 bytes a step) to its slot in the statements table,
+         so a statement seen before costs a hash and a few counter updates
+         instead of the normalization pass (a few thousand instructions per
+         query, the most of what metrics cost a request). Per process, and
+         checked against the slot's own hash (after a fork the table is the
+         new process's). */
+      #define TM_SQLC 512
+      static struct { uint64_t raw, norm; int64_t len; int32_t slot; } tm_sqlc[TM_SQLC];
+      static uint64_t tm_hash64(const char *s, size_t n) {
+        uint64_t h = 0x9E3779B97F4A7C15ULL ^ (uint64_t)n;
+        size_t i = 0;
+        for (; i + 8 <= n; i += 8) {
+          uint64_t w; memcpy(&w, s + i, 8);
+          h ^= w; h *= 0xff51afd7ed558ccdULL; h ^= h >> 32;
+        }
+        uint64_t w = 0; memcpy(&w, s + i, n - i);
+        h ^= w; h *= 0xc4ceb9fe1a85ec53ULL; h ^= h >> 29;
+        return h ? h : 1;
+      }
+
       long rusp_tm_db(const char *sql, long len, long dur_us, long rows) {
         if (!tm_me) return 0;
+        uint64_t raw = tm_hash64(sql, (size_t)len);
+        int ci = (int)(raw % TM_SQLC);
+        if (tm_sqlc[ci].raw == raw && tm_sqlc[ci].len == len) {
+          tm_sql *q = &tm_me->sqls[tm_sqlc[ci].slot];
+          if (q->hash == tm_sqlc[ci].norm) {
+            tm_slot *m = tm_me;
+            m->db_n++; m->db_us += dur_us;
+            TM_BUMP(db_n, 1); TM_BUMP(db_us, (uint64_t)dur_us);
+            q->count++; q->rows += rows > 0 ? rows : 0; q->sum_us += dur_us; if ((uint64_t)dur_us > q->max_us) q->max_us = dur_us;
+            if (tm_active) { /* the span's text: the fingerprint the slot keeps */
+              int s = tm_span_open(3, q->text, strnlen(q->text, sizeof q->text), tm_mono_us() - dur_us);
+              if (s >= 0) tm_cur.spans[s].dur_us = (uint32_t)dur_us;
+            }
+            return 1;
+          }
+        }
         char norm[1024];
         size_t n = tm_sql_norm(sql, (size_t)len, norm, sizeof norm);
         uint64_t h = tm_fnv(norm, n, 0);
@@ -922,6 +959,7 @@ module Rusp
           __atomic_store_n(&q->hash, h, __ATOMIC_RELEASE);
         }
         q->count++; q->rows += rows > 0 ? rows : 0; q->sum_us += dur_us; if ((uint64_t)dur_us > q->max_us) q->max_us = dur_us;
+        tm_sqlc[ci].raw = raw; tm_sqlc[ci].len = len; tm_sqlc[ci].slot = pick; tm_sqlc[ci].norm = h;
         if (tm_active) {
           int s = tm_span_open(3, norm, n, tm_mono_us() - dur_us);
           if (s >= 0) tm_cur.spans[s].dur_us = (uint32_t)dur_us;
@@ -1538,6 +1576,9 @@ module Rusp
       }
 
       long rusp_tm_now_us(void) { return (long)tm_mono_us(); }
+      /* The wall clock in us (the ORM's statements are timed from a
+         Time.now.to_f; this ends them without another Time). */
+      long rusp_tm_wall_us(void) { struct timeval tv; gettimeofday(&tv, 0); return (long)tv.tv_sec * 1000000L + tv.tv_usec; }
       /* Forget the trace in progress (the dashboard does not observe itself). */
       long rusp_tm_discard(void) { tm_active = 0; tm_depth = 0; return 1; }
       /* Duration of the last finished request/job/message trace, in us. */
@@ -1599,6 +1640,7 @@ module Rusp
     ffi_func :rusp_tm_streams, [], :str
     ffi_func :rusp_tm_reset_live, [], :long
     ffi_func :rusp_tm_now_us, [], :long
+    ffi_func :rusp_tm_wall_us, [], :long
     ffi_func :rusp_tm_discard, [], :long
     ffi_func :rusp_tm_last_dur, [], :long
     ffi_func :rusp_tm_span_dur, [:long], :long
