@@ -1092,8 +1092,8 @@ their own dependencies are C extensions (concurrent-ruby, nokogiri) and
 run-time loaders (zeitwerk, rack's autoloads), and Rusp already is the
 framework. A dependency on one of `rails`, `railties`, `activesupport`,
 `actionpack`, `actionview`, `activemodel`, `activerecord`, `activejob`,
-`actionmailer`, `actioncable`, `activestorage`, `actiontext` or
-`actionmailbox` resolves against Rusp's implementation of its API
+`actionmailer`, `actioncable`, `activestorage`, `actiontext`,
+`actionmailbox` (or `zeitwerk`, below) resolves against Rusp's implementation of its API
 (version 8.1.0 for the gemspec's requirement: `>= 7.0` is met, `< 7` is
 a conflict), its dependencies are not followed, and `rusp gems:check`
 lists it as `provided by Rusp`. The gem's requires then find
@@ -1117,10 +1117,33 @@ The generated program calls `Rails.rusp_boot` once the app is loaded
 An app whose gems name none of these libraries loads none of this: its
 binary is unchanged.
 
+**Resolved at build time from the gem's source.** Two shapes Spinel
+cannot compile as written (the class graph is fixed when the program is
+compiled) are lowered by `rusp build` into a copy of the gem's require
+paths, `build/gems_lowered/NAME-VERSION/`, line for line (refusals and
+backtraces keep the gem's line numbers; the gem's files are not changed):
+
+* a load hook's mixin of a module into a framework class
+  (`ActiveSupport.on_load(:action_controller) { include M }`,
+  `ActionController::Base.include M`, `ActionController::Base.send :include, M`,
+  `extend`/`prepend` too): the line becomes `nil`, and
+  `ActionController::Base.include(M)` (the module qualified as the gem's
+  nesting finds it) is placed at the top level before `Rails.rusp_boot`
+  runs the rest of the hook. A mixin under a condition or of a module
+  named by an expression stays in the hook (and Spinel refuses it);
+* a Zeitwerk loader (`loader = Zeitwerk::Loader.for_gem` or
+  `for_gem_extension(Ns)`, `loader.setup`): `zeitwerk` is provided by Rusp
+  (its 2.7.0 API, whose methods do nothing at run time), and the setup
+  line requires a generated `rusp_zeitwerk_NAME.rb` beside the gem's
+  files: the namespaces Zeitwerk would make from directories with no file
+  of their own (with the loader's inflections), then every file the loader
+  manages, its `ignore`d paths left out, each after the files that define
+  its superclass and the modules it mixes in. `loader.eager_load` becomes
+  `nil` (everything is loaded at setup).
+
 What Spinel does not compile yet in this API is refused by Spinel at the
-gem's line, like any construct: a load hook whose block mixes a module
-into the class (`ActiveSupport.on_load(:action_controller) { include M }`,
-`ActionController::Base.send :include, M`), and the macros that define
+gem's line, like any construct: a load hook's mixin the build cannot
+place (above), and the macros that define
 methods under names a class body passes (`delegate :name, to: :user`,
 `mattr_accessor`, `class_attribute`) when they are defined on Module, as
 ActiveSupport defines them, and `Object#try` (a send of a computed name in
