@@ -811,20 +811,24 @@ own. So do development and test builds, and `RUSP_LEAN_MASTER=0`
 
 **Measured with the scoreboard's method** (`bench/run.rb`: start, one
 request, footprint 0.5 s after it, idle CPU over 10 s, a 3 s load with 64
-connections, footprint 15 s after), hello on integrate-post-alpha bdcb50b,
-two rounds under bench/lock.sh at a load average of 170-300. "Ruby
-master" is the same binary with `RUSP_LEAN_MASTER=0`:
+connections, footprint 15 s after), hello on integrate-post-alpha,
+four rounds in two sessions under bench/lock.sh at a load average of
+170-350. "Ruby master" is the same binary with `RUSP_LEAN_MASTER=0`:
 
 | | startup | idle | 15 s after the load |
 |---|--:|--:|--:|
-| Rusp, lean master | 19.9 ms / 283.8 ms | 2 processes, 3.6 / 3.6 MB | the master alone, 1.4 / 1.5 MB |
-| Rusp, Ruby master | 72.0 / 81.9 ms | 2 processes, 4.2 / 4.2 MB | 2.3 / 2.3 MB |
-| Rust | 16.5 / 141.3 ms | 2.8 / 2.7 MB | 4.5 / 4.1 MB |
-| Go (fasthttp, net/http) | 15.1-28.3 ms | 3.7-4.1 MB | 11.3-12.2 MB |
-| C | 121.4 / 31.2 ms | 1.4 / 1.4 MB | 1.4 / 1.4 MB |
+| Rusp, lean master | 19.9-283.8 ms | 2 processes, 3.6 MB (all four) | the master alone, 1.4-1.5 MB |
+| Rusp, Ruby master | 71.4-81.9 ms | 2 processes, 4.1-4.3 MB | 2.3-2.4 MB |
+| Rust | 16.5-141.3 ms | 2.7-2.8 MB | 4.1-4.5 MB |
+| Go (fasthttp, net/http) | 15.1-76.9 ms | 3.7-4.3 MB | 11.3-14.5 MB |
+| C | 24.8-121.4 ms | 1.4 MB | 1.4 MB |
 
 Idle CPU was 0.000% for every server. Startup times at this load are
-noise (C took 121 ms in one round, Rust 141 ms).
+noise (C took 121 ms in one round, Rust 141 ms); the lean master's
+medians were 35.7 and 138.1 ms in the second session against 71.4 and
+73.0 ms for the Ruby master. The first session's lean build still tried
+every descriptor number up to the limit at the hand-off (65,536 under the
+harness); it now asks the kernel for the open ones.
 
 Per process (footprint, KB, `bench/mem.rb`-style runs outside the lock):
 
@@ -844,9 +848,9 @@ Per process (footprint, KB, `bench/mem.rb`-style runs outside the lock):
   MB, the same order.
 
 **Instructions retired** (start, one request, SIGTERM until exit, the
-whole process tree, `/usr/bin/time -l`; five runs each under the lock):
-lean master 32.2-35.4 M (median 32.65), Ruby master 33.9-36.1 M (34.85),
-Rust 24.2-35.2 M (25.46), C 15.4-16.1 M (15.7). Counted this way Rusp
+whole process tree, `/usr/bin/time -l`; five runs each per session under
+the lock; medians): lean master 32.65 and 31.46 M, Ruby master 34.85 and
+34.22 M, Rust 25.46 and 25.71 M, C 15.7 and 17.27 M. Counted this way Rusp
 does not reach Rust's count with either master (round 6's 23-26 M was a
 different count); the lean master takes about 2 M off it, the fork of a
 booted program.
@@ -856,10 +860,10 @@ boots afresh instead of a fork of the booted master. Per spell (quiet,
 retire, a request, the new worker) it costs the same work: 12.9 M
 instructions against 13.1 M with the Ruby master (four spells, minus the
 same run without them). The latency is the machine's: under the lock
-(load 170-300) the medians of six spells were 24.2 ms for the lean master
-(with one at 203 ms) and 4.5 ms for the Ruby master; outside it, two sets
-of ten spells each, 3.0-33.6 ms (medians 7.0 and 6.8) against 2.1-34.6 ms
-(5.5 and 9.6). The fastest spells differ by about 1 ms: the runtime's
+(load 170-350) the medians of six spells were 24.2 and 12.3 ms for the
+lean master (one spell at 203 ms) and 4.5 and 28.0 ms for the Ruby
+master; outside it, two sets of ten spells each, 3.0-33.6 ms (medians 7.0
+and 6.8) against 2.1-34.6 ms (5.5 and 9.6). The fastest spells differ by about 1 ms: the runtime's
 startup and the program's top-level code, which a fork skipped.
 
 **Why idle is not below Rust's 2.7 MB.** Two processes with Spinel's
