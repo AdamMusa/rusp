@@ -80,6 +80,15 @@ static int sp_fd_grow(sp_String *s, int64_t need) {
   return 1;
 }
 static void sp_fd_publish(sp_String *s) { (void)s; }
+/* The shared regions the fragments map (rusp_shared_map is native.rb's:
+   the lean master's arena, else an anonymous shared mapping). */
+#include <sys/mman.h>
+void *rusp_shared_map(const char *tag, size_t n, int *fresh) {
+  (void)tag;
+  if (fresh) *fresh = 1;
+  void *m = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+  return m == MAP_FAILED ? NULL : m;
+}
 
 #include "frag_guard.c"   /* lib/rusp/security/http_guard.rb */
 #include "frag_cable.c"   /* lib/rusp/cable/cable.rb (CableNative) */
