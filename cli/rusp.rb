@@ -4193,24 +4193,6 @@ module RuspCLI
     out
   end
 
-  # A routes file as the build loads it: the file itself, or a copy in
-  # build/routes/ with the `get "path" => "controller#action"` form
-  # written as `get "path", to: "controller#action"` (line for line).
-  #: (String) -> String
-  def self.routes_file_for_build(f)
-    src = File.read(f)
-    return f unless src.include?("=>") && !src.match?(/require_relative|__dir__|__FILE__/)
-    out = +""
-    src.each_line do |l|
-      out << l.sub(/\A(\s*)(get|post|put|patch|delete|match)(\s*\(?\s*)(["'][^"']*["'])\s*=>\s*(["'][^"']*["'])/) { "#{$1}#{$2}#{$3}#{$4}, to: #{$5}" }
-    end
-    return f if out == src
-    dest = File.join("build/routes", f)
-    mkdir_p(File.dirname(dest))
-    File.write(dest, out)
-    dest
-  end
-
   # Folders of an app folder that Rusp compiles by kind; any other folder
   # under app/ (services/, presenters/...) holds plain code.
   APP_KINDS = %w[admin assets channels components controllers helpers jobs listeners live mailboxes mailers middleware
@@ -4400,7 +4382,7 @@ module RuspCLI
       end
     end
     m << "require_relative #{File.join(root, "build/schema").dump}\n" if uses_db && File.exist?("build/schema.rb")
-    (["config/routes.rb"] + app_routes_files).each { |f| m << "require_relative #{File.join(root, routes_file_for_build(f).delete_suffix(".rb")).dump}\n" } # (other app folders' routes after the app's)
+    (["config/routes.rb"] + app_routes_files).each { |f| m << "require_relative #{File.join(root, f.delete_suffix(".rb")).dump}\n" } # (other app folders' routes after the app's)
     m << "require_relative #{File.join(root, "build/credentials").dump}\n" if compile_credentials
     if uses_db
       compile_db_tasks
