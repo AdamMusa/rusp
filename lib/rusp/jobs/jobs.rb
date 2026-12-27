@@ -874,7 +874,7 @@ module Rusp
   # retry, discard) needs HTTP Basic with RUSP_JOBS_PASSWORD; without one
   # set it answers 403. (RUSP_JOBS_DASHBOARD=1 used to open it to anyone.)
   def self.jobs_api_basic_ok?(controller)
-    return true if ENV["RUSP_ENV"] == "development"
+    return true if ENV["RUSP_ENV"] == "development" && Rusp.dev_client?(controller.request) # (a client on this machine)
     pw = ENV["RUSP_JOBS_PASSWORD"].to_s
     if pw.empty?
       controller.render json: { "error" => "the job monitor needs RUSP_JOBS_PASSWORD outside development" }, status: 403

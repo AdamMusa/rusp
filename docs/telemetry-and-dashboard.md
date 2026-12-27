@@ -35,7 +35,7 @@ mount line.
 
 | Where | Telemetry | Dashboard |
 |---|---|---|
-| `rusp server` (development build, `RUSP_ENV=development`) | on | on, no login |
+| `rusp server` (development build, `RUSP_ENV=development`) | on | on, no login for clients on this machine (others: as in production; `RUSP_DEV_NETWORKS`) |
 | release build (`rusp build`), no configuration | off | not compiled in |
 | `enabled true` in `config/telemetry.rb` | on | as below |
 | `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 |

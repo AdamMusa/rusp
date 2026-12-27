@@ -327,7 +327,12 @@ by the job runner shows up too.
 
 It exists only in development: `rusp build` compiles it into development
 builds alone (a release binary does not contain it), and even there it
-answers 404 unless `RUSP_ENV` is `development`. In production the
+answers 404 unless `RUSP_ENV` is `development` and the browser is on the
+same machine: `rusp s -b 0.0.0.0` does not show your mail to the network
+(`RUSP_DEV_NETWORKS=192.168.1.` lets a phone on your network in). The
+same goes for development's detailed error pages, which other clients see
+as the plain 500, and for the `/rusp/dashboard` of apps without the mount
+line. In production the
 configured delivery method is used (`config.action_mailer.delivery_method
 = :smtp`, or a provider's). Choosing another delivery method in
 development (`RUSP_MAIL_DELIVERY=log`) also wins over the inbox.

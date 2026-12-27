@@ -9,7 +9,8 @@
 # - the development mail inbox (a mail sent in development appears at
 #   /mail, with its parts and attachment; the development build runs as
 #   `rusp server` runs it, on Fluxpinel when installed), and that a
-#   release binary has none of it;
+#   release binary has none of it; development's open pages (the inbox,
+#   detailed errors) answer only clients on this machine;
 # - app-code policies (authorize, policy_scope, allowed_to?, 403) and
 #   replacing the policy layer;
 # - the health check: a new app's /up line answers, and without it /up is
@@ -34,7 +35,10 @@ require "timeout"
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
 PORT = (ENV["RUSP_TEST_PORT"] || "12720").to_i
-WORK = Dir.mktmpdir("rusp-modules")
+# RUSP_MODULES_WORK=DIR (with RUSP_KEEP=1 on the first run) runs the
+# chosen tests on an app a previous run built and kept there.
+REUSE = !ENV["RUSP_MODULES_WORK"].to_s.empty? && File.exist?(File.join(ENV["RUSP_MODULES_WORK"].to_s, "shop-a"))
+WORK = REUSE ? ENV["RUSP_MODULES_WORK"].to_s : Dir.mktmpdir("rusp-modules")
 APP = File.join(WORK, "shop")
 DATA = File.join(WORK, "data")
 Minitest.after_run { FileUtils.rm_rf(WORK) unless ENV["RUSP_KEEP"] == "1" }
@@ -126,7 +130,12 @@ class Browser
   end
 end
 
-if SKIP_REASON.nil?
+if SKIP_REASON.nil? && REUSE
+  NEW_OUTPUT = ""
+  NEW_ROUTES = ""
+  BIN = File.join(APP, "bin/shop")
+  BIN_A = File.join(WORK, "shop-a")
+elsif SKIP_REASON.nil?
   out, st = rusp("new", "shop", dir: WORK)
   raise "rusp new failed:\n#{out}" unless st.success?
   NEW_OUTPUT = out
@@ -169,6 +178,10 @@ if SKIP_REASON.nil?
         FlakyJob.perform_later("n" => 1)
         render plain: "queued"
       end
+
+      def boom
+        raise ArgumentError, "a detail only this machine may see"
+      end
     end
   RUBY
   # app-code authorization: a policy, authorize, policy_scope, allowed_to?
@@ -198,7 +211,7 @@ if SKIP_REASON.nil?
   end
   edit("config/routes.rb") do |s|
     s.sub("  root \"pages#home\"\n", "  root \"pages#home\"\n  get \"/send_mail\", to: \"pages#send_mail\"\n  get \"/enqueue\", to: \"pages#enqueue\"\n" \
-                                    "  get \"/posts_visible\", to: \"posts#visible\"\n")
+                                    "  get \"/posts_visible\", to: \"posts#visible\"\n  get \"/boom\", to: \"pages#boom\"\n")
   end
   t0 = Time.now
   BUILD_A = build!
@@ -509,6 +522,27 @@ class ModulesAppTest < Minitest::Test
       assert_equal "302", b.post("/mail/clear", "authenticity_token" => t).code
       assert_equal 0, JSON.parse(b.get("/mail/poll").body)["count"].to_i
     end
+    # development's open pages answer only this machine (Rusp::Peer)
+    lan = Socket.ip_address_list.find { |a| a.ipv4? && !a.ipv4_loopback? && !a.ipv4_multicast? }&.ip_address
+    serve(cmd, 6, extra.merge("RUSP_ENV" => "development", "RUSP_MAIL_INBOX_DIR" => inbox, "HOST" => "0.0.0.0")) do |port, _log|
+      local = Browser.new(port)
+      assert_includes local.get("/boom").body, "a detail only this machine may see", "a local client sees the details"
+      assert_equal "200", local.get("/mail").code
+      proxied = { "X-Forwarded-For" => "203.0.113.9" }
+      r = local.get("/boom", proxied)
+      assert_equal "500", r.code
+      refute_includes r.body, "a detail only this machine may see", "through a proxy: the plain 500"
+      assert_equal "404", local.get("/mail", proxied).code
+      if lan
+        r = Net::HTTP.start(lan, port) { |h| h.get("/boom") }
+        assert_equal "500", r.code
+        refute_includes r.body, "a detail only this machine may see", "a client on the network: the plain 500"
+        assert_equal "404", Net::HTTP.start(lan, port) { |h| h.get("/mail") }.code
+      end
+    end
+    serve(cmd, 6, extra.merge("RUSP_ENV" => "development", "RUSP_MAIL_INBOX_DIR" => inbox, "RUSP_DEV_NETWORKS" => "*")) do |port, _log|
+      assert_equal "200", Browser.new(port).get("/mail", "X-Forwarded-For" => "203.0.113.9").code, "RUSP_DEV_NETWORKS lets others in"
+    end
     serve(cmd, 8, extra.merge("RUSP_ENV" => "production", "RUSP_MAIL_INBOX_DIR" => inbox)) do |port, _log|
       assert_equal "404", Browser.new(port).get("/mail").code, "compiled in, still only in development"
     end
@@ -565,6 +599,7 @@ class ModulesAppTest < Minitest::Test
   end
 
   def test_l_a_removed_mount_leaves_the_binary_of_a_tree_that_never_had_it
+    skip "RUSP_MODULES_SKIP_IDENTICAL=1" if ENV["RUSP_MODULES_SKIP_IDENTICAL"] == "1"
     built = File.binread(File.join(APP, "bin/shop"))
     # the same sources at the same path, never built with the tools
     fresh = APP + "-fresh"

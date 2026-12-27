@@ -307,7 +307,7 @@ module Rusp
         end
       rescue => e
         Rusp.log_error(e, "middleware: #{request.request_method} #{request.target}")
-        msg = @show_exceptions ? "#{e.class}: #{e.message}" : "Internal Server Error"
+        msg = @show_exceptions && Rusp.dev_client?(request) ? "#{e.class}: #{e.message}" : "Internal Server Error"
         return error_response(500, msg, request)
       end
       response
@@ -408,7 +408,8 @@ module Rusp
       error_response(403, e.message.empty? ? "Forbidden" : e.message, request)
     rescue => e
       Rusp.log_error(e, "#{request.request_method} #{request.target}")
-      msg = @show_exceptions ? "#{e.class}: #{e.message}\n\n#{(e.backtrace || []).first(15).join("\n")}" : "Internal Server Error"
+      # (the details only for a client on this machine: Rusp::Peer)
+      msg = @show_exceptions && Rusp.dev_client?(request) ? "#{e.class}: #{e.message}\n\n#{(e.backtrace || []).first(15).join("\n")}" : "Internal Server Error"
       error_response(500, msg, request)
     ensure
       $rusp_qc_on = false # (the query cache: an action that raised skipped request_done)
@@ -443,7 +444,7 @@ module Rusp
     def error_response(code, message, request)
       r = Response.new
       r.status = code
-      page = !RUSP_ERROR_PAGES || @show_exceptions || ASSETS.empty? ? nil : ASSETS["/#{code}.html"]
+      page = !RUSP_ERROR_PAGES || (@show_exceptions && Rusp.dev_client?(request)) || ASSETS.empty? ? nil : ASSETS["/#{code}.html"]
       if @json_errors || request.wants_json?
         r.body = JSON.generate({ "error" => message, "status" => code })
         r.content_type = CT_JSON

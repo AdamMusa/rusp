@@ -19,6 +19,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_MASTER_KEY`, `RUSP_MASTER_KEY_FILE` | `config/master.key` | the credentials key, or the file holding it |
 | `RUSP_DOTENV` | `1` | `0`: do not load `.env` in development |
 | `RUSP_HOST` | `localhost` | host for `*_url` helpers outside a request (mail, broadcasts) |
+| `RUSP_DEV_NETWORKS` | | in development, the detailed exception pages, `/rusp/dashboard`, `/rusp/jobs`, the mailer previews and the mail inbox answer only clients on this machine (loopback, not through a proxy); this adds others by address prefix (`192.168.1.,10.0.0.`), `*` for any. Other clients see what production shows |
 | `RUSP_KEEP_TZ` | | `1`: leave the `TZ` variable alone (otherwise a zone name is turned into its POSIX rule at startup, so time conversion reads no zone file) |
 
 ## Server

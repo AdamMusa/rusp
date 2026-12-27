@@ -17,8 +17,9 @@
 #
 # `rusp build` compiles this file into development builds only, when the
 # routes mount Rusp::Mailbox: a release binary never contains it. Even
-# compiled in, every page answers 404 unless RUSP_ENV is development (and
-# RUSP_MAIL_INBOX=0 turns it off there too).
+# compiled in, every page answers 404 unless RUSP_ENV is development and
+# the client is on this machine (RUSP_DEV_NETWORKS allows others;
+# RUSP_MAIL_INBOX=0 turns it off).
 #
 # The controller is RuspMailboxController (written by `rusp build`, or the
 # app's own app/controllers/rusp_mailbox_controller.rb); its pages can be
@@ -269,10 +270,11 @@ module Rusp
 
     # The controller's actions (RuspMailboxController includes this).
     module Actions
-      # before_action: development only, nothing else.
+      # before_action: development only, and only clients on this
+      # machine (Rusp::Peer; RUSP_DEV_NETWORKS adds others).
       def rusp_mailbox_guard
         @rusp_authorized = true
-        return if MailInbox.on?
+        return if MailInbox.on? && Rusp.dev_client?(request)
         head(:not_found)
       end
 

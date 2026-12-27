@@ -145,7 +145,15 @@ module Rusp
         c.head(:not_found)
         return false
       end
-      return true if development? && ENV["RUSP_DASHBOARD"] != "0"
+      if development? && ENV["RUSP_DASHBOARD"] != "0"
+        # open in development to clients on this machine (Rusp::Peer); others
+        # need the rules production needs, and without any get 404
+        return true if Rusp.dev_client?(c.request)
+        if DASHBOARD_AUTH.empty? && basic_credentials[1].to_s.empty?
+          c.head(:not_found)
+          return false
+        end
+      end
       cred = basic_credentials
       unless cred[1].to_s.empty?
         given = c.http_basic_credentials
