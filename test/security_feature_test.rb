@@ -377,6 +377,15 @@ class SignedCookieTest < Minitest::Test
     assert_equal "v=1", get("/signed?name=theme", { "Cookie" => "theme=#{v}" }).body
     assert_equal "v=", get("/signed?name=user_id", { "Cookie" => "user_id=#{v}" }).body
   end
+
+  # Two cookies of one name (a sibling subdomain can add its own with
+  # Domain=.example.com): the first -- the browser's most specific -- wins.
+  # The last one used to, so a tossed session cookie won.
+  def test_the_first_of_two_cookies_with_one_name_wins
+    mine = Forge.session(SECRET, { "user_id" => "5" })
+    tossed = Forge.session(SECRET, { "user_id" => "666" })
+    assert_equal "user=5", get("/whoami", { "Cookie" => "_rusp_session=#{mine}; _rusp_session=#{tossed}" }).body
+  end
 end
 
 class SecureHeadersTest < Minitest::Test
