@@ -449,15 +449,20 @@ class RailsCommandsTest < Minitest::Test
     end
   end
 
-  # Another Spinel always means another build: `rusp build` with one
-  # SPINEL, then another, runs the second (fake compilers here, which log
-  # their command line and write a stand-in binary); and the development
-  # commands give each Fluxpinel binary its own cache of the framework's C.
-  def test_z_another_toolchain_means_another_build
+  # An explicit SPINEL wins for every stage, and another Spinel always
+  # means another build: `rusp build` with one SPINEL, then another, runs
+  # the second for the revision check, the load-graph analysis and the
+  # compile (fake compilers here, which log their command line and write a
+  # stand-in binary), and says that it overrides rusp.lock's pin; the
+  # development commands run the Fluxpinel beside it, each with its own
+  # cache of the framework's C.
+  def test_z_an_explicit_spinel_wins_for_every_stage
     real = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s
     skip "no Spinel (cli/config.rb)" unless File.executable?(real)
-    fakes = %w[spinel-a spinel-b].map do |n|
-      path = File.join(WORK, n)
+    fakes = %w[a b].map do |n|
+      dir = File.join(WORK, "spinel-#{n}")
+      FileUtils.mkdir_p(File.join(dir, "bin"))
+      path = File.join(dir, "spinel")
       File.write(path, <<~SH)
         #!/bin/sh
         echo "$*" >> #{(path + ".log").dump}
@@ -467,21 +472,23 @@ class RailsCommandsTest < Minitest::Test
         [ -n "$out" ] && printf '#!/bin/sh\necho stand-in\n' > "$out" && chmod +x "$out"
         exit 0
       SH
+      File.write(File.join(dir, "bin/fluxpinel"), "#!/bin/sh\necho \"fluxpinel-#{n} cache=$FLUXPINEL_CACHE\"\n")
       File.chmod(0o755, path)
+      File.chmod(0o755, File.join(dir, "bin/fluxpinel"))
       path
     end
-    env = { "RUSP_SPINEL_UNLOCKED" => "1" }
-    fakes.each do |f|
-      out, st = rusp("build", env: env.merge("SPINEL" => f))
+    caches = fakes.map do |f|
+      name = File.basename(File.dirname(f))
+      out, st = rusp("build", env: { "SPINEL" => f })
       assert st.success?, out
-      assert_match(%r{-o \S*bin/shop}, File.read(f + ".log"), "#{File.basename(f)} built the app")
-    end
-    caches = %w[flux-a flux-b].map do |n|
-      path = File.join(WORK, n)
-      File.write(path, "#!/bin/sh\necho \"cache=$FLUXPINEL_CACHE\"\n")
-      File.chmod(0o755, path)
-      out, st = rusp("runner", "puts 1", env: { "RUSP_INTERPRETER" => path, "FLUXPINEL_CACHE" => nil })
+      assert_match "spinel  #{f} (overrides rusp.lock's ", out
+      log = File.read(f + ".log")
+      assert_match(/^-v$/, log, "#{name}: the revision check")
+      assert_match(/--dump-load-graph/, log, "#{name}: the load graph")
+      assert_match(%r{-o \S*bin/shop}, log, "#{name}: the compile")
+      out, st = rusp("runner", "puts 1", env: { "SPINEL" => f, "RUSP_INTERPRETER" => nil, "FLUXPINEL_CACHE" => nil })
       assert st.success?, out
+      assert_match "fluxpinel-#{name.delete_prefix("spinel-")} cache=", out # the Fluxpinel beside that Spinel
       out[/cache=(\S+)/, 1].to_s
     end
     refute_empty caches[0]

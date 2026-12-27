@@ -166,7 +166,7 @@ Read by `rusp build`, not by the app:
 
 | Variable | |
 |---|---|
-| `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel`, and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
+| `SPINEL` | the Spinel compiler to use; wins over the pinned one in `~/.cache/rusp/spinel` for every stage (the revision check, the analysis, the compile, and the Fluxpinel beside it that the development commands run), says so in one line (`spinel  PATH (overrides rusp.lock's REV)`), and is checked against `rusp.lock` ([tooling.md](tooling.md#pinning-spinel)) |
 | `RUSP_SPINEL_UNLOCKED` | `1`: build with a Spinel that is not the one `rusp.lock` pins (a warning; the lock is unchanged) |
 | `RUSP_INCREMENTAL` | `0`: no incremental compile in `rusp build --dev` |
 | `RUSP_BUILD_JOBS` | `1` | `rusp build` (a release build) compiles the C as one unit: the smallest binary (hello 50 KB, page and CRUD 233 KB smaller than split), 1.1-3x the compile time; `N`: in N parts in parallel, `0`: split when the C is 4 MB or more. `rusp server`, development and test builds always compile in parallel, so the edit-reload loop is not slowed |
