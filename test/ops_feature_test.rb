@@ -235,7 +235,7 @@ class OpsTest < Minitest::Test
   end
 
   # Production without SECRET_KEY_BASE (nor credentials' secret_key_base)
-  # refuses to start, as Rails raises; development makes a local one, and
+  # refuses to start; development makes a local one, and
   # SECRET_KEY_BASE_DUMMY=1 asks for a random one per boot.
   def test_production_refuses_to_start_without_a_secret
     log = File.join(@dir, "nosecret.log")
