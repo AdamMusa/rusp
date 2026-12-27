@@ -96,28 +96,69 @@ class CredentialsTest < Rusp::TestCase
   end
 
   def test_the_store
-    s = Rusp::CredentialStore.new(Rusp::Credentials.parse("api_key: k\naws:\n  id: AK\n  blank: ''\nstripe:\n  keys:\n    pub: pk\n"), "")
+    s = Rusp::Credentials.load("api_key: k\naws:\n  id: AK\n  blank: ''\nstripe:\n  keys:\n    pub: pk\nnothing:\n")
     assert_equal "k", s[:api_key]
     assert_equal "k", s["api_key"]
-    assert_nil s[:aws]
+    assert_equal "AK", s[:aws][:id], "a nested mapping indexes like a Hash"
+    assert_equal "pk", s[:stripe][:keys][:pub]
     assert_equal "AK", s.dig(:aws, :id)
     assert_equal "pk", s.dig(:stripe, :keys, :pub)
     assert_equal "AK", s.section(:aws)[:id]
-    assert_equal "pk", s.section(:stripe).section(:keys)[:pub]
-    assert_equal ["api_key", "aws", "stripe"], s.keys
-    assert_equal ["id", "blank"], s.section(:aws).keys
+    assert_equal "AK", s[:aws].fetch(:id)
+    assert_equal ["api_key", "aws", "stripe", "nothing"], s.keys, "Strings without a symbol table"
     assert s.key?(:aws)
-    assert s.key?(:api_key)
+    assert s.key?(:nothing), "a key with no value is there, nil"
+    assert_nil s.fetch(:nothing)
     refute s.key?(:nope)
-    assert_equal "k", s.fetch(:api_key)
     assert_equal "d", s.fetch(:nope, "d")
-    assert_raises(KeyError) { s.fetch(:nope) }
+    e = assert_raises(KeyError) { s.fetch(:nope) }
+    assert_equal "key not found: :nope", e.message
     assert_equal "AK", s.section(:aws).value!("id")
-    assert_raises(KeyError) { s.section(:aws).value!("blank") }
+    e = assert_raises(KeyError) { s.section(:aws).value!("blank") }
+    assert_equal ":blank is blank", e.message
     assert_raises(KeyError) { s.section!("nope") }
+    assert_raises(KeyError) { s.value!("nothing") }
     assert s.value?("api_key")
     refute s.section(:aws).value?("blank")
-    assert_equal "AK", s.section(:aws).to_h["id"]
+    assert_equal "k", s.string_at!("api_key")
+  end
+
+  def test_values_are_typed
+    s = Rusp::Credentials.load("port: 5432\nhex: 0x1F\noct: 0755\nbig: 1_000\nratio: 1.5\nsci: 1.0e+3\ninf: .inf\n" \
+                               "up: true\ndown: no\nnone: ~\nmode: :fast\nzip: 08\nver: 1.2.3\nquoted: \"5432\"\n" \
+                               "hosts:\n  - a\n  - 2\n  - name: db\n    port: 5\nflow: [1, x]\nfm: {a: 1}\n")
+    assert_equal 5432, s[:port]
+    assert_equal 31, s[:hex]
+    assert_equal 493, s[:oct]
+    assert_equal 1000, s[:big]
+    assert_equal 1.5, s[:ratio]
+    assert_equal 1000.0, s[:sci]
+    assert s[:inf] > 1.0e308
+    assert_equal true, s[:up]
+    assert_equal false, s[:down]
+    assert_nil s[:none]
+    assert_equal "08", s[:zip]
+    assert_equal "1.2.3", s[:ver]
+    assert_equal "5432", s[:quoted]
+    assert_equal "fast", s[:mode], "a String without a symbol table"
+    assert_equal 3, s[:hosts].size
+    assert_equal "a", s[:hosts][0]
+    assert_equal 2, s[:hosts][1]
+    assert_equal "db", s[:hosts][2][:name]
+    assert_equal 5, s.dig(:hosts, 2, :port)
+    assert_equal 1, s[:flow][0]
+    assert_equal 1, s[:fm][:a]
+    assert_equal 5432, s.integer_at("port")
+    assert_nil s.integer_at("ratio")
+    assert_equal 1.5, s.float_at("ratio")
+    assert s.bool_at("up")
+    refute s.bool_at("down")
+    assert_equal "1.2.3", s.string_at("ver")
+    assert_equal "5432", Rusp::Credentials.parse("port: 5432\n")["port"], "the commands print the text"
+    Rusp::Credentials.symbols({ "port" => :port, "mode" => :mode, "fast" => :fast, "fm" => :fm, "a" => :a })
+    assert_equal :fast, Rusp::Credentials.load("mode: :fast\n")[:mode]
+    assert_equal [:port, :mode], Rusp::Credentials.load("port: 1\nmode: :fast\n").keys
+    assert_equal 1, Rusp::Credentials.load("fm: {a: 1}\n").to_h[:fm][:a]
   end
 
   def test_the_environment_file_wins

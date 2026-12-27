@@ -144,11 +144,30 @@ module RuspCLI
     key
   end
 
+  # A key file, private from its creation: a new one is created mode 600
+  # with O_EXCL (never through a file or a link already at the path); one
+  # that replaces a key is written so beside it, then renamed over it.
   #: (String, String) -> void
   def self.credentials_write_key(key_path, key)
     mkdir_p(File.dirname(key_path))
-    File.write(key_path, key)
-    File.chmod(0o600, key_path)
+    unless File.exist?(key_path) || File.symlink?(key_path)
+      credentials_write_private(key_path, key)
+      return
+    end
+    fresh = key_path + ".new"
+    File.delete(fresh) if File.exist?(fresh) || File.symlink?(fresh)
+    credentials_write_private(fresh, key)
+    File.rename(fresh, key_path)
+  end
+
+  # A new file only its owner can read, from the moment it exists (written
+  # first and chmod'ed after, a key or the decrypted credentials would sit
+  # at the umask's mode, often world-readable, and stay so if the process
+  # died in between). O_EXCL: it fails rather than write through an
+  # existing file or a link planted at the path.
+  #: (String, String) -> void
+  def self.credentials_write_private(path, data)
+    File.open(path, File::WRONLY | File::CREAT | File::EXCL, 0o600) { |f| f.write(data) }
   end
 
   # .gitignore gets "/<dir>/*.key" unless it already leaves the key out.
@@ -268,14 +287,7 @@ module RuspCLI
       return
     end
     say "Editing #{content}..."
-    mkdir_p("tmp")
-    tmp = "tmp/#{Rusp::Credentials.generate_key[0, 12]}-#{File.basename(content, ".enc")}"
-    File.write(tmp, plain)
-    File.chmod(0o600, tmp)
-    ok = system(*editor, tmp)
-    edited = File.exist?(tmp) ? File.read(tmp) : plain
-    File.delete(tmp) if File.exist?(tmp)
-    die("Aborted changing file: nothing saved. (the editor, #{editor[0]}, failed)") unless ok
+    edited = credentials_run_editor(editor, content, plain)
     if legacy
       # the earlier format: rewritten under a new key, in the current one
       key = Rusp::Credentials.generate_key
@@ -297,6 +309,36 @@ module RuspCLI
       say ""
       say "Your application will not be able to load '#{content}' until the error has been fixed."
     end
+  end
+
+  # The decrypted text through the editor: a private temporary copy
+  # (credentials_write_private), removed on every way out -- the editor
+  # failing, an exception, TERM or HUP while it runs (Ctrl-C and Ctrl-backslash
+  # are the editor's own while it runs, as with system(3)). Answers the
+  # edited text, or exits with "nothing saved".
+  $rusp_cli_cred_signal = ""
+
+  #: (Array[String], String, String) -> String
+  def self.credentials_run_editor(editor, content, plain)
+    mkdir_p("tmp")
+    tmp = "tmp/#{Rusp::Credentials.generate_key[0, 12]}-#{File.basename(content, ".enc")}"
+    $rusp_cli_cred_signal = ""
+    trap("INT") { nil }
+    trap("QUIT") { nil }
+    trap("TERM") { $rusp_cli_cred_signal = "TERM" }
+    trap("HUP") { $rusp_cli_cred_signal = "HUP" }
+    ok = false
+    edited = plain
+    begin
+      credentials_write_private(tmp, plain)
+      ok = system(*editor, tmp)
+      edited = File.read(tmp) if ok && File.exist?(tmp)
+    ensure
+      File.delete(tmp) if File.exist?(tmp) || File.symlink?(tmp)
+    end
+    die("Aborted changing file: nothing saved. (SIG#{$rusp_cli_cred_signal})") unless $rusp_cli_cred_signal.empty?
+    die("Aborted changing file: nothing saved. (the editor, #{editor[0]}, failed)") unless ok
+    edited
   end
 
   #: (String) -> String
@@ -321,16 +363,43 @@ module RuspCLI
   #: (String, String) -> void
   def self.credentials_fetch(env, path)
     die("usage: rusp credentials:fetch PATH (e.g. aws.access_key_id)") if path.empty?
-    data = credentials_parse(credentials_plain(env))
-    v = data[path]
-    unless v.nil?
-      say v
-      return
+    t = credentials_tree(credentials_plain(env))
+    die("Invalid or missing credential path: #{path}") unless t.kinds.key?(path)
+    case t.kind(path)
+    when "map", "list" then say credentials_inspect(t, path)
+    when "nil" then say ""
+    else say t.text(path)
     end
-    lead = path + "."
-    under = data.keys.select { |k| k.start_with?(lead) }.sort
-    die("Invalid or missing credential path: #{path}") if under.empty?
-    under.each { |k| say "#{k.delete_prefix(lead)}: #{data[k]}" }
+  end
+
+  # A value as the YAML loader's Ruby object prints with #inspect:
+  # {"access_key_id" => "AKIA", "port" => 5432}, ["a", 2], :sym, nil.
+  #: (Rusp::CredentialTree, String) -> String
+  def self.credentials_inspect(t, path)
+    case t.kind(path)
+    when "str" then t.text(path).inspect
+    when "nil" then "nil"
+    when "sym" then ":" + t.text(path)
+    when "map"
+      "{" + t.children(path + ".").map { |n| n.inspect + " => " + credentials_inspect(t, path + "." + n) }.join(", ") + "}"
+    when "list"
+      items = [""]
+      items.pop
+      k = 0
+      while k < t.text(path).to_i
+        items << credentials_inspect(t, path + "." + k.to_s)
+        k += 1
+      end
+      "[" + items.join(", ") + "]"
+    else t.text(path)
+    end
+  end
+
+  #: (String) -> Rusp::CredentialTree
+  def self.credentials_tree(text)
+    Rusp::Credentials.tree(text)
+  rescue Rusp::CredentialsError => e
+    die(e.message)
   end
 
   #: (String) -> void
@@ -444,21 +513,52 @@ module RuspCLI
                                dup b force_encoding unpack1 then tap inspect lines delete_prefix delete_suffix chomp
                                squish encode unpack hash == tr each_char each_line]
 
-  # The decrypted values the build can read (every file whose key is
-  # here), to tell a nested mapping from a value; {} without keys.
-  #: () -> Hash[String, String]
-  def self.credentials_build_data
-    out = { "" => "" }
-    out.delete("")
+  # The decrypted files the build can read (each whose key is here); the
+  # second value says whether that was every embedded file, which typed
+  # methods need.
+  $rusp_cli_cred_complete = true
+
+  #: () -> Array[Rusp::CredentialTree]
+  def self.credentials_build_trees
+    out = [Rusp::CredentialTree.new]
+    out.pop
+    $rusp_cli_cred_complete = true
     files = Dir.glob("config/credentials/*.yml.enc").sort
     files.unshift(Rusp::Credentials::MAIN) if File.exist?(Rusp::Credentials::MAIN)
     files.each do |f|
       key = Rusp::Credentials.key_for(f)
-      next if key.empty?
+      if key.empty?
+        $rusp_cli_cred_complete = false
+        next
+      end
       begin
-        Rusp::Credentials.parse(Rusp::Credentials.decrypt(File.read(f), key)).each { |k, v| out[k] = v }
+        out << Rusp::Credentials.tree(Rusp::Credentials.decrypt(File.read(f), key))
       rescue Rusp::CredentialsError
-        nil
+        $rusp_cli_cred_complete = false
+      end
+    end
+    out
+  end
+
+  # The kinds a path has in the files ("map", "int", ...).
+  #: (Array[Rusp::CredentialTree], String) -> Array[String]
+  def self.credentials_kinds_at(trees, path)
+    out = [""]
+    out.pop
+    trees.each { |t| out << t.kind(path) if t.kinds.key?(path) }
+    out
+  end
+
+  # The kinds every path ending in `name` has, in every file.
+  #: (Array[Rusp::CredentialTree], String) -> Array[String]
+  def self.credentials_kinds_of(trees, name)
+    out = [""]
+    out.pop
+    trees.each do |t|
+      t.kinds.each do |p, k|
+        next unless p == name || p.end_with?("." + name)
+        kk = k == "true" || k == "false" ? "bool" : k
+        out << kk unless out.include?(kk)
       end
     end
     out
@@ -466,8 +566,8 @@ module RuspCLI
 
   # name => "value" | "section" for each method app code calls on the
   # credentials (or a nested mapping of them).
-  #: () -> Hash[String, String]
-  def self.credentials_method_uses
+  #: (Array[Rusp::CredentialTree]) -> Hash[String, String]
+  def self.credentials_method_uses(trees)
     uses = { "" => "" }
     uses.delete("")
     chains = [["", ""]]
@@ -481,11 +581,8 @@ module RuspCLI
       aliases = [""]
       aliases.pop
       src.scan(CREDENTIALS_ALIAS).each { |m| aliases << m[0].to_s unless aliases.include?(m[0].to_s) }
-      src.lines.each_with_index do |line, n|
+      src.lines.each do |line|
         next if line.lstrip.start_with?("#")
-        if line.match?(/credentials\[\s*:\w+\s*\]\s*\[/)
-          $stderr.puts "rusp: #{f}:#{n + 1}: credentials[:a][:b] has no value at [:a] (a nested mapping): write credentials.dig(:a, :b) or credentials.a[:b]"
-        end
         line.scan(CREDENTIALS_CHAIN).each do |m|
           chains << [m[0].to_s, m[1].nil? ? "" : "["]
         end
@@ -502,7 +599,6 @@ module RuspCLI
       end
     end
     return uses if chains.empty?
-    data = credentials_build_data
     chains.each do |pair|
       segs = pair[0].to_s.delete_prefix(".").split(".")
       bracket = !pair[1].to_s.empty?
@@ -513,11 +609,11 @@ module RuspCLI
         base = seg.delete_suffix("!").delete_suffix("?")
         break if CREDENTIALS_STORE_METHODS.include?(seg) || CREDENTIALS_NOT_NAMES.include?(seg) || CREDENTIALS_NOT_NAMES.include?(base)
         path = path.empty? ? base : path + "." + base
-        lead = path + "."
-        section = if data.key?(path)
-                    false
-                  elsif data.keys.any? { |p| p.start_with?(lead) }
+        known = credentials_kinds_at(trees, path)
+        section = if known.include?("map")
                     true
+                  elsif !known.empty?
+                    false
                   elsif k + 1 >= segs.size
                     bracket
                   else
@@ -530,6 +626,29 @@ module RuspCLI
       end
     end
     uses
+  end
+
+  # A generated method's body. A name whose values are all one kind, in
+  # every embedded file, gets a typed reader (String, Integer, Float,
+  # bool); another reads credentials[name], whose value is typed at run time.
+  #: (Array[Rusp::CredentialTree], String, String) -> String
+  def self.credentials_method_body(trees, name, use)
+    base = name.delete_suffix("!").delete_suffix("?")
+    return "value?(#{base.dump})" if name.end_with?("?")
+    kinds = $rusp_cli_cred_complete ? credentials_kinds_of(trees, base) : [""].first(0)
+    one = kinds.size == 1 ? kinds[0].to_s : ""
+    if name.end_with?("!")
+      return "section!(#{base.dump})" if use == "section"
+      return one == "str" ? "string_at!(#{base.dump})" : "value!(#{base.dump})"
+    end
+    return "section(#{base.dump})" if use == "section"
+    case one
+    when "str" then "string_at(#{base.dump})"
+    when "int" then "integer_at(#{base.dump})"
+    when "float" then "float_at(#{base.dump})"
+    when "bool" then "bool_at(#{base.dump})"
+    else "self[#{base.dump}]"
+    end
   end
 
   # build/credentials.rb: the encrypted files (the key comes from the
@@ -548,19 +667,22 @@ module RuspCLI
     envs.each do |f|
       code << "Rusp::Credentials.embed_env(#{File.basename(f, ".yml.enc").dump}, #{File.read(f).strip.dump})\n"
     end
-    uses = credentials_method_uses
+    trees = credentials_build_trees
+    # the names as Symbols (credentials.keys, to_h, :symbol values)
+    names = [""]
+    names.pop
+    trees.each do |t|
+      t.kinds.each do |p, k|
+        p.split(".").each { |seg| names << seg unless seg.match?(/\A\d+\z/) || names.include?(seg) }
+        names << t.text(p) if k == "sym" && !names.include?(t.text(p))
+      end
+    end
+    code << "Rusp::Credentials.symbols({ #{names.sort.map { |n| "#{n.dump} => :#{n.dump}" }.join(", ")} })\n" unless names.empty?
+    uses = credentials_method_uses(trees)
     unless uses.empty?
       code << "\nmodule Rusp\n  class CredentialStore\n"
       uses.keys.sort.each do |name|
-        base = name.delete_suffix("!").delete_suffix("?")
-        body = if name.end_with?("?")
-                 "value?(#{base.dump})"
-               elsif name.end_with?("!")
-                 uses[name] == "section" ? "section!(#{base.dump})" : "value!(#{base.dump})"
-               else
-                 uses[name] == "section" ? "section(#{base.dump})" : "self[#{base.dump}]"
-               end
-        code << "    def #{name}\n      #{body}\n    end\n\n"
+        code << "    def #{name}\n      #{credentials_method_body(trees, name, uses[name].to_s)}\n    end\n\n"
       end
       code = code.chomp + "  end\nend\n"
     end

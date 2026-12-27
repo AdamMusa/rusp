@@ -144,6 +144,8 @@ class CredentialsTest < Minitest::Test
     assert_equal MAIN, rusp!("credentials:show", "-e", "staging"), "an environment without its own file reads the main one"
     assert_equal "AKIAFIXTURE\n", rusp!("credentials:fetch", "aws.access_key_id")
     assert_equal "pk_test_deep\n", rusp!("credentials:fetch", "stripe.keys.publishable")
+    assert_equal "{\"access_key_id\" => \"AKIAFIXTURE\", \"secret_access_key\" => \"wJal/rXUtnFEMI+K7MDENG\"}\n", rusp!("credentials:fetch", "aws"),
+                 "a mapping prints as the loaded Hash does"
     assert_equal "AKIAPRODUCTION\n", rusp!("credentials:fetch", "aws.access_key_id", "-e", "production")
     assert_equal "-----BEGIN FIXTURE-----\nline two\n-----END FIXTURE-----\n", rusp!("credentials:fetch", "pem")
     out, st = rusp("credentials:fetch", "aws.nope")
@@ -241,6 +243,7 @@ class CredentialsTest < Minitest::Test
     assert_match "unset RUSP_MASTER_KEY", out
     out = rusp!("credentials:edit", dir: dir, env: { "EDITOR" => "true" })
     assert_match "a new key", out
+    assert_equal 0o600, File.stat(File.join(dir, "config/master.key")).mode & 0o777
     key = File.read(File.join(dir, "config/master.key")).strip
     assert_match(/\A[0-9a-f]{32}\z/, key)
     refute_match key, out
@@ -259,6 +262,19 @@ class CredentialsTest < Minitest::Test
     refute st.success?
     assert_match "Aborted changing file: nothing saved.", out
     assert_equal before, File.read(path("config/credentials.yml.enc"))
+    assert_empty Dir.glob(path("tmp/*-credentials.yml")), "the decrypted copy is removed when the editor fails"
+    # TERM while the editor runs: nothing saved, the copy removed; the copy was private from the start
+    mode = File.join(WORK, "copy-mode")
+    term = File.join(WORK, "term-editor.sh")
+    File.write(term, "#!/bin/sh\nruby -e 'print File.stat(ARGV[0]).mode & 0777' \"$1\" > #{mode}\n" \
+                     "kill -TERM $PPID\nsleep 1\nprintf 'x: 1\\n' > \"$1\"\n")
+    File.chmod(0o755, term)
+    out, st = rusp("credentials:edit", env: { "EDITOR" => term })
+    refute st.success?
+    assert_match "Aborted changing file: nothing saved. (SIGTERM)", out
+    assert_equal "384", File.read(mode), "mode 600 from its creation" # 0o600
+    assert_equal before, File.read(path("config/credentials.yml.enc"))
+    assert_empty Dir.glob(path("tmp/*-credentials.yml"))
     # $VISUAL wins, its words split as a shell does
     out = rusp!("credentials:edit", env: { "VISUAL" => "sh '#{editor("bad yaml here\n")}'", "EDITOR" => "false" })
     assert_match "File encrypted and saved.", out
@@ -302,7 +318,8 @@ class CredentialsTest < Minitest::Test
     return [nil, nil, File.read(log)] unless up
     probe = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/probe")).body.to_s
     plain = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/probe/plain")).body.to_s
-    [probe, plain, File.read(log)]
+    typed = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/probe/typed")).body.to_s
+    [probe, plain, File.read(log), typed]
   ensure
     begin
       Process.kill("TERM", pid)
@@ -315,7 +332,9 @@ class CredentialsTest < Minitest::Test
   def test_j_the_app_api
     skip "Spinel missing (SPINEL=... cli/build.sh)" unless COMPILES
     install_fixture(APP)
-    FileUtils.rm_rf(path("config/credentials/staging.yml.enc"))
+    # typed values, in an environment of their own
+    rusp!("credentials:edit", "-e", "staging", env: { "EDITOR" => editor("port: 5432\nratio: 0.25\nflag: false\nmode: :fast\n" \
+                                                                         "hosts:\n  - a.example\n  - name: b\ndb:\n  pool: 5\n") })
     File.write(path("app/models/vault_probe.rb"), <<~RUBY)
       class VaultProbe
         def self.report
@@ -323,6 +342,13 @@ class CredentialsTest < Minitest::Test
           [c[:api_key].to_s, c.dig(:aws, :access_key_id).to_s, c.aws.access_key_id.to_s, c.aws[:access_key_id].to_s,
            c.api_key!, c.key?(:aws).to_s, c.nope?.to_s, Rusp.credentials.dig(:stripe, :keys, :publishable).to_s,
            c.stripe.section(:keys)[:publishable].to_s, c.greeting.to_s, c.fetch(:nope, "dflt")].join("|")
+        end
+
+        def self.typed
+          c = Rusp.credentials
+          [(c[:port] + 1).to_s, (c.port.to_i * 2).to_s, c[:ratio].to_s, c.flag.to_s, c[:flag].inspect, c[:mode].inspect,
+           c[:hosts][1][:name].to_s, c.dig(:hosts, 0).to_s, c[:db][:pool].to_s, c.keys.include?(:db).to_s,
+           c[:db].to_h[:pool].to_s, c[:hosts].size.to_s].join("|")
         end
       end
     RUBY
@@ -335,9 +361,13 @@ class CredentialsTest < Minitest::Test
         def plain
           render plain: Rusp.credentials[:api_key].inspect
         end
+
+        def typed
+          render plain: VaultProbe.typed
+        end
       end
     RUBY
-    File.write(path("config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/probe\", to: \"probe#show\"\n  get \"/probe/plain\", to: \"probe#plain\"\nend\n")
+    File.write(path("config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/probe\", to: \"probe#show\"\n  get \"/probe/plain\", to: \"probe#plain\"\n  get \"/probe/typed\", to: \"probe#typed\"\nend\n")
     FileUtils.mkdir_p(path("config/environments"))
     File.write(path("config/environments/production.rb"), "Rusp.configure do |config|\n  config.require_master_key = true\nend\n")
     rusp!("build")
@@ -348,6 +378,8 @@ class CredentialsTest < Minitest::Test
     probe, plain, log = serve("RUSP_ENV" => "production")
     assert_equal "sk_live_production|AKIAPRODUCTION|AKIAPRODUCTION|AKIAPRODUCTION|sk_live_production|true|false||||dflt", probe, log
     assert_equal "\"sk_live_production\"", plain, "production reads config/credentials/production.yml.enc and only it"
+    _, _, log, typed = serve("RUSP_ENV" => "staging")
+    assert_equal "5433|10864|0.25|false|false|:fast|b|a.example|5|true|5|2", typed, log
     # no key: no credentials, until config.require_master_key; a wrong key is refused
     FileUtils.mv(path("config/master.key"), File.join(WORK, "master.key.away"))
     _, plain, log = serve("RUSP_ENV" => "development")
