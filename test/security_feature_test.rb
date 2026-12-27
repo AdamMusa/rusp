@@ -436,6 +436,19 @@ class LogFilterTest < Minitest::Test
     refute_includes log, "tok-123456"
     refute_includes log, "cafe0123sig", "presigned URL signatures (S3, webhooks) are secrets too"
   end
+
+  # Spellings the filter missed: brackets percent-encoded (a GET form
+  # sends user%5Bpassword%5D) and camelCase keys. (A NUL byte that cut a
+  # filtered line short is the native fuzzer's `filter` target.)
+  def test_encoded_and_camel_case_secrets_never_reach_the_log
+    r = get("/boom?user%5Bpassword%5D=hunter3&accessToken=tok-camel&clientSecret=sec-camel")
+    assert_equal "500", r.code
+    sleep 0.2
+    log = Servers.log_of(port)
+    refute_includes log, "hunter3"
+    refute_includes log, "tok-camel"
+    refute_includes log, "sec-camel"
+  end
 end
 
 class SlowClientTest < Minitest::Test
