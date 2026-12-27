@@ -86,7 +86,8 @@ class RailsCommandsTest < Minitest::Test
     end
     out, st = rusp("frobnicate")
     refute st.success?, "an unknown command still fails"
-    assert_match "Usage:", out
+    assert_match "rusp: unknown command `frobnicate`", out
+    assert_match "rusp --help", out
   end
 
   # Each generator kind: the pointers print one line; the others are in

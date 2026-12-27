@@ -159,11 +159,8 @@ module RuspCLI
     rows = refusal_rows(out)
     return if rows.empty?
     say ""
-    say "Spinel refused #{rows.length} construct#{rows.length == 1 ? "" : "s"} (`rusp check` lists every problem):"
-    rows.each do |r|
-      say "  #{r[0].empty? ? "" : "#{r[0]}:#{r[1]}: "}#{r[2]}"
-      say "    fix: #{r[3]}"
-    end
+    heading "Spinel refused #{rows.length} construct#{rows.length == 1 ? "" : "s"} #{dim("(`rusp check` lists every problem)")}"
+    rows.each { |r| check_item("fail", "#{r[0].empty? ? "" : "#{r[0]}:#{r[1]}: "}#{r[2]}", "", "fix: #{r[3]}") }
   end
 
   # spinel_compile in `rusp build --check`: the same compile with -c (C
@@ -778,31 +775,31 @@ module RuspCLI
       exit(probs.empty? ? 0 : 1)
     end
     unless done.empty?
-      say "rusp check --fix"
-      done.each { |d| say "  done  #{d}" }
+      heading "rusp check --fix"
+      done.each { |d| check_item("ok", d, "", "") }
       say ""
     end
-    say "rusp check  #{in_app ? app_name : "(no app here: the toolchain)"}"
-    steps.each { |s| say "  #{s[1].ljust(4)}  #{s[0].ljust(9)} #{s[2]}" }
+    heading "rusp check  #{in_app ? app_name : "(no app here: the toolchain)"}"
+    steps.each { |s| check_item(s[1] == "ok" ? "ok" : (s[1] == "FAIL" ? "fail" : "skip"), s[0], s[2], "") }
     check_app_notes if in_app
     unless probs.empty?
       say ""
-      say "Problems:"
-      probs.each { |p| check_print(p) }
+      heading "Problems"
+      probs.each { |p| check_print(p, "fail") }
     end
     unless warns.empty?
       say ""
-      say "Warnings (they do not fail the check):"
-      warns.each { |p| check_print(p) }
+      heading "Warnings #{dim("(they do not fail the check)")}"
+      warns.each { |p| check_print(p, "warn") }
     end
     say ""
     if probs.empty?
-      say(in_app ? "The app builds." : "Everything Rusp needs is here: rusp new NAME.")
+      say "#{paint("✓", "green")} " + (in_app ? "The app builds." : "Everything Rusp needs is here: rusp new NAME.")
       exit(0)
     end
     fixable = probs.any? { |p| p[5].to_s.start_with?("rusp check --fix") }
-    say "#{probs.length} problem#{probs.length == 1 ? "" : "s"}#{in_app ? ": `rusp build` stops on #{probs.length == 1 ? "it" : "them"}" : ""}." +
-        (fixable && done.empty? ? " `rusp check --fix` sets up what it can." : "") + " (--json for tools)"
+    say "#{paint("✗", "red")} " + paint("#{probs.length} problem#{probs.length == 1 ? "" : "s"}#{in_app ? ": `rusp build` stops on #{probs.length == 1 ? "it" : "them"}" : ""}.", "red") +
+        (fixable && done.empty? ? " `rusp check --fix` sets up what it can." : "") + dim(" (--json for tools)")
     exit(1)
   end
 
@@ -811,7 +808,8 @@ module RuspCLI
   # telemetry and the dashboard.
   #: () -> void
   def self.check_app_notes
-    say "app #{app_name}:"
+    say ""
+    heading "app #{app_name}"
     port = (ENV["PORT"] || "3000").to_i
     port_free?(port) ? check(true, "port #{port}", "free") : warn_line("port #{port}", "in use (set PORT for `rusp server`)")
     if File.exist?("config/credentials.yml.enc")
@@ -827,11 +825,11 @@ module RuspCLI
     warn_line(".env", "present; loaded in development only") if File.exist?(".env")
   end
 
-  #: (Array[String]) -> void
-  def self.check_print(p)
+  # A problem (or warning): its category and message, the fix under it.
+  #: (Array[String], String) -> void
+  def self.check_print(p, state)
     where = p[1].to_s.empty? ? "" : (p[2].to_s.empty? ? "#{p[1]}: " : "#{p[1]}:#{p[2]}: ")
     gem = p[3].to_s.empty? || p[4].to_s.include?(p[3].to_s) ? "" : "[#{p[3]}] "
-    say "  #{p[0].ljust(6)}  #{where}#{gem}#{p[4]}"
-    say "          fix: #{p[5]}" unless p[5].to_s.empty?
+    check_item(state, p[0].to_s, "#{where}#{gem}#{p[4]}", p[5].to_s.empty? ? "" : "fix: #{p[5]}")
   end
 end

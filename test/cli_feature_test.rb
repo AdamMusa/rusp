@@ -201,8 +201,8 @@ class CliTest < Minitest::Test
     # doctor is rusp check (--fix compiles what is missing, like the shared SQLite)
     out, st = rusp("doctor", "--fix", env: { "PORT" => ((ENV["RUSP_TEST_PORT"] || "8590").to_i + 9).to_s })
     assert st.success?, out
-    assert_match "ok    spinel", out
-    assert_match(/ok\s+sqlite/, out)
+    assert_match(/✓ spinel\s/, out)
+    assert_match(/✓ sqlite\s/, out)
     assert_match "The app builds.", out
     out, = rusp("help", "test")
     assert_match "rusp test [FILE[:LINE]", out

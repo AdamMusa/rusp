@@ -67,10 +67,10 @@ class CheckTest < Minitest::Test
   def test_a_a_clean_app_passes
     out, st = rusp("check")
     assert st.success?, out
-    assert_match(/ok\s+spinel\s.*the revision of rusp\.lock/, out)
-    assert_match(/ok\s+fluxpinel\s/, out)
-    assert_match(/ok\s+lock\s/, out)
-    assert_match(/ok\s+code\s/, out)
+    assert_match(/✓ spinel\s.*the revision of rusp\.lock/, out)
+    assert_match(/✓ fluxpinel\s/, out)
+    assert_match(/✓ lock\s/, out)
+    assert_match(/✓ code\s/, out)
     assert_match "The app builds.", out
     data, st, raw = check_json
     assert st.success?, raw
@@ -91,7 +91,7 @@ class CheckTest < Minitest::Test
     assert st.success?, out
     assert_match "rusp.lock: updated to match the Gemfile", out
     assert_match(/^gem tinyfmt 0\.1\.0$/, File.read(File.join(APP, "rusp.lock")))
-    assert_match(/ok\s+gems\s+1 gem resolved/, out)
+    assert_match(/✓ gems\s+1 gem resolved/, out)
     assert_empty binaries
   end
 
@@ -115,7 +115,7 @@ class CheckTest < Minitest::Test
     write("app/models/greeter.rb", "class Greeter\n  def self.add(name)\n    define_method(name) { \"hello\" }\n  end\nend\n\nGreeter.add(ENV[\"GREETING\"].to_s)\n")
     out, st = rusp("check")
     refute st.success?, out
-    assert_match(/FAIL\s+gems\s+2 problems/, out)
+    assert_match(/✗ gems\s+2 problems/, out)
     assert_match(/fastparse.*C extension/, out)
     assert_match(%r{vendor/gems/plugger-0\.2\.0/lib/plugger\.rb:3: .*plugger 0\.2\.0: eval}, out)
     # (a model: the build's own model step refuses it before Spinel sees it)
@@ -167,8 +167,8 @@ class CheckTest < Minitest::Test
     File.chmod(0o755, fake)
     out, st = rusp("check", env: { "SPINEL" => fake })
     refute st.success?, out
-    assert_match(/FAIL\s+spinel\s+Spinel mismatch: this app is locked to Spinel \h{12} \(rusp\.lock\), but the Spinel in use is deadbee12/, out)
-    assert_match(/skip\s+code/, out)
+    assert_match(/✗ spinel\s+Spinel mismatch: this app is locked to Spinel \h{12} \(rusp\.lock\), but the Spinel in use is deadbee12/, out)
+    assert_match(/- code\s/, out)
     data, = check_json(env: { "SPINEL" => fake })
     assert_equal "spinel", data["problems"].first["category"]
     assert_equal "deadbee12", data["spinel"]["active"]

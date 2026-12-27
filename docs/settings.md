@@ -178,6 +178,17 @@ Read by `rusp build`, not by the app:
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
 
+## Terminal output
+
+The `rusp` command colours its output (the status column of the
+generators, `rusp check`'s checklist, errors) only when it writes to a
+terminal; a file, a pipe and `--json` output carry no escape codes.
+
+| Variable | |
+|---|---|
+| `NO_COLOR` | set (to anything but an empty value): no colour ([no-color.org](https://no-color.org)) |
+| `RUSP_NO_COLOR` | the same, for `rusp` alone |
+
 ## Installing and upgrading
 
 Read by `rusp check --fix`, `rusp upgrade`, `rusp spinel:install` and the

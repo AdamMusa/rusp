@@ -1,0 +1,203 @@
+# How every rusp command prints: one module, so the style stays the same
+# across commands.
+#
+#   status("create", "app/models/post.rb")   ->       create  app/models/post.rb
+#   heading("Problems")                      -> a bold section title
+#   check_item("ok", "spinel", "detail", "") -> ✓ spinel  detail
+#   next_steps(["cd blog", "bin/dev"])       -> a small framed list
+#   die("message\nhint")                     -> rusp: message (red), hint (dim), exit 1
+#
+# The status word is right-aligned in a 12-column field, then two spaces,
+# then the path or message. Each word has its colour (UI_STATUS): green for
+# what was written or run, blue for identical, yellow for skip / exist /
+# force / warn, red for conflict / remove / failed.
+#
+# Colour only when the stream is a terminal, and never with NO_COLOR or
+# RUSP_NO_COLOR set (to anything but ""): output that goes to a file, a pipe
+# or a --json reader carries no escape codes.
+module RuspCLI
+  $rusp_ui_color = -1 # standard output: -1 not decided yet, 0 plain, 1 colour
+  $rusp_ui_color_err = -1 # standard error, the same
+
+  UI_CODES = { "bold" => "1", "dim" => "2", "red" => "31", "green" => "32", "yellow" => "33",
+               "blue" => "34", "magenta" => "35", "cyan" => "36" }
+
+  # Status word -> colour (a word not listed is green).
+  UI_STATUS = { "create" => "green", "identical" => "blue", "exist" => "yellow", "skip" => "yellow",
+                "force" => "yellow", "conflict" => "red", "remove" => "red", "invoke" => "", "route" => "green",
+                "run" => "green", "append" => "green", "insert" => "green", "update" => "green",
+                "note" => "cyan", "warn" => "yellow", "warning" => "yellow", "port" => "yellow",
+                "failed" => "red", "fail" => "red", "error" => "red", "refused" => "red", "truncate" => "yellow",
+                "stopping" => "yellow", "server" => "yellow", "change" => "cyan", "watching" => "cyan",
+                "reloaded" => "green", "probing" => "cyan", "check" => "cyan" }
+
+  #: (bool) -> bool
+  def self.ui_color?(err)
+    v = err ? $rusp_ui_color_err : $rusp_ui_color
+    if v < 0
+      off = !ENV["NO_COLOR"].to_s.empty? || !ENV["RUSP_NO_COLOR"].to_s.empty? || ENV["TERM"].to_s == "dumb"
+      tty = err ? $stderr.tty? : $stdout.tty?
+      v = !off && tty ? 1 : 0
+      if err
+        $rusp_ui_color_err = v
+      else
+        $rusp_ui_color = v
+      end
+    end
+    v == 1
+  end
+
+  # text in the styles named ("bold green", "dim", "red"), for standard
+  # output; unchanged when it gets no colour.
+  #: (String, String) -> String
+  def self.paint(text, style)
+    ui_paint(text, style, false)
+  end
+
+  # The same for standard error.
+  #: (String, String) -> String
+  def self.paint_err(text, style)
+    ui_paint(text, style, true)
+  end
+
+  #: (String, String, bool) -> String
+  def self.ui_paint(text, style, err)
+    return text if style.empty? || text.empty? || !ui_color?(err)
+    codes = style.split(" ").map { |s| UI_CODES[s].to_s }.reject(&:empty?)
+    return text if codes.empty?
+    "\e[#{codes.join(";")}m#{text}\e[0m"
+  end
+
+  # One status line: the word right-aligned in 12 columns, two spaces, the
+  # text. A blank word continues the line above.
+  #: (String, String) -> void
+  def self.status(verb, text)
+    color = UI_STATUS.key?(verb) ? UI_STATUS[verb].to_s : "green"
+    word = verb.rjust(12)
+    say(verb.empty? ? "#{word}  #{text}" : "#{paint(word, color.empty? ? "bold" : "bold " + color)}  #{text}")
+  end
+
+  # A section title (bold), e.g. "Problems".
+  #: (String) -> void
+  def self.heading(text)
+    say paint(text, "bold")
+  end
+
+  #: (String) -> String
+  def self.dim(text)
+    paint(text, "dim")
+  end
+
+  # One row of a checklist: ✓ (ok), ✗ (fail), ! (warn) or - (skip), the
+  # label in a column, its detail, and (when given) the fix on the next
+  # line, dimmed.
+  #: (String, String, String, String) -> void
+  def self.check_item(state, label, detail, fix)
+    mark = case state
+           when "ok" then paint("✓", "green")
+           when "fail" then paint("✗", "red")
+           when "warn" then paint("!", "yellow")
+           else paint("-", "dim")
+           end
+    text = detail.empty? ? label : "#{label.ljust(10)} #{detail}"
+    say "  #{mark} #{text}"
+    say "    #{dim(fix)}" unless fix.empty?
+  end
+
+  # A framed list of what to do next (commands, one per line).
+  #: (String, Array[String]) -> void
+  def self.next_steps(title, lines)
+    w = title.length + 2
+    lines.each { |l| w = l.length if l.length > w }
+    say ""
+    say "  " + dim("╭─ ") + paint(title, "bold") + " " + dim("─" * (w - title.length) + "╮")
+    lines.each { |l| say "  " + dim("│") + "  " + paint(l, l.start_with?("#") ? "dim" : "") + " " * (w - l.length + 1) + dim("│") }
+    say "  " + dim("╰" + "─" * (w + 3) + "╯")
+  end
+
+  # The end of `rusp new`: what was made, then what to run next.
+  #: (String, String, Array[String]) -> void
+  def self.new_summary(name, mode, steps)
+    lock = File.exist?("rusp.lock") ? File.read("rusp.lock")[/^spinel (\S+)/, 1].to_s : ""
+    say ""
+    say "  #{paint("✓", "green")} Created #{paint(name, "bold")}, a Rusp #{RUSP_VERSION} #{mode}app" +
+        (lock.empty? ? "" : dim(" (Spinel #{lock[0, 12]}, pinned in rusp.lock)"))
+    next_steps("Next steps", steps)
+  end
+
+  # The last line of a release build: the binary, its size, the time.
+  #: (String, Float) -> void
+  def self.build_summary(out, t0)
+    say ""
+    say "#{paint("✓", "green")} Built #{paint(out, "bold")} #{dim("·")} #{human_size(File.size(out))} #{dim("·")} #{elapsed(t0)}"
+  end
+
+  # `rusp server`'s first lines; the app prints the address once it listens.
+  #: () -> void
+  def self.server_banner
+    env = ENV["RUSP_ENV"].to_s.empty? ? "development" : ENV["RUSP_ENV"].to_s
+    say "=> Booting Rusp"
+    say "=> Rusp #{RUSP_VERSION} application starting in #{env}"
+    say "=> Run `rusp server --help` for more startup options"
+  end
+
+  # Routes as the app prints them: Prefix (right-aligned), Verb, URI
+  # Pattern, Controller#Action, under a header.
+  #: (Array[Array[String]]) -> void
+  def self.route_sheet(rows)
+    all = [["Prefix", "Verb", "URI Pattern", "Controller#Action"]] + rows
+    w0 = all.map { |r| r[0].to_s.length }.max.to_i
+    w1 = all.map { |r| r[1].to_s.length }.max.to_i
+    w2 = all.map { |r| r[2].to_s.length }.max.to_i
+    all.each { |r| say "#{r[0].to_s.rjust(w0)} #{r[1].to_s.ljust(w1)} #{r[2].to_s.ljust(w2)} #{r[3]}" }
+  end
+
+  # A titled group of `rusp --help`: each command and what it does, aligned.
+  #: (String, Array[Array[String]]) -> void
+  def self.usage_section(title, rows)
+    say ""
+    heading title
+    say "" if title.end_with?("are:")
+    rows.each do |r|
+      d = r[1].to_s
+      say "  #{paint(r[0].to_s.ljust(41), "bold")} #{d[0, 1].to_s.upcase}#{d[1..]}"
+    end
+  end
+
+  # Seconds since t0, as "0.4s" or "1m 12s".
+  #: (Float) -> String
+  def self.elapsed(t0)
+    s = Time.now.to_f - t0
+    return "#{s.round(1)}s" if s < 60
+    "#{(s / 60).floor}m #{(s % 60).round}s"
+  end
+
+  # "1 migration", "3 migrations".
+  #: (Integer, String) -> String
+  def self.count_noun(n, word)
+    "#{n} #{n == 1 ? word : word + "s"}"
+  end
+
+  # A size in bytes as "4.6 MB" / "812 KB".
+  #: (Integer) -> String
+  def self.human_size(bytes)
+    return "#{(bytes / 1024.0 / 1024.0).round(1)} MB" if bytes >= 1024 * 1024
+    "#{(bytes / 1024.0).round} KB"
+  end
+
+  # A warning on standard error: "rusp: warning: ..." (yellow).
+  #: (String) -> void
+  def self.warn_msg(msg)
+    $stderr.puts paint_err("rusp: warning:", "bold yellow") + " " + msg
+  end
+
+  # An error on standard error: the first line red, each further line (the
+  # usage, a hint) dimmed under it.
+  #: (String) -> void
+  def self.error_msg(msg)
+    lines = msg.split("\n")
+    first = lines.empty? ? "" : lines[0].to_s
+    $stderr.puts paint_err("rusp:", "bold red") + " " + paint_err(first, "red")
+    lines.drop(1).each { |l| $stderr.puts(l.empty? ? "" : paint_err(l, "dim")) }
+  end
+end

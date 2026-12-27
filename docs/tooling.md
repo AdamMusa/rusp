@@ -677,24 +677,24 @@ first, then compiles the `rusp` command with it.
 ```
 $ rusp check
 rusp check  shop
-  ok    spinel    76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), the revision of rusp.lock
-  ok    fluxpinel /home/me/.cache/rusp/spinel/76523c45.../bin/fluxpinel
-  ok    cc        Apple clang version 21.0.0
-  ok    sqlite    /home/me/.cache/rusp/0.1.0/sqlite
-  ok    lock      rusp.lock pins Spinel 76523c459a8b and matches the Gemfile
-  FAIL  gems      2 problems
-  ok    config    database.yml, storage.yml, cable.yml, cache.yml, queue.yml
-  FAIL  code      1 problem
+  ✓ spinel     76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), the revision of rusp.lock
+  ✓ fluxpinel  /home/me/.cache/rusp/spinel/76523c45.../bin/fluxpinel
+  ✓ cc         Apple clang version 21.0.0
+  ✓ sqlite     /home/me/.cache/rusp/0.1.0/sqlite
+  ✓ lock       rusp.lock pins Spinel 76523c459a8b and matches the Gemfile
+  ✗ gems       2 problems
+  ✓ config     database.yml, storage.yml, cable.yml, cache.yml, queue.yml
+  ✗ code       1 problem
 
-Problems:
-  gems    vendor/gems/fastparse-1.2.0: fastparse 1.2.0 is a C extension: it has an ext/ directory (C sources); Spinel compiles Ruby, not C extensions
-          fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
-  gems    vendor/gems/plugger-0.2.0/lib/plugger.rb:3: plugger 0.2.0: eval of a String (an AOT binary has no parser at run time)
-          fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
-  code    app/models/greeter.rb:3: Module#define_method (with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md))
-          fix: write the method out, or name it with a literal: Spinel compiles the methods it can see ahead of time
+Problems
+  ✗ gems       vendor/gems/fastparse-1.2.0: fastparse 1.2.0 is a C extension: it has an ext/ directory (C sources); Spinel compiles Ruby, not C extensions
+    fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
+  ✗ gems       vendor/gems/plugger-0.2.0/lib/plugger.rb:3: plugger 0.2.0: eval of a String (an AOT binary has no parser at run time)
+    fix: remove it from the Gemfile (Rusp compiles only gems Spinel can compile into the binary)
+  ✗ code       app/models/greeter.rb:3: Module#define_method (with a non-literal name is not supported; use a literal Symbol or String (see docs/limitations.md))
+    fix: write the method out, or name it with a literal: Spinel compiles the methods it can see ahead of time
 
-3 problems: `rusp build` stops on them. (--json for tools)
+✗ 3 problems: `rusp build` stops on them. (--json for tools)
 ```
 
 Outside an app, `rusp check` checks the toolchain only. In an app it also

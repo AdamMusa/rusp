@@ -196,7 +196,7 @@ module RuspCLI
       when "-c", "--css" then out << "--css=" + val
       when "-j", "--js", "--javascript"
         unless val == "importmap"
-          say "        note  --javascript=#{val}: this app uses import maps; a JavaScript frontend built with Vite goes in frontend/ (docs/views-and-frontend.md)"
+          status("note", "--javascript=#{val}: this app uses import maps; a JavaScript frontend built with Vite goes in frontend/ (docs/views-and-frontend.md)")
         end
       when "-G", "--skip-git" then $rusp_gen_skip << ".gitignore"
       when "--skip-docker" then $rusp_gen_skip << "Dockerfile" << ".dockerignore"
@@ -208,14 +208,14 @@ module RuspCLI
       when "-O", "--skip-active-record"
         $rusp_gen_skip << "app/models/" << "config/database.yml" << "Gemfile"
       when "-m", "--template"
-        say "        note  --template: templates are Ruby run with eval, which the compiled rusp command has not; script the changes instead"
+        status("note", "--template: templates are Ruby run with eval, which the compiled rusp command has not; script the changes instead")
       when "--dev", "--edge", "--main", "--master", "--no-dev", "--no-edge", "--no-main"
-        say "        note  #{opt}: bin/rusp runs the rusp that created the app (RUSP=/path/to/bin/rusp picks another)"
-      when "-r", "--ruby" then say "        note  --ruby: a Rusp app runs no Ruby; Spinel compiles it to one binary"
-      when "-n", "--name" then say "        note  --name: the app is named after its folder (#{name.empty? ? "NAME" : name})"
-      when "--devcontainer" then say "        note  --devcontainer: rusp new writes a Dockerfile; there is no dev container setup"
-      when "--package-manager" then say "        note  --package-manager: rusp build picks npm, pnpm, yarn or bun from a frontend/'s lockfile"
-      when "--rc" then say "        note  --rc: rusp new reads no options file"
+        status("note", "#{opt}: bin/rusp runs the rusp that created the app (RUSP=/path/to/bin/rusp picks another)")
+      when "-r", "--ruby" then status("note", "--ruby: a Rusp app runs no Ruby; Spinel compiles it to one binary")
+      when "-n", "--name" then status("note", "--name: the app is named after its folder (#{name.empty? ? "NAME" : name})")
+      when "--devcontainer" then status("note", "--devcontainer: rusp new writes a Dockerfile; there is no dev container setup")
+      when "--package-manager" then status("note", "--package-manager: rusp build picks npm, pnpm, yarn or bun from a frontend/'s lockfile")
+      when "--rc" then status("note", "--rc: rusp new reads no options file")
       when "-f", "--force" then die("rusp new: --force: the folder must not exist yet")
       when "-p", "--pretend" then die("rusp new: --pretend is not supported (nothing was created)")
       else
@@ -224,7 +224,7 @@ module RuspCLI
       end
     end
     unless nothing.empty?
-      say "        note  nothing to skip for #{nothing.join(", ")}: a fresh Rusp app has none of those files (each part is compiled in when the app uses it)"
+      status("note", "nothing to skip for #{nothing.join(", ")}: a fresh Rusp app has none of those files (each part is compiled in when the app uses it)")
     end
     return ["new"] if name.empty?
     ["new", name] + out
@@ -325,7 +325,7 @@ module RuspCLI
           if m[2].to_s == "polymorphic"
             mods << "polymorphic"
           else
-            say "        note  #{a}: column options {#{m[2]}} are not generated; add them to the migration"
+            status("note", "#{a}: column options {#{m[2]}} are not generated; add them to the migration")
           end
         end
         if s == "index" || s == "uniq"
@@ -438,7 +438,7 @@ module RuspCLI
           end
         end
       RUBY
-      say "        note  route mail to it in #{app_config_file}: Rusp.mailbox_routing(/\\A#{base}@/i, to: :#{base})"
+      status("note", "route mail to it in #{app_config_file}: Rusp.mailbox_routing(/\\A#{base}@/i, to: :#{base})")
     when "scaffold_controller"
       $rusp_gen_no_model = true
       $rusp_gen_skip_routes = true
@@ -457,7 +457,7 @@ module RuspCLI
           }
         }
       JS
-      say "        note  no config/importmap.rb: pin_all_from \"app/javascript/controllers\" there loads it" unless File.exist?("config/importmap.rb")
+      status("note", "no config/importmap.rb: pin_all_from \"app/javascript/controllers\" there loads it") unless File.exist?("config/importmap.rb")
     else
       return false
     end
@@ -517,16 +517,16 @@ module RuspCLI
       $rusp_server_pidfile = val
       used
     when "-u", "--using"
-      say "        note  #{opt}: Rusp serves with its own server, compiled into the app"
+      status("note", "#{opt}: Rusp serves with its own server, compiled into the app")
       used
     when "-c", "--config"
-      say "        note  #{opt}: there is no rackup file; config/routes.rb and config/application.rb are the app"
+      status("note", "#{opt}: there is no rackup file; config/routes.rb and config/application.rb are the app")
       used
     when "-C", "--dev-caching", "--no-dev-caching"
-      say "        note  #{opt}: Rusp.cache works in development too (config/cache.yml)"
+      status("note", "#{opt}: Rusp.cache works in development too (config/cache.yml)")
       1
     when "--early-hints", "--no-early-hints", "--log-to-stdout", "--no-log-to-stdout"
-      say "        note  #{opt}: not configurable; rusp server logs to the terminal"
+      status("note", "#{opt}: not configurable; rusp server logs to the terminal")
       1
     else 0
     end
@@ -565,7 +565,7 @@ module RuspCLI
     pid = Process.spawn(RUSP_CLI, "server", *child, in: File::NULL, out: out, err: out, pgroup: true)
     out.close
     File.write(pidfile, "#{pid}\n")
-    say "      server  running in the background (pid #{pid}); output in #{log}; stop it with kill #{pid}"
+    status("server", "running in the background (pid #{pid}); output in #{log}; stop it with kill #{pid}")
   end
 
   #: (Integer) -> bool
@@ -715,9 +715,9 @@ module RuspCLI
       elsif a == "--no-header"
         out << "-noheader"
       elsif a == "-p" || a == "--include-password"
-        say "        note  #{a}: psql and mysql read the password from PGPASSWORD / MYSQL_PWD"
+        status("note", "#{a}: psql and mysql read the password from PGPASSWORD / MYSQL_PWD")
       elsif a == "--db" || a == "--database"
-        say "        note  #{a}: the console opens the environment's database (DATABASE_URL picks another)"
+        status("note", "#{a}: the console opens the environment's database (DATABASE_URL picks another)")
         i += 1
       else
         out << a
@@ -733,7 +733,7 @@ module RuspCLI
     argv.each_with_index do |a, i|
       next unless a == "-e" || a == "--environment" || a.start_with?("--environment=")
       env = a.include?("=") ? a.split("=")[1].to_s : argv[i + 1].to_s
-      say "        note  one encrypted file, config/credentials.yml.enc, serves every environment; settings for #{env} alone go in config/environments/#{env}.rb"
+      status("note", "one encrypted file, config/credentials.yml.enc, serves every environment; settings for #{env} alone go in config/environments/#{env}.rb")
     end
   end
 
@@ -797,13 +797,13 @@ module RuspCLI
     body = body + (body.empty? || body.end_with?("\n") ? "" : "\n") + "gem \"#{gem_name}\"\n" unless done
     if body != src
       File.write("Gemfile", body)
-      say "      update  Gemfile (gem \"#{gem_name}\")"
+      status("update", "Gemfile (gem \"#{gem_name}\")")
     end
     yml = family == "sqlite3" ? CONFIG_YML_DATABASE : gems_database_yml(family, app_name)
     if !File.exist?("config/database.yml") || File.read("config/database.yml") != yml
       mkdir_p("config")
       File.write("config/database.yml", yml)
-      say "      update  config/database.yml (#{family})"
+      status("update", "config/database.yml (#{family})")
     end
   end
 
@@ -1043,7 +1043,7 @@ module RuspCLI
     end
     files.each do |f|
       File.write(f, "")
-      say "    truncate  #{f}"
+      status("truncate", "#{f}")
     end
   end
 
@@ -1058,7 +1058,7 @@ module RuspCLI
         rm_tree(File.join(d, c))
         n += 1
       end
-      say "       clear  #{d}/"
+      status("clear", "#{d}/")
     end
     say "Nothing to clear in tmp/." if n == 0
   end

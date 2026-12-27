@@ -81,7 +81,7 @@ module RuspCLI
     unless src.include?("include Authentication")
       src = src.sub(/(class ApplicationController < [\w:]+\n)/) { |m| m + "  include Authentication\n" }
       File.write("app/controllers/application_controller.rb", src)
-      say "      update  app/controllers/application_controller.rb (include Authentication)"
+      status("update", "app/controllers/application_controller.rb (include Authentication)")
     end
     write("app/controllers/sessions_controller.rb", AUTH_SESSIONS_CONTROLLER)
     write("app/controllers/registrations_controller.rb", AUTH_REGISTRATIONS_CONTROLLER)
@@ -833,7 +833,7 @@ module RuspCLI
         unless src.include?("has_many :identities")
           src = src.sub(/^(\s*)has_many :sessions.*\n/) { |m| m + m[/\A\s*/].to_s + "has_many :identities, dependent: :destroy\n" }
           File.write("app/models/user.rb", src)
-          say "      update  app/models/user.rb (has_many :identities)"
+          status("update", "app/models/user.rb (has_many :identities)")
         end
       end
       write("app/controllers/oauth_controller.rb", OAUTH_CONTROLLER)
@@ -842,7 +842,7 @@ module RuspCLI
       view = "app/views/sessions/new.html.erb"
       if File.exist?(view) && !File.read(view).include?("Rusp::OAuth")
         File.write(view, File.read(view) + OAUTH_BUTTONS)
-        say "      update  #{view} (sign-in buttons)"
+        status("update", "#{view} (sign-in buttons)")
       end
     end
     cfg = File.exist?(app_config_file) ? File.read(app_config_file) : ""
@@ -856,7 +856,7 @@ module RuspCLI
       cfg << (%w[github google gitlab microsoft].include?(name) ? "\n" :
               ",\n  authorize_url: \"https://#{name}.example/oauth/authorize\", token_url: \"https://#{name}.example/oauth/token\",\n" \
               "  userinfo_url: \"https://#{name}.example/oauth/userinfo\"\n")
-      say "      update  #{app_config_file} (Rusp::OAuth.provider :#{name})"
+      status("update", "#{app_config_file} (Rusp::OAuth.provider :#{name})")
     end
     File.write(app_config_file, cfg)
     say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `rusp build`."
