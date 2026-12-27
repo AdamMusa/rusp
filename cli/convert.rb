@@ -138,19 +138,17 @@ module RuspCLI
 
   # Framework hooks an initializer may use that have no counterpart:
   # Rusp loads everything when it is built.
+  # (config.to_prepare, config.after_initialize and ActiveSupport.on_load
+  # blocks are kept: rusp build runs them once the app has loaded; so are
+  # requires of a Dir listing, which it expands.)
   CONVERT_HOOKS = [
-    ["ActiveSupport.on_load", "a load hook: Rusp loads every class when it is built; put the code in the class it configures"],
-    ["config.to_prepare", "a reload hook: Rusp loads every class when it is built; put the code in the class it configures"],
-    ["config.after_initialize", "an initialization hook: put the code after the class in config/application.rb"],
     ["config.before_initialize", "an initialization hook: put the code in config/application.rb"],
     ["ActiveSupport::Inflector", "no inflection rules setting"],
     ["ActiveStorage::", "configures Active Storage's classes: Rusp::Storage has its own settings (config/storage.yml)"],
     ["ActionText::", "configures Action Text's classes: rich text is built in (docs/views-and-frontend.md)"],
     ["Rails.application.reloader", "no code reloader: rusp server rebuilds"],
     ["Rails.application.executor", "no executor: each request runs to completion"],
-    ["config.middleware", "middleware is `Rusp.use` (rusp generate middleware)"],
-    ["Dir[", "files loaded by a computed path: require each file literally"],
-    ["Dir.glob", "files loaded by a computed path: require each file literally"]
+    ["config.middleware", "middleware is `Rusp.use` (rusp generate middleware)"]
   ]
 
   # Gems Rusp does the job of with nothing to change in the app's code: removed.
@@ -688,7 +686,8 @@ module RuspCLI
         next
       end
       key = config_setting(line)
-      if key.empty? || line.lstrip.start_with?("#")
+      if key.empty? || line.lstrip.start_with?("#") || (rel.start_with?("config/initializers/") && (key == "to_prepare" || key == "after_initialize"))
+        # (an initializer's to_prepare / after_initialize block stays: rusp build runs it once the app has loaded)
         out << line
         i += 1
         next

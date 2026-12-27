@@ -288,4 +288,14 @@ class ConvertTest < Minitest::Test
       assert st.success?, "#{f}: #{out}"
     end
   end
+
+  # Needs rusp build's ready blocks and Dir-listing expansion (the commit
+  # that adds them) to build the result; the conversion itself is checked here.
+  def test_j_initialization_hooks_are_kept
+    hooks = iread("config/initializers/hooks.rb")
+    assert_equal File.read(File.join(ISRC, "config/initializers/hooks.rb")), hooks
+    assert File.exist?(File.join(IDEST, "lib/ext/greeting.rb"))
+    refute_match(/^\| config\/initializers\/hooks\.rb \|/, IREPORT, "not left out")
+    refute_match "hooks.rb", IREPORT[/## Needs a human.*?## Rewritten/m].to_s
+  end
 end
