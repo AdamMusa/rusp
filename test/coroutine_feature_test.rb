@@ -13,7 +13,10 @@
 #   * the GC keeps what parked coroutines hold (200 of them, several
 #     collections), and runs while a coroutine allocates;
 #   * 100,000 short coroutines leave nothing live and only the warm pool
-#     of stacks mapped.
+#     of stacks mapped;
+#   * all of it with compact parking (the default: one shared run stack, a
+#     parked coroutine keeps a copy of what it used, read by the GC through
+#     an address translation) and with private stacks.
 # Building the probe is also the check that the trampoline's direct call
 # of Rusp.co_entry matches the C Spinel generates for it: a renamed or
 # re-typed method is a compile error here.
@@ -77,13 +80,13 @@ class CoroutineTest < Minitest::Test
   # allocator margin plus 64 KB): the deep recursion overflows sooner,
   # everything else still fits.
   def test_engine_small_stacks
-    assert_probe(false, "RUSP_CO_STACK_KB" => "16", "RUSP_CO_POOL" => "8")
+    assert_probe(false, "RUSP_CO_COMPACT" => "0", "RUSP_CO_STACK_KB" => "16", "RUSP_CO_POOL" => "8")
   end
 
-  # Compact parking: coroutines share one run stack and a parked one
-  # keeps a copy of what it used (the GC reads its roots there).
-  def test_engine_compact
-    assert_probe(false, "RUSP_CO_COMPACT" => "1")
+  # Private stacks (RUSP_CO_COMPACT=0): each coroutine on a stack of its
+  # own instead of the shared run stack with a copy kept while parked.
+  def test_engine_private_stacks
+    assert_probe(false, "RUSP_CO_COMPACT" => "0")
   end
 
   # Development builds compile in parts (--incremental): the trampoline

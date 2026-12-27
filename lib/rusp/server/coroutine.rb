@@ -190,8 +190,9 @@ module Rusp
       static int rusp_co_ready_flag;          /* initialised and usable */
       static long rusp_co_live, rusp_co_parked, rusp_co_mapped, rusp_co_spawns, rusp_co_switches, rusp_co_peak;
       static void (*rusp_co_prev_hook)(void);
-      /* Compact parking (RUSP_CO_COMPACT=1): a coroutine resumed from the
-         loop runs on one shared run stack; when it parks, the bytes it
+      /* Compact parking (the default; RUSP_CO_COMPACT=0 gives every
+         coroutine a stack of its own): a coroutine resumed from the loop
+         runs on one shared run stack; when it parks, the bytes it
          used (its sp to the stack's top) are copied out and the run stack
          is free for the next one, which is copied back in at the same
          addresses when resumed. A parked coroutine then costs what it
@@ -205,7 +206,7 @@ module Rusp
       static void rusp_co_roots_save(void ****buf, int *n, int *cap) {
         int total = sp_gc_nroots;
         if (*cap < total) {
-          int nc = total < 64 ? 64 : total * 2;
+          int nc = total < 16 ? 16 : total + total / 2; /* (a parked coroutine keeps this: small) */
           void ***nb = (void ***)realloc(*buf, sizeof(void **) * (size_t)nc);
           if (!nb) { fputs("rusp: out of memory (coroutine roots)\\n", stderr); _exit(70); }
           *buf = nb; *cap = nc;
@@ -385,7 +386,7 @@ module Rusp
         rusp_co_guard = (rusp_co_guard + pg - 1) / pg * pg;
         if (pool >= 0) rusp_co_pool_max = pool;
         const char *ce = getenv("RUSP_CO_COMPACT");
-        if (ce && ce[0] == '1') {
+        if (!(ce && ce[0] == '0')) {
           size_t len = rusp_co_guard + rusp_co_run_size;
           int fl = MAP_PRIVATE | MAP_ANON;
       #ifdef MAP_STACK
@@ -851,7 +852,7 @@ module Rusp
         CO_JOBS << job
         CO_JOBS.size - 1
       else
-        s = free.pop
+        s = free.pop.to_i # (never nil here: an Integer, as Rusp.co_entry's C signature needs)
         CO_JOBS[s] = job
         s
       end
