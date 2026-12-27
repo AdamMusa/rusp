@@ -1,5 +1,8 @@
-# `rusp check [--fix] [--json]`: is everything here to build, and does the
-# app build? Without a binary, every problem collected, each with its fix:
+# `rusp check [--fix] [--json] [--deep]`: is everything here to build, and
+# does the app build? Without a binary, every problem collected, each with
+# its fix. It runs in seconds: Spinel's analysis of the whole program
+# (which `rusp build` runs anyway, an hour on a big app on a busy machine)
+# and the gem probes only with --deep.
 #
 #   spinel     Spinel at the revision rusp.lock pins (SPINEL_VERSION outside
 #              an app, or before the app has a lock)
@@ -8,18 +11,18 @@
 #   sqlite     the vendored SQLite compiled (static archive, shared library)
 #   lock       rusp.lock present and consistent with the Gemfile (cli/spinel_lock.rb)
 #   gems       every Gemfile gem resolved, pure Ruby, compiled by Spinel: the
-#              source scan and the cached probe of `rusp gems:check`
-#              (cli/gems.rb), refusals by gem, file, line and construct
+#              source scan of `rusp gems:check` (cli/gems.rb), and with
+#              --deep its cached probe; refusals by gem, file, line and construct
 #   config     database.yml, storage.yml, cable.yml, cache.yml, queue.yml
 #              (unknown keys, adapters and services Rusp has not) and the
 #              credentials (key present, decrypts, YAML)
 #   code       the build's own steps (routes, the controller and action
-#              table, migrations, config/environments, views...) and then
-#              Spinel's front end over the whole program: `spinel -c` writes
-#              the C and stops before the C compiler, and each refusal is
-#              reported as `file:line: construct (why)`. Run in a child
-#              process (`rusp build --check`) so a step that stops the build
-#              stops only that part of the check.
+#              table, migrations, config/environments, views...) and, with
+#              --deep, Spinel's front end over the whole program: `spinel -c`
+#              writes the C and stops before the C compiler, and each refusal
+#              is reported as `file:line: construct (why)`. Run in a child
+#              process (`rusp build --check [--deep]`) so a step that stops
+#              the build stops only that part of the check.
 #
 # Outside an app only the toolchain is checked. --fix first sets up what it
 # can, idempotently, and says what it did: Spinel cloned and built at the
@@ -719,6 +722,7 @@ module RuspCLI
   #: (Array[String]) -> void
   def self.check_command(args)
     json = args.include?("--json")
+    deep = args.include?("--deep") # Spinel's analysis and the gem probes (slow: rusp build runs them anyway)
     in_app = File.exist?("config/routes.rb")
     done = [""].first(0)
     check_fix(done) if args.include?("--fix")
@@ -739,7 +743,8 @@ module RuspCLI
 
       n = probs.length
       check_adapter_hook(probs) # the database adapter's gem (cli/gems.rb)
-      detail = check_gems(probs, warns, usable)
+      detail = check_gems(probs, warns, usable && deep)
+      detail = detail.sub("Spinel is not usable", "probed with --deep") if usable && !deep
       steps << ["gems", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
       gem_trouble = probs.length > n
 
@@ -754,17 +759,18 @@ module RuspCLI
       else
         File.delete(CHECK_FILE) if File.exist?(CHECK_FILE)
         ENV["SPINEL"] = spinel_bin
-        out = IO.popen([RUSP_CLI, "build", "--check"], err: [:child, :out]) { |io| io.read }.to_s
+        out = IO.popen([RUSP_CLI, "build", "--check"] + (deep ? ["--deep"] : [""].first(0)), err: [:child, :out]) { |io| io.read }.to_s
         rows = File.exist?(CHECK_FILE) ? File.read(CHECK_FILE).lines.map { |l| l.chomp.split("\t", -1) } : [[""]].first(0)
         rows.each do |r|
           next if gem_trouble && r[4].to_s.start_with?("gems refused")
           probs << [r[0].to_s, r[1].to_s, r[2].to_s, r[3].to_s, r[4].to_s, r[5].to_s]
         end
-        if rows.empty? && !out.include?("rusp check: front end ok")
+        if rows.empty? && !out.include?("rusp check: front end ok") && !out.include?("rusp check: build steps ok")
           tail = out.lines.reject { |l| l.include?(": warning: ") }.last(6).join.strip
           check_add(probs, "code", "", "", "", "the build stopped: #{tail}", "run `rusp build` to see it whole")
         end
-        steps << ["code", probs.length == n ? "ok" : "FAIL", probs.length == n ? "routes, controllers, migrations, environments, views; Spinel's front end" : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
+        what = deep ? "routes, controllers, migrations, environments, views; Spinel's front end" : "routes, controllers, migrations, environments, views (Spinel's analysis: rusp check --deep, or rusp build)"
+        steps << ["code", probs.length == n ? "ok" : "FAIL", probs.length == n ? what : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
       end
     end
 

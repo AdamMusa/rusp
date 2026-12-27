@@ -678,7 +678,10 @@ than the binary, which does not matter at a prompt.
 
 `rusp check` answers "is everything here, and does this app build?"
 without writing a binary, and lists every problem with its fix instead of
-stopping at the first. `rusp check --fix` first sets up everything it can.
+stopping at the first. It takes seconds: Spinel's analysis of the whole
+program, which `rusp build` runs anyway and which can take most of an
+hour on a big app, runs only with `rusp check --deep`. `rusp check --fix`
+first sets up everything it can.
 The whole setup of a machine is:
 
 ```sh
@@ -709,7 +712,7 @@ works on a machine with no Spinel at all: the launcher builds Spinel
 first, then compiles the `rusp` command with it.
 
 ```
-$ rusp check
+$ rusp check --deep
 rusp check  shop
   ok    spinel    76523c459 (/home/me/.cache/rusp/spinel/76523c45.../spinel), the revision of rusp.lock
   ok    fluxpinel /home/me/.cache/rusp/spinel/76523c45.../bin/fluxpinel
@@ -749,8 +752,8 @@ The checks, in this order; each runs even when an earlier one failed:
    Gemfile.lock it pins every gem the Gemfile resolves to and none it no
    longer needs.
 4. **gems**: every Gemfile gem (all groups) is resolved, pure Ruby, and
-   compiled by Spinel: the source scan and the cached probe of `rusp
-   gems:check` ([Gems](#gems)). A C extension is an error naming the gem
+   compiled by Spinel: the source scan of `rusp gems:check`, and with
+   `--deep` its cached probe ([Gems](#gems)). A C extension is an error naming the gem
    and the reason; a refusal names the gem, its file and line and the
    construct, with Rusp's built-in alternative when there is one.
 5. **config**: `config/database.yml`, `storage.yml`, `cable.yml`,
@@ -760,8 +763,8 @@ The checks, in this order; each runs even when an earlier one failed:
    them, that it decrypts them, that the result is YAML.
 6. **code**: the build's own steps as `rusp build` runs them (views,
    assets, locales, models and migrations, `config/environments`, routes
-   and the controller and action table, credentials), then Spinel's front
-   end over the whole program: `spinel -c` writes the C and stops before
+   and the controller and action table, credentials), then, with `--deep`,
+   Spinel's front end over the whole program: `spinel -c` writes the C and stops before
    the C compiler and the linker (Spinel has no analysis-only mode; its
    `--emit-types` also generates the code). Each refusal is
    `file:line: construct (why)`, in the app's own file (a model's line

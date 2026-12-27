@@ -5129,6 +5129,7 @@ module RuspCLI
   end
 
   $rusp_cli_defines = [""].first(0)
+  $rusp_cli_check_deep = false
 
   # `rusp build --dev` uses Spinel's --incremental: unchanged C units come
   # from a cache, so a rebuild after a small edit skips most of the C
@@ -5137,6 +5138,10 @@ module RuspCLI
   # part per core, which measured within noise of a single unit
   # (docs/performance-defaults.md).
   def self.spinel_compile(src, out, incremental)
+    if $rusp_cli_check && !$rusp_cli_check_deep # `rusp check` without --deep: the build's own steps only
+      say "rusp check: build steps ok"
+      exit(0)
+    end
     # A new binary must be a new file: on macOS, overwriting an executable
     # in place can get its next launch SIGKILLed (the kernel still holds
     # the old file's code signature).
@@ -5989,10 +5994,10 @@ module RuspCLI
     "features" => "rusp features | features:enable NAME [SCOPE] | features:disable NAME [SCOPE]\n" \
                   "               | features:percentage NAME N | features:forget NAME [SCOPE]\n\n" \
                   "Lists or switches feature flags (Rusp.feature) in the app's database.\nSCOPE is an actor, e.g. User:5. On a server: bin/<app> features ...",
-    "doctor" => "rusp doctor [--fix] [--json]\n\nThe same as rusp check (rusp help check).",
+    "doctor" => "rusp doctor [--fix] [--json] [--deep]\n\nThe same as rusp check (rusp help check).",
     "spinel:install" => "rusp spinel:install [REVISION]\n\nFetches and builds a Spinel revision into ~/.cache/rusp/spinel/<rev>/ (git clone,\ncheckout, make deps && make; RUSP_SPINEL_REPO names another repository,\nRUSP_SPINEL_CACHE another directory). REVISION defaults to the app's rusp.lock,\noutside an app to the revision this Rusp is verified with. The app's builds\nthen use it automatically (SPINEL still overrides it). See docs/tooling.md,\n\"Pinning Spinel\".",
     "spinel:update" => "rusp spinel:update [REVISION]\n\nMoves rusp.lock to another Spinel (default: the revision this Rusp is verified\nwith), installing it when needed, then rebuilds the app and runs its tests\nwith it. A failed build or test puts the old lock back. Commit rusp.lock after.",
-    "check" => "rusp check [--fix] [--json]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can: clones and\nbuilds the pinned Spinel and Fluxpinel into ~/.cache/rusp/spinel/<rev>/, compiles\nSQLite, writes rusp.lock (no sudo, no system packages, no app code changed).\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the probe of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views) and Spinel's\nfront end over the whole program (`spinel -c`: no C compiler), each refusal as\nfile:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
+    "check" => "rusp check [--fix] [--json] [--deep]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can: clones and\nbuilds the pinned Spinel and Fluxpinel into ~/.cache/rusp/spinel/<rev>/, compiles\nSQLite, writes rusp.lock (no sudo, no system packages, no app code changed).\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the scan of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views). Seconds.\n--deep adds what `rusp build` runs anyway, slow on a big app: the gem probes and\nSpinel's front end over the whole program (`spinel -c`: no C compiler), each\nrefusal as file:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
     "gems:check" => "rusp gems:check [--verbose] [--fast]\n\nRusp supports a gem only if Spinel can compile it into the binary. Resolves\nthe Gemfile (vendor/gems, Rusp's own gems/, then the local RubyGems install;\nnothing is fetched), scans each gem's Ruby (C extensions, eval, ObjectSpace,\nbinding, run-time loading...), then compiles a probe app with each gem and\nreports Spinel's refusals by gem, file and line (cached; --fast skips the probe).\nExits 1 when a gem is refused or missing. `rusp build` stops on the same\nrefusals. See docs/tooling.md#gems.",
     "version" => "rusp version\n\nPrints Rusp's version and the Spinel revision it was verified with.",
     "convert" => "rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check]\n(also: rusp migrate-from-rails)\n\nWrites a Rusp app in NEW_APP from an app in the conventional layout\n(app/, config/, db/, lib/, public/, test/); APP is only read. Starts from\nwhat `rusp new` writes, copies the app's code, rewrites the settings files,\nmigrations, require lines and script commands for Rusp, keeps the gems\nSpinel compiles (removing those Rusp has built in, commenting out the\nrest), then runs `rusp build` and writes CONVERSION.md: what was copied,\nrewritten and left out, and what still needs a human (file:line, with a\nsuggested fix). NEW_APP must be empty or missing, unless --force (which\nwrites over its files). --no-check skips the build. See docs/migrating.md."
@@ -6377,7 +6382,7 @@ module RuspCLI
         rusp features [ :enable NAME [SCOPE] ]     feature flags
         rusp openapi                               the API's OpenAPI document (Rusp.openapi)
         rusp gems:check [--verbose] [--fast]       which of the Gemfile's gems Spinel compiles (and why not)
-        rusp check [--fix] [--json]                toolchain and app: every problem with its fix (--fix sets up Spinel...)
+        rusp check [--fix] [--json] [--deep]       toolchain and app: every problem with its fix (--fix sets up Spinel...)
         rusp spinel:install [REV]                  build the app's locked Spinel (rusp.lock) into ~/.cache/rusp/spinel
         rusp spinel:update [REV]                   move rusp.lock to another Spinel, rebuild and test
         rusp doctor                                the same as rusp check
@@ -6451,7 +6456,8 @@ module RuspCLI
       elsif argv[1].to_s == "--sources"
         build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
       elsif argv[1].to_s == "--check"
-        $rusp_cli_check = true # what `rusp check` runs: the build's steps, then spinel -c (cli/check.rb)
+        $rusp_cli_check = true # what `rusp check` runs: the build's steps, then with --deep spinel -c (cli/check.rb)
+        $rusp_cli_check_deep = argv.include?("--deep")
         build
       else
         build
