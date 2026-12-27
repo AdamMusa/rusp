@@ -213,6 +213,11 @@ RubyGems' paths), `RUSP_CONSOLE_ARGV`
 (`rusp console`'s arguments, for `reload!`), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
 `RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL` and `RUSP_LSP_TEST_CMD` are read by Rusp's own test suites.
+`RUSP_RELEASE_WORK` (the work directory of `script/release_build.sh`,
+default `tmp/release`: the pinned Spinel and the static libraries Fluxpinel
+links) and `RUSP_RELEASE_UNCHECKED` (`1`: the release scripts skip the
+check that the fork tags the pin, for an offline dry run) are read by the
+release scripts.
 `RUSP_GEMS_PROBE` and `RUSP_GEMS_PROBE_DIRS` (`rusp gems:check` probing a gem
 with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
 `TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,

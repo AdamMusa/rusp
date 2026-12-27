@@ -31,7 +31,10 @@
 #   spinel-<rev>-<platform>.tar.gz          spinel, Fluxpinel and the runtime they use (lib/, include/,
 #                                           builtins/, packages/, Fluxpinel's lib/ and its build kit,
 #                                           which it finds beside itself), Spinel's LICENSE; no tools, tests,
-#                                           emscripten, threaded or C-extension runtimes, pch
+#                                           emscripten, threaded or C-extension runtimes, pch. Built by
+#                                           script/release_build.sh: Fluxpinel links libffi, OpenSSL and
+#                                           libcrypt statically, and nothing needs more than glibc 2.28
+#                                           or macOS 12 (script/release_audit.rb)
 # toolchain.json keeps the other platforms' entries, so each platform's
 # machine adds its own; commit it before `gem build`, which ships it.
 require "digest"
@@ -173,7 +176,8 @@ unless opts["no-spinel"]
     next if c == "emscripten" || c == "pch" || c.include?("_mt") || c.include?("cext")
     add.call("lib/#{c}")
   end
-  keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/.*\.(o|d)\z}) }
+  # (build-time leftovers: objects, and the probe and generator programs, which nothing runs later)
+  keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/(.*\.(o|d)|link_test|bop_gen)\z}) }
   repo_dir = Dir.mktmpdir("rusp-repo")
   repo_file = File.join(repo_dir, ".rusp-repository")
   File.write(repo_file, "#{REPO}\n")

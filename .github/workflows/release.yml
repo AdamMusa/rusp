@@ -8,7 +8,12 @@
 # anything, and a person pushes the gems (`gem push`, with their OTP) and
 # publishes the draft by hand.
 #
-#   assets (x4) -> release (merge, gems) -> install-test (x4) -> draft -> publish
+# The Linux assets are built against glibc 2.28 (the manylinux_2_28
+# container) and the macOS ones for macOS 12; every program and library in
+# them is checked to load on a stock system (script/release_audit.rb), and
+# the Linux ones are install-tested on five distributions besides Ubuntu.
+#
+#   assets (x4) -> release (merge, gems) -> install-test (x4), distro-test (x5) -> draft -> publish
 name: release
 
 on:
@@ -36,42 +41,33 @@ jobs:
           - { os: macos-15, platform: darwin-arm64 }
           # (macos-13 and macos-14 are retired; macos-15 is arm64, macos-15-intel is x86_64)
           - { os: macos-15-intel, platform: darwin-x86_64 }
-          - { os: ubuntu-latest, platform: linux-x86_64 }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          # Linux: built in the manylinux_2_28 container (glibc 2.28), see script/release_linux.sh
+          - { os: ubuntu-latest, platform: linux-x86_64, image: "quay.io/pypa/manylinux_2_28_x86_64" }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, image: "quay.io/pypa/manylinux_2_28_aarch64" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@v1
+        if: runner.os == 'macOS'
         with:
           ruby-version: "3.4"
-      - name: Linux packages (Fluxpinel needs libffi; Spinel's openssl and zlib packages their headers)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y build-essential libffi-dev libssl-dev zlib1g-dev pkg-config
       - name: The version is the tag
         run: |
           v="$(sed -n 's/^ *VERSION = "\(.*\)"/\1/p' lib/rusp.rb | head -1)"
           [ "v$v" = "$TAG" ] || { echo "lib/rusp.rb says $v, the tag is $TAG"; exit 1; }
-      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION: revision, then repository)"
+      - name: The static libraries Fluxpinel links (libffi, OpenSSL, libxcrypt), cached by their versions
+        uses: actions/cache@v4
+        with:
+          path: tmp/release/static
+          key: static-${{ matrix.platform }}-${{ hashFiles('script/release_static_deps.sh') }}
+      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION), the command and SQLite for ${{ matrix.platform }}; every binary checked to load on a stock system"
         run: |
-          rev="$(sed -n 1p SPINEL_VERSION)"
-          repo="$(sed -n 2p SPINEL_VERSION)"
-          git clone "$repo" "$RUNNER_TEMP/spinel"
-          cd "$RUNNER_TEMP/spinel"
-          git -c advice.detachedHead=false checkout "$rev"
-          jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)"
-          unset SPINEL
-          make deps
-          make -j"$jobs"
-          make fluxpinel
-          ./spinel -v
-      - name: The command, Spinel and SQLite for ${{ matrix.platform }}
-        run: |
-          ruby script/release_toolchain.rb --spinel "$RUNNER_TEMP/spinel" --no-framework \
-            --out pkg --toolchain "pkg/toolchain-${{ matrix.platform }}.json"
-          ls -la pkg
+          if [ "${{ runner.os }}" = Linux ]; then
+            docker run --rm -v "$PWD:/w" -w /w -e TAG -e RUSP_RELEASE_UNCHECKED "${{ matrix.image }}" sh script/release_linux.sh pkg
+          else
+            sh script/release_build.sh pkg
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: assets-${{ matrix.platform }}
@@ -155,9 +151,36 @@ jobs:
           v="${TAG#v}"
           sh script/install_test.sh "release/rusp-$v.gem" release 3999
 
+  distro-test:
+    name: install test (${{ matrix.distro }})
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: fedora, image: "fedora:latest" }
+          - { distro: arch, image: "archlinux:latest" }
+          - { distro: debian-stable, image: "debian:stable" }
+          - { distro: opensuse-tumbleweed, image: "opensuse/tumbleweed:latest" }
+          - { distro: almalinux-8 (glibc 2.28), image: "almalinux:8" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: "In ${{ matrix.image }} with only Ruby and a C compiler added: the same Getting Started, on the linux-x86_64 assets"
+        run: |
+          v="${TAG#v}"
+          docker run --rm -v "$PWD:/w" -w /w "${{ matrix.image }}" sh script/install_test_distro.sh "release/rusp-$v.gem" release 3999
+
   draft:
     name: draft release
-    needs: install-test
+    needs: [install-test, distro-test]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
