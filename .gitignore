@@ -73,3 +73,6 @@ pkg/
 # build pins the Spinel in use; an app of your own commits its rusp.lock)
 examples/**/rusp.lock
 test/fixtures/**/rusp.lock
+# what rusp build and rusp server write in an example app (log/build.log, the
+# development log)
+examples/**/log/
