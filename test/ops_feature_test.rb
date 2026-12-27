@@ -136,14 +136,14 @@ class OpsTest < Minitest::Test
     wait_port(port)
     assert_equal "200", get(port, "/up").code
     # production ignores .env: it would listen on the default port instead
-    prod = Process.spawn(env.merge("RUSP_ENV" => "production", "PORT" => (port + 1).to_s), [BIN, BIN],
+    prod = Process.spawn(env.merge("RUSP_ENV" => "production", "PORT" => (port + 1).to_s, "SECRET_KEY_BASE" => "s" * 64), [BIN, BIN],
                          out: File::NULL, err: File::NULL, chdir: @dir)
     @pids << prod
     wait_port(port + 1)
   end
 
   def test_check_boots_without_listening
-    out = IO.popen([BIN, "--check"], err: [:child, :out], &:read)
+    out = IO.popen({ "SECRET_KEY_BASE" => "s" * 64 }, [BIN, "--check"], err: [:child, :out], &:read)
     assert $?.success?, out
   end
 
