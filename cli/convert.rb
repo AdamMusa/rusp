@@ -914,7 +914,9 @@ module RuspCLI
         $cv_notes << "the rails/health route commented out (GET /up is built in)"
         next
       end
-      if code.match?(/["']rails\/(pwa|info|welcome|mailers|conductor)[#\/]/) || code.match?(/\bmount\s+[A-Z]/)
+      if code.match?(/["']rails\/pwa#/)
+        convert_human("#{rel}:#{n}", code.strip, "the progressive web app's manifest or service worker (app/views/pwa, left out): this Rusp has no controller for them; remove the route, or serve a static public/manifest.json")
+      elsif code.match?(/["']rails\/(info|welcome|mailers|conductor)[#\/]/) || code.match?(/\bmount\s+[A-Z]/)
         convert_human("#{rel}:#{n}", code.strip, "a route to an engine or a controller of the old framework: remove it or point it at a controller of the app")
       end
       out << line
