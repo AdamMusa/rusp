@@ -59,9 +59,9 @@ module Rusp
 
       /* The Ruby method every coroutine starts in (Rusp.co_entry below).
          Spinel names a module's singleton method sp_<Module>_s_<name> and
-         gives this one an Integer in and an Integer out; a mismatch is a
-         compile error here, never a wrong call. */
-      static sp_int sp_Rusp_s_co_entry(sp_int lv_slot);
+         gives this one an Integer in and nothing out (its value is never
+         used); a mismatch is a compile error here, never a wrong call. */
+      static void sp_Rusp_s_co_entry(sp_int lv_slot);
 
       long rusp_co_clock_ms(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -314,6 +314,13 @@ module Rusp
         if (rusp_co_ready_flag) return 1;
         size_t pg = rusp_co_page();
         if (stack_kb > 0) rusp_co_stack = (size_t)stack_kb * 1024;
+        /* Spinel's allocator raises SystemStackError once less than
+           SP_STACK_MARGIN is left on the running stack (its slow paths need
+           that much for malloc and the collector): a stack gets that much
+           plus 64 KB to run in, at least. */
+      #ifdef SP_STACK_MARGIN
+        if (rusp_co_stack < (size_t)SP_STACK_MARGIN + 64 * 1024) rusp_co_stack = (size_t)SP_STACK_MARGIN + 64 * 1024;
+      #endif
         rusp_co_stack = (rusp_co_stack + pg - 1) / pg * pg;
         if (rusp_co_stack < 4 * pg) rusp_co_stack = 4 * pg;
         rusp_co_guard = (rusp_co_guard + pg - 1) / pg * pg;
@@ -845,14 +852,16 @@ module Rusp
   # Where every coroutine starts (the C trampoline calls it by name), and
   # what an Enumerator stack runs when coroutines are off. A negative slot
   # does nothing: the call at load below keeps the method in every build.
-  #: (Integer) -> Integer
+  # (Its value is never used: Spinel then compiles it to a C function
+  # returning void, which the trampoline's declaration says.)
+  #: (Integer) -> void
   def self.co_entry(slot)
-    return 0 if slot < 0
+    return nil if slot < 0
     job = CO_JOBS[slot]
-    return 0 if job.nil?
+    return nil if job.nil?
     job.co_run
     Co.detach(slot)
-    0
+    nil
   end
   Rusp.co_entry(-1)
 

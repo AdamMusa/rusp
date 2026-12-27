@@ -73,10 +73,11 @@ class CoroutineTest < Minitest::Test
     assert_probe(false)
   end
 
-  # Small stacks: the deep recursion overflows sooner, everything else
-  # still fits.
+  # The smallest stacks (asking for 16 KB gets the floor: Spinel's 64 KB
+  # allocator margin plus 64 KB): the deep recursion overflows sooner,
+  # everything else still fits.
   def test_engine_small_stacks
-    assert_probe(false, "RUSP_CO_STACK_KB" => "64", "RUSP_CO_POOL" => "8")
+    assert_probe(false, "RUSP_CO_STACK_KB" => "16", "RUSP_CO_POOL" => "8")
   end
 
   # Development builds compile in parts (--incremental): the trampoline

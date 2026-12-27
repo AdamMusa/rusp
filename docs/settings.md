@@ -114,7 +114,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | on (PostgreSQL), off (MySQL); on | park requests waiting on the database instead of blocking the loop |
 | `RUSP_PARK` | off | `1`: every request runs on a C coroutine, so it can wait (`Rusp.sleep_ms`, `Rusp::Task#value`, `Rusp::Channel#pop`, a long poll) without holding up its worker; database apps park their database waits either way |
 | `RUSP_CO` | on | `0`: parked requests, Live streams and `Rusp::Task` run on Enumerator stacks instead of C coroutines ([performance-data.md](performance-data.md#c-coroutines)) |
-| `RUSP_CO_STACK_KB` | `256` | the size of a coroutine's stack (virtual: a parked coroutine costs the pages it touched); a recursion past it raises SystemStackError in that request only |
+| `RUSP_CO_STACK_KB` | `256` | the size of a coroutine's stack (virtual: a parked coroutine costs the pages it touched; at least 128 KB, of which the last 64 KB is the runtime's margin); a recursion past it raises SystemStackError in that request only |
 | `RUSP_CPU_THREADS` | half the cores (1 to 4) | threads of the CPU pool that hashes passwords (bcrypt) for requests running on a coroutine, which park meanwhile instead of holding up their worker |
 | `RUSP_CPU_OFFLOAD` | on | `0`: password hashing runs on the event loop even in a request that could park |
 | `RUSP_CO_POOL` | `64` | finished coroutine stacks kept mapped for the next spawn; stacks past this are unmapped |
