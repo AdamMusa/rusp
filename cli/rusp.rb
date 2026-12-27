@@ -4119,7 +4119,7 @@ module RuspCLI
     m << "require_relative #{File.join(root, "build/application").dump}\n" if File.exist?("config/application.rb")
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << compile_initializers(root)
-    m << "Rails.rusp_boot\n" if $rusp_cli_provided_boot # gems on Rusp's provided API (cli/gems.rb)
+    m << lower_mixin_lines + "Rails.rusp_boot\n" if $rusp_cli_provided_boot # gems on Rusp's provided API (cli/gems.rb, cli/lowering.rb)
     m << "Rusp::Dashboard.mount!\n" if dashboard
     m << "Rusp::TelemetryReport.mount_prometheus\n" if dashboard || tm_cfg["prometheus"] == "true" || !tm_cfg["console"].empty? || !tm_cfg["otlp"].empty?
     (ruby_files("app/validators") + models + ruby_files("app/resources") + ruby_files("app/jobs", "application_job.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || jobs_used?)) } +
@@ -6539,6 +6539,7 @@ require_relative "generators"
 require_relative "frontend"
 require_relative "environments"
 require_relative "gems"
+require_relative "lowering"
 require_relative "spinel_lock"
 require_relative "check"
 require_relative "compat"

@@ -261,6 +261,56 @@ class GemsTest < Minitest::Test
     assert_match "initializer ran, hook ran on the controller base", out
   end
 
+  # Load hooks that mix a module into a framework class, and Zeitwerk
+  # loaders, are resolved by the build from the gem's source: it compiles a
+  # lowered copy (build/gems_lowered/), line for line, where the hook's
+  # mixin line is `nil` and the loader's setup requires a generated file of
+  # the loader's files (ignored ones left out, superclasses first, the
+  # namespace a directory stands for made a module).
+  def test_hook_mixins_and_zeitwerk_loaders_are_lowered
+    dir = app("lowered", "gem \"hooky\"\ngem \"zeity\"\n", %w[hooky-0.1.0 zeity-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    assert st.success?, out
+    assert_match "ok       zeitwerk (for zeity): provided by Rusp (its 2.7.0 API)", out
+    refute_match "tasks/release.rb", out
+    railtie = File.read(File.join(dir, "build/gems_lowered/hooky-0.1.0/lib/hooky/railtie.rb"))
+    assert_match "nil # placed by rusp build: ActionController::Base.include", railtie
+    assert_equal File.read(File.join(dir, "vendor/gems/hooky-0.1.0/lib/hooky/railtie.rb")).lines.size, railtie.lines.size
+    gen = File.read(File.join(dir, "build/gems_lowered/zeity-0.1.0/lib/rusp_zeitwerk_zeity.rb"))
+    assert_match "module Zeity; module Shapes; end; end", gen
+    assert_operator gen.index("require \"zeity/shapes/base\"").to_i, :<, gen.index("require \"zeity/shapes/square\"").to_i
+    refute_match "tasks", gen
+    assert_match "require \"rusp_zeitwerk_zeity\" # loader.setup", File.read(File.join(dir, "build/gems_lowered/zeity-0.1.0/lib/zeity.rb"))
+  end
+
+  def test_build_runs_lowered_hooks_and_zeitwerk_gems
+    need_spinel
+    dir = app("loweredbuild", "gem \"hooky\"\ngem \"zeity\"\n", %w[hooky-0.1.0 zeity-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        def index
+          render plain: hooky_greeting
+        end
+      end
+
+      Rusp.routes do
+        root "pages#index"
+      end
+
+      puts Zeity.hello if ARGV[0] == "routes"
+      puts PagesController.new.hooky_greeting if ARGV[0] == "routes"
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "square of 3: 9 api", out
+    assert_match "hooked into PagesController", out
+  end
+
   # Lines the source scan read as mixins or run-time loading that are not:
   # an object's own method named prepend, a `K.singleton_class.prepend(M)`
   # and a `K.include M` on constants, `included`/`include_private` words,

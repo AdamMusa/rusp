@@ -51,3 +51,4 @@ cli/gems.rb  /\b(rails|railties|activesupport|actionpack|actionview|activemodel|
 test/gems_feature_test.rb  /.*/  -- the gems test's fixtures and expectations name the provided gems and their API
 test/fixtures/gems/**/*  /.*/  -- fixture gems written against that API
 cli/rusp.rb  /\bRails\.rusp_boot\b/  -- the boot call of the provided API
+cli/lowering.rb  /ActiveSupport\.on_load(\(:\w+\))?|\bRails\.rusp_boot\b|\bActionController::Base(\.\w+)?/  -- the hook API gems call and the boot call the lowering targets
