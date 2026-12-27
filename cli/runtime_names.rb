@@ -295,7 +295,12 @@ module RuspCLI
       else
         out << "class Object\n  def #{name}(name, *args, &blk)\n#{body}#{raise_line}  end\nend\n\n"
         # (a receiver of no known class may be a record: its attributes answer too)
-        out << "class Rusp::Record\n  def #{name}(name, *args, &blk)\n#{body}#{attrs}#{raise_line}  end\nend\n\n" if kinds.keys.any? { |k| rt_model?(k, supers) }
+        models = kinds.keys.select { |k| rt_model?(k, supers) }
+        unless models.empty?
+          rbody = +"    case name.to_s\n"
+          models.flat_map { |k| inst[k].to_a }.uniq.sort.each { |c| rbody << "    when #{c.dump} then #{c}(*args, &blk)\n" }
+          out << "class Rusp::Record\n  def #{name}(name, *args, &blk)\n#{rbody}    else\n#{attrs}#{raise_line}  end\nend\n\n"
+        end
       end
     end
     out
