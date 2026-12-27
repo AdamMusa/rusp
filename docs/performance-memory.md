@@ -886,6 +886,56 @@ proposals: a smaller idle process" below):
   2.28 MB (single process) against 2.40, 2.06-2.15 and 2.23 MB on the
   pinned Spinel.
 
+**The gap to C, by category** (footprint, KB; one process each, the
+idle state of the scoreboard; "at the constructor" and "at `main`" are the
+hello binary paused there, before the runtime's initialisers and before
+any Ruby):
+
+| | total | Untagged | __DATA | system libraries' data | malloc metadata | malloc small + tiny | page tables | stack |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| an empty C program | 1,104 | 32 | 80 | 114 | 368 | 80 | 256 | 32 |
+| the C hello server | 1,504 | 48 | 96 | 114 | 416 | 208 | 288 | 176 |
+| hello, at the constructor | 1,136 | 32 | 96 | 114 | 368 | 80 | 272 | 32 |
+| hello, at `main` | 1,472 | 144 | 288 | 114 | 384 | 80 | 288 | 32 |
+| lean master | 1,424 | 112 ¹ | 177 | 114 | 384 | 144 | 304 | 32 |
+| worker 0, after one request | 2,304 | 576 ¹ | 387 | 115 | 432 | 288 | 272 | 32 |
+
+¹ Of the shared region: 112 KB (the master) and 80 KB (worker 0) are
+pages both touch, counted in each.
+
+Idle is 3,728 KB against C's 1,504 KB; the 2,224 KB between them:
+
+* **1,104 KB: the second process.** Crash isolation is two processes, and
+  an empty one costs 1,104 KB here (allocator metadata 368 KB, page tables
+  256 KB, the system libraries' written data 194 KB). Two processes are
+  at least 2,208 KB, so C's single process is out of reach for any server
+  whose supervisor survives its app; Rust's 2.7 MB is not.
+* **320 KB: the master above an empty process,** all Rusp's: 112 KB of
+  the shared region it reads (the hand-off, the boards), ~97 KB of written
+  globals (the supervision tables' statics, spread over pages shared with
+  large buffers), 80 KB of allocations (the supervision tables, the
+  environment), 48 KB of page tables. Allocating the large supervision
+  buffers on first use and keeping what the master reads on one page of
+  each board would take it to ~1,150 KB: below C on the row after load.
+* **800 KB: worker 0 above the C hello server,** almost all the runtime:
+  - ~450 KB of slab: one 16 KB chunk for each of the ~26 size classes the
+    boot allocates, plus the arena's header and bitmap pages (`Untagged`).
+    A Spinel change that carves small classes from shared pages, or
+    touches a class's chunk only when it is first used past a few objects,
+    takes most of it.
+  - 192 KB of written globals before any Ruby runs (the runtime's
+    initialisers: tables filled at startup, and small globals that share
+    pages with the large static arrays) and ~100 KB more during the boot
+    (literal headers a collection marks, Rusp's globals). Lazy table
+    fills and the large arrays in page-aligned sections of their own take
+    most of the first.
+  - 112 KB of slab metadata and stack touched by the runtime's start, and
+    ~100 KB of allocator growth (the mark stack, buffers).
+
+With those Spinel changes worker 0 would be ~1,600 KB; with the master at
+~1,150 KB the idle server would be ~2,750 KB (2.7 MB), Rust's figure. Below that the
+cost is the two processes themselves.
+
 **Tried and not kept:**
 
 * A small C master that execs the program in a worker role: each start
