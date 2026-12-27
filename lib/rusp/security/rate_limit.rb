@@ -36,10 +36,13 @@ module Rusp
       #define RUSP_RLS_SETS 16384
       #define RUSP_RLS_HEAD 4 /* one cache line in front: the seed */
 
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_rls_create(void) {
         size_t n = sizeof(rusp_rls) * (RUSP_RLS_HEAD + RUSP_RLS_WAYS * RUSP_RLS_SETS);
-        void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
+        int fresh = 1;
+        void *p = rusp_shared_map("rls", n, &fresh);
+        if (!p) return 0;
+        if (!fresh) return (long)(intptr_t)p; /* (seeded by the process that made it) */
         uint64_t seed = 0;
       #if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__)
         arc4random_buf(&seed, sizeof seed);

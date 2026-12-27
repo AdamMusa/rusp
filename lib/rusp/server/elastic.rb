@@ -82,11 +82,14 @@ module Rusp
          worker holds nothing and blocks until a connection (rusp_el_fresh). */
       typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; int32_t idle; int64_t drained; } rusp_el_w;
 
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_el_create(long nworkers, long active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
-        void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
-        memset(p, 0, total);
+        int fresh = 1;
+        void *p = rusp_shared_map("el", total, &fresh);
+        if (!p) return 0;
+        if (!fresh) return (long)(intptr_t)p; /* (the lean master's processes: set up by the first) */
+        /* (a new anonymous mapping reads as zeros) */
         rusp_el_hdr *h = p;
         h->active = (int32_t)(active < 1 ? 1 : active > nworkers ? nworkers : active); h->nworkers = (int32_t)nworkers;
         for (long i = 0; i < nworkers; i++) {

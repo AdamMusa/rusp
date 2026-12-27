@@ -343,9 +343,14 @@ module Rusp
   # lone process starts serving.
   def self.boot_log(cfg)
     Rusp.check_secret
-    log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
-        "(#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)")
+    log(boot_line(cfg))
     $stdout.flush
+  end
+
+  #: (Rusp::Config) -> String
+  def self.boot_line(cfg)
+    "Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
+      "(#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)"
   end
 
   def self.run(port: nil, host: nil)
