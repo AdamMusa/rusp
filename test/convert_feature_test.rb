@@ -335,10 +335,6 @@ class ConvertTest < Minitest::Test
 
   # rusp test runs the tests beside each pack (packs/blog/test).
   def test_k_pack_tests_run
-    # The fixture's own test/models/note_test.rb uses assert_not, which comes
-    # with the Minitest-compatibility work; until Rusp has it, the test binary
-    # (all of the app's tests) does not compile.
-    skip "rusp test needs assert_not (the Minitest-compatibility branch)" unless File.read(File.join(ROOT, "lib/rusp/testing/test_case.rb")).include?("def assert_not")
     out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_GEM_PATH" => GEMS }, File.join(DEST, "bin/rusp"), "test", "packs/blog/test", "-v", chdir: DEST)
     assert st.success?, out
     assert_match(/^PostTest#\S.* = \d+ ms = \.$/, out)
