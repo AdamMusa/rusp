@@ -480,6 +480,9 @@ module Rusp
       @accepting = true
       @drain_deadline = 0
       @drain_at = 0 # when a SIGTERM's drain delay (RUSP_DRAIN_DELAY_MS) ends
+      # JSON request logs, one loop per process: lines buffered for the
+      # pass (Rusp::LogNative; with several loops each line is written alone)
+      @log_batch = config.threads <= 1 && app.log_requests && Logging.json?
       @streams = CableStream.table # stream name -> its subscribers on this loop
       @idents = CableIdent.table # identifier -> Rusp::CableIdent, while subscribed
       @idents_raw = CableIdent.table # the same by the identifier as JSON escapes it (CableIdent#raw)
@@ -750,6 +753,7 @@ module Rusp
           end
         end
         $rusp_in_pass = false
+        LogNative.rusp_access_flush if @log_batch # (the pass's request log lines: one write)
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
