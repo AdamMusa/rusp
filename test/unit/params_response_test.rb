@@ -71,6 +71,14 @@ class ParamsTest < Rusp::TestCase
     assert_raises(Rusp::ParameterMissing) { p.expect(:missing) }
     assert_raises(Rusp::ParameterMissing) { p.expect(other: [:x]) }
   end
+
+  # A path segment decodes like a query value: never the JSON-null marker,
+  # and invalid UTF-8 is a 400.
+  def test_path_segment_values
+    assert_equal Rusp::Params::NULL_TEXT, Rusp::Router.segment_value("%00null")
+    assert_equal "a b", Rusp::Router.segment_value("a%20b")
+    assert_raises(Rusp::BadRequest) { Rusp::Router.segment_value("%FF") }
+  end
 end
 
 class ResponseTest < Rusp::TestCase

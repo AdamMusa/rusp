@@ -292,6 +292,15 @@ class ParserDosTest < Minitest::Test
   def test_nul_null_in_a_query_is_not_nil
     refute_equal "a=", get("/echo_param?a=%00null").body
   end
+
+  # The same marker in a path segment (/reset/:token) read as nil too, and
+  # a segment that did not decode to UTF-8 raised in the action (a 500).
+  def test_path_params_are_never_nil_and_must_be_utf8
+    assert_equal "t=7", get("/token/%00null").body # U+FFFD "null": text, not nil
+    assert_equal "t=3", get("/token/abc").body
+    r = get("/token/%FF%FE")
+    assert_equal "400", r.code
+  end
 end
 
 class CsrfDefaultTest < Minitest::Test
