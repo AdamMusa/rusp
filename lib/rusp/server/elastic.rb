@@ -102,7 +102,13 @@ module Rusp
         /* ph: the loop's pass times, RUSP_EL_PH buckets (native.rb's
            rusp_pass_count), counted only for a database app that grows
            past one worker per core (ElasticControl). */
-        uint32_t ph[48]; } rusp_el_w;
+        uint32_t ph[48];
+        /* Connections passed from worker to worker go in numbered datagrams.
+           res[j]: the last datagram from worker j settled here -- taken by
+           this worker, or taken back by j (rusp_el_reclaim): whoever moves
+           it first, with a compare-and-swap. seq_out[r]: the last one this
+           worker sent to worker r. */
+        uint32_t res[62]; uint32_t seq_out[62]; } rusp_el_w;
       /* Shared keep-alive connections (EventLoop "Connections another
          worker can serve"): RUSP_SH_PER slots per worker, after the
          workers. word: gen << 32 | owner << 16 | holder << 8 | state;
@@ -558,21 +564,56 @@ module Rusp
         char one = 'W';
         return send(s, &one, 1, MSG_DONTWAIT) == 1 ? 1 : 0;
       }
+      /* This worker's place (rusp_el_set_me), the sender of its datagrams;
+         and the number of the last one it sent. */
+      static long rusp_el_me = -1;
+      static long rusp_el_b = 0; /* the board this worker receives on */
+      static uint32_t rusp_el_seq_sent = 0;
+      long rusp_el_set_me(long b, long me) { rusp_el_b = b; rusp_el_me = me; return 0; }
+      long rusp_el_last_seq(void) { return (long)rusp_el_seq_sent; }
+      /* The header of a numbered datagram: tag, sender, number. */
+      static void rusp_el_seq_head(long b, long i, char tag, char *h) {
+        uint32_t seq = rusp_el_me >= 0 && rusp_el_me < 62 ? __atomic_load_n(&rusp_el_wk(b, rusp_el_me)->seq_out[i], __ATOMIC_RELAXED) + 1 : 0;
+        h[0] = tag; h[1] = (char)(rusp_el_me < 0 ? 255 : rusp_el_me);
+        memcpy(h + 2, &seq, 4);
+        rusp_el_seq_sent = seq;
+      }
+      static void rusp_el_seq_sent_ok(long b, long i) {
+        if (rusp_el_me >= 0 && rusp_el_me < 62) __atomic_store_n(&rusp_el_wk(b, rusp_el_me)->seq_out[i], rusp_el_seq_sent, __ATOMIC_RELEASE);
+      }
+      /* Worker r settled the datagram numbered seq from worker me (took it,
+         or me took it back)? */
+      long rusp_el_resolved(long b, long r, long me, long seq) {
+        return (long)__atomic_load_n(&rusp_el_wk(b, r)->res[me], __ATOMIC_ACQUIRE) >= seq ? 1 : 0;
+      }
+      /* Worker me takes back its datagram seq to worker r, which has not
+         read it: 1 taken back (r will drop it unread), 0 r took it first. */
+      long rusp_el_reclaim(long b, long r, long me, long seq) {
+        uint32_t *p = &rusp_el_wk(b, r)->res[me];
+        uint32_t v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
+        for (;;) {
+          if (v >= (uint32_t)seq) return 0;
+          if (__atomic_compare_exchange_n(p, &v, (uint32_t)seq, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
+        }
+      }
       long rusp_el_send_fds(long b, long i, void *fds, long n) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0 || n <= 0) return 0;
         if (n > 64) n = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
         memset(ctl, 0, sizeof ctl);
-        char one = 'F';
-        struct iovec iov = { &one, 1 };
+        char head[6];
+        rusp_el_seq_head(b, i, 'F', head);
+        struct iovec iov = { head, 6 };
         struct msghdr m; memset(&m, 0, sizeof m);
         m.msg_iov = &iov; m.msg_iovlen = 1;
         m.msg_control = ctl; m.msg_controllen = CMSG_SPACE(sizeof(int) * n);
         struct cmsghdr *c = CMSG_FIRSTHDR(&m);
         c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int) * n);
         memcpy(CMSG_DATA(c), fds, sizeof(int) * n);
-        return sendmsg(s, &m, 0) < 0 ? 0 : n;
+        if (sendmsg(s, &m, 0) < 0) return 0;
+        rusp_el_seq_sent_ok(b, i);
+        return n;
       }
 
       /* Descriptors waiting in inbox socket s, up to max (into out, int32
@@ -586,8 +627,9 @@ module Rusp
         if (sock < 0 || len <= 0 || len > RUSP_EL_WS_MAX) return 0;
         char ctl[CMSG_SPACE(sizeof(int))];
         memset(ctl, 0, sizeof ctl);
-        char tag = 'W';
-        struct iovec iov[2] = { { &tag, 1 }, { (void *)s, (size_t)len } };
+        char head[6];
+        rusp_el_seq_head(b, i, 'W', head);
+        struct iovec iov[2] = { { head, 6 }, { (void *)s, (size_t)len } };
         struct msghdr m; memset(&m, 0, sizeof m);
         m.msg_iov = iov; m.msg_iovlen = 2;
         m.msg_control = ctl; m.msg_controllen = sizeof ctl;
@@ -595,7 +637,9 @@ module Rusp
         c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int));
         int f = (int)fd;
         memcpy(CMSG_DATA(c), &f, sizeof f);
-        return sendmsg(sock, &m, 0) < 0 ? 0 : 1;
+        if (sendmsg(sock, &m, 0) < 0) return 0;
+        rusp_el_seq_sent_ok(b, i);
+        return 1;
       }
 
       /* The bytes of the last 'W' datagram rusp_el_recv_fds took (-1: the
@@ -627,11 +671,14 @@ module Rusp
       /* Receives that lost descriptors (out of descriptors, or a truncated
          control message): rusp_el_lost answers and clears the count. */
       static long rusp_el_lost_n = 0;
+      /* Datagrams dropped unread because their sender took them back. */
+      static long rusp_el_dropped_n = 0;
+      long rusp_el_dropped(void) { long n = rusp_el_dropped_n; rusp_el_dropped_n = 0; return n; }
       long rusp_el_lost(void) { long n = rusp_el_lost_n; rusp_el_lost_n = 0; return n; }
       long rusp_el_recv_fds(long s, void *out, long max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
-        char buf[1 + RUSP_EL_WS_MAX];
+        char buf[6 + RUSP_EL_WS_MAX];
         struct iovec iov = { buf, sizeof buf };
         struct msghdr m; memset(&m, 0, sizeof m);
         m.msg_iov = &iov; m.msg_iovlen = 1;
@@ -646,9 +693,35 @@ module Rusp
           return 0;
         }
         if (m.msg_flags & MSG_CTRUNC) rusp_el_lost_n++; /* some descriptors did not fit (or were refused) */
-        if (got >= 1 && buf[0] == 'W') {
-          rusp_el_wlen = (long)got - 1;
-          memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_wlen);
+        /* A numbered datagram (a move 'F' or a hand-off 'W'): taken here
+           unless its sender took it back first (it served or refused those
+           connections itself): then its descriptors are closed unread. */
+        int drop = 0;
+        if (got >= 6 && (buf[0] == 'F' || buf[0] == 'W') && rusp_el_b != 0 && rusp_el_me >= 0) {
+          long j = (unsigned char)buf[1];
+          uint32_t seq; memcpy(&seq, buf + 2, 4);
+          if (j < 62 && seq != 0) {
+            uint32_t *p = &rusp_el_wk(rusp_el_b, rusp_el_me)->res[j];
+            uint32_t v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
+            for (;;) {
+              if (v >= seq) { drop = 1; break; }
+              if (__atomic_compare_exchange_n(p, &v, seq, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) break;
+            }
+          }
+        }
+        if (drop) {
+          rusp_el_dropped_n++;
+          for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+            long k = (long)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+            int *fd = (int *)CMSG_DATA(c);
+            for (long q = 0; q < k; q++) close(fd[q]);
+          }
+          return -1;
+        }
+        if (got >= 6 && buf[0] == 'W') {
+          rusp_el_wlen = (long)got - 6;
+          memcpy(rusp_el_wbytes, buf + 6, (size_t)rusp_el_wlen);
         } else if (got >= 1 && buf[0] == 'S') {
           rusp_el_slen = (long)got - 1;
           memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_slen);
@@ -947,6 +1020,11 @@ module Rusp
     ffi_func :rusp_el_parked, [:long, :long], :long
     ffi_func :rusp_el_fd_room, [:long, :long], :long
     ffi_func :rusp_el_fd_take, [:long, :long, :long], :long
+    ffi_func :rusp_el_set_me, [:long, :long], :long
+    ffi_func :rusp_el_last_seq, [], :long
+    ffi_func :rusp_el_resolved, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_reclaim, [:long, :long, :long, :long], :long
+    ffi_func :rusp_el_dropped, [], :long
     ffi_func :rusp_el_fd_give, [:long, :long, :long], :long
     ffi_func :rusp_el_inflight_add, [:long, :long, :long], :long
     ffi_func :rusp_el_lost, [], :long
