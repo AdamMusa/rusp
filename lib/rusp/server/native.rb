@@ -176,12 +176,24 @@ module Rusp
          O_NONBLOCK), which saves three syscalls per connection. Looked
          at once, on its first connection: 0 not yet, 1 yes, 2 no (set
          them on each). */
-      static unsigned char rusp_acc_inherits[4096];
+      /* A buffer allocated on first use, for the C blocks' large buffers:
+         as static arrays they sit between the small written globals and
+         spread them over more pages, each of which a process is charged
+         for once it writes there (most are untouched in a given process). */
+      #include <stdlib.h>
+      void *rusp_lazy_buf(void **slot, size_t n) {
+        if (!*slot) {
+          *slot = calloc(1, n);
+          if (!*slot) abort();
+        }
+        return *slot;
+      }
+      static unsigned char *rusp_acc_inherits_p;
       long rusp_accept(long lfd) {
         int c = accept((int)lfd, NULL, NULL);
         if (c < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR) ? -1 : -2;
         int one = 1;
-        unsigned char *inh = lfd >= 0 && lfd < 4096 ? &rusp_acc_inherits[lfd] : NULL;
+        unsigned char *inh = lfd >= 0 && lfd < 4096 ? (unsigned char *)rusp_lazy_buf((void **)&rusp_acc_inherits_p, 4096) + lfd : NULL;
         if (inh && *inh == 0) {
           int nd = 0, np = 0; socklen_t l = sizeof nd;
           getsockopt(c, IPPROTO_TCP, TCP_NODELAY, &nd, &l);
@@ -259,21 +271,25 @@ module Rusp
          FFI passes no buffer to C: the bytes stay in C's own buffers and
          come back as a binary String (:binstr) or packed integers. The
          compiled build reads into IO::Buffers as before (no extra copy). */
-      static int32_t rusp_ev_out[2 * 1024];
+      static int32_t *rusp_ev_out_p;
+      #define RUSP_EV_OUT ((int32_t *)rusp_lazy_buf((void **)&rusp_ev_out_p, sizeof(int32_t) * 2 * 1024))
       long rusp_wait_ev(long pfd, long max, long timeout_ms) {
-        return rusp_wait(pfd, rusp_ev_out, max, timeout_ms);
+        return rusp_wait(pfd, RUSP_EV_OUT, max, timeout_ms);
       }
       /* Event i of the last rusp_wait_ev: fd in the low 32 bits, kind above. */
       long rusp_ev(long i) {
-        return (long)(((uint64_t)(uint32_t)rusp_ev_out[2 * i + 1] << 32) | (uint32_t)rusp_ev_out[2 * i]);
+        int32_t *ev = RUSP_EV_OUT;
+        return (long)(((uint64_t)(uint32_t)ev[2 * i + 1] << 32) | (uint32_t)ev[2 * i]);
       }
-      static char rusp_rd_buf[65536];
+      #define RUSP_RD_CAP 65536
+      static char *rusp_rd_buf_p;
       static long rusp_rd_res;
       const char *rusp_read_bin(long fd, long cap) {
-        if (cap > (long)sizeof rusp_rd_buf) cap = (long)sizeof rusp_rd_buf;
-        rusp_rd_res = rusp_read(fd, rusp_rd_buf, cap);
+        char *b = (char *)rusp_lazy_buf((void **)&rusp_rd_buf_p, RUSP_RD_CAP);
+        if (cap > RUSP_RD_CAP) cap = RUSP_RD_CAP;
+        rusp_rd_res = rusp_read(fd, b, cap);
         sp_ffi_bin_len = rusp_rd_res > 0 ? (int)rusp_rd_res : 0;
-        return rusp_rd_buf;
+        return b;
       }
       /* What the last rusp_read_bin's read returned (bytes, -1 again, -2 error). */
       long rusp_read_res(void) { return rusp_rd_res; }

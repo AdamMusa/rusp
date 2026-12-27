@@ -193,7 +193,8 @@ module Rusp
       }
       static char *sv_out_p;
       #define sv_out (sv_out_p ? sv_out_p : (sv_out_p = (char *)sv_alloc(SV_TEXT + 1)))
-      static char sv_small[4][1100];
+      static char (*sv_small_p)[1100];
+      #define sv_small (sv_small_p ? sv_small_p : (sv_small_p = (char (*)[1100])sv_alloc(4 * 1100)))
 
       static int64_t sv_now_ms(void) {
         struct timespec ts;
@@ -509,7 +510,7 @@ module Rusp
         o[0] = 0;
         if (!base || i < 0 || i >= SV_REQS) return o;
         sv_req *r = &((sv_board *)(intptr_t)base)->reqs[i];
-        sv_copy_str(o, sizeof sv_small[0], which == 0 ? r->group : which == 1 ? r->id : which == 2 ? r->arg : r->err);
+        sv_copy_str(o, 1100, which == 0 ? r->group : which == 1 ? r->id : which == 2 ? r->arg : r->err);
         return o;
       }
       const char *rusp_sv_req_group(long base, long i) { return sv_req_field(base, i, 0); }
@@ -910,7 +911,8 @@ module Rusp
       static int64_t sv_nc, sv_capc;
       static sv_gr *sv_g;
       static int64_t sv_ng, sv_capg;
-      static int64_t sv_wci[SV_WORKERS]; /* a worker slot's child, +1 (0: none) */
+      static int64_t *sv_wci_p; /* a worker slot's child, +1 (0: none) */
+      #define sv_wci (sv_wci_p ? sv_wci_p : (sv_wci_p = (int64_t *)sv_alloc(sizeof(int64_t) * SV_WORKERS)))
       static sv_board *sv_b;
       static long sv_base;
       static int64_t sv_stall, sv_tel, sv_dirty = 1, sv_hb, sv_pub_ms, sv_shut, sv_t0;
