@@ -19,18 +19,16 @@ module Rusp
 end
 
 module ActionController
-  # ActionController::Renderers.add :name do |obj, options| ... end: kept;
-  # a gem's renderer is called by the gem's own controller methods.
+  # ActionController::Renderers.add :name do |obj, options| ... end: the
+  # block `render name: obj` runs on the controller (Rusp::Controller#render).
   module Renderers
-    RENDERERS = {} #: Hash[Symbol, Proc]
-
     def self.add(key, &block)
-      RENDERERS[key] = block
+      Rusp::Controller::RENDERERS[key] = block
       nil
     end
 
     def self.remove(key)
-      RENDERERS.delete(key)
+      Rusp::Controller::RENDERERS.delete(key)
       nil
     end
   end

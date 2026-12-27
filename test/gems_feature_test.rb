@@ -338,6 +338,95 @@ class GemsTest < Minitest::Test
     end
   end
 
+  # Callbacks, rescue_from handlers and etags given as blocks (with only:,
+  # if: and a lambda) become methods the generated dispatch calls by name
+  # (cli/lowering.rb, the same line); a renderer a gem registers answers
+  # `render name: obj`.
+  def test_block_callbacks_handlers_etags_and_renderers
+    need_spinel
+    dir = app("blocks", "gem \"railsy\"\n", %w[railsy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        before_action(only: :index) { @log = +"before" }
+        before_action :mark, if: -> { params[:mark] == "1" }
+        around_action do |c, action|
+          (@log ||= +"") << ",around"
+          action.call
+        end
+        rescue_from ArgumentError do |e|
+          render plain: "rescued \#{e.message}", status: 422
+        end
+        rescue_from KeyError, with: ->(e) { render plain: "key", status: 409 }
+        etag { "v1" }
+
+        def index
+          render plain: @log
+        end
+
+        def boom
+          raise ArgumentError, "bad"
+        end
+
+        def missing
+          raise KeyError, "k"
+        end
+
+        def shout
+          render shout: "quiet", status: 201
+        end
+
+        def cached
+          render plain: "fresh" if stale?(etag: "page")
+        end
+
+        private
+
+        def mark
+          @log << ",marked"
+        end
+      end
+
+      Rusp.routes do
+        get "/", to: "pages#index"
+        get "/boom", to: "pages#boom"
+        get "/missing", to: "pages#missing"
+        get "/shout", to: "pages#shout"
+        get "/cached", to: "pages#cached"
+      end
+
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    port = (ENV["RUSP_TEST_PORT"] || "12600").to_i + 13
+    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "0" }, File.join(dir, "build/app"), chdir: dir, out: File::NULL, err: File::NULL)
+    begin
+      40.times do
+        break if (Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/up")) rescue nil)
+        sleep 0.25
+      end
+      get = ->(path, h = {}) { Net::HTTP.start("127.0.0.1", port) { |http| http.get(path, h) } }
+      assert_equal "before,around", get.("/").body
+      assert_equal "before,marked,around", get.("/?mark=1").body
+      r = get.("/boom")
+      assert_equal ["422", "rescued bad"], [r.code, r.body]
+      r = get.("/missing")
+      assert_equal ["409", "key"], [r.code, r.body]
+      r = get.("/shout")
+      assert_equal ["201", "QUIET!"], [r.code, r.body]
+      r = get.("/cached")
+      assert_equal "fresh", r.body
+      tag = r["ETag"].to_s
+      refute_empty tag
+      assert_equal "304", get.("/cached", { "If-None-Match" => tag }).code
+    ensure
+      Process.kill("TERM", pid)
+      Process.wait(pid)
+    end
+  end
+
   # Lines the source scan read as mixins or run-time loading that are not:
   # an object's own method named prepend, a `K.singleton_class.prepend(M)`
   # and a `K.include M` on constants, `included`/`include_private` words,

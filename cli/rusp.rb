@@ -3626,6 +3626,7 @@ module RuspCLI
     attr_accessor :arounds #: Array[String]
     attr_accessor :handlers #: Array[String]
     attr_accessor :includes #: Array[String]
+    attr_accessor :etaggers #: Array[String]
 
     def initialize(name, parent, is_module)
       @name = name
@@ -3645,6 +3646,8 @@ module RuspCLI
       @handlers.pop
       @includes = [""]
       @includes.pop
+      @etaggers = [""]
+      @etaggers.pop
     end
   end
 
@@ -3694,7 +3697,9 @@ module RuspCLI
       st_priv = [false]
       st_priv.pop
       heredoc = ""
-      File.read(f).each_line do |raw|
+      # (callbacks, handlers and etags given as blocks read as the methods
+      # the build makes of them: cli/lowering.rb)
+      lower_controller_blocks(File.read(f), cb_key(f)).each_line do |raw|
         line = raw.chomp
         unless heredoc.empty?
           heredoc = "" if line.strip == heredoc
@@ -3769,6 +3774,11 @@ module RuspCLI
           end
           next
         end
+        # (a lowered block: `before_action :rusp_cb_k_1; def rusp_cb_k_1` defines the method too)
+        if (lm = line.match(/;\s*def\s+(rusp_(?:cb|rescue|etag)_\w+)(\(([^)]*)\))?/))
+          info.params[lm[1].to_s] = lm[3].to_s.strip
+          info.privates << lm[1].to_s unless info.privates.include?(lm[1].to_s)
+        end
         if (m = line.match(/\A\s*(\w+)\s*\(?\s*(.*)\z/))
           word = m[1].to_s
           if CALLBACK_DECLS.include?(word)
@@ -3784,6 +3794,8 @@ module RuspCLI
             end
           elsif word == "include"
             m[2].to_s.scan(/[A-Z][\w:]*/).each { |inc| info.includes << inc.to_s }
+          elsif word == "etag"
+            decl_names(m[2].to_s).each { |n| info.etaggers << n unless info.etaggers.include?(n) }
           end
         end
       end
@@ -3935,7 +3947,15 @@ module RuspCLI
       handlers = handlers[0, 0].to_a if info.handlers.empty? && own_mods.none? { |mi| !mi.handlers.empty? }
       arounds = arounds[0, 0].to_a if info.arounds.empty? && own_mods.none? { |mi| !mi.arounds.empty? }
       actions = actions[0, 0].to_a unless own_actions
+      etags = [""].first(0)
+      chain.reverse_each { |c| c.etaggers.each { |n| etags << n unless etags.include?(n) } }
+      mods.each { |mi| mi.etaggers.each { |n| etags << n unless etags.include?(n) } }
       code << "class #{info.name}\n"
+      unless etags.empty?
+        code << "  def rusp_etag_parts\n    out = +\"\"\n"
+        etags.each { |n| code << "    out << Rusp.etag_source(#{n}) << \"|\"\n" }
+        code << "    out\n  end\n\n"
+      end
       code << dispatch_pair("action", actions, "", "") { |a| a }
       code << dispatch_pair("callback", callbacks, "", "") { |n| n }
       code << around_dispatch(arounds)
@@ -4049,7 +4069,7 @@ module RuspCLI
     main << "$rusp_default_env = \"production\"\n" # a release build: RUSP_ENV unset means production
     main << gem_lines
     loaded = false
-    gen_render_json(File.read(path)).each_line do |line|
+    gen_render_json(lower_controller_blocks(File.read(path), cb_key(path))).each_line do |line| # blocks as methods (cli/lowering.rb)
       if !loaded && line.match?(/\ARusp\.run\b/)
         main << "require_relative #{gen.dump}\n"
         loaded = true
@@ -4209,7 +4229,8 @@ module RuspCLI
         # relation chains on a model class: built once per worker (gen_class_sites);
         # plain `render json: x` calls without render's keyword handling (gen_render_json)
         src = File.read(f)
-        out = uses_db ? gen_class_sites(rt_rewrite(src, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(src, f)
+        low = lower_controller_blocks(src, cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
+        out = uses_db ? gen_class_sites(rt_rewrite(low, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(low, f)
         out = gen_render_json(out)
         if out != src
           dest = File.join("build", f.sub(/\Aapp\//, ""))

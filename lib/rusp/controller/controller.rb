@@ -124,6 +124,15 @@ module Rusp
   CALLBACKS = []
   RESCUE_RULES = []
 
+  # Compiled in only for a build whose gems use the provided controller API
+  # (rusp build passes -D RUSP_RENDERERS=true, cli/gems.rb).
+  RUSP_RENDERERS = false unless defined?(RUSP_RENDERERS)
+
+  class Controller
+    # Renderers a gem registers (lib/rusp/provided/action_controller.rb), by name.
+    RENDERERS = {} #: Hash[Symbol, Proc]
+  end
+
   # Controller classes by name ("Api::PostsController" => the class). Filled
   # with literal assignments: by the code `rusp build` generates for the
   # app's controllers, and by the framework for its own (/up, /rusp/jobs).
@@ -206,6 +215,13 @@ module Rusp
     end
 
     # rescue_from RecordNotFound, with: :not_found  (handler takes the error)
+    # etag { current_user.id }: rusp build makes the block a method
+    # (rusp_etag_...) and generates rusp_etag_parts, which fresh_when and
+    # stale? fold into the ETag; the declaration itself records nothing.
+    def self.etag(*names)
+      nil
+    end
+
     def self.rescue_from(klass, with:)
       RESCUE_RULES << RescueRule.new(self.name, klass, with.to_s)
     end
@@ -589,6 +605,21 @@ module Rusp
     # In a view: render "posts/post", post: p / render partial: "x", collection: list
     def render(template = nil, json: nil, plain: nil, html: nil, body: nil, status: 200, content_type: nil,
                location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, **rest)
+      # `render name: obj` for a renderer registered under that name
+      # (RENDERERS, filled by a gem): the block runs on the controller with
+      # the object and the other options
+      if RUSP_RENDERERS && !rest.empty? && !RENDERERS.empty?
+        rest.each do |k, v|
+          blk = RENDERERS[k]
+          next if blk.nil?
+          opts = rest.reject { |k2, _v| k2 == k }
+          opts[:status] = status unless status == 200
+          opts[:layout] = layout unless layout.nil?
+          opts[:location] = location unless location.nil?
+          opts[:content_type] = content_type unless content_type.nil?
+          return instance_exec(v, opts, &blk)
+        end
+      end
       unless partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view
         return render_partial_value((partial || template).to_s, collection, locals, object, rest)
       end
@@ -770,6 +801,10 @@ module Rusp
       src = +""
       src << Rusp.etag_source(record) unless record.nil?
       src << "|" << Rusp.etag_source(etag) unless etag.nil?
+      unless src.empty?
+        parts = rusp_etag_parts # the class's `etag { }` blocks (generated)
+        src << "|" << parts unless parts.empty?
+      end
       tag = ""
       unless src.empty?
         src << "|" << $rusp_views_digest
@@ -786,6 +821,13 @@ module Rusp
       h["Cache-Control"] = public ? "public" : "max-age=0, private, must-revalidate" unless h.key?("Cache-Control")
       head(:not_modified) if rusp_fresh?(tag, lm)
       nil
+    end
+
+    # The values of the class's `etag { }` blocks, joined (rusp build
+    # generates it for a controller that declares any).
+    #: () -> String
+    def rusp_etag_parts
+      ""
     end
 
     # if stale?(@post) ... render ... end   (false after answering 304)

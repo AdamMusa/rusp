@@ -278,11 +278,12 @@ module RuspCLI
         # (the files the program loads: placements only for what runs)
         next unless g.paths.empty? || g.paths.include?(f)
         src = File.read(f)
-        next unless src.include?("on_load") || src.include?("Zeitwerk::Loader")
+        blocks = lower_controller_blocks(src, cb_key(f)) # a concern's callbacks given as blocks
+        next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || blocks != src
         if defined.empty?
           files.each { |x| lower_constants(File.read(x).lines).each { |c| defined << c[0].to_s } }
         end
-        cur = src
+        cur = blocks
         hooked = lower_hooks(cur, defined, $rusp_cli_hook_mixins)
         cur = hooked unless hooked.empty?
         root = roots.find { |r| f.start_with?(r + "/") }.to_s
@@ -319,5 +320,153 @@ module RuspCLI
       out << (on == "ActionController::Base" ? "#{l}\n" : "#{l} if defined?(#{on})\n")
     end
     out
+  end
+end
+
+module RuspCLI
+  # ---- controller blocks as methods ---------------------------------------------
+  #
+  # A controller's (or a concern's) callbacks, handlers and ETag parts
+  # given as blocks become methods the generated dispatch calls by name,
+  # on the same line, so line numbers stay:
+  #
+  #   before_action(only: :show) do |c|       before_action :rusp_cb_1a2b3c_1, only: :show; def rusp_cb_1a2b3c_1; c = self
+  #     ...                              ->     ...
+  #   end                                     end
+  #   after_action :log, if: -> { ok? }      after_action :rusp_cb_1a2b3c_2; def rusp_cb_1a2b3c_2; return unless (ok?); log; end
+  #   around_action { |c, a| t { a.call } }   around_action :rusp_cb_1a2b3c_3; def rusp_cb_1a2b3c_3; c = self; a = proc { yield }; t { a.call }; end
+  #   rescue_from E do |e| ... end           rescue_from E, with: :rusp_rescue_1a2b3c_4; def rusp_rescue_1a2b3c_4(e)
+  #   rescue_from E, with: ->(e) { x }        rescue_from E, with: :rusp_rescue_1a2b3c_5; def rusp_rescue_1a2b3c_5(e) = (x)
+  #   etag { current_user&.id }               etag :rusp_etag_1a2b3c_6; def rusp_etag_1a2b3c_6 = (current_user&.id)
+  #
+  # if:/unless: take a Symbol or a block without parameters (or with the
+  # controller as its one); a declaration this cannot read is left as written.
+  CB_WORDS = %w[before_action after_action around_action prepend_before_action append_before_action prepend_after_action
+                append_after_action prepend_around_action append_around_action]
+
+  # The condition of an if:/unless: value as Ruby, "" when it is not one this reads.
+  #: (String) -> String
+  def self.cb_condition(v)
+    v = v.strip
+    return v.delete_prefix(":") if v.match?(/\A:[a-z_]\w*[?!]?\z/)
+    if (m = v.match(/\A(?:->|proc|lambda)\s*(?:\(\s*(\w*)\s*\)|\{\s*\|\s*(\w*)\s*\|)?\s*\{?\s*(.*?)\s*\}\z/))
+      body = m[3].to_s
+      prm = m[1].to_s.empty? ? m[2].to_s : m[1].to_s
+      return "" if body.empty?
+      return prm.empty? ? "(#{body})" : "(#{prm} = self; #{body})"
+    end
+    ""
+  end
+
+  # [the options kept, the guard] of a declaration's options; nil guard when unreadable.
+  #: (String) -> Array[String]
+  def self.cb_options(opts)
+    keep = [""].first(0)
+    guard = [""].first(0)
+    gems_split_args(opts).each do |o|
+      if (m = o.match(/\A(if|unless):\s*(.+)\z/))
+        c = cb_condition(m[2].to_s)
+        return ["", "?"] if c.empty?
+        guard << (m[1].to_s == "if" ? c : "!#{c}")
+      else
+        keep << o
+      end
+    end
+    [keep.join(", "), guard.join(" && ")]
+  end
+
+  # The parameter bindings a block's params get: the controller, then (around) the rest of the chain.
+  #: (String, bool) -> String
+  def self.cb_binds(params, around)
+    ps = params.split(",").map { |p| p.strip }.reject { |p| p.empty? }
+    out = +""
+    out << "#{ps[0]} = self; " if ps.size > 0
+    out << "#{ps[1]} = proc { yield }; " if around && ps.size > 1
+    out
+  end
+
+  #: (String, String) -> String
+  def self.lower_controller_blocks(src, key)
+    return src unless src.match?(/_action\b|rescue_from|^\s*etag\b/)
+    words = CB_WORDS.join("|")
+    n = 0
+    out = +""
+    body_of = -1     # inside a lowered do-block's body: the block's indentation
+    body_indent = -1 # ...and its statements' (a `next` there leaves the method: `return`)
+    src.each_line do |raw|
+      line = raw
+      code = gen_strip_comment(raw.chomp)
+      ind = " " * (code.length - code.lstrip.length)
+      if body_of >= 0
+        if ind.length == body_of && code.strip.match?(/\Aend\b/)
+          body_of = -1
+        elsif !code.strip.empty?
+          body_indent = ind.length if body_indent < 0
+          line = raw.sub(/\bnext\b/, "return") if ind.length == body_indent && code.match?(/\A\s*next\b/)
+        end
+        out << line
+        next
+      end
+      if (m = code.match(/\A\s*(#{words})\b\s*(?:\(\s*([^()]*?)\s*\)|([^{(]*?))\s*(do|\{)\s*(?:\|([^|]*)\|)?(.*)\z/)) &&
+         (m[4].to_s == "do" ? m[6].to_s.strip.empty? : m[6].to_s.rstrip.end_with?("}"))
+        word = m[1].to_s
+        o = cb_options((m[2].to_s.empty? ? m[3].to_s : m[2].to_s).strip.delete_suffix(","))
+        if o[1] != "?"
+          n += 1
+          name = "rusp_cb_#{key}_#{n}"
+          around = word.include?("around")
+          guard = o[1].empty? ? "" : (around ? "return yield unless #{o[1]}; " : "return unless #{o[1]}; ")
+          head = "#{ind}#{word} :#{name}#{o[0].empty? ? "" : ", " + o[0]}; def #{name}; #{guard}#{cb_binds(m[5].to_s, around)}"
+          if m[4].to_s == "do"
+            line = head.rstrip.delete_suffix(";") + "\n"
+            body_of = ind.length
+            body_indent = -1
+          else
+            body = m[6].to_s.rstrip.delete_suffix("}").strip
+            line = "#{head}#{body}; end\n"
+          end
+        end
+      elsif (m = code.match(/\A\s*(#{words})\s+((?::[a-z_]\w*[?!]?\s*,\s*)+)(.*\b(?:if|unless):.*)\z/))
+        word = m[1].to_s
+        names = m[2].to_s.scan(/:([a-z_]\w*[?!]?)/).map { |x| x[0].to_s }
+        o = cb_options(m[3].to_s)
+        if o[1] != "?" && !o[1].empty? && (!word.include?("around") || names.size == 1)
+          n += 1
+          name = "rusp_cb_#{key}_#{n}"
+          body = word.include?("around") ? "return yield unless #{o[1]}; #{names[0]} { yield }" : "return unless #{o[1]}; #{names.join("; ")}"
+          line = "#{ind}#{word} :#{name}#{o[0].empty? ? "" : ", " + o[0]}; def #{name}; #{body}; end\n"
+        end
+      elsif (m = code.match(/\A\s*rescue_from\s+([^{]*?)\s*(?:do\s*(?:\|\s*(\w*)\s*\|)?\s*\z|\{\s*(?:\|\s*(\w*)\s*\|)?(.*)\}\s*\z)/)) && !m[1].to_s.include?("with:")
+        n += 1
+        name = "rusp_rescue_#{key}_#{n}"
+        prm = m[2].to_s.empty? ? m[3].to_s : m[2].to_s
+        prm = "rusp_error" if prm.empty?
+        klasses = m[1].to_s.strip.delete_suffix(",")
+        if code.match?(/\{/) && !code.match?(/\bdo\b\s*(\|[^|]*\|)?\s*\z/)
+          line = "#{ind}rescue_from #{klasses}, with: :#{name}; def #{name}(#{prm}) = (#{m[4].to_s.strip})\n"
+        else
+          line = "#{ind}rescue_from #{klasses}, with: :#{name}; def #{name}(#{prm})\n"
+        end
+      elsif (m = code.match(/\A\s*rescue_from\s+(.*?),\s*with:\s*(?:->|proc|lambda)\s*(?:\(\s*(\w*)\s*\))?\s*\{\s*(?:\|\s*(\w*)\s*\|)?(.*)\}\s*\z/))
+        n += 1
+        name = "rusp_rescue_#{key}_#{n}"
+        prm = m[2].to_s.empty? ? m[3].to_s : m[2].to_s
+        prm = "rusp_error" if prm.empty?
+        line = "#{ind}rescue_from #{m[1]}, with: :#{name}; def #{name}(#{prm}) = (#{m[4].to_s.strip})\n"
+      elsif (m = code.match(/\A\s*etag\s*(?:\{\s*(.*)\}\s*|do\s*)\z/))
+        n += 1
+        name = "rusp_etag_#{key}_#{n}"
+        line = m[1].nil? || code.match?(/\bdo\s*\z/) ? "#{ind}etag :#{name}; def #{name}\n" : "#{ind}etag :#{name}; def #{name} = (#{m[1].to_s.strip})\n"
+      end
+      out << line
+    end
+    out
+  end
+
+  # The key a file's generated names carry (stable: the dispatch's scan and
+  # the compiled copy name the same methods).
+  #: (String) -> String
+  def self.cb_key(file)
+    Rusp::Digest::SHA256.hexdigest(file.sub(/\A#{Regexp.escape(Dir.pwd)}\//, ""))[0, 6]
   end
 end
