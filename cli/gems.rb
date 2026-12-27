@@ -1414,7 +1414,9 @@ module RuspCLI
     ENV["RUSP_GEMS_PROBE_DIRS"] = gems_roots(found).join("\n")
     ENV["RUSP_WEBSOCKETS"] = "1"
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
-    out = capture([RUSP_CLI, "build", app, "-o", out_c])
+    # (--verbose: Spinel's own output, where its refusal lines are, comes
+    # back with the stages)
+    out = capture([RUSP_CLI, "build", app, "-o", out_c, "--verbose"])
     ENV.delete("RUSP_GEMS_PROBE")
     ENV.delete("RUSP_GEMS_PROBE_DIRS")
     ok = File.exist?(out_c)

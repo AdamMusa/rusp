@@ -185,6 +185,13 @@ module Rusp
     0
   end
 
+  # What `bin/<app> db:migrate` says when nothing was pending (rusp/record
+  # redefines it with the app's migrations).
+  #: () -> String
+  def self.nothing_to_migrate
+    "Nothing to migrate: the app has no database"
+  end
+
   # What a writable database's boot_database runs last (rusp/jobs: the job
   # tables). A plain redefinition, not an alias chain (see DB.sql_ran).
   def self.after_boot_database
