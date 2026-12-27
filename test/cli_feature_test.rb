@@ -96,10 +96,13 @@ class CliTest < Minitest::Test
     bin = File.join(APP, "bin/shop")
     run = ->(*a) { Open3.capture2e(env, bin, *a, chdir: APP) }
     out, = run.call("db:migrate")
-    assert_match "2 migration(s) applied", out
+    assert_match(/^== \d+ CreateProducts: migrating =+$/, out)
+    assert_match(/^-- create_table\(:products\)\n   -> \d+\.\d{4}s$/, out)
+    assert_match(/^== \d+ AddSkuToProducts: migrated \(\d+\.\d{4}s\) =+$/, out)
     out, = run.call("db:rollback")
-    assert_match "rolled back", out
-    assert_match "add sku to products", out
+    assert_match(/^== \d+ AddSkuToProducts: reverting =+$/, out)
+    assert_match(/^-- remove_column\(:products, :sku\)$/, out)
+    assert_match(/AddSkuToProducts: reverted/, out)
     out, = run.call("db:status")
     assert_match(/up\s+\d+\s+create products/, out)
     assert_match(/down\s+\d+\s+add sku to products/, out)

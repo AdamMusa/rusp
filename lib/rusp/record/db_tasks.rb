@@ -29,7 +29,7 @@ module Rusp
       task = argv.find { |a| a.start_with?("db:") && a != "db:migrate" }
       if task.nil? && argv.include?("db:migrate") && Rusp.version_arg >= 0
         Rusp.migrate!(Rusp.version_arg)
-        puts "migrated to #{Rusp.version_arg}"
+        puts "migrated to #{Rusp.version_arg}" unless $rusp_migrate_say
         exit(0)
       end
       return if task.nil?
@@ -55,12 +55,16 @@ module Rusp
         when "db:migrate:redo"
           rollback(step_arg(argv))
           n = Rusp.migrate!
-          puts "#{n} migration(s) applied"
+          puts "#{n} migration(s) applied" unless $rusp_migrate_say
         when "db:migrate:up", "db:migrate:down"
           v = Rusp.version_arg
           raise Rusp::Error, "#{task} needs VERSION=" if v < 0
           n = Rusp.migrate_one!(v, task == "db:migrate:up")
-          puts n == 0 ? "#{v} was already #{task == "db:migrate:up" ? "up" : "down"}" : "#{task == "db:migrate:up" ? "migrated" : "rolled back"} #{v} #{name_of(v)}"
+          if n == 0
+            puts "#{v} was already #{task == "db:migrate:up" ? "up" : "down"}"
+          elsif !$rusp_migrate_say # (else it printed itself)
+            puts "#{task == "db:migrate:up" ? "migrated" : "rolled back"} #{v} #{name_of(v)}"
+          end
         when "db:schema:load"
           v = Rusp.load_schema!
           puts "loaded db/schema.rb (version #{v})"
@@ -103,6 +107,7 @@ module Rusp
       done = Rusp.applied_versions.reverse.first(steps)
       steps = done.size
       n = Rusp.rollback!(steps)
+      return if $rusp_migrate_say # (each one printed itself)
       done.first(n).each { |v| puts "rolled back #{v} #{name_of(v)}" }
       puts "#{n} migration(s) rolled back"
     end

@@ -341,10 +341,18 @@ module Rusp
   # The secret's warnings and the "listening on" line: logged by the
   # master once its first worker is forked (Supervisor#run), or before a
   # lone process starts serving.
+  # In development (text logs, not a reload) it is the block `rusp server`
+  # shows under its own boot lines: version, environment, pid, the address,
+  # how to stop.
   def self.boot_log(cfg)
     Rusp.check_secret
-    log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
-        "(#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)")
+    shape = "#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes"
+    if Rusp.env.development? && !Logging.json? && ENV["RUSP_OLD_PIDS"].to_s.empty?
+      puts "* Rusp #{VERSION} (#{shape})\n*  Environment: #{Rusp.env}\n*          PID: #{Native.rusp_getpid}\n" \
+           "* Listening on http://#{cfg.host}:#{cfg.port}\nUse Ctrl-C to stop"
+    else
+      log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} (#{shape})")
+    end
     $stdout.flush
   end
 
@@ -396,7 +404,7 @@ module Rusp
     return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
       n = boot_database(true)
-      puts "#{n} migration(s) applied"
+      puts "#{n} migration(s) applied" unless $rusp_migrate_say # (each one printed itself)
       return
     end
     # Pending migrations (and the job tables, search indexes) are set up

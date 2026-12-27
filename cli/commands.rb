@@ -613,20 +613,20 @@ module RuspCLI
     end
     return run_app(["routes"], {}, true) if grep.empty? && ctrl.empty? && !expanded && !unused
     bin = build("app", true)
-    rows = [["", "", ""]].first(0) # [verb, path, target]
+    rows = [["", "", "", ""]].first(0) # [prefix, verb, path, target]: the app's table, header left out
     capture([bin, "routes"]).each_line do |l|
-      m = l.chomp.match(/\A([A-Z][A-Z|,]*)\s+(\S+)\s+(.+?)\s*\z/)
-      rows << [m[1].to_s, m[2].to_s, m[3].to_s] if m
+      m = l.chomp.match(/\A\s*(?:([a-z_]\w*)\s+)?([A-Z][A-Z|,]*)\s+(\S+)\s+(.+?)\s*\z/)
+      rows << [m[1].to_s, m[2].to_s, m[3].to_s, m[4].to_s] if m
     end
     unless grep.empty?
       g = grep.downcase
-      rows = rows.select { |r| (r[0] + " " + r[1] + " " + r[2]).downcase.include?(g) }
+      rows = rows.select { |r| (r[0] + " " + r[1] + " " + r[2] + " " + r[3]).downcase.include?(g) }
     end
     unless ctrl.empty?
       c = underscore(ctrl.gsub("::", "/")).delete_suffix("_controller")
-      rows = rows.select { |r| r[2].start_with?(c + "#") }
+      rows = rows.select { |r| r[3].start_with?(c + "#") }
     end
-    rows = rows.select { |r| route_unused?(r[2]) } if unused
+    rows = rows.select { |r| route_unused?(r[3]) } if unused
     if rows.empty?
       say unused ? "No unused routes." : "No routes match."
       return
@@ -637,15 +637,14 @@ module RuspCLI
     if expanded
       rows.each_with_index do |r, n|
         say "--[ Route #{n + 1} ]#{"-" * 30}"
-        say "Verb              | #{r[0]}"
-        say "URI               | #{r[1]}"
-        say "Controller#Action | #{r[2]}"
+        say "Prefix            | #{r[0]}"
+        say "Verb              | #{r[1]}"
+        say "URI               | #{r[2]}"
+        say "Controller#Action | #{r[3]}"
       end
       return
     end
-    w0 = rows.map { |r| r[0].length }.max.to_i
-    w1 = rows.map { |r| r[1].length }.max.to_i
-    rows.each { |r| say "#{r[0].ljust(w0)} #{r[1].ljust(w1)} #{r[2]}" }
+    route_sheet(rows) # cli/ui.rb
   end
 
   # A route to controller#action whose controller has no such method and
