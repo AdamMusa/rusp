@@ -22,10 +22,6 @@ case " $ID ${ID_LIKE:-} " in
     zypper -n -q install ruby gcc curl gzip tar >/dev/null ;;
   *) echo "install_test_distro: no package list for $ID" >&2; exit 1 ;;
 esac
-# openSUSE's RubyGems names executables after the Ruby (rusp.ruby4.0) unless
-# told otherwise; the test runs `rusp`, as `gem install --no-format-executable` names it
-printf 'gem: --no-format-executable\n' > /etc/rusp-test-gemrc
-export GEMRC=/etc/rusp-test-gemrc
 ruby --version
 cc --version | head -1
 ldd --version 2>&1 | head -1

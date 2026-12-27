@@ -31,7 +31,10 @@ elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 trap cleanup EXIT
 
 step "gem install $(basename "$GEM") (scratch HOME $HOME)"
-gem install --local --no-document "$GEM"
+# (--no-format-executable: the command is `rusp` even where RubyGems would
+# name it after the Ruby, as openSUSE's does)
+gem install --local --no-document --no-format-executable "$GEM"
+command -v rusp >/dev/null || { ls -la "$WORK/gems/bin"; echo "FAIL: gem install made no rusp command"; exit 1; }
 rusp --version
 
 step "rusp check --fix${ASSETS:+ --from $ASSETS}"
