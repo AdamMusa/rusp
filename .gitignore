@@ -76,3 +76,5 @@ test/fixtures/**/rusp.lock
 # what rusp build and rusp server write in an example app (log/build.log, the
 # development log)
 examples/**/log/
+# what a rusp build run from the checkout writes (log/build.log)
+/log/
