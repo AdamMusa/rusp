@@ -636,8 +636,10 @@ module Rusp
               if (rl.rlim_max != RLIM_INFINITY && rl.rlim_cur > rl.rlim_max) rl.rlim_cur = rl.rlim_max;
               setrlimit(RLIMIT_NOFILE, &rl);
             }
-            int moved = fcntl(lm_ctl, F_DUPFD, (int)(hi + 1)); /* (out of the way of the numbers it takes) */
-            if (moved >= 0) { close(lm_ctl); lm_ctl = moved; }
+            if (lm_ctl <= hi) { /* (out of the way of the numbers it takes) */
+              int moved = fcntl(lm_ctl, F_DUPFD, (int)(hi + 1));
+              if (moved >= 0) { close(lm_ctl); lm_ctl = moved; }
+            }
             for (long i = 0; i < nfds; i++) fds[i] = -1;
           }
           for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c)) {
@@ -646,6 +648,9 @@ module Rusp
             int *in = (int *)CMSG_DATA(c);
             for (int i = 0; i < k; i++) {
               if (got < nfds) {
+                /* most arrive under the number they had (both ends of this socket
+                   sit high, so the numbers below are taken in the same order) */
+                if (in[i] == (int)rusp_lm_fd_at(got)) { fds[got++] = in[i]; continue; }
                 int hi = fcntl(in[i], F_DUPFD, lm_ctl + 1);
                 close(in[i]);
                 fds[got++] = hi;
@@ -657,6 +662,7 @@ module Rusp
         for (long i = 0; i < nfds && i < got; i++) {
           int want = (int)rusp_lm_fd_at(i);
           if (fds[i] < 0) continue;
+          if (fds[i] == want) { fcntl(want, F_SETFD, (int)rusp_lm_fd_flags(i)); continue; }
           if (dup2(fds[i], want) == want) fcntl(want, F_SETFD, (int)rusp_lm_fd_flags(i));
           close(fds[i]);
         }
@@ -799,6 +805,10 @@ module Rusp
         int sv[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { munmap(a, size); return; }
         rusp_shm_init(a, (long)size);
+        for (int k = 0; k < 2; k++) { /* high numbers: the first child's own descriptors keep the low ones in order */
+          int hi = fcntl(sv[k], F_DUPFD, 200);
+          if (hi >= 0) { close(sv[k]); sv[k] = hi; }
+        }
         lm_argv0 = argv[0];
         lm_argv = argv;
         if (sigsetjmp(lm_jb, 0) != 0) return; /* a process the master started: on with the program */
