@@ -71,11 +71,12 @@ write_frag("frag_route.c", fragment("lib/rusp/routing/router.rb", "module RouteN
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
 b = sq.index("/* Cells appended straight to an output buffer") or abort("native fuzz: no end of rusp_rr_* in sqlite.rb")
-# (with the sqlite3 declarations it uses: its row loop steps statements;
-# the harness links the system library, never calling it)
-d0 = sq.index("typedef struct sqlite3 sqlite3;") or abort("native fuzz: no sqlite3 declarations in sqlite.rb")
-d1 = sq.index("\n", sq.index("#define RUSP_SQ_ST(h)") || abort("native fuzz: no RUSP_SQ_ST in sqlite.rb"))
-write_frag("frag_rr.c", "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\n" + sq[d0..d1] + sq[a...b])
+rr = sq[a...b]
+# (rusp_rr_capture copies a SQLite statement's row into a store: it needs
+# sqlite3, so the fragment leaves it out)
+c0 = rr.index("/* The query cache's rows (Record.rusp_rows_of)") or abort("native fuzz: no rusp_rr_capture in sqlite.rb")
+c1 = rr.index("/* Reads the store from its first row again") or abort("native fuzz: no rusp_rr_rewind in sqlite.rb")
+write_frag("frag_rr.c", "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\n" + rr[0...c0] + rr[c1..])
 FileUtils.cp(File.join(__dir__, "native_harness.c"), DIR)
 
 # ---- seeds ---------------------------------------------------------------------
@@ -286,7 +287,7 @@ Dir.chdir(DIR)
 cc = ENV["CC"] || "cc"
 flags = %w[-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wno-unused-function]
 log = File.join(DIR, "compile.log")
-system(cc, *flags, "native_harness.c", "-o", "native_harness", "-lsqlite3", out: log, err: log) ||
+system(cc, *flags, "native_harness.c", "-o", "native_harness", out: log, err: log) ||
   abort("native fuzz: compiling the harness failed:\n" + File.read(log).lines.last(30).join)
 env = { "ASAN_OPTIONS" => "detect_leaks=0:abort_on_error=1" }
 puts "native fuzz: seed #{SEED}, #{ITERS} inputs per target, ASan+UBSan"
