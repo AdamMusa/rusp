@@ -670,7 +670,11 @@ module RuspCLI
     have = spinel_revision
     pin_src = in_app && !lock_spinel(".").empty? ? "rusp.lock" : "SPINEL_VERSION"
     usable = !have.empty?
-    if have.empty?
+    why = have.empty? && File.exist?(bin) ? RuspLoad.problem(bin) : ""
+    if !why.empty?
+      check_add(probs, "spinel", "", "", "", "Spinel (#{bin}) does not start: #{why.lines.first.to_s.strip}", why.lines.last.to_s.strip)
+      steps << ["spinel", "FAIL", "does not start: #{why.lines.first.to_s.strip}"]
+    elsif have.empty?
       check_add(probs, "spinel", "", "", "", "no working Spinel (#{bin})", "rusp check --fix (clones and builds Spinel #{want[0, 12]} into #{spinel_cache_root})")
       steps << ["spinel", "FAIL", "not found"]
     elsif !spinel_matches?(have, want) && !(in_app && ENV["RUSP_SPINEL_UNLOCKED"] == "1")
@@ -692,7 +696,12 @@ module RuspCLI
       steps << ["spinel", "ok", "#{have} (#{bin}), the revision of #{pin_src} (#{wanted_spinel_repo})"]
     end
     flux = dev_interpreter
-    if flux.empty?
+    why = flux.empty? ? "" : RuspLoad.problem(flux) # each program run once: does it load here?
+    if !why.empty?
+      check_add(probs, "fluxpinel", "", "", "", "Fluxpinel (#{flux}) does not start: #{why.lines.first.to_s.strip}; rusp server recompiles on every change until it does",
+                why.lines.last.to_s.strip)
+      steps << ["fluxpinel", "FAIL", "does not start: #{why.lines.first.to_s.strip}"]
+    elsif flux.empty?
       fix = have.empty? || spinel_in_cache? || !spinel_matches?(have, want) ? "rusp check --fix (make fluxpinel)" : "(cd #{File.dirname(bin)} && make fluxpinel)"
       check_add(probs, "fluxpinel", "", "", "", "Fluxpinel, Spinel's interpreter, is not built: rusp server recompiles on every change, rusp console cannot run", fix)
       steps << ["fluxpinel", "FAIL", "not built"]

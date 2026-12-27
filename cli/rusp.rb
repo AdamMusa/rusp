@@ -6065,9 +6065,15 @@ module RuspCLI
     cli = RUSP_CLI
     dev_frontend_start # cli/frontend.rb: Vite's dev server beside the app
     interp = dev_interpreter
-    return dev_server_interpreted(cli, interp) unless interp.empty?
-    say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
-    say "              Build it once for instant reloads: (cd $SPINEL_DIR && make fluxpinel)"
+    why = interp.empty? ? "" : RuspLoad.problem(interp)
+    return dev_server_interpreted(cli, interp) if why.empty? && !interp.empty?
+    if why.empty?
+      say "        note  no Fluxpinel interpreter found: every change recompiles (about a minute)."
+      say "              Build it once for instant reloads: (cd $SPINEL_DIR && make fluxpinel)"
+    else
+      say "        note  Fluxpinel (#{interp}) does not start on this machine, so every change recompiles (about a minute):"
+      why.each_line { |l| say "              #{l.chomp}" }
+    end
     built = "build/#{app_name}-dev"
     run = File.join(Dir.pwd, "build/#{app_name}-dev-run")
     stamp = dev_stamp
@@ -6540,6 +6546,7 @@ require_relative "environments"
 require_relative "gems"
 require_relative "spinel_lock"
 require_relative "check"
+require_relative "load_problem"
 require_relative "compat"
 require_relative "integrations"
 require_relative "commands"

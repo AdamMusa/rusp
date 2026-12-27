@@ -317,6 +317,19 @@ module RuspLauncher
         say "  done  Spinel #{rev[0, 12]} with Fluxpinel: built from source in #{spinel_root}"
       end
     end
+    unless dry
+      spin_dir = File.dirname(installed(rev).to_s)
+      if ENV["SPINEL"].to_s.empty? && installed(rev)
+        why = load_problem(File.join(spin_dir, "bin/spinel"), fw)
+        unless why.empty?
+          warn "rusp: Spinel #{rev[0, 12]} does not start on this machine:\n  #{why.gsub("\n", "\n  ")}"
+          exit(1)
+        end
+        why = load_problem(File.join(spin_dir, "bin/fluxpinel"), fw)
+        say "  note  Fluxpinel does not start on this machine (rusp server recompiles on every change until it does):\n" \
+            "        #{why.gsub("\n", "\n        ")}" unless why.empty?
+      end
+    end
     sq = File.join(dir, "sqlite")
     if File.exist?(sq)
       say "  done  SQLite: there already (#{sq})"
@@ -348,8 +361,23 @@ module RuspLauncher
         say "  note  #{why}: compiling it from the framework with Spinel (about a minute, once)"
       end
     end
+    why = dry || !executable?(File.join(cli, "rusp")) ? "" : load_problem(File.join(cli, "rusp"), fw)
+    unless why.empty?
+      warn "rusp: the rusp command #{v} does not start on this machine:\n  #{why.gsub("\n", "\n  ")}"
+      exit(1)
+    end
     keep = File.join(dir, "toolchain.json")
     FileUtils.cp(tc_path, keep) if !dry && File.expand_path(tc_path) != keep && !File.exist?(keep)
+  end
+
+  # Why a prebuilt program does not start here ("" when it does): the
+  # framework's cli/load_problem.rb runs it once and reads the loader's
+  # message as the missing library and the package that provides it.
+  def self.load_problem(bin, framework = home)
+    file = File.join(framework, "cli/load_problem.rb")
+    return "" unless executable?(bin) && File.exist?(file)
+    require file
+    RuspLoad.problem(bin)
   end
 
   # ---- rusp upgrade ------------------------------------------------------------------
@@ -635,6 +663,10 @@ module RuspLauncher
       exit(1)
     end
     bin = native(spin)
+    if %w[check doctor].include?(cmd) && !(why = load_problem(bin)).empty?
+      warn "rusp: the rusp command (#{bin}) does not start on this machine:\n  #{why.gsub("\n", "\n  ")}"
+      exit(1)
+    end
     env = { "RUSP_HOME" => home, "RUSP_DEFAULT_SPINEL" => spin, "RUSP_RUNTIME_CACHE" => cache_dir, "RUSP_CLI" => bin,
             "RUSP_LAUNCHER" => File.expand_path($PROGRAM_NAME),
             "RUSP_GEM_PATH" => Gem.path.join(":") } # where an installed rusp_lsp is (rusp lsp)

@@ -37,11 +37,14 @@ module RuspInstaller
 
   PLATFORMS = %w[darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64].freeze
 
-  # darwin-arm64, linux-x86_64, ... ("" for a machine there are no assets for).
+  # darwin-arm64, linux-x86_64, ... ("" for a machine there are no assets
+  # for: the Linux assets are built for glibc, so a musl system such as
+  # Alpine builds Spinel and the rusp command from source).
   def self.platform
     os = RbConfig::CONFIG["host_os"].to_s
     cpu = RbConfig::CONFIG["host_cpu"].to_s
     os = if os.include?("darwin") then "darwin"
+         elsif os.include?("musl") then ""
          elsif os.include?("linux") then "linux"
          else ""
          end
