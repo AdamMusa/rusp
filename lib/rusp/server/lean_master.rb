@@ -659,6 +659,10 @@ module Rusp
         if (sigsetjmp(lm_jb, 0) != 0) return; /* a process the master started: on with the program */
         lm_ctl = sv[1];
         lm_ctl_peer = sv[0];
+        /* (before the first child: a TERM that comes while it boots -- its
+           listener may be open already -- is a stop passed on to it, not
+           the default action on this process; the child resets them) */
+        lm_signals();
         lm_c0_pid = lm_fork(R_BOOT, 0);
         if (lm_c0_pid < 0) { close(sv[0]); close(sv[1]); lm_ctl = lm_ctl_peer = -1; rusp_lm_arena = NULL; munmap(a, size); return; }
         close(sv[1]);
