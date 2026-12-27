@@ -296,7 +296,8 @@ module RuspCLI
           stage_done(true, "")
           stage_begin("Compiling C")
         when "cc_compile"
-          n = l[/units=(\d+)/, 1].to_s
+          n = l[/units=(\d+)/, 1].to_s # (an incremental build's units; a release build's parts)
+          n = l[/parts=(\d+)/, 1].to_s if n.empty?
           stage_done(true, n.empty? ? "" : "Compiling C (#{count_noun(n.to_i, "unit")})")
           stage_begin("Linking")
         when "cc_link"
