@@ -786,12 +786,15 @@ module Rusp
         if (v && *v && strtol(v, NULL, 10) != 1) return;
         v = getenv("RUSP_TEXT_RELEASE");
         if (v && strcmp(v, "1") == 0) return;
-        size_t size = (size_t)64 << 30;
+        /* 4 GB of address space holds the hub of 64 workers; a larger shared
+           mapping makes each fork dearer (64 GB doubled it: 2.0 M instructions
+           against 1.1 M). */
+        size_t size = (size_t)4 << 30;
       #ifndef MAP_NORESERVE
       #define MAP_NORESERVE 0
       #endif
         void *a = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_NORESERVE, -1, 0);
-        if (a == MAP_FAILED) { size = (size_t)4 << 30; a = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_NORESERVE, -1, 0); }
+        if (a == MAP_FAILED) { size = (size_t)1 << 30; a = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_NORESERVE, -1, 0); }
         if (a == MAP_FAILED) return;
         int sv[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { munmap(a, size); return; }

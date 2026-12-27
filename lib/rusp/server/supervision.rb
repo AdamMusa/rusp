@@ -141,6 +141,7 @@ module Rusp
       #include <stdlib.h>
       #include <sys/wait.h>
       #include <sys/stat.h>
+      #include <fcntl.h>
       #include <stdio.h>
       #include <sched.h>
 
@@ -699,23 +700,43 @@ module Rusp
       /* Into the shared mapping, and into the state file when `path` is
          not empty (written beside it, then renamed): -1 if the file could
          not be written. */
+      /* The file is written in place, on a descriptor kept open: creating a
+         file beside it and renaming it over cost ~1.7 M instructions a time
+         on APFS, several times at every start and stop; a write costs ~0.05
+         M. A shorter text leaves blank lines behind it, which readers skip. */
+      static int sv_file_fd = -1;
+      static size_t sv_file_len;
+      static char sv_file_path[1100];
       static long rusp_sv_out_publish(long base, const char *reason, long failed, const char *path) {
         rusp_sv_publish(base, sv_pub, (long)sv_pub_len, reason, (long)strlen(reason), failed);
         if (!path[0]) return 0;
-        char tmp[1100];
-        snprintf(tmp, sizeof tmp, "%s.%ld", path, (long)getpid());
-        FILE *f = fopen(tmp, "w");
-        if (!f) {
-          /* the directory may not exist yet (tmp/) */
-          char dir[1100];
-          snprintf(dir, sizeof dir, "%s", path);
-          char *slash = strrchr(dir, '/');
-          if (slash && slash != dir) { *slash = 0; mkdir(dir, 0755); f = fopen(tmp, "w"); }
-          if (!f) return -1;
+        if (sv_file_fd < 0 || strcmp(sv_file_path, path) != 0) {
+          if (sv_file_fd >= 0) close(sv_file_fd);
+          int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+          if (fd < 0) {
+            /* the directory may not exist yet (tmp/) */
+            char dir[1100];
+            snprintf(dir, sizeof dir, "%s", path);
+            char *slash = strrchr(dir, '/');
+            if (slash && slash != dir) { *slash = 0; mkdir(dir, 0755); fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); }
+          }
+          sv_file_fd = fd;
+          if (fd < 0) return -1;
+          snprintf(sv_file_path, sizeof sv_file_path, "%s", path);
+          if (ftruncate(fd, 0) != 0) return -1;
+          sv_file_len = 0;
         }
-        size_t w = fwrite(sv_pub, 1, sv_pub_len, f);
-        if (fclose(f) != 0 || w != sv_pub_len) { unlink(tmp); return -1; }
-        return rename(tmp, path) == 0 ? 0 : -1;
+        if (pwrite(sv_file_fd, sv_pub, sv_pub_len, 0) != (ssize_t)sv_pub_len) return -1;
+        if (sv_pub_len < sv_file_len) {
+          char nl[512];
+          memset(nl, '\\n', sizeof nl);
+          for (size_t off = sv_pub_len; off < sv_file_len; ) {
+            size_t k = sv_file_len - off < sizeof nl ? sv_file_len - off : sizeof nl;
+            if (pwrite(sv_file_fd, nl, k, (off_t)off) != (ssize_t)k) return -1;
+            off += k;
+          }
+        } else sv_file_len = sv_pub_len;
+        return 0;
       }
 
       /* ---- `bin/<app> supervisor`: the published text as a table ---- */
