@@ -301,6 +301,10 @@ class ModulesAppTest < Minitest::Test
     out, st = Open3.capture2e(env.merge("RUSP_ADMIN_CREATE_PASSWORD" => ""), BIN_A, "admin:create", "new@example.com", chdir: APP)
     refute st.success?
     assert_includes out, "needs a password"
+    # --password, as `rusp admin:create` takes it
+    out, st = Open3.capture2e(env.merge("RUSP_ADMIN_CREATE_PASSWORD" => ""), BIN_A, "admin:create", "--password", "flag-horse-9", "flag@example.com", chdir: APP)
+    assert st.success?, out
+    assert_includes out, "Created admin flag@example.com."
     serve(BIN_A, 1) do |port, _log|
       b = Browser.new(port)
       r = b.admin_login("boss@example.com", "wrong-password")
