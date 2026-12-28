@@ -523,7 +523,8 @@ module RuspCLI
 
   #: () -> String
   def self.sqlite_shared_path
-    File.join(sqlite_dir, darwin? ? "librusp_sqlite3.dylib" : "librusp_sqlite3.so")
+    name = windows_host? ? "librusp_sqlite3.dll" : (darwin? ? "librusp_sqlite3.dylib" : "librusp_sqlite3.so")
+    File.join(sqlite_dir, name)
   end
 
   # The Spinel revision this directory needs: the app's lock, else (outside

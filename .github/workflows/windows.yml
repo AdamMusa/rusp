@@ -260,6 +260,22 @@ jobs:
         run: |
           RUSP_RELEASE_WORK="$PWD/$W" sh script/release_windows.sh pkg > "$W/logs/assets.log" 2>&1 || { tail -60 "$W/logs/assets.log"; exit 1; }
           tail -15 "$W/logs/assets.log"
+      # release.yml's install-test-windows on these assets: the gem with a
+      # toolchain.json of the Windows assets and the SQLite source
+      - name: "The release's install test on those assets (gem install, new, scaffold, db:migrate, console, server, build, serve)"
+        if: ${{ !inputs.spinel_only && steps.assets.outcome == 'success' }}
+        id: install
+        continue-on-error: true
+        env:
+          RUSP_RELEASE_UNCHECKED: "1"
+        run: |
+          ruby script/release_toolchain.rb --sqlite-source --out pkg --toolchain pkg/toolchain-source.json > "$W/logs/install.log" 2>&1
+          ruby script/merge_toolchain.rb pkg/toolchain.json pkg/toolchain-windows-x86_64.json pkg/toolchain-source.json >> "$W/logs/install.log" 2>&1
+          ruby script/release_gem.rb --toolchain pkg/toolchain.json >> "$W/logs/install.log" 2>&1 || { tail -40 "$W/logs/install.log"; exit 1; }
+          v="$(sed -n 's/^ *VERSION = "\(.*\)"/\1/p' lib/rusp.rb | head -1)"
+          ls -la pkg
+          sh script/install_test.sh "pkg/rusp-$v.gem" pkg 3989 2>&1 | tee "$W/logs/install-test.log"
+          exit "${PIPESTATUS[0]}"
       - name: The rusp command (cli/build.sh, with Rusp's SQLite)
         if: ${{ !inputs.spinel_only }}
         run: |
@@ -441,6 +457,7 @@ jobs:
             echo "| Fluxpinel | ${{ steps.fluxpinel.outcome }} |"
             echo "| Fluxpinel runs a program | ${{ steps.fluxsmoke.outcome }} |"
             echo "| release assets | ${{ steps.assets.outcome }} |"
+            echo "| the release's install test | ${{ steps.install.outcome }} |"
             echo "| hello built and served | ${{ steps.hello.outcome }} |"
             echo "| rusp new, build, serve | ${{ steps.app.outcome }} |"
             echo "| rusp server | ${{ steps.dev.outcome }} |"

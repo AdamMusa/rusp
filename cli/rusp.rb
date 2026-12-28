@@ -25,6 +25,55 @@ end
 # would read them as US-ASCII, and a non-ASCII character would stop a regexp.
 Encoding.default_external = Encoding::UTF_8
 Encoding.default_internal = nil
+# Windows: Ruby writes a file opened as text with CRLF line ends. What the
+# command writes (the app's files, bin/ scripts MSYS2's sh runs, the
+# sources and C it hands Spinel) is written as it is, LF, as on every
+# other system; files are still read as text there (a CRLF source reads
+# as LF).
+if RUBY_PLATFORM.match?(/mingw|mswin/)
+  module RuspWriteAsIs
+    # mode with "b" (binary: no newline translation) when it writes
+    def self.mode(m)
+      if m.is_a?(String)
+        return m if m.match?(/[bt]/) || !m.match?(/\A[wa]|\+/)
+        m[0] + "b" + m[1..].to_s
+      elsif m.is_a?(Integer) && (m & (File::WRONLY | File::RDWR)) != 0
+        m | File::BINARY
+      else
+        m
+      end
+    end
+
+    module Write
+      def write(name, data, *rest, **opts)
+        opts[:mode] = RuspWriteAsIs.mode(opts[:mode] || "w") if rest.empty?
+        super(name, data, *rest, **opts)
+      end
+    end
+
+    module Open
+      def open(name, *rest, **opts, &blk)
+        if rest.empty?
+          opts[:mode] = RuspWriteAsIs.mode(opts[:mode]) if opts.key?(:mode)
+        else
+          rest = [RuspWriteAsIs.mode(rest[0]), *rest[1..]]
+        end
+        super(name, *rest, **opts, &blk)
+      end
+
+      def new(name, *rest, **opts, &blk)
+        if rest.empty?
+          opts[:mode] = RuspWriteAsIs.mode(opts[:mode]) if opts.key?(:mode)
+        else
+          rest = [RuspWriteAsIs.mode(rest[0]), *rest[1..]]
+        end
+        super(name, *rest, **opts, &blk)
+      end
+    end
+  end
+  File.singleton_class.prepend(RuspWriteAsIs::Write)
+  File.singleton_class.prepend(RuspWriteAsIs::Open)
+end
 $rusp_t0 ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) # (the launcher sets it at its first line)
 $rusp_nested = !ENV["RUSP_NESTED"].to_s.empty? # run by another rusp command (self_command), which says the time
 # when this command started, for the programs it runs (rusp console's "ready in")
@@ -5973,8 +6022,10 @@ module RuspCLI
     ["build/models/", "build/controllers/", "build/test/", "build/migrate/", "build/runner_script.rb"].any? { |d| rel.start_with?(d) }
   end
 
+  # (the Ruby running the command says where it is: no uname, which a
+  # Windows Ruby outside MSYS2 has not)
   def self.darwin?
-    capture(["uname", "-s"]).strip == "Darwin"
+    RUBY_PLATFORM.include?("darwin")
   end
 
   # A native Windows build (Spinel's MinGW-w64 port), not WSL2.
@@ -6013,7 +6064,7 @@ module RuspCLI
   end
 
   def self.linux?
-    capture(["uname", "-s"]).strip == "Linux"
+    RUBY_PLATFORM.include?("linux")
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks
@@ -7436,7 +7487,7 @@ module RuspCLI
     end
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
-    ENV["PATH"] = sq + ";" + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
+    ENV["PATH"] = sq + File::PATH_SEPARATOR + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
     ENV["RUSP_INTERPRETER"] = interp
     if ENV["FLUXPINEL_CACHE"].to_s.empty?
       key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s

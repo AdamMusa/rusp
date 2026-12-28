@@ -29,7 +29,7 @@ ls -la "$SP" "$SP/bin" | head -40
 # run a compiled build (docs/windows.md)
 (cd "$SP" && make fluxpinel) || echo "release_windows: Fluxpinel did not build; the Windows Spinel goes without it" >&2
 
-ruby "$ROOT/script/release_toolchain.rb" --spinel "$SP" --no-framework --no-cli \
+ruby "$ROOT/script/release_toolchain.rb" --spinel "$SP" \
   --out "$OUT" --toolchain "$OUT/toolchain-windows-x86_64.json"
 
 # every program in the assets loads only Windows' own DLLs

@@ -567,7 +567,10 @@ module RuspCLI
     mkdir_p("log")
     mkdir_p(File.dirname(pidfile))
     out = File.open(log, "a")
-    pid = Process.spawn(*self_command, "server", *child, in: File::NULL, out: out, err: out, pgroup: true)
+    # (its own process group, which the terminal's Ctrl-C does not reach;
+    # Windows: a new console process group)
+    group = windows_host? ? { new_pgroup: true } : { pgroup: true }
+    pid = Process.spawn(*self_command, "server", *child, in: File::NULL, out: out, err: out, **group)
     out.close
     File.write(pidfile, "#{pid}\n")
     status("server", "running in the background (pid #{pid}); output in #{log}; stop it with kill #{pid}")

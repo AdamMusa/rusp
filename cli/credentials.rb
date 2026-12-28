@@ -324,9 +324,11 @@ module RuspCLI
     tmp = "tmp/#{Rusp::Credentials.generate_key[0, 12]}-#{File.basename(content, ".enc")}"
     $rusp_cli_cred_signal = ""
     trap("INT") { nil }
-    trap("QUIT") { nil }
     trap("TERM") { $rusp_cli_cred_signal = "TERM" }
-    trap("HUP") { $rusp_cli_cred_signal = "HUP" }
+    unless windows_host? # (Windows has no SIGQUIT or SIGHUP)
+      trap("QUIT") { nil }
+      trap("HUP") { $rusp_cli_cred_signal = "HUP" }
+    end
     ok = false
     edited = plain
     begin
@@ -483,7 +485,7 @@ module RuspCLI
   #: () -> void
   def self.credentials_configure_diffing
     return unless credentials_diff_enrolled?
-    return if system("sh", "-c", "git config --get diff.rails_credentials.textconv >/dev/null 2>&1")
+    return if system("git", "config", "--get", "diff.rails_credentials.textconv", out: File::NULL, err: File::NULL)
     cmd = File.exist?("bin/rusp") ? "bin/rusp credentials:diff" : "rusp credentials:diff"
     return unless system("git", "config", "diff.rails_credentials.textconv", cmd)
     say "Configured Git diff driver for credentials."

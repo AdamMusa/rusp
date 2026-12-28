@@ -165,7 +165,7 @@ module RuspLauncher
   # The installed Spinel of a revision, nil if none.
   def self.installed(rev)
     return nil if rev.empty?
-    Dir.glob(File.join(spinel_root, "#{rev}*", "spinel")).sort.each do |f|
+    Dir.glob(File.join(spinel_root, "#{rev}*", windows? ? "spinel.exe" : "spinel")).sort.each do |f|
       next unless executable?(f)
       private!(File.dirname(f), true) # it is a program Rusp runs
       return f
@@ -266,7 +266,7 @@ module RuspLauncher
     return "" unless ENV["SPINEL"].to_s.empty?
     require File.join(ROOT, "cli/load_problem")
     spin = installed(wanted_revision)
-    [spin ? File.join(File.dirname(spin), "bin/fluxpinel") : "", cli].each do |bin|
+    [spin ? File.join(File.dirname(spin), windows? ? "bin/fluxpinel.exe" : "bin/fluxpinel") : "", cli].each do |bin|
       next unless executable?(bin)
       why = RuspLoad.problem(bin)
       return why.lines.first.to_s.strip unless why.empty?

@@ -28,12 +28,16 @@ if [ "$1" = "stub" ]; then
   if [ "$2" = "shared" ]; then
     case "$(uname -s)" in
       Darwin) SO="$OUT/librusp_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/librusp_sqlite3.dylib" ;;
+      MINGW*|MSYS*) SO="$OUT/librusp_sqlite3.dll"; SOFLAGS="-shared" ;;
       *) SO="$OUT/librusp_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
     esac
     [ -f "$SO" ] && [ "$(cat "$OUT/stamp.shared" 2>/dev/null)" = "$STAMP" ] && exit 0
+    # (under its own name, then moved: below)
+    rm -rf "$OUT/so.$$" && mkdir -p "$OUT/so.$$"
     # shellcheck disable=SC2086
-    $CC -O2 $SOFLAGS "$STUB" -o "$SO.tmp.$$"
-    mv -f "$SO.tmp.$$" "$SO"
+    $CC -O2 $SOFLAGS "$STUB" -o "$OUT/so.$$/${SO##*/}"
+    mv -f "$OUT/so.$$/${SO##*/}" "$SO"
+    rmdir "$OUT/so.$$"
     printf '%s' "$STAMP" > "$OUT/stamp.shared"
     exit 0
   fi
@@ -63,7 +67,7 @@ fi
 # first (cli/toolchain.rb).
 if [ ! -f "$SRC" ]; then
   case "$1" in
-    shared) for so in "$OUT/librusp_sqlite3.dylib" "$OUT/librusp_sqlite3.so"; do [ -f "$so" ] && exit 0; done ;;
+    shared) for so in "$OUT/librusp_sqlite3.dylib" "$OUT/librusp_sqlite3.so" "$OUT/librusp_sqlite3.dll"; do [ -f "$so" ] && exit 0; done ;;
     *) [ -f "$LIB" ] && exit 0 ;;
   esac
   echo "rusp: $SRC is missing (the rusp gem downloads SQLite when an app needs it)" >&2

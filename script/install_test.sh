@@ -40,6 +40,8 @@ RUBY_BIN="$(dirname "$(command -v ruby)")"
 export HOME="$WORK/home" GEM_HOME="$WORK/gems" GEM_PATH="$WORK/gems"
 export PATH="$WORK/gems/bin:$RUBY_BIN:/usr/bin:/bin:/usr/sbin:/sbin"
 unset SPINEL RUSP_CACHE_DIR RUSP_SPINEL_CACHE XDG_CACHE_HOME RUBYOPT RUBYLIB BUNDLE_GEMFILE RUSP_GEM_PATH 2>/dev/null || true
+# (MSYS2: a Windows Ruby reads the directory by its Windows name, C:/...)
+case "$(uname -s)" in MINGW*|MSYS*) [ -n "$ASSETS" ] && ASSETS="$(cygpath -m "$ASSETS")" ;; esac
 [ -n "$ASSETS" ] && export RUSP_TOOLCHAIN_URL="file://$ASSETS"
 mkdir -p "$HOME"
 step() { printf '\n== %s\n' "$*"; }

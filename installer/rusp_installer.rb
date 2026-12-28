@@ -75,6 +75,11 @@ module RuspInstaller
     os.empty? || cpu.empty? ? "" : "#{os}-#{cpu}"
   end
 
+  # A program's file name here: name.exe on Windows.
+  def self.exe(name)
+    Gem.win_platform? ? "#{name}.exe" : name
+  end
+
   # The gem's record of its assets.
   class Toolchain
     attr_reader :data
@@ -651,8 +656,8 @@ module RuspInstaller
       return nil unless asset
       private_dir(root)
       dest = File.join(root, full)
-      bin = File.join(dest, "spinel")
-      return bin if File.executable?(bin) && File.exist?(File.join(dest, "bin/fluxpinel"))
+      bin = File.join(dest, RuspInstaller.exe("spinel"))
+      return bin if File.executable?(bin) && File.exist?(File.join(dest, RuspInstaller.exe("bin/fluxpinel")))
       start_clock
       announce("Spinel #{full[0, 12]} with Fluxpinel", asset, why) unless quiet
       notes = []
