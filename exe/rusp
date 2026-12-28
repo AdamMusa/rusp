@@ -243,6 +243,13 @@ module RuspLauncher
     if (dir = gem_dir(v))
       exec(RbConfig.ruby, File.join(dir, "exe/rusp"), *argv)
     elsif (fw, cli = legacy(v))
+      why = legacy_problem(cli)
+      unless why.empty?
+        return move_app_to_gem_version(v, why) if %w[check doctor].include?(argv[0].to_s) && argv.include?("--fix")
+        error "this app is on Rusp #{v} (rusp.lock), whose toolchain does not start on this machine:\n  #{why}\n\n" \
+              "`rusp check --fix` moves it to Rusp #{GEM_VERSION}, whose toolchain needs nothing but the C library."
+        exit(1)
+      end
       private_dir(cache_dir(v))
       private!(cli, false)
       env = { "RUSP_HOME" => fw, "RUSP_DEFAULT_SPINEL" => default_spinel, "RUSP_RUNTIME_CACHE" => cache_dir(v), "RUSP_CLI" => cli,
@@ -250,6 +257,43 @@ module RuspLauncher
       exec(env, cli, *argv)
     end
   end
+
+  # Why an older version's compiled command, or the Fluxpinel of the Spinel
+  # its app pins, does not start here ("" when both do): a Linux toolchain
+  # from before 0.1.0.alpha3 needs libcrypt.so.1, libffi and OpenSSL as the
+  # system's shared libraries, which many distributions no longer ship.
+  def self.legacy_problem(cli)
+    return "" unless ENV["SPINEL"].to_s.empty?
+    require File.join(ROOT, "cli/load_problem")
+    spin = installed(wanted_revision)
+    [spin ? File.join(File.dirname(spin), "bin/fluxpinel") : "", cli].each do |bin|
+      next unless executable?(bin)
+      why = RuspLoad.problem(bin)
+      return why.lines.first.to_s.strip unless why.empty?
+    end
+    ""
+  end
+
+  # `rusp check --fix` in an app whose pinned older version does not start
+  # here: the app moves to this gem's version, as `rusp upgrade` moves it,
+  # says what changed, and the check goes on on this version (which
+  # downloads what the app needs).
+  def self.move_app_to_gem_version(old, why)
+    require "json"
+    tc = JSON.parse(File.read(TOOLCHAIN_JSON)) rescue {}
+    rev = tc["spinel"].to_s.empty? ? pinned : tc["spinel"].to_s
+    mark = ->(m, c) { paint(m, c) }
+    say "  #{mark.call(UTF8 ? "✗" : "FAIL", "red")} Rusp #{old}, which rusp.lock pins, does not start on this machine (#{why})"
+    say "  moving the app to Rusp #{GEM_VERSION}, whose toolchain needs nothing but the C library:"
+    upgrade_edits(GEM_VERSION, rev, (tc["spinel_repo"] || pinned_repo).to_s).each do |file, o, n|
+      say "  change  #{file}"
+      diff_lines(o, n).each { |l| say l }
+      File.write(file, n)
+    end
+    say "  #{mark.call(UTF8 ? "i" : "note", "cyan")} commit rusp.lock and the Gemfile (`rusp upgrade #{old}` goes back)"
+  end
+
+  UTF8 = [ENV["LC_ALL"], ENV["LC_CTYPE"], ENV["LANG"]].map(&:to_s).find { |l| !l.empty? }.to_s.downcase.match?(/utf-?8/)
 
   # ---- rusp upgrade -------------------------------------------------------------------
 

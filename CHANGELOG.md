@@ -17,6 +17,12 @@ Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby and downloads only what a 
 - `rusp check --fix` still installs everything the app in the current directory needs, up front (outside an app: Spinel), and **`rusp check --fix --all`** every piece and adapter gem, for CI images and offline use. `RUSP_OFFLINE=1` refuses every download.
 - `rusp_linter` and `rusp_console`, which every new app's Gemfile names, are now published to RubyGems with the other gems (they ship inside the `rusp` gem too).
 
+### Fixed
+
+- **An app pinned to an older Rusp whose toolchain does not start here** (a Linux toolchain from before 0.1.0.alpha3 needs libcrypt.so.1, libffi and OpenSSL as shared libraries) now stops with one message saying so, and `rusp check --fix` moves it to this version, as `rusp upgrade` does.
+- `rusp server` says why the app stopped (its exit status; when Fluxpinel itself cannot start, the missing library and the package that provides it) and that it starts again on the next save.
+- `rusp console` says in one line when IRB does not load on Fluxpinel. Spinel is pinned at 799b7fce2d35, whose Fluxpinel finds its IRB libraries in the tree it was unpacked in; `cli/spinel_install.sh` fetches only the commit it builds.
+
 ### Install or upgrade
 
 ```sh

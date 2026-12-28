@@ -478,7 +478,7 @@ the same into `~/.cache/rusp/spinel`):
 
 ```sh
 git clone https://github.com/AdamMusa/spinel ~/spinel
-(cd ~/spinel && git checkout 5ce2007b398a && make deps && make && make fluxpinel)
+(cd ~/spinel && git checkout 799b7fce2d35 && make deps && make && make fluxpinel)
 export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
 ```
 
@@ -518,6 +518,11 @@ is released with:
 no framework or command asset: it says to install the gem.) An app not
 moved yet keeps running on 0.1.0.alpha3, whose files stay in
 `~/.cache/rusp/0.1.0.alpha3/`.
+
+An app pinned to a version before 0.1.0.alpha4 whose toolchain does not
+start on this machine (its compiled command or Fluxpinel misses a shared
+library) stops with one message saying so; `rusp check --fix` there moves
+it to the gem's version, as `rusp upgrade` does, and goes on.
 
 The version in use in an app is the one its `rusp.lock` names, when that
 version is installed; elsewhere, the gem's. Older versions stay installed,

@@ -6,8 +6,9 @@
 #   rusp new myapp --database mysql       the rusp_mysql gem, nothing else
 #   rusp new demo                         SQLite, nothing else
 #   rusp generate scaffold Post title:string   nothing
+#   rusp generate scaffold User (has_secure_password)
 #   rusp db:migrate                       Spinel with Fluxpinel
-# then rusp server (on PORT + 1: / and /posts fetched, a view edited and the
+# then rusp console (expressions, a query, bcrypt), rusp server (on PORT + 1: / and /posts fetched, a view edited and the
 # edit served), rusp build (no SQLite compiled), the binary started, / and
 # /posts fetched; and the PostgreSQL app scaffolded and built, linking Rusp's
 # SQLite stand-in (no SQLite downloaded or compiled).
@@ -97,12 +98,44 @@ STEP="rusp generate scaffold Post title:string"
 step "$STEP: downloads nothing"
 rusp generate scaffold Post title:string
 expect spinel no
+step "rusp generate scaffold User email:string password_digest:string, with has_secure_password (bcrypt)"
+rusp generate scaffold User email:string password_digest:string
+# (plain sh: a stock container image may have no awk)
+while IFS= read -r line; do
+  printf '%s\n' "$line"
+  case "$line" in "class User < ApplicationRecord"*) echo "  has_secure_password" ;; esac
+done < app/models/user.rb > app/models/user.rb.new
+mv app/models/user.rb.new app/models/user.rb
+grep -q has_secure_password app/models/user.rb || { cat app/models/user.rb; fail "could not add has_secure_password"; }
 STEP="rusp db:migrate"
 step "$STEP: Spinel, the first command that runs the app"
 rusp db:migrate 2>&1 | tee "$WORK/migrate.log"
 grep -q "Downloading Spinel" "$WORK/migrate.log" || fail "rusp db:migrate did not say it downloads Spinel"
 grep -q "^done in " "$WORK/migrate.log" || fail "rusp db:migrate did not say how long it took"
 expect spinel yes
+
+step "rusp console (IRB on Fluxpinel: the toolchain's own irb, reline and prism, not the host Ruby's gems)"
+START=$(date +%s)
+printf '%s\n' '21 * 2' '"posts=#{Post.count}"' \
+  'u = User.create!(email: "a@example.com", password: "s3cret-pass", password_confirmation: "s3cret-pass")' \
+  '"auth=#{!!u.authenticate("s3cret-pass")} wrong=#{!!u.authenticate("nope")}"' | rusp console > "$WORK/console.log" 2>&1 \
+  || { cat "$WORK/console.log"; fail "rusp console exited with an error"; }
+cat "$WORK/console.log"
+grep -q '^Loading development environment' "$WORK/console.log" || fail "rusp console did not load the app"
+grep -qx '42' "$WORK/console.log" || fail "rusp console did not evaluate 21 * 2"
+grep -qx '"posts=0"' "$WORK/console.log" || fail "rusp console did not query the database (Post.count)"
+grep -qx '"auth=true wrong=false"' "$WORK/console.log" || fail "rusp console: has_secure_password (bcrypt) did not authenticate"
+grep -q '^ready in ' "$WORK/console.log" || fail "rusp console did not say when it was ready"
+elapsed "rusp console: 21 * 2, Post.count, a has_secure_password user" "$START"
+# No program of the toolchain, nor one Rusp compiles here, may need libcrypt,
+# libffi or OpenSSL as shared libraries: distributions ship different
+# versions of them (libcrypt.so.1 or .2), or none
+if [ "$(uname -s)" = Linux ]; then
+  for b in "$HOME"/.cache/rusp/spinel/*/bin/fluxpinel "$HOME"/.cache/rusp/spinel/*/spinel; do
+    [ -f "$b" ] || continue
+    if ldd "$b" 2>&1 | grep -E 'libcrypt|libffi|libssl|libcrypto|not found'; then fail "$b needs a shared library above"; fi
+  done
+fi
 
 DEV_PORT=$((PORT + 1))
 step "rusp server -p $DEV_PORT"
@@ -119,6 +152,7 @@ until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q Posts; 
   sleep 1
 done
 curl -fsS -o /dev/null "http://127.0.0.1:$DEV_PORT/" || { tail -100 "$WORK/dev.log"; fail "rusp server: GET /"; }
+curl -fsS "http://127.0.0.1:$DEV_PORT/users" | grep -q a@example.com || { tail -100 "$WORK/dev.log"; fail "rusp server: GET /users (the has_secure_password model)"; }
 elapsed "GET / and GET /posts from rusp server: 200" "$START"
 grep -q "^ready in " "$WORK/dev.log" || { tail -40 "$WORK/dev.log"; fail "rusp server did not say when it was ready"; }
 START=$(date +%s)
@@ -140,6 +174,7 @@ START=$(date +%s)
 rusp build > "$WORK/build.log" 2>&1 || { cat "$WORK/build.log"; fail "rusp build"; }
 cat "$WORK/build.log"
 if grep -q "compiling SQLite" "$WORK/build.log"; then fail "rusp build compiled SQLite (the prebuilt one was not used)"; fi
+if [ "$(uname -s)" = Linux ] && ldd bin/demo 2>&1 | grep -E 'libcrypt|not found'; then fail "bin/demo needs the shared library above"; fi
 echo "(built in $(( $(date +%s) - START ))s)"
 
 step "bin/demo on port $PORT"
@@ -172,5 +207,5 @@ sqlite_there && fail "the PostgreSQL app installed SQLite"
 [ -x bin/pgapp ] || fail "no bin/pgapp"
 echo "(built in $(( $(date +%s) - START ))s)"
 
-step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp server, build, serve, the PostgreSQL build"
+step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp console, rusp server, build, serve, the PostgreSQL build"
 rm -rf "$WORK"

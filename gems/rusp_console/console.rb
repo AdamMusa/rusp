@@ -14,6 +14,7 @@
 module Rusp
   module Console
     def self.start(sandbox)
+      irb!
       APP.boot!
       env = ENV["RUSP_ENV"] || "development"
       puts "Loading #{env} environment (Rusp #{VERSION})"
@@ -31,6 +32,19 @@ module Rusp
       text = s < 1 ? "ready in #{(s * 1000).round}ms" : "ready in #{s.round(1)}s"
       color = $stderr.tty? && ENV["NO_COLOR"].to_s.empty? && ENV["RUSP_NO_COLOR"].to_s.empty?
       $stderr.puts(color ? "\e[2m#{text}\e[0m" : text)
+    end
+
+    # IRB, before the app boots: the irb, reline, prism and rdoc that ship
+    # with Fluxpinel in the toolchain (never a Ruby's installed gems). When
+    # it does not load, one line says what failed and how to fix it.
+    def self.irb!
+      require "irb"
+    rescue LoadError, StandardError => e
+      why = e.message.to_s.lines.first.to_s.strip
+      why = why[0, 157] + "..." if why.size > 160
+      warn "rusp console: IRB does not load on Fluxpinel (#{why}); its copy ships with the toolchain, " \
+           "beside Fluxpinel: update Rusp (gem update rusp) and run `rusp check --fix`"
+      exit 1
     end
 
     # --sandbox: one transaction around the session, rolled back on exit.

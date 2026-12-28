@@ -577,6 +577,11 @@ module RuspCLI
     off = spinel_off_repo
     if env.empty? || have.empty? || !spinel_matches?(have, want) || !off.empty?
       if !have.empty? && spinel_matches?(have, want) && !flux.empty? && off.empty?
+        why = RuspLoad.problem(flux) # installed is not enough: does it start here?
+        unless why.empty?
+          die("Fluxpinel (#{flux}) does not start on this machine; rusp server, console, runner and the db: tasks need it:\n  " +
+              why.gsub("\n", "\n  "))
+        end
         done << "Spinel #{want[0, 12]}: ready (#{spinel_bin})"
       else
         stale = spinel_cached(want)
