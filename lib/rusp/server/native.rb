@@ -353,6 +353,8 @@ module Rusp
       }
 
       long rusp_close(long fd) { return close((int)fd); }
+      /* Bytes the kernel holds for a socket, not yet read (-1: unknown). */
+      long rusp_pending(long fd) { int n = 0; return ioctl((int)fd, FIONREAD, &n) == 0 ? (long)n : -1; }
 
       /* Bytes the kernel still holds in fd's send queue (not yet sent or
          acknowledged); -1 if unknown. */
@@ -1113,6 +1115,7 @@ module Rusp
     ffi_func :rusp_writev2, [:long, :str, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
+    ffi_func :rusp_pending, [:long], :long
     ffi_func :rusp_unsent, [:long], :long
     ffi_func :rusp_getpid, [], :long
     ffi_func :rusp_getppid, [], :long

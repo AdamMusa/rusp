@@ -203,4 +203,28 @@ class LeanMasterTest < Minitest::Test
       Process.kill("KILL", pid) rescue nil
     end
   end
+
+  def test_a_stop_answers_a_request_sent_on_a_connection_accepted_before_it
+    port = BASE + 7
+    pid, _log = start(port)
+    begin
+      assert_equal "200", get(port)[0]
+      waiting = TCPSocket.new("127.0.0.1", port) # accepted; its request comes after the stop
+      sleep 0.2
+      Process.kill("TERM", pid)
+      sleep 0.3 # the worker is draining by now
+      waiting.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+      r = begin
+        waiting.read.to_s
+      rescue Errno::ECONNRESET
+        ""
+      end
+      assert r.start_with?("HTTP/1.1 200"), "the request was dropped: #{r.inspect}"
+      assert_match(/\r\nconnection: close\r\n/i, r, "and the connection closes after it")
+      Timeout.timeout(15) { Process.wait(pid) }
+    ensure
+      stop(pid) rescue nil
+    end
+  end
+
 end
