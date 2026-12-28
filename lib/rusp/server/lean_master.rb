@@ -137,7 +137,7 @@ module Rusp
              LK_EAGER_RETIRE, LK_LOG_LEVEL, LK_LOG_JSON, LK_VERBOSE, LK_WS_WORKERS, LK_WS_FULL, LK_HTTP_FULL, LK_SPREAD_AT,
              LK_CRASH, LK_DBST, LK_RETIRE, LK_RECYCLE, LK_POISON, LK_MEMCAP, LK_SATURATED, LK_BUSY, LK_STUCK_MS, LK_PRESENCE,
              LK_DB_SETUP, LK_DB_STEP, LK_CKPT, LK_CKPT_MS, LK_JOBS, LK_JOBS_AT_BOOT, LK_JOBS_LAZY, LK_JOBS_LISTENING, LK_DB_DONE,
-             LK_JOBS_WAITING,
+             LK_JOBS_WAITING, LK_C0_GONE,
              LK_HUB_RFD = 64 };
       enum { LS_STATUS, LS_WARN, LS_BOOT, LS_WAL };
       enum { R_BOOT = 0, R_WORKER = 1, R_DBSTEP = 2, R_CKPT = 3 };
@@ -356,6 +356,10 @@ module Rusp
       static long lm_nkids;
       static pid_t lm_c0_pid;
       static int lm_c0_waiting;
+      /* the first child went on to serve as soon as it had handed off (no
+         database step to wait for): the master's bookkeeping is not on the
+         way to the first answer */
+      static int lm_c0_went;
       static char lm_status_path[1024];
       /* The state file is first written a second after the start: creating
          it and removing it at the stop cost ~1 M instructions, a fifth of
@@ -418,8 +422,7 @@ module Rusp
           /* the first child: it has booted, and serves as worker 0 */
           pid = lm_c0_pid;
           lm_c0_waiting = 0;
-          char g = 'G';
-          ssize_t w = write(lm_ctl, &g, 1); (void)w;
+          if (!lm_c0_went) { char g = 'G'; ssize_t w = write(lm_ctl, &g, 1); (void)w; }
           close(lm_ctl); lm_ctl = -1;
         } else {
           pid = lm_fork(R_WORKER, idx);
@@ -783,6 +786,7 @@ module Rusp
         if (lm_receive(lm_c0_pid) < 0) { kill(lm_c0_pid, SIGKILL); _exit(1); }
         if (lm_stop_passed) lm_sig_stop = 1;
         rusp_lm_env_apply();
+        lm_c0_went = rusp_lm_iv(LK_C0_GONE) != 0;
         rusp_lm_handoff_drop(); /* (read once: the hand-off's descriptors and environment) */
         lm_n_workers = rusp_lm_iv(LK_WORKERS); lm_min_workers = rusp_lm_iv(LK_MIN_WORKERS); lm_shut_grace = rusp_lm_iv(LK_SHUT_GRACE);
         lm_port = rusp_lm_iv(LK_PORT); lm_lfd = rusp_lm_iv(LK_LFD); lm_wake_r = rusp_lm_iv(LK_WAKE_R); lm_wake_w = (int)rusp_lm_iv(LK_WAKE_W);
@@ -829,7 +833,11 @@ module Rusp
           if (kind == SV_STEP) { lm_boot_step(ci); continue; }
           lm_launch(ci);
         }
-        if (lm_c0_waiting) { char x = 'X'; ssize_t w = write(lm_ctl, &x, 1); (void)w; lm_c0_waiting = 0; }
+        if (lm_c0_waiting) {
+          if (lm_c0_went) kill(lm_c0_pid, SIGTERM);
+          else { char x = 'X'; ssize_t w = write(lm_ctl, &x, 1); (void)w; }
+          lm_c0_waiting = 0;
+        }
         lm_grown_at = rusp_now_ms();
         lm_publish();
         if (rusp_lm_sv(LS_WARN)[0]) lm_log(1, rusp_lm_sv(LS_WARN));
@@ -939,9 +947,14 @@ module Rusp
       long rusp_lm_role(void) { return rusp_lm_role_v; }
       long rusp_lm_idx(void) { return rusp_lm_idx_v; }
       /* The first child, set up: every descriptor it holds goes to the
-         master, then it waits for its turn. 1: serve as worker 0; 0: exit. */
+         master. With a database step to run first it waits for its turn;
+         without one it goes on at once, the master's reading of the
+         hand-off off the way to the first answer. 1: serve as worker 0;
+         0: exit. */
       long rusp_lm_handoff(void) {
         if (lm_ctl < 0) return 0;
+        int wait = rusp_lm_iv(LK_DB_STEP) != 0;
+        rusp_lm_iv_set(LK_C0_GONE, wait ? 0 : 1);
         rusp_lm_env_save();
         long n = rusp_lm_fds_note(lm_ctl);
         long i = 0;
@@ -961,6 +974,7 @@ module Rusp
           }
           while (sendmsg(lm_ctl, &mh, 0) < 0) if (errno != EINTR) return 0;
         } while (i < n);
+        if (!wait) { close(lm_ctl); lm_ctl = -1; return 1; }
         char go = 0;
         ssize_t r;
         while ((r = read(lm_ctl, &go, 1)) < 0 && errno == EINTR) {}
@@ -1040,6 +1054,7 @@ module Rusp
     K_JOBS_LISTENING = 43
     K_DB_DONE = 44
     K_JOBS_WAITING = 45
+    K_C0_GONE = 46
     K_HUB_RFD = 64 # one per worker
     MAX_WORKERS = 64
     S_STATUS = 0
