@@ -338,6 +338,30 @@ class GemsTest < Minitest::Test
     end
   end
 
+  # mattr_accessor / mattr_reader in a gem: lowered at build time into the
+  # class variables and their readers and writers (cli/lowering.rb).
+  def test_module_attributes
+    need_spinel
+    dir = app("mattrbuild", "gem \"mattry\"\n", %w[mattry-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      if ARGV[0] == "routes"
+        puts Mattry.text
+        Mattry.greeting = "hello"
+        puts Mattry.text
+      end
+      Rusp.routes do
+      end
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "hi from mattry\nhello from mattry", out
+  end
+
   # A gem's settings on the application's configuration, read and written
   # by method (config.configy.greeting = "hello", opts.name!): the build
   # gives the settings class a reader, writer and bang reader for each name
