@@ -167,6 +167,11 @@ class WelcomeTest < Minitest::Test
       refute_match "rusp-welcome", res.body
       assert_match "Page not found", res.body, "public/404.html, not the development page"
       refute_match "No route matches", res.body
+      # the icon browsers ask for on pages that link none: public/icon.svg
+      fav = get("/favicon.ico")
+      assert_equal "200", fav.code
+      assert_match "image/svg+xml", fav["content-type"].to_s
+      assert_equal File.binread(File.join(APP, "public/icon.svg")), fav.body.b
     end
     # RUSP_WELCOME=0 turns it off in development
     serve(DEV_BIN, { "RUSP_ENV" => "development", "RUSP_WELCOME" => "0" }) do

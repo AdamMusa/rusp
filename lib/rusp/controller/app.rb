@@ -386,6 +386,10 @@ module Rusp
       end
       unless ASSETS.empty?
         asset = ASSETS[path]
+        # /favicon.ico, which browsers ask for on a page that links no icon
+        # (Rusp's own pages among them), is the app's public/icon.svg when
+        # it has no favicon.ico of its own (rusp new writes the icon only).
+        asset = ASSETS["/icon.svg"] if asset.nil? && path == "/favicon.ico"
         if asset && (verb == "GET" || verb == "HEAD")
           RequestLog.quiet unless $rusp_rl.nil?
           return asset_response(request, asset)
