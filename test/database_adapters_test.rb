@@ -490,7 +490,7 @@ class DatabaseAdaptersTest < Minitest::Test
       t0 = Time.now
       out, = app_cmd(kind, "db:migrate") # waits for the locker, then migrates
       assert_operator Time.now - t0, :>, 0.5
-      assert_match(/1 migration\(s\) applied/, out)
+      assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out) # (the one left)
     ensure
       Process.wait(holder) rescue nil
     end
@@ -511,7 +511,7 @@ class DatabaseAdaptersTest < Minitest::Test
       Process.wait(holder) rescue nil
     end
     out, = app_cmd(kind, "db:migrate")
-    assert_match(/1 migration\(s\) applied/, out)
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
   end
 
   def spawn_locker(kind, sql)
@@ -556,7 +556,7 @@ class DatabaseAdaptersTest < Minitest::Test
     out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=disable") }, ok: false)
     refute ok, out
     out, = app_cmd(:pg, "db:migrate", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=require") })
-    assert_match(/migration\(s\) applied/, out)
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
     out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=prefer") })
     assert_match(/up\s+20261223000300/, out)
     out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full&sslrootcert=#{ca}") })
@@ -600,7 +600,7 @@ class DatabaseAdaptersTest < Minitest::Test
     out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=DISABLED") }, ok: false)
     refute ok, out
     out, = app_cmd(:mysql, "db:migrate", env: { "DATABASE_URL" => url.call("ssl_mode=REQUIRED") })
-    assert_match(/migration\(s\) applied/, out)
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
     out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_CA&sslca=#{ca}") })
     assert_match(/up\s+20261223000300/, out)
     # the auto-generated certificate names no host
@@ -631,7 +631,7 @@ class DatabaseAdaptersTest < Minitest::Test
     end
     assert_equal(kind == :pg ? "t" : "1", has_index.call)
     out, = app_cmd(kind, "db:migrate:down", env: { "VERSION" => "20261223000250" })
-    assert_match(/rolled back 20261223000250/, out)
+    assert_match(/== 20261223000250 AddTitleIndexOnline: reverted/, out)
     assert_equal(kind == :pg ? "" : "0", has_index.call)
     app_cmd(kind, "db:migrate")
     assert_equal(kind == :pg ? "t" : "1", has_index.call)

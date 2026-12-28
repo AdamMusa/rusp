@@ -274,8 +274,8 @@ class RouterTest < Rusp::TestCase
     assert_match "redirect(302) /articles/%{name}", st.to_s
   end
 
-  # The same verb and path drawn twice: the first declared wins, as in
-  # Rails, mounted tools included, so config/routes.rb's order decides.
+  # The same verb and path drawn twice: the first declared wins, mounted
+  # tools included, so config/routes.rb's order decides.
   def test_the_first_declared_route_wins_mounts_included
     app_first = Rusp::Router.new
     app_first.draw do

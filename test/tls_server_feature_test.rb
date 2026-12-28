@@ -11,6 +11,9 @@
 # - refusals at boot (exit status 78): a missing certificate file, a key
 #   that is not the certificate's, no OpenSSL library to load (the message
 #   names the package to install);
+# - WebSockets over it (wss://): a cable subscription, a broadcast, an
+#   echo, a reply large enough to fill the socket (frames are written on
+#   the C side, lib/rusp/cable/sockets.rb, through OpenSSL);
 # - a build without RUSP_TLS carries none of it (the core files stay as
 #   they are).
 #
@@ -55,10 +58,39 @@ APP = <<~RUBY
     end
   end
 
+  class TalkChannel < Rusp::Channel
+    def subscribed
+      stream_from "talk"
+    end
+
+    def echo(data)
+      transmit(data)
+    end
+
+    def shout(data)
+      Rusp.broadcast("talk", data)
+    end
+
+    def rusp_perform_action(action, data)
+      case action
+      when "echo" then echo(Rusp::CableData.wrap(data))
+      when "shout" then shout(Rusp::CableData.wrap(data))
+      else super(action, data)
+      end
+    end
+  end
+
+  Rusp.channels do |name|
+    case name
+    when "TalkChannel" then TalkChannel.new
+    end
+  end
+
   Rusp.routes do
     root "pages#hello"
     get "/big", to: "pages#big"
     post "/echo", to: "pages#echo"
+    cable "/cable"
   end
 
   Rusp.run
@@ -67,7 +99,8 @@ RUBY
 def build(env, out)
   File.write(File.join(APP_DIR, "app.rb"), APP)
   return if File.exist?(out) && File.mtime(out) > File.mtime(File.join(ROOT, "lib/rusp/server/tls_server.rb")) &&
-            File.mtime(out) > File.mtime(File.join(ROOT, "lib/rusp/server/native.rb"))
+            File.mtime(out) > File.mtime(File.join(ROOT, "lib/rusp/server/native.rb")) &&
+            File.mtime(out) > File.mtime(File.join(ROOT, "lib/rusp/cable/sockets.rb")) && File.mtime(out) > File.mtime(__FILE__)
   out_s, st = Open3.capture2e(env, RUSP, "build", File.join(APP_DIR, "app.rb"), "-o", out, chdir: ROOT)
   raise "rusp build failed:\n#{out_s}" unless st.success?
 end
@@ -197,6 +230,93 @@ class TLSServerTest < Minitest::Test
   # JSON request logs formatted in C (the build asked for them:
   # RUSP_LOG_FORMAT=json): every line of a pipelined burst, in order, valid
   # JSON with the fields of the Ruby lines, malformed UTF-8 as U+FFFD.
+  # A cable socket over TLS (wss://): the upgrade, then masked text frames.
+  def wss(port)
+    s = tls(port)
+    s.write("GET /cable HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+            "Sec-WebSocket-Key: #{[Random.bytes(16)].pack("m0")}\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    head = +""
+    Timeout.timeout(10) { head << s.readpartial(1) until head.end_with?("\r\n\r\n") }
+    assert_match(/\AHTTP\/1\.1 101/, head)
+    [s, +""]
+  end
+
+  def ws_send(s, h)
+    p = JSON.generate(h).b
+    mask = Random.bytes(4)
+    n = p.bytesize
+    head = [0x81].pack("C") + (n < 126 ? [0x80 | n].pack("C") : (n < 65_536 ? [0x80 | 126, n].pack("Cn") : [0x80 | 127, 0, n].pack("CNN")))
+    s.write(head + mask + p.bytes.each_with_index.map { |b, i| b ^ mask.getbyte(i % 4) }.pack("C*"))
+  end
+
+  # The next text frame that is not a ping, parsed (nil after 10 s).
+  def ws_read(sock)
+    s, buf = sock
+    deadline = Time.now + 10
+    loop do
+      if buf.bytesize >= 2
+        n = buf.getbyte(1) & 0x7f
+        h = 2
+        if n == 126
+          n = buf.bytesize >= 4 ? buf.byteslice(2, 2).unpack1("n") : 1 << 40
+          h = 4
+        elsif n == 127
+          n = buf.bytesize >= 10 ? buf.byteslice(2, 8).unpack1("Q>") : 1 << 40
+          h = 10
+        end
+        if buf.bytesize >= h + n
+          op = buf.getbyte(0) & 0x0f
+          payload = buf.byteslice(h, n)
+          buf.replace(buf.byteslice(h + n, buf.bytesize - h - n).to_s)
+          next unless op == 1
+          j = JSON.parse(payload)
+          next if j["type"] == "ping" || j["type"] == "welcome"
+          return j
+        end
+      end
+      left = deadline - Time.now
+      return nil if left <= 0
+      begin
+        buf << s.read_nonblock(65_536)
+      rescue IO::WaitReadable
+        IO.select([s], nil, nil, left)
+      end
+    end
+  end
+
+  def test_websockets_over_tls
+    port = BASE + 6
+    start(port)
+    ident = JSON.generate(channel: "TalkChannel")
+    a = wss(port)
+    b = wss(port)
+    [a, b].each do |w|
+      ws_send(w[0], command: "subscribe", identifier: ident)
+      assert_equal "confirm_subscription", ws_read(w)["type"]
+    end
+    # a broadcast reaches both sockets
+    ws_send(a[0], command: "message", identifier: ident, data: JSON.generate(action: "shout", text: "to all"))
+    [a, b].each { |w| assert_equal "to all", ws_read(w)["message"]["text"] }
+    # an echo, to the sender only
+    ws_send(b[0], command: "message", identifier: ident, data: JSON.generate(action: "echo", text: "back"))
+    assert_equal "back", ws_read(b)["message"]["text"]
+    # replies larger than the socket takes at once, read slowly: written
+    # in many records, the rest after the socket drains
+    long = "z" * 60_000
+    5.times { ws_send(a[0], command: "message", identifier: ident, data: JSON.generate(action: "echo", text: long)) }
+    sleep 0.3
+    5.times { assert_equal long, ws_read(a)["message"]["text"] }
+    # still in step: one more round trip
+    ws_send(a[0], command: "message", identifier: ident, data: JSON.generate(action: "echo", text: "after"))
+    assert_equal "after", ws_read(a)["message"]["text"]
+    [a, b].each { |w| w[0].close }
+    # the sockets' descriptors are closed with their sessions: a new
+    # connection (which may get one of their numbers) works
+    s = tls(port)
+    assert_equal "hello ssl=true https://", get(s, "/")[2]
+    s.close
+  end
+
   def test_json_request_log_in_c
     port = BASE + 4
     _, log = start(port, { "RUSP_LOG" => "1", "RUSP_LOG_FORMAT" => "json" })

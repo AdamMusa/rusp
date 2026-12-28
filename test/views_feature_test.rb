@@ -38,9 +38,14 @@ end
 PORT = (ENV["RUSP_TEST_PORT"] || (8330 + rand(60))).to_i
 DIR = Dir.mktmpdir("rusp-ui")
 LOG = File.join(DIR, "server.log")
+# (RUSP_ELASTIC=0, RUSP_SHARED_CONNECTIONS=0: the cache tests hold one
+# keep-alive connection per worker and read that worker's own copy; a
+# connection moved to another worker or served by one, as a loaded machine
+# has them, would read the other copy)
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "DATABASE_PATH" => File.join(DIR, "ui.sqlite3"),
                          "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "z" * 64, "RUSP_MAIL_DELIVERY" => "file",
-                         "RUSP_MAIL_PREVIEWS" => "1", "RUSP_HOST" => "ui.example.com" },
+                         "RUSP_MAIL_PREVIEWS" => "1", "RUSP_HOST" => "ui.example.com", "RUSP_ELASTIC" => "0",
+                         "RUSP_SHARED_CONNECTIONS" => "0" },
                        [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
 Timeout.timeout(10) do
   begin
