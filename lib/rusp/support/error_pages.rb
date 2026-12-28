@@ -53,7 +53,7 @@ module Rusp
       out << "<!-- #{comment} -->\n" unless comment.empty?
       out << "<main class=\"page\" id=\"rusp-error\">\n<div class=\"box#{wide}\">\n"
       out << "<h1 class=\"status\"><span class=\"code\">#{esc(code)}</span><span class=\"title\">#{esc(title)}</span></h1>\n"
-      out << "<p class=\"text\">#{esc(text)}</p>\n"
+      out << "<p class=\"text\">#{esc(text)}</p>\n" unless text.empty?
       out << detail
       out << "<p class=\"home\"><a href=\"/\">Go to the home page</a></p>\n" if detail.empty?
       out << "</div>\n</main>\n</body>\n</html>\n"
@@ -129,6 +129,10 @@ module Rusp
       .detail .msg{margin:0;padding:14px 18px;border-bottom:1px solid var(--line);font:600 14.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
       .detail pre{margin:0;padding:14px 18px;background:var(--code-bg);font-size:13px;line-height:1.7;overflow-x:auto}
       .detail pre .app{color:var(--text);font-weight:600}
+      .detail h2+pre,.detail pre+h2{border-top:1px solid var(--line)}
+      .detail pre+h2,.detail .tip+h2{margin-top:0}
+      .detail .tip{margin:0;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--accent-soft);font-size:14px}
+      .detail .l{display:block}.detail .l b{color:var(--faint);font-weight:400}.detail .here{background:var(--accent-soft);color:var(--text);font-weight:600}
       .detail pre .fw{color:var(--faint)}
       .detail .hint{margin:0;padding:11px 18px;color:var(--faint);font-size:13px;border-top:1px solid var(--line)}
       .detail .msg+.hint{border-top:0;padding-top:0;padding-bottom:14px;border-bottom:1px solid var(--line)}

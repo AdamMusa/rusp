@@ -112,6 +112,26 @@ module Rusp
       out
     end
 
+    # The development page for an error with its details, for any part of
+    # development that has one (rusp server's error and blocking pages):
+    # title (the exception's class, or what failed), message, where
+    # ("app/models/post.rb:12", or ""), code_html (the lines around it,
+    # already HTML: <span class="l">..</span>, the failing one also
+    # "here"), a suggestion ("" for none), the backtrace or output lines
+    # and their heading. A caller adds what it injects (a script) itself.
+    #: (String, String, String, String, String, Array[String], String) -> String
+    def self.debug_page(title, message, where, code_html, suggestion, trace, trace_label)
+      out = +"<section class=\"detail\" aria-labelledby=\"what\">\n<h2 id=\"what\">#{h(where.empty? ? title : where)}</h2>\n"
+      out << "<p class=\"msg\">#{h(message)}</p>\n"
+      out << "<p class=\"tip\">#{h(suggestion)}</p>\n" unless suggestion.empty?
+      out << "<pre><code>#{code_html}</code></pre>\n" unless code_html.empty?
+      unless trace.empty?
+        out << "<h2>#{h(trace_label)}</h2>\n<pre><code>#{trace_lines(trace.join("\n"))}</code></pre>\n"
+      end
+      out << "<p class=\"hint\">This page shows only in development.</p>\n</section>\n"
+      ErrorPages.document("500", title, "", out, "", "")
+    end
+
     # The page for an error status, as development shows it.
     #: (Integer, String, Rusp::Request, bool) -> String
     def self.document(code, message, request, detailed)
