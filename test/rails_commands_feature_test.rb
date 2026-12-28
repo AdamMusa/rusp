@@ -145,6 +145,20 @@ class RailsCommandsTest < Minitest::Test
     refute st.success?
     assert_match "unknown option --frobnicate", out
     refute File.exist?(File.join(WORK, "bad"))
+
+    # app names: letters, digits, _ and -, starting with a letter, not a
+    # reserved name nor a constant Ruby defines
+    { "pgapp --database postgresql" => "use only letters, digits, _ and -", "my app" => "use only letters, digits, _ and -",
+      "1app" => "it must start with a letter", "test" => "it is a reserved name", "rusp" => "it is a reserved name",
+      "string" => "its module, String, is a constant Ruby already defines" }.each do |name, why|
+      out, st = rusp("new", name, dir: WORK)
+      refute st.success?, name
+      assert_match "#{name.inspect} is not a valid app name: #{why}", out
+      assert_match "usage: rusp new NAME", out
+      refute File.exist?(File.join(WORK, name)), name
+    end
+    rusp!("new", "my-shop_2", "--skip-tools", dir: WORK)
+    assert_match "module MyShop2", read("config/application.rb", dir: File.join(WORK, "my-shop_2"))
   end
 
   def test_e_field_syntax
