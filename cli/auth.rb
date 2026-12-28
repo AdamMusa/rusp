@@ -102,7 +102,9 @@ module RuspCLI
     write("app/views/two_factor/challenge.html.erb", AUTH_VIEW_CHALLENGE)
     write("app/views/magic_links/new.html.erb", AUTH_VIEW_MAGIC_LINK_NEW)
     write("app/views/magic_links/show.html.erb", AUTH_VIEW_MAGIC_LINK_SHOW)
-    if Dir.exist?("test")
+    # (an app with tests, or one rusp new makes: its tests start with these;
+    # rusp new -T leaves them out, gen_skipped?)
+    if Dir.exist?("test") || $rusp_auth_quiet
       write("test/integration/authentication_test.rb", AUTH_TEST)
     end
     add_route(AUTH_ROUTES)
