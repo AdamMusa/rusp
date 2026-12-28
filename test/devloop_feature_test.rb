@@ -200,7 +200,13 @@ class DevLoopTest < Minitest::Test
     assert nonce, csp
     assert_match(%r{<script id="rusp-live" data-turbo-permanent src="/rusp/dev/live.js" nonce="#{Regexp.escape(nonce)}"}, r.body)
   ensure
-    File.delete(init) if init && File.exist?(init)
+    if init && File.exist?(init)
+      # (removing the initializer is a whole reload too: done before the next
+      # test, whose edit must not land in it)
+      before = live["boot"]
+      File.delete(init)
+      wait_for("the reload without the initializer") { live["boot"] != before }
+    end
   end
 
   # A method body edit: the methods patched into the running app, no restart.
