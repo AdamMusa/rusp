@@ -148,7 +148,14 @@ module Rusp
 
   # (lib/rusp.rb: false everywhere else)
   def self.windows_supervise(cfg)
-    return false if cfg.workers == 0 || ENV["RUSP_ENV"] == "development" # (rusp server restarts its own child)
+    return false if cfg.workers == 0
+    if ENV["RUSP_ENV"] == "development"
+      # (rusp server restarts its own child: one process, its event loops
+      # the workers asked for, as the supervised server runs)
+      cfg.threads = cfg.workers if cfg.workers > 0 && ENV["RUSP_THREADS"].to_s.empty?
+      cfg.workers = 0
+      return false
+    end
     exit(WindowsSupervisor.run(cfg))
   end
 end
