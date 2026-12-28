@@ -76,8 +76,10 @@ FileUtils.mkdir_p(OUT)
 spinel_dir = opts["spinel"].to_s.empty? ? "" : File.expand_path(opts["spinel"])
 need_spinel = !opts["no-spinel"] || !opts["no-cli"]
 if need_spinel
-  abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless File.executable?(File.join(spinel_dir, exe("spinel")))
-  have = IO.popen([File.join(spinel_dir, exe("spinel")), "-v"], &:read).to_s[/\(([0-9a-f]+)\)/, 1].to_s
+  # (Windows: spinel.exe, or the copy MSYS2's `ln -s` makes, spinel)
+  spinel_bin = [exe("spinel"), "spinel"].map { |n| File.join(spinel_dir, n) }.find { |f| File.file?(f) }
+  abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless spinel_bin && (WINDOWS || File.executable?(spinel_bin))
+  have = IO.popen([spinel_bin, "-v"], &:read).to_s[/\(([0-9a-f]+)\)/, 1].to_s
   abort "release_toolchain: #{spinel_dir} is Spinel #{have}, not #{REV[0, 12]} (SPINEL_VERSION)" unless REV.start_with?(have) && !have.empty?
   origin = IO.popen(["git", "-C", spinel_dir, "remote", "get-url", "origin"], err: File::NULL, &:read).to_s.strip
   key = ->(u) { u.sub(%r{/+\z}, "").sub(/\.git\z/, "").downcase }
@@ -175,8 +177,8 @@ unless opts["no-spinel"]
       keep << [rel, path]
     end
   end
-  [exe("spinel"), "LICENSE", "AUTHORS", exe("bin/spinel"), exe("bin/fluxpinel"), "include", "builtins", "packages",
-   "fluxpinel/build", "fluxpinel/lib", "fluxpinel/deps/libs"].each { |r| add.call(r) }
+  [exe("spinel"), WINDOWS ? "spinel" : nil, "LICENSE", "AUTHORS", exe("bin/spinel"), exe("bin/fluxpinel"), "include", "builtins", "packages",
+   "fluxpinel/build", "fluxpinel/lib", "fluxpinel/deps/libs"].compact.uniq.each { |r| add.call(r) }
   Dir.children(File.join(spinel_dir, "lib")).each do |c|
     next if c == "emscripten" || c == "pch" || c.include?("_mt") || c.include?("cext")
     add.call("lib/#{c}")

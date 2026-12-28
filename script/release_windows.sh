@@ -23,6 +23,7 @@ git -C "$SP" -c core.autocrlf=false -c advice.detachedHead=false checkout -q "$R
 unset SPINEL
 (cd "$SP" && make deps && make -j"$(nproc)")
 "$SP/spinel" -v
+ls -la "$SP" "$SP/bin" | head -40
 # Fluxpinel (rusp server's interpreter) is not ported to Windows yet: when
 # it does not build, the asset goes without it and the development commands
 # run a compiled build (docs/windows.md)

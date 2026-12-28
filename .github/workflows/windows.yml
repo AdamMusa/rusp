@@ -18,6 +18,14 @@ on:
         description: "also the WSL2 jobs (the Linux toolchain inside WSL2)"
         type: boolean
         default: false
+      spinel_ref:
+        description: "build Spinel from this branch or commit of SPINEL_VERSION's repository instead of the pin (uncached)"
+        type: string
+        default: ""
+      spinel_only:
+        description: "only Spinel and Fluxpinel (with spinel_ref: work on Spinel's Windows port)"
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -25,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ github.ref }}
+  group: windows-${{ github.ref }}-${{ inputs.spinel_ref }}
   cancel-in-progress: true
 
 jobs:
@@ -184,6 +192,7 @@ jobs:
           install: make diffutils curl tar git patch mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf
       - name: Spinel's build, cached by pin
         id: spinel-cache
+        if: inputs.spinel_ref == ''
         uses: actions/cache@v4
         with:
           path: _windows/spinel
@@ -196,7 +205,9 @@ jobs:
           repo="$(sed -n 2p SPINEL_VERSION | tr -d '\r')"
           git -c core.autocrlf=false clone -q "$repo" "$W/spinel"
           cd "$W/spinel"
+          [ -n "${{ inputs.spinel_ref }}" ] && rev="origin/${{ inputs.spinel_ref }}" && { git rev-parse -q --verify "$rev" > /dev/null || rev="${{ inputs.spinel_ref }}"; }
           git -c advice.detachedHead=false checkout -q "$rev"
+          git log --oneline -1
           LOGS="../logs"
           make deps > "$LOGS/spinel-deps.log" 2>&1 || { tail -50 "$LOGS/spinel-deps.log"; exit 1; }
           make -j"$(nproc)" > "$LOGS/spinel-make.log" 2>&1 || { grep -n -E "error|Error" "$LOGS/spinel-make.log" | head -80; tail -40 "$LOGS/spinel-make.log"; exit 1; }
@@ -214,7 +225,30 @@ jobs:
           tail -30 "$LOGS/fluxpinel.log"
           for f in fluxpinel/build/*.log; do [ -f "$f" ] && { echo "== $f"; tail -80 "$f"; cp "$f" "$LOGS/fluxpinel-$(basename "$f")"; }; done
           exit 1
+      - name: Fluxpinel runs a program (a String, a Thread, an ffi_source function)
+        id: fluxsmoke
+        if: steps.fluxpinel.outcome == 'success'
+        continue-on-error: true
+        run: |
+          mkdir -p "$W/flux"
+          cat > "$W/flux/smoke.rb" <<'EOF'
+          module Smoke
+            ffi_source <<~C
+              #include <stdint.h>
+              intptr_t smoke_twice(intptr_t x) { return x * 2; }
+            C
+            ffi_func :smoke_twice, [:long], :long
+          end
+          puts [1, 2, 3].map { |x| x * 2 }.sum
+          puts Thread.new { 21 * 2 }.value
+          puts Smoke.smoke_twice(1 << 40)
+          puts "ok"
+          EOF
+          FLUX="$W/spinel/bin/fluxpinel"; [ -e "$FLUX" ] || [ -e "$FLUX.exe" ] || FLUX="$W/spinel/fluxpinel/build/fluxpinel"
+          "$FLUX" "$W/flux/smoke.rb" | tee "$W/logs/flux-smoke.out"
+          grep -q '^2199023255552$' "$W/logs/flux-smoke.out" && grep -q '^ok$' "$W/logs/flux-smoke.out"
       - name: "The windows-x86_64 release assets (script/release_windows.sh, as release.yml runs it)"
+        if: ${{ !inputs.spinel_only }}
         id: assets
         continue-on-error: true
         env:
@@ -223,6 +257,7 @@ jobs:
           RUSP_RELEASE_WORK="$PWD/$W" sh script/release_windows.sh pkg > "$W/logs/assets.log" 2>&1 || { tail -60 "$W/logs/assets.log"; exit 1; }
           tail -15 "$W/logs/assets.log"
       - name: The rusp command (cli/build.sh, with Rusp's SQLite)
+        if: ${{ !inputs.spinel_only }}
         run: |
           mkdir -p "$W/logs"
           SPINEL="$PWD/$W/spinel/spinel" sh cli/build.sh > "$W/logs/cli.log" 2>&1 || {
@@ -230,6 +265,7 @@ jobs:
           grep -E "warning:" "$W/logs/cli.log" | sed -E "s/^[^ ]* //" | sort | uniq -c | sort -rn | head -40 || true
           ls -la bin
       - name: Rusp's hello built (rusp build examples/hello/app.rb) and served
+        if: ${{ !inputs.spinel_only }}
         id: hello
         continue-on-error: true
         run: |
@@ -273,6 +309,7 @@ jobs:
           fi
           [ -n "$ok" ]
       - name: "rusp new, scaffold, db:migrate, build, serve (/, /up, /posts)"
+        if: ${{ !inputs.spinel_only }}
         id: app
         continue-on-error: true
         run: |
@@ -288,11 +325,12 @@ jobs:
           pid=$!
           ok=""
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:3996/up > /dev/null 2>&1; then ok=1; break; fi
+            if curl -fsS -m 5 http://127.0.0.1:3996/up > /dev/null 2>&1; then ok=1; break; fi
             sleep 1
           done
+          [ -n "$ok" ] || { echo "== no answer on /up; the log:"; cat "$LOGS/demo-serve.log"; tasklist | grep -i demo || true; }
           for path in / /up /posts; do
-            printf '%s -> ' "$path"; curl -sS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:3996$path" | tee -a "$LOGS/demo-codes.txt"
+            printf '%s -> ' "$path"; { curl -sS -m 10 -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:3996$path" || true; } | tee -a "$LOGS/demo-codes.txt"
           done
           # the supervisor restarts a server process that dies
           winpid="$(cat /proc/$pid/winpid)"
@@ -330,6 +368,7 @@ jobs:
           tail -80 "$LOGS/dev.log"
           [ -n "$ok" ]
       - name: The framework's unit tests
+        if: ${{ !inputs.spinel_only }}
         id: unit
         continue-on-error: true
         run: |
@@ -345,6 +384,7 @@ jobs:
             echo "| step | outcome |"
             echo "|---|---|"
             echo "| Fluxpinel | ${{ steps.fluxpinel.outcome }} |"
+            echo "| Fluxpinel runs a program | ${{ steps.fluxsmoke.outcome }} |"
             echo "| release assets | ${{ steps.assets.outcome }} |"
             echo "| hello built and served | ${{ steps.hello.outcome }} |"
             echo "| rusp new, build, serve | ${{ steps.app.outcome }} |"
