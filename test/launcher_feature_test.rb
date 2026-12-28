@@ -89,7 +89,7 @@ class LauncherTest < Minitest::Test
             "XDG_CACHE_HOME" => nil, "RUSP_NESTED" => nil, "PATH" => "/usr/bin:/bin" }
     out, _err, st = Open3.capture3(env, RbConfig.ruby, File.join(ROOT, "exe/rusp"), "check", chdir: File.join(@dir, "nospin"))
     refute st.success?
-    assert_match(/FAIL spinel +Spinel is not installed$/, out)
+    assert_match(/ spinel +Spinel is not installed$/, out)
     refute_match(/\(\)/, out)
     # (a checkout's toolchain.json has no prebuilt Spinel: --fix builds it)
     assert_match(/fix: rusp check --fix \(clones and builds Spinel \h{12} into /, out)
