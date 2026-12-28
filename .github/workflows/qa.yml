@@ -1,0 +1,69 @@
+name: qa alpha4
+# The alpha4 release-gate QA (qa/qa.sh) on Linux, on the release dry run's
+# assets (run 52353147737): every command of the installed gem, end to end.
+on:
+  push:
+    branches: [qa-alpha4]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  ubuntu:
+    name: qa (ubuntu, ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+          run-id: 52353147737
+          github-token: ${{ github.token }}
+      - name: A real Rails app to convert (rails new railsdemo --skip-bundle)
+        run: |
+          gem install --no-document rails > /dev/null && rails new "$RUNNER_TEMP/railsdemo" --skip-bundle --skip-git > /dev/null && ls "$RUNNER_TEMP/railsdemo" || echo "no rails: the fixture is converted instead"
+      - name: qa.sh
+        run: |
+          src="$RUNNER_TEMP/railsdemo"; [ -d "$src/app" ] || src="$PWD/test/fixtures/rails_app"
+          mkdir -p out; QA_OUT="$PWD/out" bash qa/qa.sh release 4900 "$src"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-ubuntu
+          path: out
+  distro:
+    name: qa (${{ matrix.distro }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: fedora, image: "fedora:latest", deps: "dnf -y -q install ruby rubygems rubygem-json gcc curl diffutils gawk util-linux procps-ng findutils" }
+          - { distro: debian, image: "debian:stable", deps: "apt-get -qq update && DEBIAN_FRONTEND=noninteractive apt-get -qq install -y ruby gcc libc6-dev curl bsdutils procps > /dev/null" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+          run-id: 52353147737
+          github-token: ${{ github.token }}
+      - name: qa.sh in ${{ matrix.image }}
+        run: |
+          mkdir -p out
+          docker run --rm -v "$PWD:/w" -w /w -e QA_OUT=/w/out "${{ matrix.image }}" bash -c '${{ matrix.deps }} && bash qa/qa.sh release 4900 /w/test/fixtures/rails_app'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-${{ matrix.distro }}
+          path: out
