@@ -1,0 +1,2 @@
+# The database adapter, as rusp new writes it (the app has models: SQLite by default)
+gem "rusp_sqlite"
