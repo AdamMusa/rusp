@@ -592,6 +592,54 @@ module Rusp
       best
     end
 
+    # Reads outside a transaction while queries block (no parking): the
+    # worker's turn_size connections in turn, so each server backend runs a
+    # share of the worker's queries. On this machine the backends share the
+    # cores with the workers, and the scheduler likely leaves a busy thread
+    # less of them once the machine is full: one backend per worker, busy with
+    # all its queries, made the slowest 0.1% wait for it (p99.9 245 ms
+    # against 198 with three, the room page under load 135-215,
+    # docs/performance-http.md Part 10). Writes, transactions and
+    # everything else stay on DB.remote.
+    @@turn = 0
+    TURN_LOCAL = 3
+    @@turn_n = -1
+
+    # RUSP_DB_POOL when set; else TURN_LOCAL on a database on this
+    # machine, 1 on a remote one (asked once a process).
+    #: () -> Integer
+    def self.turn_size
+      n = @@turn_n
+      return n if n >= 0
+      w = ENV["RUSP_DB_POOL"].to_s
+      n = !w.empty? ? w.to_i : (DB.on_this_machine? ? TURN_LOCAL : 1)
+      n = 1 if n < 1
+      @@turn_n = n
+      n
+    end
+    #: () -> Rusp::RemoteDB
+    def self.remote_turn
+      r = DB.remote
+      size = DB.turn_size
+      return r if size <= 1
+      pid = Native.rusp_getpid
+      if @@pool_pid != pid
+        @@pool.each { |x| x.abandon }
+        @@pool.clear
+        @@pool_pid = pid
+      end
+      if @@pool.size < size - 1
+        c = DB.config
+        x = c.kind == 1 ? DB.open_postgresql(c) : DB.open_mysql(c)
+        @@pool << x
+        return x
+      end
+      @@turn = (@@turn + 1) % size
+      return r if @@turn == 0 || @@turn > @@pool.size
+      x = @@pool[@@turn - 1]
+      x.usable? ? x : r
+    end
+
     # A pooled connection failed: forgotten (the next read opens another).
     #: (Rusp::RemoteDB) -> void
     def self.drop_pooled(r)

@@ -438,8 +438,16 @@ module Rusp
           # PostgreSQL / MySQL: the adapter runs the statement and buffers
           # its rows in the same Statement class the loop below reads
           # (a parked request's read may go to another of the worker's
-          # connections: DB.remote_read)
-          r = @@depth == 0 && DB::POOL_SIZE > 1 && Rusp.parking? && sql.start_with?("SELECT") ? DB.remote_read : DB.remote
+          # connections, DB.remote_read; a blocking read takes them in
+          # turn, DB.remote_turn)
+          r = DB.remote
+          if @@depth == 0 && sql.start_with?("SELECT")
+            if Rusp.parking?
+              r = DB.remote_read if DB::POOL_SIZE > 1
+            elsif DB.turn_size > 1
+              r = DB.remote_turn # (queries block: the worker's connections in turn)
+            end
+          end
           st = r.prepare(sql)
           st.busy = true
           begin

@@ -396,6 +396,8 @@ module Rusp
     SH_STUCK_US = 2000 # inside one pass this long: held up
     SH_IDLE_US = 2000 # inside a wait this long, its connections' requests waiting: maybe held up
     SH_RUN_MIN = 50 # ... when it was runnable with no core for this share of the last tick (permille)
+    SH_LONG_US = 10_000 # a pass this long (one long request): its loop shares its connections ...
+    SH_LONG_MS = 5000 # ... for this long after
     SH_LOOK_US = 250 # at most one look at the other workers this often
     SH_SILENT_MS = 20 # ... or inside a wait this long after a tick with work (SH_LOAD_MIN permille)
     SH_LOAD_MIN = 5
@@ -604,14 +606,20 @@ module Rusp
       @fdbuf = IO::Buffer.new(64 * 4)
       @acc_buf = IO::Buffer.new(64 * 4) # fds from rusp_accept_batch
       # Descriptors passed to another worker (ws_hand_off, el_move), held
-      # open here until it has them (pass_release): the worker, and when.
+      # open here until it has them (pass_release): the worker, when, the
+      # datagram's number and what it was (0 a connection, 1 an upgrade).
       @passed_fd = [0]
       @passed_fd.pop
       @passed_to = [0]
       @passed_to.pop
       @passed_ns = [0]
       @passed_ns.pop
+      @passed_seq = [0]
+      @passed_seq.pop
+      @passed_kind = [0]
+      @passed_kind.pop
       @passed_head = 0
+      @reclaimed = [0] * 64 # per worker: the last datagram to it this worker took back
       # Shared connections (see "Shared connections" below).
       @sh = @el && SHARE && !Native::INTERPRETED
       @db_share = @sh && Rusp.db_blocks? # (sh_sharing?)
@@ -620,6 +628,8 @@ module Rusp
       @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) offered by rusp_sh_look
       @dup_n = 0 # duplicates of other workers' connections held (the table is in C: rusp_sh_add)
       @el_run = 0 # the share of the last tick this loop was runnable with no core (permille)
+      @sh_long_ms = -SH_LONG_MS # when this loop last had a pass of SH_LONG_US or more
+      @sh_long = false # ... less than SH_LONG_MS ago (sh_sharing?)
       @sh_n = 0 # shared connections this worker owns
       @sh_new = ConnList.new # connections to share at the end of this tick
       @sh_tmp = ConnList.new
@@ -1815,6 +1825,11 @@ module Rusp
       from = slots * k / TICKS_PER_SWEEP
       to = slots * (k + 1) / TICKS_PER_SWEEP
       doomed = nil
+      if @sh && Native.rusp_pass_max_us >= SH_LONG_US
+        @sh_long_ms = now
+        ElasticNative.rusp_el_set_slow($rusp_el_base, $rusp_hub_slot, SH_LONG_MS)
+      end
+      @sh_long = now - @sh_long_ms < SH_LONG_MS
       share = sh_sharing?
       i = from
       while i < to
@@ -2606,6 +2621,7 @@ module Rusp
       # Counted as available from the start (the board's heartbeat).
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, 0, @n_ws, 0, @work)
       ElasticNative.rusp_el_set_accepting($rusp_el_base, $rusp_hub_slot, 1)
+      ElasticNative.rusp_el_set_me($rusp_el_base, $rusp_hub_slot) # (the sender of its datagrams)
       Native.rusp_wait_hist(ElasticNative.rusp_el_ph_addr($rusp_el_base, $rusp_hub_slot)) if $rusp_db_grow
       sh_join
       fd = ElasticNative.rusp_el_inbox($rusp_el_base, $rusp_hub_slot)
@@ -2824,6 +2840,7 @@ module Rusp
           k += 1
         end
         sent = interp ? ElasticNative.rusp_el_send_fds_c(base, targets[t], take) : ElasticNative.rusp_el_send_fds(base, targets[t], @fdbuf, take)
+        seq = ElasticNative.rusp_el_last_seq
         ElasticNative.rusp_el_fd_give(base, targets[t], take - sent) if sent < take
         ElasticNative.rusp_el_inflight_add(base, targets[t], sent) if sent > 0
         Rusp.log("elastic: worker #{me} passed #{sent} connection(s) to worker #{targets[t]}") if @el_verbose && sent > 0
@@ -2833,7 +2850,7 @@ module Rusp
           c = idle.at(i + k)
           @conns.remove(c.fd)
           @by_fd[c.fd] = nil
-          pass_hold(c.fd, targets[t], ns)
+          pass_hold(c.fd, targets[t], ns, seq, 0)
           k += 1
         end
         i += sent
@@ -2935,29 +2952,34 @@ module Rusp
       # Counted at once (the target publishes its own count at its next
       # tick), so the next upgrades see where this one went.
       ElasticNative.rusp_el_add_ws($rusp_el_base, t, 1)
-      pass_hold(fd, t, ElasticNative.rusp_el_now_ns)
+      pass_hold(fd, t, ElasticNative.rusp_el_now_ns, ElasticNative.rusp_el_last_seq, 1)
       true
     end
 
-    # A descriptor just passed to worker t: out of this loop's poller now,
-    # closed once t has it. Closing it at once, while it was still in
-    # flight, sometimes reset the connection (a client saw its welcome,
-    # then ECONNRESET: 2-3 of 12,000 upgrades handed over); the reference
-    # held here until then keeps the socket alive.
-    #: (Integer, Integer, Integer) -> void
-    def pass_hold(fd, t, ns)
+    # A descriptor just passed to worker t in datagram seq: out of this
+    # loop's poller now, closed once t has it. Closing it at once, while it
+    # was still in flight, sometimes reset the connection (a client saw its
+    # welcome, then ECONNRESET: 2-3 of 12,000 upgrades handed over); the
+    # reference held here until then keeps the socket alive.
+    #: (Integer, Integer, Integer, Integer, Integer) -> void
+    def pass_hold(fd, t, ns, seq, kind)
       Native.rusp_watch(@pfd, fd, 4)
       @passed_fd << fd
       @passed_to << t
       @passed_ns << ns
+      @passed_seq << seq
+      @passed_kind << kind
     end
 
-    # Closes the passed descriptors whose worker has them (it found its
-    # inbox empty after they were sent), oldest first; after PASS_HOLD_NS
-    # in any case (a worker that died: its successor takes the inbox).
-    # All of them when `all` (the loop ends). Looked at after every pass
-    # (a closed connection's FIN waits for the last copy to close), and
-    # from the tick with `poke`.
+    # Closes the passed descriptors their worker took (it settled their
+    # datagram on the board), oldest first. One it has not taken within
+    # PASS_RECLAIM_NS -- short of descriptors, stopped, starved -- is taken
+    # back (rusp_el_reclaim: it will drop the datagram unread when it reads
+    # it): a connection is served here again, an upgrade is refused with a
+    # 503 and closed. A client is answered either way; none waits on a
+    # datagram nobody reads. All of them closed when `all` (the loop ends).
+    # Looked at after every pass (a closed connection's FIN waits for the
+    # last copy to close), and from the tick.
     #: (bool, bool) -> void
     def pass_release(all, poke)
       fds = @passed_fd
@@ -2965,35 +2987,53 @@ module Rusp
       i = @passed_head
       if i < n
         base = $rusp_el_base
+        me = $rusp_hub_slot
         now = ElasticNative.rusp_el_now_ns
+        back = 0
         while i < n
-          ns = @passed_ns[i]
+          fd = fds[i]
           t = @passed_to[i]
-          unless all || now - ns > PASS_HOLD_NS || ElasticNative.rusp_el_received(base, t, ns) == 1
-            # It may have emptied its inbox in the moment between the send
-            # and the clock read here: an empty datagram has it look again
-            # (and publish a later time).
-            ElasticNative.rusp_el_poke(base, t) if poke
+          seq = @passed_seq[i]
+          if all || seq == 0
+            Native.rusp_close(fd)
+          elsif t < 64 && seq <= @reclaimed[t]
+            pass_take_back(fd, t, @passed_kind[i])
+            back += 1
+          elsif ElasticNative.rusp_el_resolved(base, t, me, seq) == 1
+            Native.rusp_close(fd)
+          elsif now - @passed_ns[i] < PASS_RECLAIM_NS
             break
+          elsif ElasticNative.rusp_el_reclaim(base, t, me, seq) == 1
+            @reclaimed[t] = seq if t < 64
+            pass_take_back(fd, t, @passed_kind[i])
+            back += 1
+          else
+            Native.rusp_close(fd) # (it took it in the meantime)
           end
-          Native.rusp_close(fds[i])
           i += 1
         end
+        Logging.write(Logging::WARN, "elastic: worker #{me} took back #{back} connection(s) another worker had not taken within #{PASS_RECLAIM_NS / 1_000_000} ms") if back > 0
       end
       if i >= n
         fds.clear
         @passed_to.clear
         @passed_ns.clear
+        @passed_seq.clear
+        @passed_kind.clear
         i = 0
       elsif i >= 1024 && i * 2 >= n
         # (the closed ones dropped, so the lists stay short under a steady flow)
         to = @passed_to
         nss = @passed_ns
+        sq = @passed_seq
+        kd = @passed_kind
         j = 0
         while i < n
           fds[j] = fds[i]
           to[j] = to[i]
           nss[j] = nss[i]
+          sq[j] = sq[i]
+          kd[j] = kd[i]
           i += 1
           j += 1
         end
@@ -3001,13 +3041,40 @@ module Rusp
           fds.pop
           to.pop
           nss.pop
+          sq.pop
+          kd.pop
         end
         i = 0
       end
       @passed_head = i
     end
 
-    PASS_HOLD_NS = 5_000_000_000
+    # A passed descriptor taken back (pass_release): a keep-alive
+    # connection is this loop's again; an upgrade, whose request went with
+    # it, is refused (503) and closed.
+    #: (Integer, Integer, Integer) -> void
+    def pass_take_back(fd, t, kind)
+      base = $rusp_el_base
+      if kind == 1
+        Native.rusp_write(fd, PASS_REFUSED, 0, PASS_REFUSED.bytesize)
+        Native.rusp_close(fd)
+        ElasticNative.rusp_el_add_ws(base, t, -1)
+        ElasticNative.rusp_el_inflight_add(base, t, -1)
+        return
+      end
+      c = Connection.new(fd, Native.rusp_now_ms)
+      track(c)
+      ElasticNative.rusp_el_inflight_add(base, t, -1) # (it never took it)
+      if Native.rusp_watch(@pfd, fd, 0) < 0
+        close(c)
+        return
+      end
+      ElasticNative.rusp_el_add_http(base, t, -1)
+      ElasticNative.rusp_el_add_http(base, $rusp_hub_slot, 1)
+    end
+
+    PASS_RECLAIM_NS = 200_000_000
+    PASS_REFUSED = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".freeze
 
     # The worker for the next WebSocket: the one of the first
     # Elastic.ws_workers holding the fewest (running, not full), -1 to keep
@@ -3080,7 +3147,11 @@ module Rusp
           break
         end
         rounds += 1
-        next if n < 0
+        if n < 0
+          d = ElasticNative.rusp_el_dropped
+          Rusp.log("elastic: worker #{$rusp_hub_slot} dropped #{d} datagram(s) unread: their sender took the connections back") if d > 0
+          next
+        end
         el_fd_lost if ElasticNative.rusp_el_lost > 0
         ElasticNative.rusp_el_inflight_add($rusp_el_base, $rusp_hub_slot, -n)
         if ElasticNative.rusp_el_shared_len > 0
@@ -3233,9 +3304,15 @@ module Rusp
     # its connection out of sharing first, sh_detach), nor are more than
     # SH_PER connections of one worker (thousands of connections keep every
     # loop busy anyway). Connections are shared only while the sharing
-    # worker waits for a core (SH_RUN_MIN of its last tick): on a quiet
-    # machine nothing of this runs. RUSP_SHARED_CONNECTIONS=1 shares
-    # always, =0 never.
+    # worker waits for a core (SH_RUN_MIN of its last tick), or for
+    # SH_LONG_MS after one of its passes took SH_LONG_US or more (one long
+    # request: a CPU-bound handler holds up the requests of every other
+    # connection of its loop); for that long the others also count it as
+    # held up after a millisecond inside one pass, as in
+    # RUSP_SHARED_CONNECTIONS=eager (its slow word on the board), and look
+    # at it every millisecond. On a quiet machine with short requests
+    # nothing of this runs. RUSP_SHARED_CONNECTIONS=1 shares always, =0
+    # never.
 
     # This worker's pass word on the board, its pid, and its standby poller.
     def sh_join
@@ -3260,9 +3337,10 @@ module Rusp
     # another worker holds, or for a held-up worker to show it has not run.
     #: (Integer) -> Integer
     def sh_wait_ms(t)
-      # (eager, with work this second: a millisecond, so a loop with nothing
-      # of its own to do looks at the others as often as one may be held up)
-      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 || (SHARE_EAGER && @dup_n > 0 && @worked) ? 1 : (@worked ? SH_WAIT_MS : t)
+      # (eager, or with a slow worker among the others (SH_LONG_US), with
+      # work this second: a millisecond, so a loop with nothing of its own to
+      # do looks at the others as often as one may be held up)
+      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 || ((SHARE_EAGER || ElasticNative.rusp_sh_slow == 1) && @dup_n > 0 && @worked) ? 1 : (@worked ? SH_WAIT_MS : t)
       t < 0 || t > w ? w : t
     end
 
@@ -3317,11 +3395,13 @@ module Rusp
     # has SH_PARKED requests or more parked on its database connection
     # (the others then serve its ready ones on theirs: rusp_sh_stuck), or
     # its requests wait on a server database in place (Rusp.db_blocks?: a
-    # worker inside a query has the others serve its ready ones): on a quiet
-    # machine with nothing parked and no database waits nothing is shared.
+    # worker inside a query has the others serve its ready ones), or for
+    # SH_LONG_MS after a pass of SH_LONG_US or more (sweep_slice): on a
+    # quiet machine with short requests, nothing parked and no database
+    # waits nothing is shared.
     #: () -> bool
     def sh_sharing?
-      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @db_share || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
+      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @db_share || @sh_long || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
     end
 
     # Nothing of the connection left in this process?
