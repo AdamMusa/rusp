@@ -52,7 +52,11 @@ step "rusp generate scaffold Post title:string"
 rusp generate scaffold Post title:string
 step "rusp generate scaffold User email:string password_digest:string, with has_secure_password (bcrypt)"
 rusp generate scaffold User email:string password_digest:string
-awk '{ print } /^class User < ApplicationRecord/ { print "  has_secure_password" }' app/models/user.rb > app/models/user.rb.new
+# (plain sh: a stock container image may have no awk)
+while IFS= read -r line; do
+  printf '%s\n' "$line"
+  case "$line" in "class User < ApplicationRecord"*) echo "  has_secure_password" ;; esac
+done < app/models/user.rb > app/models/user.rb.new
 mv app/models/user.rb.new app/models/user.rb
 grep -q has_secure_password app/models/user.rb || { cat app/models/user.rb; echo "FAIL: could not add has_secure_password"; exit 1; }
 step "rusp db:migrate"
