@@ -1,0 +1,25 @@
+<h2>Products (<%= @count %>)</h2>
+<nav class="sorts">
+  <%= live_patch "By name", to: "/live/products?sort=name" %>
+  <%= live_patch "By price", to: "/live/products?sort=price" %>
+  <%= live_redirect "Clock", to: "/live/clock" %>
+</nav>
+<p class="sort">Sorted by <%= @sort %></p>
+<form rusp-change="validate" rusp-submit="save" id="product-form">
+  <input name="name" value="<%= @name %>" autocomplete="off" placeholder="New product">
+  <% if @errors.any? %>
+    <p class="error" rusp-feedback-for="name"><%= @errors.first %></p>
+  <% end %>
+  <button>Add</button>
+</form>
+<ul id="products" rusp-update="stream">
+  <% @streams[:products].each_item do |dom_id, product| %>
+    <li id="<%= dom_id %>"><%= product.name %> <button rusp-click="remove" rusp-value-id="<%= product.id %>">×</button></li>
+  <% end %>
+</ul>
+<section class="notes">
+  <%= live_file_input :notes %>
+  <% uploads(:notes).entries.each do |e| %><progress value="<%= e.progress %>" max="100"></progress> <span class="entry"><%= e.name %> <%= e.progress %>%</span><% end %>
+  <button id="attach" rusp-click="attach">Attach</button>
+  <ul id="attached"><% @attached.each do |a| %><li><%= a %></li><% end %></ul>
+</section>

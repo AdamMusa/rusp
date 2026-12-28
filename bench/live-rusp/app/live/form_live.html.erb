@@ -1,0 +1,6 @@
+<form id="product-form" rusp-change="validate" rusp-submit="save">
+  <input name="product[name]" value="<%= @product.name %>">
+  <% @errors.each do |msg| %><p class="error"><%= msg %></p><% end %>
+  <input name="product[price]" value="<%= @product.price %>">
+  <button>Save</button>
+</form>

@@ -312,7 +312,12 @@ Pages that keep working offline -- the manifest and service worker of
 `app/views/pwa`, an outbox for writes, sync on reconnect -- are
 [offline.md](offline.md) (`rusp generate pwa`).
 
-## Live components (Rusp::Live)
+## Live views (Rusp::Live)
+
+Server-rendered views that update over the cable WebSocket, in the spirit
+of Phoenix LiveView: state lives on the server in plain instance
+variables, the browser sends events, and the server answers with only the
+parts of the page that changed.
 
 ```ruby
 # app/live/counter_live.rb
@@ -349,41 +354,241 @@ end
 <%= live_render CounterLive, id: "counter", params: { start: 10 } %>
 ```
 
-Client attributes: `rusp-click="event"`, `rusp-submit="event"` (on a form:
-its fields are the params), `rusp-change="event"` (on an input or a form;
-text inputs debounce 150 ms, `rusp-debounce="ms"` to change),
-`rusp-value-<name>="..."` (extra params), `rusp-ignore` (the client never
-patches this element).
+A live view can also be a page of its own:
 
-How it runs:
+```ruby
+# config/routes.rb
+Rusp.routes do
+  live "/products", ProductsLive          # path and query params reach mount and handle_params
+  live "/products/:id", ProductLive
+  cable "/cable"
+end
+```
 
-1. `live_render` mounts the component, renders it into the page, and
-   signs the class name, mount params and DOM id into a token.
-2. `rusp.js` subscribes to `Rusp::LiveChannel` with the token over the
-   cable WebSocket. The worker holding the socket mounts the
-   component again (`connected?` is now true) and keeps it in memory for
-   the life of the socket.
-3. Each event runs its handler; the component re-renders; the server sends
-   the HTML only when it changed, plus queued `push_patch(to:)`
-   (`history.pushState`), `push_navigate(to:)` and `push_event`.
-4. The client morphs the HTML into the DOM: unchanged nodes stay, a
-   focused input keeps its value and caret.
-5. `Rusp::Live.broadcast(topic, hash)` reaches every subscribed component
-   in every worker: the client receives it and hands it back to its own
-   component's `handle_info`, so the state change happens in the worker
-   that owns the component.
+The page is the application layout around the view (the root element
+carries `rusp-main`). Links between live pages (`live_redirect`,
+`push_navigate`) mount the next view over the same WebSocket: no page
+load, no new socket, and the statics the browser already holds stay valid.
 
-`rusp build` lists each class's public methods (`events :inc, :tick`)
-and writes `rusp_dispatch` as a `case` over the event names (methods
-without parameters are called without them), plus the registry of live
-classes (`Rusp.live_build`). Event names the class does not list go to
-`handle_event`; nothing is ever sent by a computed name.
+### How an update travels
 
-Limits: state lives in one worker's memory per socket and is rebuilt from
-the signed mount params on reconnect; the diff is "full HTML, sent only
-when changed, morphed by the client", with no split into static and dynamic
-parts; `every` timers run in the browser; `push_patch` does not call a
-`handle_params`.
+`rusp build` compiles each live template twice: to plain HTML (the first
+render, inside the page) and into its *static parts* and *dynamic slots*.
+
+```erb
+<p>Count: <%= @count %></p>
+<% if @admin %><a href="/edit">edit</a><% end %>
+<ul><% @rows.each do |r| %><li id="r<%= r.id %>"><%= r.name %></li><% end %></ul>
+```
+
+* Text between tags is static. Each static part, each branch of an
+  `if`/`unless`/`case` and each loop body gets a number at build time;
+  its text travels once per socket.
+* `<%= %>` is a slot. The server keeps a 64-bit hash of each slot's last
+  output (no rendered HTML) and sends a slot only when its output changed:
+  `@count += 1` sends `{"0":"11"}`.
+* A branch is a slot holding a tree of its own: switching branches sends
+  the new branch's slots (and its statics the first time); inside a branch
+  only changed slots go.
+* A loop (`each`, `each_with_index`, `times`, ... any `do |x|` block) is a
+  slot holding a list: the body's statics once, a list of slots per item.
+  An update sends only the items that changed (`{"k":{"7":{"1":"new"}}}`),
+  items found one place up or down (an insert or delete shifts the rest:
+  `{"k":{"8":7}}`), new items in full and the new length (`{"n":999}`).
+* Block helpers (`form_with ... do`, `content_tag ... do`) are one slot
+  each; inside a loop body, branches and inner loops are one slot each.
+
+The browser keeps a copy of the template (statics and slots), merges each
+diff into it, renders it back to HTML and morphs the DOM: unchanged nodes
+stay, a focused input keeps its value and caret.
+
+Every client message gets exactly one reply (possibly `{}`), which is how
+the browser knows when to drop loading classes.
+
+### Events and attributes
+
+| Attribute | Sends |
+|---|---|
+| `rusp-click="event"` | a click (also `rusp-click-away`, clicks outside the element) |
+| `rusp-submit="event"` | the form's fields (submit buttons disabled until the reply) |
+| `rusp-change="event"` | on a form: all its fields plus `_target` (the field that changed); on an input: its value |
+| `rusp-blur`, `rusp-focus` | the field's `value` |
+| `rusp-keydown`, `rusp-keyup` | `key` and `value`; `rusp-key="Enter"` filters; `rusp-window-keydown` listens on the window |
+| `rusp-value-<name>="..."` | an extra param |
+| `rusp-target="#selector"` or `"<%= myself %>"` | the event goes to a live component |
+| `rusp-debounce="300"` / `"blur"` | waits for a pause (text inputs: 150 ms by default) or for the field to lose focus |
+| `rusp-throttle="300"` | at most one event per period |
+| `rusp-disable-with="Saving..."` | the element's text until the reply |
+| `rusp-feedback-for="name"` | hidden until the user touched field `name` (errors under a field) |
+| `rusp-update="stream"`, `"append"`, `"prepend"`, `"ignore"` | how the element's children are patched |
+| `rusp-ignore` | the element is never patched |
+| `rusp-hook="Name"` | a client hook |
+
+While a reply is pending the element has the class `rusp-click-loading`
+(`-submit-`, `-change-`, ...); a root whose socket dropped has
+`rusp-disconnected`.
+
+### Live navigation and URL state
+
+```ruby
+def handle_params(params, uri)     # after mount on connect, and after each live patch
+  @sort = params[:sort] == "price" ? "price" : "name"
+end
+
+def sort(params)
+  push_patch(to: "/products?sort=#{params[:by]}")   # URL changes, handle_params runs
+end
+
+def open(params)
+  push_navigate(to: "/products/#{params[:id]}")     # another live route, same socket
+end
+```
+
+```erb
+<%= live_patch "By price", to: "/products?sort=price" %>     <%# <a href rusp-patch> %>
+<%= live_redirect "Clock", to: "/clock" %>                    <%# <a href rusp-navigate> %>
+```
+
+`push_patch`/`live_patch` keep the view mounted and call `handle_params`
+with the new URL's parameters; the back and forward buttons do the same.
+`push_navigate`/`live_redirect` mount the URL's live route on the same
+subscription (a URL that is not a live route is loaded); `replace: true`
+replaces the history entry. `redirect(to:)` loads a page.
+`self.page_title = "..."` sets `document.title`.
+
+### Streams and temporary assigns
+
+A stream sends a collection's items without the server keeping them:
+
+```ruby
+def mount(params)
+  stream :products, Product.order(:name).to_a
+end
+
+def save(params)
+  product = Product.create!(name: params[:name])
+  stream_insert :products, product, at: 0          # at: -1 appends (default), 0 prepends, n inserts there
+end
+
+def remove(params)
+  stream_delete :products, Product.find(params[:id])   # by DOM id "products-<id>"
+end
+```
+
+```erb
+<ul id="products" rusp-update="stream">
+  <% @streams[:products].each_item do |dom_id, product| %>
+    <li id="<%= dom_id %>"><%= product.name %></li>
+  <% end %>
+</ul>
+```
+
+Each render sends the items inserted since the last one (with where
+they go), the DOM ids deleted, and `reset: true`'s "empty the list
+first"; then the stream forgets them. An insert whose DOM id is already in
+the list updates that element in place. `limit:` keeps the first n
+(`limit: -n` the last n) in the browser. `stream(:name, items, reset: true)`
+replaces the whole list.
+
+`temporary_assign :messages, []` (in the class body) resets `@messages`
+to `[]` after each render, so a long list is sent once and not kept;
+render it into a `rusp-update="append"` (or `"prepend"`) container whose
+children have ids.
+
+### Forms
+
+```ruby
+def validate(params)
+  @product = Product.new(params.require(:product).permit(:name, :price))
+  @product.valid?
+end
+
+def save(params)
+  @product = Product.new(params.require(:product).permit(:name, :price))
+  push_navigate(to: "/products/#{@product.id}") if @product.save
+end
+```
+
+```erb
+<form rusp-change="validate" rusp-submit="save">
+  <input name="product[name]" value="<%= @product.name %>" rusp-debounce="300">
+  <% @product.errors.full_messages_for(:name).each do |m| %>
+    <p class="error" rusp-feedback-for="product[name]"><%= m %></p>
+  <% end %>
+  <button rusp-disable-with="Saving...">Save</button>
+</form>
+```
+
+`rusp-feedback-for` keeps a field's errors hidden until the user has
+typed in it or left it (or submitted the form). After a reconnect, every
+form with `rusp-change` sends its current values once
+(`rusp-auto-recover="other_event"` names another event, `"ignore"` none),
+so what the user typed survives a server restart.
+
+### JS commands
+
+`Rusp::JS` builds DOM operations that run in the browser without a round
+trip, optionally ending with an event to the server:
+
+```erb
+<button rusp-click="<%= Rusp::JS.toggle(to: "#menu", transition: ["fade", "opacity-0", "opacity-100"]) %>">Menu</button>
+<div id="menu" rusp-click-away="<%= Rusp::JS.hide(to: "#menu").push("menu_closed") %>">...</div>
+```
+
+`show`, `hide`, `toggle` (with `transition:` `[running, start, end]`
+classes and `time:`), `add_class`, `remove_class`, `toggle_class`,
+`transition`, `set_attribute`, `remove_attribute`, `focus`, `dispatch`,
+`push(event, value:)`, `navigate(href)`, `patch(href)`; they chain. Classes
+and styles a command set survive later patches of the element.
+
+### Client hooks
+
+```html
+<script>
+  window.RuspHooks = {
+    Chart: {
+      mounted() { this.chart = draw(this.el); this.handleEvent("points", (p) => this.chart.add(p)) },
+      updated() { this.chart.refresh() },
+      destroyed() { this.chart.dispose() },
+    },
+  }
+</script>
+<canvas id="chart" rusp-hook="Chart"></canvas>
+```
+
+`mounted`, `updated`, `destroyed`, `disconnected`, `reconnected`;
+`this.el`, `this.pushEvent(event, value)`, `this.pushEventTo(selector,
+event, value)`, `this.handleEvent(name, fn)` (the server's `push_event`).
+Hooks added later go in `Rusp.hooks.Name = {...}`.
+
+### Server pushes and presence
+
+`Rusp::Live.broadcast(topic, hash)` reaches `handle_info` of every view
+that called `subscribe(topic)`, in every worker (the browser hands the
+message back to its own view, so the change happens in the worker that
+owns the view). `every ms, :event` runs a timer in the browser while the
+socket is up.
+
+### Reconnects, errors and development
+
+When the socket drops, the root gets `rusp-disconnected`; on reconnect each
+view joins again with its signed token and current URL (mount and
+`handle_params` rebuild the state), forms recover (above), and hooks get
+`reconnected`. In development an exception in `mount`, an event handler,
+`handle_params` or the render is shown over the page (the message and the
+top of the backtrace; click to dismiss) and logged; in production it is
+logged and the view keeps its last state. `Rusp.enableLatencySim(200)` in
+the browser console delays every live message by 200 ms each way (kept for
+the tab's session; `Rusp.disableLatencySim()`).
+
+### The wire
+
+Live views ride the cable WebSocket (actioncable-v1-json) with a short
+identifier (`{"channel":"Live","n":1}`); the client joins with
+`{"action":"j","t":token,"u":url}` and sends `{"action":"e","e":"inc","v":{...}}`.
+A counter's update is `{"0":"11"}` inside the cable envelope -- 66 bytes
+on the wire, against about 95 for the same update from Phoenix LiveView.
+Clients of the first protocol (the token in the identifier) still mount.
 
 ## Mail
 

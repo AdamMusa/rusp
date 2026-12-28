@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+### Live views
+
+`Rusp::Live` now works the way Phoenix LiveView does, in Ruby and Rails style ([views-and-frontend.md](docs/views-and-frontend.md#live-views-rusplive)):
+
+- **Static/dynamic diffs.** `rusp build` splits each live template into its static parts and dynamic slots. The statics travel once per socket; an update carries only the slots whose output changed (`{"0":"11"}` for a counter), by index. Branches (`if`/`unless`/`case`) are trees of their own; loops send their body's statics once and then only the items that changed, moved, or are new. The server keeps a 64-bit hash per slot, not the rendered HTML. The browser keeps a copy of the template, merges each diff into it and morphs the DOM.
+- **Live pages and navigation.** `live "/products", ProductsLive` in the routes serves a page holding the view. `live_redirect` and `push_navigate` mount another live route over the same WebSocket; `live_patch` and `push_patch` change the URL and call `handle_params`, as do the back and forward buttons. `self.page_title =` sets the document's title.
+- **Streams and temporary assigns.** `stream`, `stream_insert` (with `at:` and `limit:`), `stream_delete` and `reset: true` send collection changes without the server keeping the collection; `temporary_assign :name, value` resets an assign after each render.
+- **Live components.** `live_component TodoComponent, id: ..., todo: t` keeps a component's state across renders. Events aimed at it (`rusp-target="<%= myself %>"`) re-render only that component.
+- **Forms and events.** `rusp-change` on a form sends `_target`; `rusp-feedback-for` hides errors until a field is used; `rusp-debounce` (also `"blur"`), `rusp-throttle`, `rusp-disable-with`, loading classes, `rusp-blur`, `rusp-focus`, `rusp-keydown`/`rusp-keyup` (with `rusp-key`), window key events and `rusp-click-away`.
+- **JS commands and hooks.** `Rusp::JS.show/hide/toggle/add_class/transition/push/...` run in the browser without a round trip. Client hooks (`rusp-hook`, `window.RuspHooks`) get `mounted`, `updated`, `destroyed`, `disconnected` and `reconnected`, with `pushEvent` and `handleEvent`. `track_presence` and `presence_list` work in live views.
+- **Reconnects and development.** After a reconnect each view joins again with its URL, and forms with `rusp-change` resend what the user typed. In development an exception in a live view is shown over the page. `Rusp.enableLatencySim(ms)` delays live messages in the browser.
+- **Smaller and faster on the wire.** Live views use a short cable identifier and a compact reply: a counter's update is 66 bytes, against about 95 for Phoenix LiveView. `bench/live_run.rb` compares them on three views.
+
+Apps written for the previous `Rusp::Live` keep working without changes: the same classes, handlers and attributes. Only the wire protocol between `rusp.js` and the server changed, and a client that puts the token in the subscription identifier still mounts.
+
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).
