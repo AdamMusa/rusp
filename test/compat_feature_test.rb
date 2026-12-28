@@ -74,7 +74,7 @@ class CompatTest < Minitest::Test
   def test_b_the_alias_shapes_compile_and_run
     write("config/routes.rb", File.read(File.join(APP, "config/routes.rb")).sub("Rusp.routes do", "Rails.application.routes.draw do"))
     write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
-    write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\n  protect_from_forgery\nend\n")
+    write("app/controllers/application_controller.rb", "class ApplicationController < ActionController::Base\n  include Authentication\n  protect_from_forgery\nend\n") # (as rusp new writes it: its authentication tests run too)
     write("app/mailers/application_mailer.rb", "class ApplicationMailer < ActionMailer::Base\n  default from: \"shop@example.com\"\n  layout \"mailer\"\nend\n")
     write("app/channels/application_cable/connection.rb", <<~RUBY)
       module ApplicationCable
