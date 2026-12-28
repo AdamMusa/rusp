@@ -1453,14 +1453,17 @@ module RuspCLI
   # the reader of embedded asset blobs: RuspAssetBlobs.rusp_asset_blob(i).
   def self.asset_blobs_code(paths)
     c = +"module RuspAssetBlobs\n  ffi_source <<~'C'\n"
-    c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_SYM(n) \"_\" n\n    #define RUSP_BLOB_SECTION \".const\\n\"\n"
-    c << "    #else\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".section .rodata\\n\"\n    #endif\n"
+    # (ELF: .pushsection/.popsection put the compiler's own section back
+    # after the blobs; left in .rodata, GNU as stops on the debug line
+    # labels of the C that follows under -g, as Fluxpinel compiles it)
+    c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_SYM(n) \"_\" n\n    #define RUSP_BLOB_SECTION \".const\\n\"\n    #define RUSP_BLOB_END \"\"\n"
+    c << "    #else\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".pushsection .rodata\\n\"\n    #define RUSP_BLOB_END \".popsection\\n\"\n    #endif\n"
     c << "    __asm__(RUSP_BLOB_SECTION\n"
     paths.each_with_index do |p, i|
       q = p.gsub("\\", "\\\\\\\\").gsub("\"", "\\\\\\\"")
       c << "      \".p2align 4\\n.globl \" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \"\\n\" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \":\\n.incbin \\\"#{q}\\\"\\n\"\n"
     end
-    c << "    );\n"
+    c << "    RUSP_BLOB_END);\n"
     paths.each_index { |i| c << "    extern const char rusp_blob_#{i}[];\n" }
     c << "    static const char *const rusp_blob_ptrs[] = {" << paths.each_index.map { |i| "rusp_blob_#{i}" }.join(", ") << "};\n"
     c << "    static const long rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
