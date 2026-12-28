@@ -367,13 +367,15 @@ class CredentialsTest < Minitest::Test
         end
       end
     RUBY
+    # (rusp new writes no PagesController: development's welcome page stands at / until the app has a root)
+    File.write(path("app/controllers/pages_controller.rb"), "class PagesController < ApplicationController\n  def home\n    render plain: \"vault\"\n  end\nend\n")
     File.write(path("config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/probe\", to: \"probe#show\"\n  get \"/probe/plain\", to: \"probe#plain\"\n  get \"/probe/typed\", to: \"probe#typed\"\nend\n")
     FileUtils.mkdir_p(path("config/environments"))
     File.write(path("config/environments/production.rb"), "Rusp.configure do |config|\n  config.require_master_key = true\nend\n")
     rusp!("build")
     probe, plain, log = serve("RUSP_ENV" => "development")
     assert_equal "sk_test_rails_51|AKIAFIXTURE|AKIAFIXTURE|AKIAFIXTURE|sk_test_rails_51|true|false|pk_test_deep|pk_test_deep|héllo, wörld|dflt",
-                 probe.to_s.force_encoding("UTF-8"), log
+                 probe.to_s.dup.force_encoding("UTF-8"), log # (nil when the server did not come up: log says why)
     assert_equal "\"sk_test_rails_51\"", plain
     probe, plain, log = serve("RUSP_ENV" => "production")
     assert_equal "sk_live_production|AKIAPRODUCTION|AKIAPRODUCTION|AKIAPRODUCTION|sk_live_production|true|false||||dflt", probe, log
