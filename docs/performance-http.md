@@ -1728,9 +1728,11 @@ It follows the backends, as long as the workers stay at one per core:
 three connections per worker took 12-19% off the p99.9 and 9-30% off the
 p99, and the worst round's p99.9 from 379 to 262 ms over the eleven; 24
 workers were worse. So that is the default on this machine: while
-queries block, a worker's reads outside a transaction take its three
-connections in turn (`DB.remote_turn`; writes and transactions stay on
-the first; `RUSP_DB_POOL` decides when set). Rusp's p99.9 is then
+queries block, a worker's model loads outside a transaction take its
+three connections in turn (`DB.remote_turn`; writes, transactions,
+counts and raw SQL stay on the first, and raw SQL that changes the
+session, such as `SET search_path`, keeps every read there from then on;
+`RUSP_DB_POOL` decides when set). Rusp's p99.9 is then
 within 7% of Go's and 12% of Rust's in one run, level with Go's and
 ahead of Rust's in the other, at about twice their rate.
 

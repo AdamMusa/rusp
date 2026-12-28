@@ -182,7 +182,10 @@ module Rusp
       DB.route(sql, binds) if $rusp_multi_db
       DB.qc_write(sql) if $rusp_qc_on # (raw SQL may write)
       @@queries += 1
-      return DB.remote_execute(sql, binds) if DB.kind > 0
+      if DB.kind > 0
+        DB.turn_note(sql) # (raw SQL may leave state in the first connection's session)
+        return DB.remote_execute(sql, binds)
+      end
       DB.end_read if @@read_txn # (it may write)
       synchronize { conn.execute(sql, binds) }
     end
@@ -329,13 +332,24 @@ module Rusp
       nil
     end
 
-    # A statement that may write (not SELECT / WITH): the cache goes.
+    # A statement that may write, or change what the next reads see (not
+    # SELECT / SHOW / WITH: SET search_path, SET time zone, ... do): the
+    # cache goes.
     #: (String) -> void
     def self.qc_write(sql)
       return unless $rusp_qc_on
-      c = sql.getbyte(0).to_i
-      c = sql.lstrip.getbyte(0).to_i if c == 32 || c == 10 || c == 9 || c == 40
-      DB.qc_clear unless c == 83 || c == 115 || c == 87 || c == 119 # S s W w
+      t = sql
+      c = t.getbyte(0).to_i
+      if c == 32 || c == 10 || c == 9 || c == 40
+        t = sql.lstrip
+        c = t.getbyte(0).to_i
+      end
+      return if c == 87 || c == 119 # W w
+      if c == 83 || c == 115 # S s: SELECT or SHOW, not SET or SAVEPOINT
+        c2 = t.getbyte(2).to_i | 32
+        return if c2 == 108 || c2 == 111 # l o
+      end
+      DB.qc_clear
     end
 
     # ---- parking a write that waits for SQLite's lock -----------------
@@ -571,6 +585,7 @@ module Rusp
       DB.qc_write(sql) if $rusp_qc_on
       @@queries += 1
       t0 = $rusp_sql_watched ? Native.rusp_now_us : 0
+      DB.turn_note(sql) if DB.kind > 0
       v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
       DB.sql_done(sql, t0) if $rusp_sql_watched
       v

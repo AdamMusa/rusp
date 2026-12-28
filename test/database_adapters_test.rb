@@ -10,7 +10,9 @@
 # methods (SCRAM-SHA-256, md5 and cleartext on PostgreSQL;
 # caching_sha2_password over TCP with the RSA exchange, over a Unix
 # socket and from the server's cache, and mysql_native_password on MySQL)
-# and reconnecting after the database server restarts. Then the whole
+# reconnecting after the database server restarts, and reads that take
+# a worker's connections in turn against session state (SET, an
+# advisory lock, a write on another connection). Then the whole
 # data-layer parity suite (test/active_record_parity_test.rb) runs
 # against both servers.
 #
@@ -601,6 +603,37 @@ class DatabaseAdaptersTest < Minitest::Test
   def test_mysql_parking
     need(:mysql)
     run_parking(:mysql, BASE + 5)
+  end
+
+  # Reads taking the worker's connections in turn (a database on this
+  # machine, queries blocking) against what lives in one session.
+  def run_turn(kind, port)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    s = AppServer.new(kind, port, workers: 1)
+    begin
+      r = s.check("turn")
+      assert_equal 3, r["size"], "three connections per worker on a database on this machine"
+      assert_equal [1] * 6, r["model"], "a model's committed write, read on every connection"
+      assert_equal [1] * 6, r["autocommit"], "a raw autocommitted INSERT, read on every connection"
+      assert_equal(kind == :pg ? %w[true true] : %w[1 1], r["lock"], "an advisory lock released on the connection that took it")
+      assert_operator r["before"], :>, 0
+      assert_equal [kind == :pg ? 0 : 1] * 6, r["hidden"], "session state set by raw SQL, seen by every read after it"
+      assert_equal [r["before"]] * 6, r["after"]
+      assert_equal 1, r["size_after"], "reads stay on the first connection once raw SQL changed its session"
+    ensure
+      s.stop
+    end
+  end
+
+  def test_postgresql_session_state
+    need(:pg)
+    run_turn(:pg, BASE + 8)
+  end
+
+  def test_mysql_session_state
+    need(:mysql)
+    run_turn(:mysql, BASE + 9)
   end
 
   def test_postgresql_reconnect
