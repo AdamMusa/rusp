@@ -36,6 +36,22 @@ change that does not build leaves the previous one serving. `rusp
 db:migrate` and the other commands that run the app use the same build.
 Slower per change than the interpreter, the same app.
 
+### Before 0.1.0.alpha4
+
+- `rusp server` and the `db:` commands on Fluxpinel: the DLL Fluxpinel
+  compiles from Rusp's C now links (against the interpreter's import
+  library and the DLLs `ffi_lib` opened); loading the second one still
+  fails with "the specified module could not be found" (`windows.yml`
+  lists what it imports when that happens).
+- The install test on Windows (`release.yml`'s `install-test-windows`,
+  `script/install_test.sh` in MSYS2 UCRT64) waits for the plain-Ruby
+  `rusp` command: the launcher of 0.1.0.alpha3 compiles the command with
+  Spinel, which the plain command replaces.
+- The C coroutine engine's Windows x64 switch (Win64's callee-saved
+  registers, xmm6-xmm15 and the TEB's stack bounds; stacks committed whole)
+  is written against the engine of the next release and tested on macOS;
+  it has not run on Windows yet.
+
 ### The server process and its supervisor
 
 Without `fork`, a production binary on Windows (`bin\myapp.exe`, with
