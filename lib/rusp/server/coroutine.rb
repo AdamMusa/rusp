@@ -413,6 +413,13 @@ module Rusp
       /* The frames of a parked compact coroutine, from the switch up to its
          first: where its bytes go (RUSP_CO_FRAMES, for tuning). */
       #include <dlfcn.h>
+      #if defined(__GLIBC__) && !defined(__USE_GNU)
+      /* glibc declares dladdr and Dl_info only under _GNU_SOURCE, which must
+         come before the program's first header: declared here as glibc
+         lays them out. */
+      typedef struct { const char *dli_fname; void *dli_fbase; const char *dli_sname; void *dli_saddr; } Dl_info;
+      extern int dladdr(const void *, Dl_info *);
+      #endif
       static void rusp_co_frames(rusp_co *c) {
         char *top = c->hi;
         void **fp = (void **)((char *)c->sp + 80); /* the switch saved x29 here (aarch64), rbp at +40 (x86_64) */
