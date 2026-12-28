@@ -1708,8 +1708,31 @@ and Rust 38-42: the machine stops everyone), and Rusp's 8 database
 backends each run three times the queries of the others' 24, at twice
 the rate in all; likely cause (not proven): the busier a thread, the lower the priority the
 scheduler leaves it, and the longer it waits for a core once the machine
-is full. More backends would be more of the machine, which Rusp does not
-take (one worker per core).
+is full.
+
+Whether the p99.9 follows the backends or the workers: the same build
+with 8 workers and one backend each, 8 workers whose reads take three
+connections in turn (24 backends, `RUSP_DB_POOL=3`), and 24 workers with
+one each (`RUSP_WORKERS=24`). Five rounds at load 217-441, then six more
+without the 24 workers at load 135-215 (medians):
+
+| | req/s | p50 | p99 | p99.9 |
+|---|--:|--:|--:|--:|
+| 8 workers, 8 backends | 6,795 / 7,351 | 5.60 / 5.82 ms | 107.4 / 127.6 ms | 220.2 / 245.5 ms |
+| 8 workers, 24 backends | 7,076 / 7,247 | 5.22 / 5.44 ms | 97.8 / 89.9 ms | 194.0 / 198.0 ms |
+| 24 workers, 24 backends | 9,113 / - | 2.82 / - ms | 101.7 / - ms | 287.5 / - ms |
+| Go (pgx, 24 connections) | 3,945 / 3,968 | 7.87 / 7.44 ms | 113.0 / 123.6 ms | 181.8 / 199.1 ms |
+| Rust (sqlx, 24 connections) | 4,431 / 3,877 | 10.53 / 12.23 ms | 93.5 / 155.8 ms | 173.4 / 275.4 ms |
+
+It follows the backends, as long as the workers stay at one per core:
+three connections per worker took 12-19% off the p99.9 and 9-30% off the
+p99, and the worst round's p99.9 from 379 to 262 ms over the eleven; 24
+workers were worse. So that is the default on this machine: while
+queries block, a worker's reads outside a transaction take its three
+connections in turn (`DB.remote_turn`; writes and transactions stay on
+the first; `RUSP_DB_POOL` decides when set). Rusp's p99.9 is then
+within 7% of Go's and 12% of Rust's in one run, level with Go's and
+ahead of Rust's in the other, at about twice their rate.
 
 ### The production mix
 
