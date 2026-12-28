@@ -378,6 +378,8 @@ module Rusp
     SH_STUCK_US = 2000 # inside one pass this long: held up
     SH_IDLE_US = 2000 # inside a wait this long, its connections' requests waiting: maybe held up
     SH_RUN_MIN = 50 # ... when it was runnable with no core for this share of the last tick (permille)
+    SH_LONG_US = 10_000 # a pass this long (one long request): its loop shares its connections ...
+    SH_LONG_MS = 5000 # ... for this long after
     SH_LOOK_US = 250 # at most one look at the other workers this often
     SH_SILENT_MS = 20 # ... or inside a wait this long after a tick with work (SH_LOAD_MIN permille)
     SH_LOAD_MIN = 5
@@ -605,6 +607,8 @@ module Rusp
       @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) offered by rusp_sh_look
       @dup_n = 0 # duplicates of other workers' connections held (the table is in C: rusp_sh_add)
       @el_run = 0 # the share of the last tick this loop was runnable with no core (permille)
+      @sh_long_ms = -SH_LONG_MS # when this loop last had a pass of SH_LONG_US or more
+      @sh_long = false # ... less than SH_LONG_MS ago (sh_sharing?)
       @sh_n = 0 # shared connections this worker owns
       @sh_new = ConnList.new # connections to share at the end of this tick
       @sh_tmp = ConnList.new
@@ -1793,6 +1797,11 @@ module Rusp
       from = slots * k / TICKS_PER_SWEEP
       to = slots * (k + 1) / TICKS_PER_SWEEP
       doomed = nil
+      if @sh && Native.rusp_pass_max_us >= SH_LONG_US
+        @sh_long_ms = now
+        ElasticNative.rusp_el_set_slow($rusp_el_base, $rusp_hub_slot, SH_LONG_MS)
+      end
+      @sh_long = now - @sh_long_ms < SH_LONG_MS
       share = sh_sharing?
       i = from
       while i < to
@@ -3258,9 +3267,15 @@ module Rusp
     # its connection out of sharing first, sh_detach), nor are more than
     # SH_PER connections of one worker (thousands of connections keep every
     # loop busy anyway). Connections are shared only while the sharing
-    # worker waits for a core (SH_RUN_MIN of its last tick): on a quiet
-    # machine nothing of this runs. RUSP_SHARED_CONNECTIONS=1 shares
-    # always, =0 never.
+    # worker waits for a core (SH_RUN_MIN of its last tick), or for
+    # SH_LONG_MS after one of its passes took SH_LONG_US or more (one long
+    # request: a CPU-bound handler holds up the requests of every other
+    # connection of its loop); for that long the others also count it as
+    # held up after a millisecond inside one pass, as in
+    # RUSP_SHARED_CONNECTIONS=eager (its slow word on the board), and look
+    # at it every millisecond. On a quiet machine with short requests
+    # nothing of this runs. RUSP_SHARED_CONNECTIONS=1 shares always, =0
+    # never.
 
     # This worker's pass word on the board, its pid, and its standby poller.
     def sh_join
@@ -3285,9 +3300,10 @@ module Rusp
     # another worker holds, or for a held-up worker to show it has not run.
     #: (Integer) -> Integer
     def sh_wait_ms(t)
-      # (eager, with work this second: a millisecond, so a loop with nothing
-      # of its own to do looks at the others as often as one may be held up)
-      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 || (SHARE_EAGER && @dup_n > 0 && @worked) ? 1 : (@worked ? SH_WAIT_MS : t)
+      # (eager, or with a slow worker among the others (SH_LONG_US), with
+      # work this second: a millisecond, so a loop with nothing of its own to
+      # do looks at the others as often as one may be held up)
+      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 || ((SHARE_EAGER || ElasticNative.rusp_sh_slow == 1) && @dup_n > 0 && @worked) ? 1 : (@worked ? SH_WAIT_MS : t)
       t < 0 || t > w ? w : t
     end
 
@@ -3342,11 +3358,13 @@ module Rusp
     # has SH_PARKED requests or more parked on its database connection
     # (the others then serve its ready ones on theirs: rusp_sh_stuck), or
     # its requests wait on a server database in place (Rusp.db_blocks?: a
-    # worker inside a query has the others serve its ready ones): on a quiet
-    # machine with nothing parked and no database waits nothing is shared.
+    # worker inside a query has the others serve its ready ones), or for
+    # SH_LONG_MS after a pass of SH_LONG_US or more (sweep_slice): on a
+    # quiet machine with short requests, nothing parked and no database
+    # waits nothing is shared.
     #: () -> bool
     def sh_sharing?
-      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @db_share || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
+      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @db_share || @sh_long || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
     end
 
     # Nothing of the connection left in this process?

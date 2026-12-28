@@ -162,7 +162,14 @@ module Rusp
       static _Thread_local uint64_t rusp_pass_t1 = 0;
       static _Thread_local int rusp_pass_had = 0;
       long rusp_wait_hist(long addr) { rusp_pass_hist = (uint32_t *)(intptr_t)addr; return 0; }
+      /* The longest pass (with events) since the last rusp_pass_max_us,
+         which answers it in microseconds and starts again: a loop that
+         spent long inside one request shares its connections
+         (EventLoop#sh_sharing?). */
+      static _Thread_local uint64_t rusp_pass_max_ns = 0;
+      long rusp_pass_max_us(void) { long r = (long)(rusp_pass_max_ns / 1000); rusp_pass_max_ns = 0; return r; }
       static void rusp_pass_count(uint64_t t0) {
+        if (rusp_pass_had && rusp_pass_t1 != 0 && t0 > rusp_pass_t1 && t0 - rusp_pass_t1 > rusp_pass_max_ns) rusp_pass_max_ns = t0 - rusp_pass_t1;
         if (!rusp_pass_hist || !rusp_pass_had || rusp_pass_t1 == 0 || t0 < rusp_pass_t1) return;
         uint64_t us = (t0 - rusp_pass_t1) / 1000;
         int b = 0;
@@ -1082,6 +1089,7 @@ module Rusp
     ffi_func :rusp_now_ms, [], :long
     ffi_func :rusp_now_us, [], :long
     ffi_func :rusp_waited_us, [], :long
+    ffi_func :rusp_pass_max_us, [], :long
     ffi_func :rusp_malloc_release, [], :long
     ffi_func :rusp_signals_install, [], :long
     ffi_func :rusp_sig_stop, [], :long
