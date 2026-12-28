@@ -302,7 +302,8 @@ module RuspCLI
     decl_sources.each do |f|
       next unless File.file?(f)
       text = File.read(f)
-      $rusp_cli_program_text << text << "\n"
+      text.each_line { |l| $rusp_cli_program_text << l unless l.lstrip.start_with?("#") } # (code, not its comments' examples)
+      $rusp_cli_program_text << "\n"
       text.scan(/^(?:module|class)\s+(?:::)?([A-Z]\w*)/).each { |m| $rusp_cli_decl_files << [m[0].to_s, File.expand_path(f)] }
       text.scan(NAMED_DEFINE).each { |m| $rusp_cli_named_classes << m[0].to_s.split("::").last.to_s unless $rusp_cli_named_classes.include?(m[0].to_s.split("::").last.to_s) }
     end
