@@ -1396,6 +1396,12 @@ module Rusp
             if (nf >= 64) return -1; /* many keys: the generic path, which limits them */
             int64_t *f = tok + 8 + 6 * nf;
             f[0] = rusp_cs_key(kt, b, ks, i - ks); f[1] = ks; f[2] = i - ks;
+            /* a key given twice: the generic path, whose Hash keeps the
+               last value (as the data's JSON and its lookups must) */
+            for (long q = 0; q < nf; q++) {
+              int64_t *g = tok + 8 + 6 * q;
+              if (f[0] >= 0 ? g[0] == f[0] : (g[2] == f[2] && memcmp(b + g[1], b + ks, (size_t)f[2]) == 0)) return -1;
+            }
             i += 2;
             if (i < e && b[i] == 32) i = rusp_cs_sp(b, i, e);
             if (!(i < e && b[i] == 58)) return -1;
