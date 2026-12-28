@@ -20,7 +20,66 @@ module RuspCLI
   # Model macros expanded before the model rewrite, one line for one line
   # (so file:line messages stay right): `soft_deletes` -> a default scope.
   #: (String) -> String
+  # `devise :database_authenticatable, :recoverable, authentication_keys: [:email]`
+  # in a model: the authentication gem's macro picks its modules by name at
+  # boot (const_get, an extend and include per name, a writer per option,
+  # each by a computed name). The build spells out what it does, on the
+  # macro's line: the base modules, then each module the gem's table names
+  # in its order (its ClassMethods extended first, when it has them), the
+  # list of modules, and a writer per option.
+  #: (String) -> String
+  def self.expand_auth_macro(src)
+    gem = $rusp_cli_gem_found.find { |g| g.name == "devise" && !g.dir.empty? }
+    return src if gem.nil?
+    table = auth_module_table(gem.dir)
+    models = File.join(gem.dir, "lib/devise/models")
+    out = +""
+    lines = src.lines
+    k = 0
+    while k < lines.size
+      line = lines[k]
+      unless gen_strip_comment(line.chomp).strip.match?(/\Adevise[\s(]/)
+        out << line
+        k += 1
+        next
+      end
+      st = gen_strip_comment(line.chomp).strip
+      cont = 0
+      while st.end_with?(",") && k + cont + 1 < lines.size
+        cont += 1
+        st = st + " " + gen_strip_comment(lines[k + cont].chomp).strip
+      end
+      ind = line[/\A\s*/].to_s
+      body = st.sub(/\Adevise\s*\(?\s*/, "").sub(/\)\s*\z/, "")
+      names = [""].first(0)
+      loop do
+        m = body.match(/\A:(\w+)\s*,?\s*/)
+        break if m.nil?
+        names << m[1].to_s
+        body = body[m[0].length..].to_s
+      end
+      sel = table.map { |t| t[0].to_s }.select { |m| names.include?(m) }
+      code = ["include Devise::Orm", "include Devise::Models::Authenticatable"]
+      sel.each do |m|
+        cm = camelize(m)
+        f = File.join(models, m + ".rb")
+        code << "extend Devise::Models::#{cm}::ClassMethods" if File.file?(f) && File.read(f).include?("module ClassMethods")
+        code << "include Devise::Models::#{cm}"
+      end
+      code << "self.devise_modules |= [#{sel.map { |m| ":" + m }.join(", ")}]"
+      body.split(/,\s*(?=\w+:)/).each do |o|
+        kv = o.strip.match(/\A(\w+):\s*(.+)\z/m)
+        code << "self.#{kv[1]} = #{kv[2].to_s.strip.delete_suffix(",")}" unless kv.nil?
+      end
+      out << ind << code.join("; ") << "\n"
+      cont.times { out << "\n" } # (the macro's other lines: blank, so lines keep their numbers)
+      k += cont + 1
+    end
+    out
+  end
+
   def self.expand_model_macros(src)
+    src = expand_auth_macro(src) if src.match?(/^\s*devise\s+:/)
     return src unless src.include?("soft_deletes") || src.include?("has_rich_text")
     out = +""
     src.each_line do |line|

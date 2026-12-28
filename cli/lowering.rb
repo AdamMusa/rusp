@@ -328,6 +328,7 @@ module RuspCLI
         blocks = lower_named_methods(blocks) unless $rusp_cli_named_classes.empty?
         blocks = lower_eval_methods(blocks, found) if blocks.include?("class_eval <<")
         blocks = lower_param_sends(blocks) if blocks.match?(/\bsend\("[^"]*\#\{/)
+        blocks = lower_config_calls(blocks) if blocks.include?("(self,")
         # (`include Rails.application.routes.url_helpers` in a controller: the
         # app's route helpers are already every controller's methods)
         blocks = blocks.gsub(/^(\s*)include\s+Rails\.application\.routes\.(url_helpers|mounted_helpers)\s*$/) { "#{$1}nil # (the app's route helpers: Rusp::Controller's own)" } if blocks.include?("application.routes.")
@@ -576,6 +577,40 @@ module RuspCLI
       eol = out.index("\n", fin) || out.length
       out = out[0, m.end(0)].to_s + nbody + out[fin...eol].to_s + "\n" + stamp + out[(eol + 1)..].to_s
       pos = m.end(0) + nbody.length + (eol - fin) + stamp.length
+    end
+    out
+  end
+
+  # `Mod.config(self, :pepper, :stretches)` in a module body, where
+  #   def self.config(mod, *accessors)
+  #     class << mod; attr_accessor :available_configs; end
+  #     mod.available_configs = accessors
+  #     accessors.each do |accessor|
+  #       mod.class_eval <<-METHOD ... #{accessor} ... METHOD
+  #     end
+  #   end
+  # defines the accessors from text at boot: the call becomes the text
+  # stamped out in the calling body over the literal list (and the list
+  # setting it makes, as the body's own), as Spinel compiles it.
+  #: (String) -> String
+  def self.lower_config_calls(src)
+    out = src
+    $rusp_cli_program_text.scan(/^([ \t]*)def self\.(\w+)\(([a-z_]\w*),\s*\*([a-z_]\w*)\)[^\n]*\n(.*?)^\1end\b/m).each do |d|
+      name = d[1].to_s
+      mod = d[2].to_s
+      list = d[3].to_s
+      body = d[4].to_s
+      h = body.match(Regexp.new(list + "\\.each do \\|(\\w+)\\|\\s*\\n\\s*" + mod + "\\.class_eval\\s+<<[-~]([A-Z_]+)[^\\n]*\\n(.*?)^[ \\t]*\\2[ \\t]*\\n", Regexp::MULTILINE))
+      next if h.nil?
+      setting = body.match(Regexp.new("class << " + mod + "; attr_accessor :(\\w+); end"))
+      out = out.gsub(Regexp.new("^([ \\t]*)(?:[A-Z][\\w:]*\\.)?" + name + "\\(self,\\s*(:\\w+(?:,\\s*:\\w+)*)\\)[ \\t]*$")) do
+        ind = $1.to_s
+        syms = $2.to_s.scan(/:(\w+)/).map { |x| x[0].to_s }
+        text = h[3].to_s.lines.map { |l| l.strip.empty? ? "\n" : "#{ind}    #{l.lstrip}" }.join
+        st = +"#{ind}%w[#{syms.join(" ")}].each do |#{h[1]}|\n#{ind}  class_eval <<-#{h[2]}, __FILE__, __LINE__ + 1\n#{text}#{ind}  #{h[2]}\n#{ind}end"
+        st << "\n#{ind}def self.#{setting[1]}\n#{ind}  #{syms.map { |x| ":" + x }.inspect.delete('"')}\n#{ind}end" unless setting.nil?
+        st
+      end
     end
     out
   end
