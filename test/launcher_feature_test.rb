@@ -91,6 +91,8 @@ class LauncherTest < Minitest::Test
     refute st.success?
     assert_match(/FAIL spinel +Spinel is not installed$/, out)
     refute_match(/\(\)/, out)
+    # (a checkout's toolchain.json has no prebuilt Spinel: --fix builds it)
+    assert_match(/fix: rusp check --fix \(clones and builds Spinel \h{12} into /, out)
   end
 
   # `rusp upgrade` to a version whose framework ships the development gems

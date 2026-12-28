@@ -149,7 +149,7 @@ class GemInstallTest < Minitest::Test
     assert st.success?, out
     out, st = rusp("check")
     refute st.success?
-    assert_match(/rusp check --fix \(downloads \([\d.]+ MB with Fluxpinel\) Spinel #{PINNED[0, 12]}/, out)
+    assert_match(/rusp check --fix \(downloads Spinel #{PINNED[0, 12]} with Fluxpinel \([\d.]+ MB\) into /, out)
     refute File.exist?(GemInstall.spinels), "nothing downloaded"
     refute File.exist?(File.join(GemInstall.cache, "sqlite"))
   end

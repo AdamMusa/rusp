@@ -540,13 +540,14 @@ module RuspCLI
     spinel_bin.start_with?(spinel_cache_root + "/")
   end
 
-  # How --fix gets Spinel `want` here: "downloads" (with its size) when the
-  # gem has it prebuilt for this machine, else "clones and builds".
+  # How --fix gets Spinel `want` here: "downloads Spinel X with Fluxpinel
+  # (25.7 MB)" when the gem has it prebuilt for this machine, else "clones
+  # and builds Spinel X".
   #: (String) -> String
   def self.check_spinel_fix_how(want)
     tc = toolchain
     _full, asset = tc ? tc.spinel_asset(want, toolchain_installer.platform) : nil
-    asset ? "downloads (#{toolchain_installer.size_text(asset["size"].to_i)} with Fluxpinel)" : "clones and builds"
+    asset ? "downloads Spinel #{want[0, 12]} with Fluxpinel (#{toolchain_installer.size_text(asset["size"].to_i)})" : "clones and builds Spinel #{want[0, 12]}"
   end
 
   # --all and --from DIR of `rusp check --fix`.
@@ -731,7 +732,7 @@ module RuspCLI
       check_add(probs, "spinel", "", "", "", "Spinel (#{bin}) does not start: #{why.lines.first.to_s.strip}", why.lines.last.to_s.strip)
       steps << ["spinel", "FAIL", "does not start: #{why.lines.first.to_s.strip}"]
     elsif have.empty?
-      check_add(probs, "spinel", "", "", "", bin.empty? ? "Spinel is not installed" : "no working Spinel (#{bin})", "rusp check --fix (#{check_spinel_fix_how(want)} Spinel #{want[0, 12]} into #{spinel_cache_root})")
+      check_add(probs, "spinel", "", "", "", bin.empty? ? "Spinel is not installed" : "no working Spinel (#{bin})", "rusp check --fix (#{check_spinel_fix_how(want)} into #{spinel_cache_root})")
       steps << ["spinel", "FAIL", "not found"]
     elsif !spinel_matches?(have, want) && !(in_app && ENV["RUSP_SPINEL_UNLOCKED"] == "1")
       usable = false
