@@ -2,9 +2,10 @@
 # The Windows release build (windows-x86_64), run in MSYS2's UCRT64 shell:
 # Spinel at the pin built with MinGW-w64 gcc against the UCRT (Spinel's
 # win32.mk: programs link statically, so neither spinel.exe nor an app
-# built with it needs a MinGW DLL), Fluxpinel when it builds, and SQLite,
-# with toolchain-windows-x86_64.json. The rusp command is not an asset on
-# Windows. Then every .exe is checked to load only system DLLs.
+# built with it needs a MinGW DLL), Fluxpinel, and SQLite, with
+# toolchain-windows-x86_64.json, as on the other platforms (the rusp command
+# is the gem's Ruby). Then every .exe and .dll is checked to load only
+# Windows' own DLLs.
 #
 #   sh script/release_windows.sh [OUT]
 #
@@ -24,10 +25,8 @@ unset SPINEL
 (cd "$SP" && make deps && make -j"$(nproc)")
 "$SP/spinel" -v
 ls -la "$SP" "$SP/bin" | head -40
-# Fluxpinel (rusp server's interpreter) is not ported to Windows yet: when
-# it does not build, the asset goes without it and the development commands
-# run a compiled build (docs/windows.md)
-(cd "$SP" && make fluxpinel) || echo "release_windows: Fluxpinel did not build; the Windows Spinel goes without it" >&2
+# Fluxpinel, the interpreter of rusp server, rusp console and the db: commands
+(cd "$SP" && make fluxpinel)
 
 ruby "$ROOT/script/release_toolchain.rb" --spinel "$SP" \
   --out "$OUT" --toolchain "$OUT/toolchain-windows-x86_64.json"

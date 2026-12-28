@@ -192,10 +192,12 @@ unless opts["no-spinel"]
     # where Rusp and the installer look for it
     keep << [exe("bin/fluxpinel"), WINDOWS ? flux : [:link, "../fluxpinel/build/fluxpinel"]]
   end
-  if keep.none? { |n, _| n == exe("bin/fluxpinel") }
-    # (Windows: Fluxpinel is not ported yet; the development commands run a compiled build there)
-    abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" unless WINDOWS
-    warn "release_toolchain: no Fluxpinel in #{spinel_dir}: the Windows Spinel goes without it"
+  abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" if keep.none? { |n, _| n == exe("bin/fluxpinel") }
+  # Windows: Spinel's make writes the compiler as `spinel` (no .exe), which
+  # MSYS2's shell runs and a Windows program does not: the asset carries it
+  # as spinel.exe too, the name Rusp runs it by there
+  if WINDOWS && keep.none? { |n, _| n == "spinel.exe" } && (plain = keep.find { |n, _| n == "spinel" })
+    keep << ["spinel.exe", plain[1]]
   end
   sp = tarball(File.join(OUT, "spinel-#{REV}-#{PLATFORM}.tar.gz"), keep)
   FileUtils.rm_rf(repo_dir)

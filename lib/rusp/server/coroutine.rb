@@ -410,7 +410,7 @@ module Rusp
         c->map = m; c->lo = m + rusp_co_guard; c->hi = m + len;
         rusp_co_mapped++;
         return 1;
-      #endif
+      #else
         int fl = MAP_PRIVATE | MAP_ANON;
       #ifdef MAP_STACK
         fl |= MAP_STACK;
@@ -424,6 +424,7 @@ module Rusp
         c->map = m; c->lo = m + rusp_co_guard; c->hi = m + len;
         rusp_co_mapped++;
         return 1;
+      #endif
       }
       static void rusp_co_unmap(rusp_co *c) {
         if (!c->map) return;
