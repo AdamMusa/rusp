@@ -163,7 +163,7 @@ class LayoutTest < Minitest::Test
       assert_equal "booted=production init=yes cache=sqlite queues=critical,default,mailers storage=disk:uploads tz=UTC0", res.body
       refute_equal "200", get("/settings", "evil.example.com").code, "config.hosts"
       home = get("/").body
-      assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css">}, home, "app/assets/stylesheets"
+      assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css" data-turbo-track="reload">}, home, "app/assets/stylesheets"
       assert_match %r{<img src="/assets/logo-\h{16}\.svg" alt="logo">}, home, "app/assets/images"
       assert_match %r{"@hotwired/stimulus":\s*"/stimulus\.min[\w-]*\.js"}, home, "the import map pins the vendored Stimulus"
       assert_match %r{"@hotwired/turbo-rails":\s*"/turbo\.min-\h{16}\.js"}, home, "the import map pins the vendored Turbo"
