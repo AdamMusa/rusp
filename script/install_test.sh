@@ -169,21 +169,6 @@ wait "$DEV" 2>/dev/null || true
 DEV=""
 tail -20 "$WORK/dev.log"
 
-step "a controller that uses Thread and Mutex (the build links Spinel's threaded runtime, which the toolchain ships)"
-rusp generate controller Threads show > /dev/null
-cat > app/controllers/threads_controller.rb <<'RUBY'
-class ThreadsController < ApplicationController
-  def show
-    lock = Mutex.new
-    n = 0
-    t = Thread.new { lock.synchronize { n += 21 } }
-    t.join
-    lock.synchronize { n += 21 }
-    render plain: "threads=#{n}"
-  end
-end
-RUBY
-
 step "rusp build"
 START=$(date +%s)
 rusp build > "$WORK/build.log" 2>&1 || { cat "$WORK/build.log"; fail "rusp build"; }
@@ -205,8 +190,6 @@ done
 curl -fsS "http://127.0.0.1:$PORT/" > /dev/null
 curl -fsS "http://127.0.0.1:$PORT/posts" | grep -q Posts
 echo "GET / and GET /posts: 200"
-curl -fsS "http://127.0.0.1:$PORT/threads/show" | grep -qx "threads=42" || { cat "$WORK/server.log"; fail "GET /threads/show (Thread and Mutex) did not answer threads=42"; }
-echo "GET /threads/show: threads=42"
 kill "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
@@ -223,6 +206,37 @@ if grep -q "Downloading SQLite\|compiling SQLite" "$WORK/build-pg.log"; then fai
 sqlite_there && fail "the PostgreSQL app installed SQLite"
 [ -x bin/pgapp ] || fail "no bin/pgapp"
 echo "(built in $(( $(date +%s) - START ))s)"
+
+cd "$WORK/myapp"
+step "a controller that uses Thread and Mutex (its own app, myapp: the build links Spinel's threaded runtime, which the toolchain ships)"
+rusp generate controller Threads show > /dev/null
+cat > app/controllers/threads_controller.rb <<'RUBY'
+class ThreadsController < ApplicationController
+  def show
+    lock = Mutex.new
+    n = 0
+    t = Thread.new { lock.synchronize { n += 21 } }
+    t.join
+    lock.synchronize { n += 21 }
+    render plain: "threads=#{n}"
+  end
+end
+RUBY
+
+rusp build > "$WORK/build-threads.log" 2>&1 || { cat "$WORK/build-threads.log"; fail "rusp build (Thread and Mutex)"; }
+tail -3 "$WORK/build-threads.log"
+PORT="$PORT" RUSP_WORKERS=1 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" bin/myapp > "$WORK/threads.log" 2>&1 &
+PID=$!
+i=0
+until curl -fsS "http://127.0.0.1:$PORT/threads/show" 2>/dev/null | grep -qx "threads=42"; do
+  i=$((i + 1))
+  if [ "$i" -gt 60 ]; then cat "$WORK/threads.log"; fail "GET /threads/show (Thread and Mutex) did not answer threads=42"; fi
+  sleep 1
+done
+echo "GET /threads/show: threads=42"
+kill "$PID"
+wait "$PID" 2>/dev/null || true
+PID=""
 
 step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp console, rusp server, build, serve, the PostgreSQL build"
 rm -rf "$WORK"
