@@ -150,7 +150,7 @@ jobs:
         with:
           name: release
           path: release
-      - name: "gem install, rusp check --fix, new, scaffold, db:migrate, rusp server (serves, reloads an edited view), build, serve"
+      - name: "gem install, rusp check --fix, new, scaffold, db:migrate, rusp console (1 expression, 1 query), rusp server (serves, reloads an edited view), build, serve"
         run: |
           v="${TAG#v}"
           sh script/install_test.sh "release/rusp-$v.gem" release 3999

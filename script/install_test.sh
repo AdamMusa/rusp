@@ -1,7 +1,7 @@
 #!/bin/sh
 # What a tester does, on a clean machine: the gem installed, then
 #   rusp check --fix, rusp new demo, rusp generate scaffold Post title:string,
-#   rusp db:migrate, rusp server (on PORT + 1: / and /posts fetched, a view
+#   rusp db:migrate, rusp console (two expressions piped in), rusp server (on PORT + 1: / and /posts fetched, a view
 #   edited and the edit served), rusp build, the binary started, / and
 #   /posts fetched.
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
@@ -47,6 +47,16 @@ step "rusp generate scaffold Post title:string"
 rusp generate scaffold Post title:string
 step "rusp db:migrate"
 rusp db:migrate
+
+step "rusp console (IRB on Fluxpinel: the toolchain's own irb, reline and prism, not the host Ruby's gems)"
+START=$(date +%s)
+printf '21 * 2\n"posts=#{Post.count}"\n' | rusp console > "$WORK/console.log" 2>&1 \
+  || { cat "$WORK/console.log"; echo "FAIL: rusp console exited with an error"; exit 1; }
+cat "$WORK/console.log"
+grep -q '^Loading development environment' "$WORK/console.log" || { echo "FAIL: rusp console did not load the app"; exit 1; }
+grep -qx '42' "$WORK/console.log" || { echo "FAIL: rusp console did not evaluate 21 * 2"; exit 1; }
+grep -qx '"posts=0"' "$WORK/console.log" || { echo "FAIL: rusp console did not query the database (Post.count)"; exit 1; }
+elapsed "rusp console: 21 * 2 and Post.count" "$START"
 
 DEV_PORT=$((PORT + 1))
 step "rusp server -p $DEV_PORT"
@@ -101,5 +111,5 @@ echo "GET / and GET /posts: 200"
 kill "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
-step "ok: gem install, rusp check --fix, new, scaffold, db:migrate, rusp server, build, serve"
+step "ok: gem install, rusp check --fix, new, scaffold, db:migrate, rusp console, rusp server, build, serve"
 rm -rf "$WORK"
