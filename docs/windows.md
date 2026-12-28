@@ -1,235 +1,216 @@
-# Native Windows
+# Windows
 
-Rusp 0.1.0.alpha1 runs on Windows under WSL2 ([Windows](installation.md#windows)).
-This page is the plan for running it on Windows itself: `rusp server` and
-`rusp build` in PowerShell, and a built app that is a Windows `.exe`. It
-starts from what CI measures today (`.github/workflows/windows.yml`, the
-`native` job), lists what Rusp takes from POSIX and what Windows has in its
-place, and orders the work so that the first step already gives something
-usable.
+Rusp's target for 0.1.0.alpha4 is native Windows: `gem install rusp --pre`
+with a Windows Ruby (RubyInstaller with its Devkit, or MSYS2's UCRT64
+Ruby), a prebuilt `windows-x86_64` toolchain, and `rusp new`, `rusp build`,
+`rusp server` and the built `bin\myapp.exe` working in PowerShell or an
+MSYS2 shell. This page is where that stands, what Rusp takes from POSIX
+and what replaces it on Windows, and the design of the Windows code. Until
+it lands, Windows runs Rusp under WSL2 with the Linux toolchain
+([Windows under WSL2](installation.md#windows)).
 
-Every step keeps macOS and Linux exactly as they are: Windows code is
-chosen at compile time (`#ifdef _WIN32` in C that only Windows compiles, a
-`-D RUSP_WINDOWS=true` that only `rusp build` on Windows passes, files
-that only a Windows build requires), and each step that touches a file a
-POSIX build compiles is checked by building `examples/hello` before and
-after: the same size and the same sha256 on macOS and on Linux. (Both
-builds in one directory and to one file name: the source paths are in the
-binary, and on macOS so is the output's name, in its code signature.)
+CI: `.github/workflows/windows.yml`, the `native` job (a `windows-latest`
+runner, MSYS2 UCRT64: MinGW-w64 gcc against the UCRT).
 
 ## Where it stands
 
-Spinel already has a native Windows port (`lib/win32/` and `win32.mk` in
-Spinel, community-maintained): MinGW-w64 gcc against the UCRT, as MSYS2
-and RubyInstaller's Devkit ship it, with a POSIX layer over Win32 that
-gives the runtime file descriptors for sockets, `poll`, `mmap`, signals
-delivered on the console's Ctrl-C, Ctrl-Break and close, `posix_spawn`
-over `CreateProcessW`, threads, and `fork` answering `ENOSYS`.
-
-On a `windows-latest` runner, in an MSYS2 UCRT64 shell (the `native` job
-of `.github/workflows/windows.yml`), at Spinel's pin with the fork's
-`windows` branch on top:
-
-| step | result |
+| what | native Windows |
 |---|---|
-| Spinel (`make deps && make`) | builds, and a small program (strings, a `Thread`, a `TCPServer` and a client) runs |
-| Fluxpinel (`make fluxpinel`), the interpreter of `rusp server` | fails. Three things in a row: `tools/fetch_libs.rb` ran `tar -xf D:/...`, which MSYS2's tar takes for an archive on a host named `D` (fixed on the fork's `windows` branch: tar runs on relative names); it needs `patch` (an MSYS2 package to install); then Fluxpinel's own compile does not put Spinel's `lib/win32` on the include path, and `spinel_rt.h` stops at `<pwd.h>` |
-| Rusp's hello, its C | Spinel generates it (4.4 MB). Against Spinel's headers alone gcc reports 45 errors in four files (below); with `lib/rusp/win32` ahead of them, none, and it links |
-| the `rusp` command (`cli/build.sh`) | builds, once two things are fixed (both in this branch): `vendor/sqlite/build.sh` named its scratch path `TMP`, which MSYS2 exports, so gcc looked for its temporary directory there; and the command needs `lib/rusp/win32` like any program |
-| `rusp build examples/hello/app.rb` with that command | builds `hello.exe` (9.2 MB, 44 s) |
-| `hello.exe` with `RUSP_WORKERS=0` | boots, logs `listening on http://127.0.0.1:3997`, accepts the first connection, and fails on it: `FrozenError: can't modify frozen String: ""`. This is the 32-bit `long` (below): `rusp_head_scan` packs the request line's offsets into a `long` at bits 20, 40 and 60, and gcc warns `left shift count >= width of type` at each such place (14 in hello's C) |
-| `rusp new`, a scaffold, `rusp db:migrate` with that command | `rusp new` and the scaffold work. `db:migrate` builds its binary, and Spinel writes `build/demo-dev.exe`; the command looks for `build/demo-dev`, finds nothing and says `compilation failed`. (Before that, Spinel did not resolve a `require_relative` of a drive-absolute path, `D:/...`, which every `build/main.rb` uses on Windows: fixed on the fork's `windows` branch) |
-| the `rusp` launcher on a Windows Ruby | says that Rusp runs under WSL2, and how to set that up |
+| Spinel (`make deps && make`) | builds (Spinel's own Windows port: `lib/win32`, `win32.mk`) |
+| Fluxpinel, the interpreter of `rusp server` | see the `native` job's Fluxpinel step |
+| the `rusp` command (`cli/build.sh`) | builds |
+| `rusp build` of hello, served in one process | see the `native` job |
+| `rusp new`, `rusp build`, the app serving `/` and `/up` | see the `native` job |
+| worker processes, elastic workers, zero-downtime reload | not yet: one process (the design is below) |
+| prebuilt `windows-x86_64` asset, `gem install` on Windows | not yet |
 
-### What Spinel's headers lack
+### Spinel and Fluxpinel on Windows
 
-The census of the job: gcc on hello's C with Spinel's Windows headers, each
-missing header replaced by an empty one until every other error shows.
+Spinel has a native Windows port, community-maintained: MinGW-w64 gcc
+against the UCRT, as MSYS2 and RubyInstaller's Devkit ship it
+(`win32.mk`, included when `$(OS)` is `Windows_NT`), with a POSIX layer
+over Win32 in `lib/win32/`: file descriptors for sockets, `poll` over
+`WSAPoll`, `mmap` over file mappings, signals delivered on the console's
+Ctrl-C, Ctrl-Break and close, `posix_spawn` over `CreateProcessW`, threads
+over winpthreads, a coroutine context switch for the Windows x64 ABI that
+moves the TEB's stack bounds with the registers (`sp_win32_ctx.c`), and
+`fork` answering `ENOSYS`. Programs link statically: a built `.exe` needs
+no MinGW DLL beside it.
 
-| file | what Windows lacks | errors | in `lib/rusp/win32` |
-|---|---|---|---|
-| `server/native.rb` | `<sys/epoll.h>`: `epoll_create1`, `epoll_ctl`, `epoll_wait`, `EPOLL*` | 17 | `sys/epoll.h`: the same calls over `poll` |
-| `server/elastic.rb` | `struct cmsghdr`, `CMSG_*`, `SCM_RIGHTS`; `CLOCK_MONOTONIC_RAW` | 24 | `sys/socket.h`, `time.h` (names only: one process hands no descriptor over) |
-| `crypto/secure_random.rb`, `security/rate_limit.rb` | `<sys/random.h>`: `getrandom` | 1 | `sys/random.h`: over `getentropy` (`BCryptGenRandom`) |
-| `telemetry/native.rb` | `<sys/utsname.h>`: `uname`; `getloadavg` | 3 | `sys/utsname.h`, `stdlib.h` |
+Rusp's Windows changes to Spinel live on the fork, branch
+`rusp-0.1-windows` (on top of `rusp-0.1-portable`, the alpha3 line), and
+`SPINEL_VERSION` pins its head:
 
-The rusp command's C has the epoll and `getrandom` errors only. The
-generic ones (`getrandom`, `uname`, `getloadavg`, `CLOCK_MONOTONIC_RAW`,
-the `CMSG` names) belong in Spinel's Windows layer, as pull requests; the
-epoll calls are Rusp's own need and stay in `lib/rusp/win32`.
+- Fluxpinel's `tools/fetch_libs.rb` runs `tar` on relative names (MSYS2's
+  tar took a Windows Ruby's `D:/...` path for a remote archive).
+- A `require` of a drive-absolute path (`C:/...`) names that file; it was
+  joined to the requiring file's directory.
+- FFI: `:long` and `:ulong` are the word on Windows too. Spinel's Integer
+  is `intptr_t`, and its FFI documents `long` as "as wide as the word";
+  under Windows' LLP64 model C's `long` is 32 bits beside a 64-bit word,
+  so `:long` crosses as `long long` there (and Fluxpinel passes `long` and
+  `size_t` as wide as `intptr_t` and `size_t`). macOS and Linux compile
+  exactly as before.
 
-`rusp build` (and `cli/build.sh`) put `lib/rusp/win32` first on the C
-include path only on Windows (`windows_host?` in `cli/rusp.rb`, which is
-false in every macOS and Linux build of the command): a POSIX build never
-reads it. `examples/hello` built from `main` and from this branch is the
-same file on macOS and on Linux (the `toolchain` job compares them).
+### Integers: Rusp's C is `intptr_t`
+
+Every `ffi_func` of Rusp passes integers as `:long` (1,134 of them), and
+its C carried them as `long`: pointers held as integers (shared boards,
+the rate-limit table, buffers), millisecond clocks, byte counts. Windows
+cut each of those to 32 bits; the first request already failed on it
+(`rusp_head_scan` packs the request line's offsets at bits 20, 40 and 60).
+Rusp's C now says `intptr_t` where it said `long` (`uintptr_t` for
+`unsigned long`, `strtoll` for `strtol`, `PRIdPTR` and `SCNdPTR` in
+formats), which is `long` on macOS and Linux: the same types, the same
+machine code.
 
 ## What Rusp takes from POSIX
 
-Rusp's C is the `ffi_source` blocks of 26 files in `lib/rusp/` (sockets,
-the poller, signals, shared memory, the supervisor, crypto, SQLite's
-glue). What each needs on Windows:
+Rusp's C is the `ffi_source` blocks of 29 files in `lib/rusp/` and
+`cli/`. By area, with what each becomes on Windows (Spinel's layer where
+it already answers, Rusp's `lib/rusp/win32/` headers otherwise):
 
-| what | where | on POSIX | on Windows |
-|---|---|---|---|
-| integers across FFI | every `ffi_func` (348 of 355 use `:long`) | `long` is 64 bits (LP64) | `long` is 32 bits (LLP64): pointers (the shared boards, the rate-limit table), millisecond clocks and byte counts are cut to 32 bits |
-| the event loop | `server/native.rb`: `rusp_poller`, `rusp_watch`, `rusp_wait`, `rusp_accept_batch` | kqueue (macOS), epoll (Linux) | none of either; Spinel's layer has `poll` (WSAPoll); wepoll gives epoll's interface over AFD polling, and IOCP is the native model |
-| workers | `lib/rusp.rb`, `server/supervision.rb` | `fork` of the booted master: copy-on-write, nothing to boot again | no `fork`: a worker is a new process of the same executable, which boots the app itself; or threads in one process (`rusp/server/threads`, which Spinel's M:N threads already run) |
-| the listening socket in workers | inherited across `fork`; `RUSP_LISTEN_FD` across a reload's `exec` | inherited descriptor | `WSADuplicateSocket` into the new process (the `WSAPROTOCOL_INFOW` blob over a pipe), then `WSASocket` there |
-| moving keep-alive connections between workers | `server/elastic.rb`: `SCM_RIGHTS` over a Unix socket | `sendmsg` with a descriptor | `WSADuplicateSocket` with the target's pid; or off: one process has nothing to move |
-| shared boards | elastic, supervision, rate limits, telemetry, cable, sqlite glue: `mmap(MAP_SHARED \| MAP_ANON)` before `fork` | anonymous shared mapping inherited by children | a named file mapping (`CreateFileMappingW` on the paging file, `Local\rusp-<pid>-<board>`) that each worker opens by name; in one process, plain memory |
-| the supervisor | `server/supervision.rb`: `SIGCHLD` through a wake pipe, `waitpid`, `kill(SIGTERM)` then `SIGKILL` | signals and process groups | a job object (children die with the master: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), `WaitForMultipleObjects` on process handles or a completion port bound to the job, a named event per child for a graceful stop, `TerminateProcess` for a forced one |
-| signals | `server/native.rb`: `SIGTERM`, `SIGINT` stop, `SIGHUP` reloads, `SIGPIPE` ignored | `sigaction` | Spinel maps the console's Ctrl-C to `SIGINT`, Ctrl-Break to `SIGBREAK`, closing the window to `SIGHUP`; a service stop is `SERVICE_CONTROL_STOP`; no `SIGPIPE` (a closed peer is `EPIPE`) |
-| a reload (zero-downtime deploy) | `server/server.rb`: `exec` of the new binary with the listener inherited | `exec` replaces the process | no `exec` that keeps the pid: the master starts the new executable, hands it the listener (`WSADuplicateSocket`) and drains |
-| randomness | `crypto/secure_random.rb`, `security/rate_limit.rb` | `arc4random_buf`, `getrandom` | `BCryptGenRandom` (Spinel's layer has `getentropy` over it) |
-| memory and CPU readings | `server/memory.rb`, `telemetry/native.rb`, `supervision.rb` | `/proc`, `mach_*`, `getrusage` | `GetProcessMemoryInfo`, `GetProcessTimes` (Spinel's `getrusage` reads them) |
-| the dev server's reload | `cli/rusp.rb`: `Process.kill("HUP", pid)` to the interpreter | the app re-execs itself | `Process.kill` ends a child on Windows: stop it and start a new one on the same port |
-| SQLite for `rusp server` | `vendor/sqlite/build.sh shared` | `.so`, `.dylib` | a `.dll` |
+### Process model
 
-## The plan
-
-Each step ends with something a person can use, and adds a CI job that
-keeps it working. Estimates are working days for one person who knows
-Rusp's server and Spinel's Windows layer.
-
-### Step 1: one process, built natively (4 to 6 days left)
-
-A Windows build that serves in one process: `rusp build` writes
-`bin\myapp.exe`, and the executable runs as `RUSP_WORKERS=0` does on
-POSIX, with `RUSP_THREADS` event loops on Spinel's threads
-(`rusp/server/threads`) for the cores. No supervisor, no fork, no elastic
-board.
-
-Done in this branch: the headers (`lib/rusp/win32`, above), the poller (its
-`sys/epoll.h`, which `server/native.rb`'s epoll branch compiles against
-unchanged), the rusp command building natively, and `rusp build app.rb`
-writing an executable that boots and listens. Left:
-
-1. **Integers that are 64 bits on Windows too** (2 days, most of it
-   mechanical; what the first request trips on). Spinel gains an FFI spec
-   for a pointer-sized integer (`:intptr`, C `intptr_t`), a pull request
-   upstream; Rusp's `ffi_func` specs move from `:long` to it (348 of 355),
-   and its C from `long` to `intptr_t` (about 2,600 words), one word for
-   another on the same line, so no Ruby line moves (line numbers are in
-   every backtrace, and so in the binary). On macOS and Linux `intptr_t` is
-   `long`, the same type: hello's size and sha256 must not change, and that
-   is the step's check, on both, as the `toolchain` job does now.
-2. **Executables are `.exe`** (half a day). Spinel writes `out.exe` for
-   `-o out`; the rusp command looks for, renames, sizes and starts
-   `build/<app>-dev`, `bin/<app>` and `bin/<app>-tasks` by their POSIX
-   names. One helper in `cli/rusp.rb` names them, `.exe` on Windows.
-3. **Serving in one process** (1 day). `rusp build` on Windows passes
-   `-D RUSP_WINDOWS=true`; under it the default worker count is 0, the
-   elastic board and the supervisor's process children are left out at
-   compile time, `SIGHUP` stops instead of re-executing, and a
-   `Rusp.supervise` child or a `RUSP_WORKERS` above 0 is refused at boot
-   with a message. The constant is read only in code a POSIX build folds
-   away, and a statement that names it goes at the end of a file, so no
-   line of a POSIX build moves.
-4. **`rusp server`** (1 to 2 days). Fluxpinel on Windows: its compile
-   needs Spinel's `lib/win32` flags (`win32.mk`'s `PLATFORM_FLAGS`), then
-   whatever comes next (it links with `-rdynamic` and loads the
-   `ffi_source` objects it compiles with `dlopen`, both of which have
-   Windows equivalents in Spinel's layer); SQLite as a `.dll` for it
-   (`build.sh shared`); and the dev server restarting its child instead of
-   sending it `SIGHUP` (on Windows `Process.kill` ends a child).
-5. **CI** (half a day): the `native` job's steps become checks (no
-   `continue-on-error`): hello serves `/`, `/json` and `/users/1`, and a
-   scaffolded app builds and serves `/posts`.
-
-Spinel's side, each first on the fork's `windows` branch, then a pull
-request upstream: the two fixes there now (Fluxpinel's `fetch_libs.rb`,
-`require_relative` of a drive-absolute path), the `:intptr` spec,
-Fluxpinel's Windows flags, and the generic headers.
-
-### Step 2: a windows-x86_64 release (2 to 3 days)
-
-- `release.yml` gains `{ os: windows-latest, platform: windows-x86_64 }`
-  in the assets matrix, built in MSYS2 UCRT64: `spinel.exe` with Fluxpinel
-  and its runtime, the `rusp.exe` command, SQLite's archive and DLL.
-- `RuspInstaller.platform` answers `windows-x86_64` for a Windows Ruby
-  (`x64-mingw-ucrt`), and the launcher's WSL2 message goes away for it.
-- The C compiler: Spinel needs MinGW-w64 gcc on the UCRT. RubyInstaller
-  with its Devkit (`ridk install`) has it, and Spinel already finds it
-  there; `rusp check --fix` says `ridk install` when it is missing (MSYS2:
-  `pacman -S mingw-w64-ucrt-x86_64-gcc`).
-- `install_test.sh` runs on the Windows runner in the MSYS2 shell, as on
-  the others, as part of the release.
-
-### Step 3: a scalable event loop (3 to 5 days)
-
-`poll` walks every descriptor on each wait: enough for development and a
-small site, not for 10,000 connections. Two ways, behind the same four
-functions of `server/native.rb`:
-
-- **wepoll** (2 days): epoll's interface over the AFD driver's polling,
-  the readiness model the event loop is written for, a single C file
-  (BSD-2) used by libzmq and others. It takes `SOCKET` handles; Spinel's
-  descriptors give theirs with `_get_osfhandle`. Level-triggered, as
-  Rusp's epoll use is, and `EPOLLONESHOT` where the shared listener needs
-  `EPOLLEXCLUSIVE`.
-- **IOCP** (2 to 3 weeks): completion instead of readiness. Reads and
-  writes become overlapped operations with buffers the kernel owns until
-  they complete, which reaches into the event loop's buffering; the most
-  throughput on Windows, and a second design to maintain. Not before
-  wepoll has been measured and found short.
-
-### Step 4: worker processes (6 to 10 days)
-
-The same supervision as on POSIX, with processes started instead of
-forked:
-
-- **Workers** are `bin\myapp.exe` started again with a worker role
-  (`RUSP_WORKER=<index>`, the board's name and the master's pid in the
-  environment). Each boots the app itself: start-up per worker is the
-  app's boot time, and memory is not shared copy-on-write, so the default
-  is fewer workers than cores.
-- **The listener** is duplicated into each worker with
-  `WSADuplicateSocket(listener, worker_pid, &info)`; the 372-byte
-  `WSAPROTOCOL_INFOW` goes down an anonymous pipe the worker inherits, and
-  the worker makes it a socket with `WSASocketW(..., &info, ...)`. Every
-  worker accepts on it (Windows has no `SO_REUSEPORT`; one listener
-  shared by several processes is its model).
-- **The boards** (supervision, elastic, rate limits, telemetry, cable)
-  are named file mappings the master creates and each worker opens by
-  name: the same structures and atomics, mapped where each process
-  chooses, so a board must hold offsets, not pointers into itself (each
-  board to be checked: mapped before fork today, it sits at one address
-  in every worker).
-- **Elastic**'s connection hand-over duplicates the socket into the
-  target worker (`WSADuplicateSocket` with its pid) and sends the info
-  blob through its inbox pipe instead of `SCM_RIGHTS`.
-- **The supervisor**: the master puts its children in a job object
-  (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: none outlives it), learns of an
-  exit from the job's completion port (`JOB_OBJECT_MSG_EXIT_PROCESS`, the
-  `SIGCHLD` of Windows, which also wakes its loop), asks a child to stop
-  with a named event the child waits on beside its sockets, and ends it
-  with `TerminateProcess` at the shutdown deadline. Exit codes stand in
-  for `WIFSIGNALED`.
-- **A reload** (zero-downtime deploy) starts the new executable as a new
-  master generation, hands it the listener the same way, and drains the
-  old one when the new one reports ready on its board.
-
-### Step 5: signals and services (2 days)
-
-| POSIX | Windows |
-|---|---|
-| `SIGINT` (Ctrl-C) | `CTRL_C_EVENT`, which Spinel delivers as `SIGINT`: a graceful stop |
-| `SIGTERM` | `CTRL_BREAK_EVENT` (`SIGBREAK`) sent with `GenerateConsoleCtrlEvent` to a child started in its own process group, and `CTRL_CLOSE_EVENT`, `CTRL_SHUTDOWN_EVENT`: a graceful stop |
-| `SIGHUP` (reload) | a named event `Local\rusp-<pid>-reload`, set by `bin\myapp.exe reload <pid>` |
-| `SIGKILL` | `TerminateProcess` |
-| `SIGCHLD` | the job object's completion port |
-| `SIGPIPE` | none: a write to a closed peer is `EPIPE` |
-| a service manager (systemd) | a Windows service: `bin\myapp.exe service install` registering it with the service control manager, `SERVICE_CONTROL_STOP` as the graceful stop |
-
-### Summary
-
-| step | gives | days |
+| POSIX | where | Windows |
 |---|---|---|
-| 1 | `rusp server`, `rusp build` and a one-process `.exe` on Windows | 4 to 6 left |
-| 2 | `gem install rusp` and `rusp check --fix` on Windows, prebuilt | 2 to 3 |
-| 3 | thousands of connections per process (wepoll) | 3 to 5 |
-| 4 | worker processes, supervision, elastic workers, reloads | 6 to 10 |
-| 5 | console events and a Windows service | 2 |
+| `fork` of the booted master into workers (copy-on-write) | `lib/rusp.rb` (`Rusp.run`), `server/supervision.rb` (`rusp_sv_fork`) | no `fork`. Step 1: one process (`RUSP_WORKERS=0`), with `RUSP_THREADS` event loops on Spinel's threads for the cores. Step 2: workers are the same `.exe` started again with a role (below) |
+| `fork` in a test or a child task | `record/adapters/sqlite.rb`, `security/rate_limit.rb`, `controller/web.rb`, `cable/cable.rb`, `telemetry/native.rb`, `integrations/redis/redis.rb`, `cli/rusp.rb` | Spinel's `fork` answers `ENOSYS`; each caller already treats a failed fork as "no child" |
+| `waitpid`, `WIFEXITED`, `WIFSIGNALED` | `server/supervision.rb` | process handles: `WaitForMultipleObjects`, or the job object's completion port; the exit code stands in for the signal |
+| `execv` of the new binary (zero-downtime reload) | `server/supervision.rb` | no `exec` that keeps the pid: the master starts the new `.exe`, hands it the listener, drains |
+| `setsid`, process groups | `server/supervision.rb` | a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: no child outlives the master |
 
-About four weeks for all five, the first usable result (step 1) after one.
+### Event loop
+
+| POSIX | where | Windows |
+|---|---|---|
+| `epoll_create1`, `epoll_ctl`, `epoll_wait` (Linux), `kqueue`, `kevent` (macOS) | `server/native.rb`: `rusp_poller`, `rusp_watch`, `rusp_wait`, `rusp_accept_batch` | `lib/rusp/win32/sys/epoll.h`: the epoll calls over Spinel's `poll` (`WSAPoll`), level-triggered as Rusp uses epoll; the epoll branch of `server/native.rb` compiles against it unchanged. Later: wepoll (epoll's interface over the AFD driver, a single BSD-2 C file) behind the same header, then IOCP if measured short |
+| `SO_REUSEPORT` (never used: one shared listener) | `server/native.rb` | `SO_EXCLUSIVEADDRUSE` on the listener |
+| `O_NONBLOCK` via `fcntl` | `net/socket.rb`, `server/native.rb`, `server/elastic.rb`, `cable/cable.rb` | Spinel's `fcntl` maps it to `ioctlsocket(FIONBIO)` |
+| `MSG_NOSIGNAL`, `SIGPIPE` ignored | `net/socket.rb`, `server/native.rb`, `cable/sockets.rb` | nothing to do: Windows has no `SIGPIPE`, a closed peer is an error (`MSG_NOSIGNAL` is 0) |
+| `writev` | `server/native.rb` | Spinel's layer (`WSASend` with buffers) |
+| `madvise` | `server/native.rb` | a no-op (advice only) |
+
+### Descriptor passing
+
+| POSIX | where | Windows |
+|---|---|---|
+| `socketpair(AF_UNIX)`, `sendmsg`/`recvmsg` with `SCM_RIGHTS` | `server/elastic.rb` (a keep-alive connection moved to a less loaded worker), `server/native.rb` | one process has nothing to move: elastic is off on Windows (compile time). With worker processes: `WSADuplicateSocketW(socket, target_pid, &info)`, the 372-byte `WSAPROTOCOL_INFOW` written to the target's inbox pipe, `WSASocketW(..., &info, ...)` there |
+| the listener inherited across `fork`, `RUSP_LISTEN_FD` across `exec` | `lib/rusp.rb`, `server/supervision.rb` | `WSADuplicateSocketW` into each worker (the blob over an inherited pipe) |
+
+### Shared memory
+
+| POSIX | where | Windows |
+|---|---|---|
+| `mmap(MAP_SHARED \| MAP_ANON)` before `fork`: the supervision board, elastic's board, rate-limit table, telemetry counters, cable's hub, SQLite's write lock | `server/supervision.rb`, `server/elastic.rb`, `security/rate_limit.rb`, `telemetry/native.rb`, `cable/cable.rb`, `record/adapters/sqlite.rb`, `server/native.rb`, `controller/web.rb` | Spinel's `mmap` (a file mapping on the paging file); in one process it is plain shared memory. With worker processes: a named mapping, `CreateFileMappingW(INVALID_HANDLE_VALUE, ..., L"Local\\rusp-<pid>-<board>")` in the master, `OpenFileMappingW` in each worker; each board holds offsets, never pointers into itself |
+
+### Signals
+
+| POSIX | where | Windows |
+|---|---|---|
+| `SIGINT`, `SIGTERM`: graceful stop | `server/native.rb`, `server/supervision.rb`, `jobs/jobs.rb` | Spinel maps Ctrl-C to `SIGINT`, Ctrl-Break to `SIGBREAK`, the console's close and shutdown to `SIGHUP`/`SIGTERM`; a stop sent to a worker is a named event `Local\rusp-<pid>-stop` it waits on beside its sockets |
+| `SIGHUP`: reload | `server/native.rb` | a named event `Local\rusp-<pid>-reload` |
+| `SIGCHLD` through a wake pipe | `server/supervision.rb` | the job object's completion port (`JOB_OBJECT_MSG_EXIT_PROCESS`) |
+| `SIGKILL` at the shutdown deadline | `server/supervision.rb` | `TerminateProcess` |
+| `kill(pid, 0)` (is it alive) | `record/adapters/sqlite.rb`, `jobs/jobs.rb`, `telemetry/native.rb` | Spinel's `kill` over `OpenProcess` |
+| `Process.kill("HUP")` to the dev server's child | `cli/rusp.rb` | on Windows `Process.kill` ends a child: the dev server stops it and starts a new one on the same port |
+
+### Filesystem and paths
+
+| POSIX | where | Windows |
+|---|---|---|
+| executables without an extension (`bin/myapp`, `build/<app>-dev`, `bin/rusp`) | `cli/rusp.rb`, `exe/rusp` | `.exe`: one helper names them |
+| `/proc/self/statm`, `/proc/<pid>/stat`, `mach_task_info` | `server/memory.rb`, `telemetry/native.rb` | `GetProcessMemoryInfo`, `GetProcessTimes` (Spinel's `getrusage` reads them) |
+| `uname`, `getloadavg` | `telemetry/native.rb`, `cli/rusp.rb` | `lib/rusp/win32/sys/utsname.h` (the system, host and architecture), `lib/rusp/win32/stdlib.h` (`getloadavg` answers -1) |
+| `getrandom`, `arc4random_buf` | `crypto/secure_random.rb`, `security/rate_limit.rb` | `lib/rusp/win32/sys/random.h`: Spinel's `getentropy`, which is `BCryptGenRandom` |
+| `CLOCK_MONOTONIC_RAW` | `server/elastic.rb` | `lib/rusp/win32/time.h`: `CLOCK_MONOTONIC` |
+| paths the command keeps (`RUSP_HOME`, `SPINEL`) | `cli/build.sh`, `exe/rusp` | Windows names, `C:/...` (MSYS2's `cygpath -m`), so a program that is not MSYS2's reads them |
+| the shell scripts (`cli/spinel_install.sh`, `vendor/sqlite/build.sh`) | `cli/`, `vendor/` | run by MSYS2's `sh` (RubyInstaller's Devkit has it); no exported `TMP` name |
+
+### Coroutines
+
+Rusp's request coroutines (`server/park.rb`, streaming responses) are
+Spinel's fibers. On Windows Spinel switches them with its own x64 context
+switch (`lib/win32/sp_win32_ctx.c`), which saves the TEB's stack base and
+limit with the registers, so each fiber's stack is, to Windows, the
+thread's stack while it runs (guard page, unwinding). Rusp has no
+coroutine code of its own to port.
+
+### TLS
+
+Rusp's TLS is its own (`net/tls.rb`: X25519, AES-GCM, P-256, RSA, in C
+with no OpenSSL), so it compiles on Windows as anywhere; randomness is
+`BCryptGenRandom`. Spinel's optional `openssl` package needs MSYS2's
+`mingw-w64-ucrt-x86_64-openssl` to build, and nothing in Rusp requires it.
+
+### Database client libraries
+
+| library | Windows |
+|---|---|
+| SQLite (vendored, `vendor/sqlite/build.sh`) | compiles with MinGW gcc; a static archive for built apps, and a `.dll` for Fluxpinel (`build.sh shared`) |
+| libpq (PostgreSQL) | MSYS2 `mingw-w64-ucrt-x86_64-postgresql` (`libpq.dll`), or the EDB installer's `libpq.dll`; linked by name as on POSIX |
+| libmysqlclient (MySQL) | MSYS2 `mingw-w64-ucrt-x86_64-libmariadbclient`, or MySQL's Connector/C |
+
+## Design
+
+One code path. Windows code is chosen at compile time, behind `#ifdef
+_WIN32` in C that both compile, or in headers only a Windows build reads
+(`lib/rusp/win32/`, put first on the include path by `rusp build` and
+`cli/build.sh` on Windows only). No second server.
+
+### Step 1: one process
+
+`bin\myapp.exe` serves as `RUSP_WORKERS=0` does on POSIX: one process, its
+event loops on Spinel's threads (`RUSP_THREADS`). On Windows the default
+worker count is 0 and a positive one is refused at boot with a message
+until step 2; elastic is off. Ctrl-C stops gracefully.
+
+### Step 2: worker processes without fork
+
+- **Workers** are the same executable started again with a role:
+  `CreateProcessW` of `GetModuleFileNameW`'s path with `RUSP_WORKER=<n>`,
+  the master's pid and the boards' names in the environment. Each worker
+  boots the app itself (no copy-on-write), so the default is fewer workers
+  than cores.
+- **The listener** is bound once by the master with
+  `SO_EXCLUSIVEADDRUSE` and duplicated into each worker with
+  `WSADuplicateSocketW(listener, worker_pid, &info)`; the
+  `WSAPROTOCOL_INFOW` goes down an anonymous pipe the worker inherits, and
+  the worker makes it a socket with `WSASocketW(FROM_PROTOCOL_INFO, ...,
+  &info, 0, WSA_FLAG_OVERLAPPED)`. Every worker accepts on the one
+  listener (Windows has no `SO_REUSEPORT` balancing; a shared listener is
+  its model).
+- **The event loop** stays readiness-based, the model Rusp's loop is
+  written for: `WSAPoll` first (in Spinel's layer today), then wepoll
+  (epoll over `\Device\Afd`, O(ready) instead of O(watched)) behind
+  `lib/rusp/win32/sys/epoll.h`, with no change in `server/native.rb`. IOCP
+  (completion, kernel-owned buffers) only if wepoll is measured short: it
+  reaches into the loop's buffering and would be a second design to keep.
+- **The supervisor** puts its children in a job object
+  (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`), learns of an exit from the job's
+  completion port (`JOB_OBJECT_MSG_EXIT_PROCESS`, the `SIGCHLD` of
+  Windows, which also wakes its loop through a thread that posts to the
+  loop's wake socket), asks a child to stop with a named event
+  (`Local\rusp-<pid>-stop`) the child watches beside its sockets, and ends
+  it with `TerminateProcess` at the deadline.
+- **Shared memory**: each board is a named file mapping
+  (`CreateFileMappingW` on the paging file, `Local\rusp-<pid>-<board>`),
+  created by the master before the workers start and opened by name in
+  each; the boards keep offsets, not pointers.
+- **Elastic** moves a connection with `WSADuplicateSocketW` to the target
+  worker's pid and the blob through its inbox pipe, in place of
+  `SCM_RIGHTS`.
+- **Reload**: the master starts the new executable as a new generation,
+  hands it the listener the same way, and drains the old workers once the
+  new ones report ready on the board.
+- **Signals**: the console's Ctrl-C and Ctrl-Break (`SetConsoleCtrlHandler`,
+  in Spinel's layer) stop the master gracefully; the master stops workers
+  with their named events; `bin\myapp.exe reload <pid>` sets the reload
+  event; a Windows service is `SERVICE_CONTROL_STOP` mapped to the same
+  graceful stop.
+
+### WSL2
+
+Nothing above needs WSL2. WSL2 remains the way to run the Linux toolchain
+on Windows today, and the way to get POSIX behavior on Windows exactly
+(worker processes, elastic workers) before step 2.

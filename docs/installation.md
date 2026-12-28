@@ -61,7 +61,7 @@ works as it does on Linux, and CI checks it there on every push to main
 and the built app serving, in `.github/workflows/windows.yml`). Running on
 Windows itself, without WSL2, is not supported yet; the `rusp` command says
 so when it is started by a Windows Ruby (RubyInstaller, MSYS2), and
-[Native Windows](windows-native.md) is the plan for it.
+[Native Windows](windows.md) is the plan for it.
 
 1. Install WSL2 with Ubuntu, once, in PowerShell (then restart if asked and
    open "Ubuntu" from the Start menu, which asks for a user name and

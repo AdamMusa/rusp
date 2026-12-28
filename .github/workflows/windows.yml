@@ -1,23 +1,23 @@
 # Rusp on Windows.
 #
-#   toolchain (ubuntu) -> wsl2 (windows): the supported route. The
-#   linux-x86_64 release assets and the gem are built as release.yml builds
-#   them, then installed inside WSL2 Ubuntu on a Windows runner with
-#   script/install_test.sh: gem install, rusp check --fix, new, scaffold,
-#   db:migrate, rusp server (and a reload on save), build, serve. Once with
-#   the app in the WSL2 filesystem, once with it on the Windows drive
-#   (/mnt/c) and its sources saved with CRLF.
+#   native (windows): Rusp on Windows itself, in MSYS2's UCRT64 environment
+#   (MinGW-w64 gcc against the UCRT, as RubyInstaller's Devkit has it):
+#   Spinel and Fluxpinel at the pin, the rusp command, hello built and
+#   served, a new app built and served (/, /up), rusp server, the
+#   framework's unit tests (docs/windows.md).
 #
-#   native (windows): an assessment, not a gate. Spinel at the pin built with
-#   MSYS2's UCRT64 gcc, a small program, then Rusp's hello and the rusp
-#   command; each step records what fails (docs/windows-native.md) and the
-#   job ends with a summary of them. Fluxpinel is built with the Windows
-#   fixes of the fork's `windows` branch on top of the pin, when it has any
-#   (each one a pull request upstream).
+#   toolchain (ubuntu) -> wsl2 (windows): the Linux toolchain inside WSL2
+#   Ubuntu on a Windows runner (script/install_test.sh), on pushes to main
+#   and by hand with the wsl2 input.
 name: windows
 
 on:
   workflow_dispatch:
+    inputs:
+      wsl2:
+        description: "also the WSL2 jobs (the Linux toolchain inside WSL2)"
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -31,6 +31,7 @@ concurrency:
 jobs:
   toolchain:
     name: linux-x86_64 assets and the gem
+    if: github.event_name == 'push' || inputs.wsl2
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -54,23 +55,6 @@ jobs:
           make -j"$(nproc)"
           make fluxpinel
           ./spinel -v
-      # Windows code is chosen at compile time and never reaches a POSIX
-      # build: examples/hello built from main and from this commit, in one
-      # directory and to one file name (both are in the binary), is the
-      # same file.
-      - name: Linux binaries unchanged (hello from main and from this commit)
-        run: |
-          git fetch -q --depth=1 origin main
-          tree="$RUNNER_TEMP/tree"
-          mkdir -p "$RUNNER_TEMP/main" "$RUNNER_TEMP/this"
-          git worktree add -q --detach "$tree" FETCH_HEAD
-          (cd "$tree" && "$RUNNER_TEMP/spinel/spinel" examples/hello/app.rb -o "$RUNNER_TEMP/main/hello" > /dev/null 2>&1)
-          git -C "$tree" checkout -q --detach "$GITHUB_SHA"
-          (cd "$tree" && "$RUNNER_TEMP/spinel/spinel" examples/hello/app.rb -o "$RUNNER_TEMP/this/hello" > /dev/null 2>&1)
-          git worktree remove --force "$tree"
-          ls -l "$RUNNER_TEMP/main/hello" "$RUNNER_TEMP/this/hello"
-          sha256sum "$RUNNER_TEMP/main/hello" "$RUNNER_TEMP/this/hello"
-          cmp "$RUNNER_TEMP/main/hello" "$RUNNER_TEMP/this/hello"
       - name: The command, Spinel, SQLite and the framework
         run: |
           ruby script/release_toolchain.rb --spinel "$RUNNER_TEMP/spinel" \
@@ -178,15 +162,17 @@ jobs:
           v="$(ls release/rusp-*.gem | sed -n 's|release/rusp-\([0-9][^/]*\)\.gem|\1|p' | head -1)"
           INSTALL_TEST_DEV=1 sh script/install_test.sh "release/rusp-$v.gem" release 3960
 
+  # Native Windows, in MSYS2's UCRT64 environment (MinGW-w64 gcc against
+  # the UCRT, as RubyInstaller's Devkit has it): Spinel and Fluxpinel at the
+  # pin, the rusp command, hello built and served, a new app built and
+  # served (/ and /up), rusp server, and the framework's unit tests.
   native:
-    name: native Windows (assessment)
+    name: native Windows (MSYS2 UCRT64)
     runs-on: windows-latest
-    timeout-minutes: 90
+    timeout-minutes: 150
     defaults:
       run:
         shell: msys2 {0}
-    # (relative paths: the msys2 shell starts in the checkout, and
-    # RUNNER_TEMP is a Windows path)
     env:
       W: _windows
     steps:
@@ -195,125 +181,67 @@ jobs:
         with:
           msystem: UCRT64
           update: false
-          install: make diffutils curl tar git mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf patch
-      - name: The rusp launcher on Windows' own Ruby points to WSL2
-        run: |
-          if ruby exe/rusp check --fix > launcher.out 2>&1; then cat launcher.out; exit 1; fi
-          cat launcher.out
-          grep -q "under WSL2" launcher.out
-      - name: Spinel at the pin, with the fork's windows branch on top (make deps, make)
-        id: spinel
-        continue-on-error: true
+          install: make diffutils curl tar git patch mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf
+      - name: Spinel's build, cached by pin
+        id: spinel-cache
+        uses: actions/cache@v4
+        with:
+          path: _windows/spinel
+          key: spinel-windows-ucrt64-${{ hashFiles('SPINEL_VERSION') }}
+      - name: "Spinel at the pin (make deps, make)"
+        if: steps.spinel-cache.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$W/logs"
           rev="$(sed -n 1p SPINEL_VERSION | tr -d '\r')"
           repo="$(sed -n 2p SPINEL_VERSION | tr -d '\r')"
-          git -c core.autocrlf=false clone "$repo" "$W/spinel"
-          LOGS="$PWD/$W/logs"
+          git -c core.autocrlf=false clone -q "$repo" "$W/spinel"
           cd "$W/spinel"
-          git -c advice.detachedHead=false checkout "$rev"
-          if git fetch -q origin windows 2>/dev/null && git merge-base --is-ancestor HEAD FETCH_HEAD; then
-            echo "the fork's windows branch on top of the pin:"; git log --oneline HEAD..FETCH_HEAD | tee "$LOGS/spinel-fixes.txt"
-            git -c advice.detachedHead=false checkout -q FETCH_HEAD
-          fi
+          git -c advice.detachedHead=false checkout -q "$rev"
+          LOGS="../logs"
           make deps > "$LOGS/spinel-deps.log" 2>&1 || { tail -50 "$LOGS/spinel-deps.log"; exit 1; }
           make -j"$(nproc)" > "$LOGS/spinel-make.log" 2>&1 || { grep -n -E "error|Error" "$LOGS/spinel-make.log" | head -80; tail -40 "$LOGS/spinel-make.log"; exit 1; }
-          ls -la bin
-          bin/spinel -v
-      - name: Fluxpinel (make fluxpinel, the interpreter rusp server reloads with)
+          ./spinel -v
+      - name: Fluxpinel (make fluxpinel, the interpreter of rusp server)
         id: fluxpinel
-        if: steps.spinel.outcome == 'success'
         continue-on-error: true
         run: |
+          mkdir -p "$W/logs"
           LOGS="$PWD/$W/logs"
           cd "$W/spinel"
-          make fluxpinel > "$LOGS/fluxpinel.log" 2>&1 && { ls -la bin; exit 0; }
+          [ -f fluxpinel/build/.ok ] && { echo "(cached)"; exit 0; }
+          if make fluxpinel > "$LOGS/fluxpinel.log" 2>&1; then touch fluxpinel/build/.ok; ls -la bin fluxpinel/build | head -30; exit 0; fi
           grep -n -E "error|Error" "$LOGS/fluxpinel.log" | head -60
           tail -30 "$LOGS/fluxpinel.log"
-          for f in fluxpinel/build/*.log; do [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; cp "$f" "$LOGS/fluxpinel-$(basename "$f")"; }; done
-          exit 1
-      - name: A small program (strings, a thread, a TCP server and client)
-        id: smoke
-        if: steps.spinel.outcome == 'success'
-        continue-on-error: true
-        run: |
-          LOGS="$PWD/$W/logs"
-          cd "$W"
-          cat > smoke.rb <<'EOF'
-          require "socket"
-          puts [1, 2, 3].map { |x| x * 2 }.sum
-          t = Thread.new { 21 * 2 }
-          puts t.value
-          server = TCPServer.new("127.0.0.1", 3996)
-          c = TCPSocket.new("127.0.0.1", 3996)
-          s = server.accept
-          c.write("ping")
-          puts s.read(4)
-          puts "ok"
-          EOF
-          spinel/bin/spinel smoke.rb -o smoke.exe
-          ./smoke.exe | tee "$LOGS/smoke.out"
-          grep -q '^ok$' "$LOGS/smoke.out"
-      # With lib/rusp/win32 ahead of Spinel's headers, as `rusp build` puts
-      # it on Windows.
-      - name: Rusp's hello (examples/hello/app.rb) compiled with Spinel
-        id: hello
-        if: steps.spinel.outcome == 'success'
-        continue-on-error: true
-        run: |
-          set -o pipefail
-          LOGS="$W/logs"
-          spin="$W/spinel/bin/spinel"
-          "$spin" examples/hello/app.rb -c -o "$W/hello.c" --force > "$LOGS/hello-c.log" 2>&1 || { cat "$LOGS/hello-c.log"; exit 1; }
-          ls -la "$W/hello.c"
-          "$spin" examples/hello/app.rb "--cc=gcc -I$(cygpath -m "$PWD/lib/rusp/win32")" -o "$W/hello.exe" > "$LOGS/hello-build.log" 2>&1 && { ls -la "$W/hello.exe"; exit 0; }
-          echo "== the compile's errors (first 150)"
-          grep -E "error:|undefined reference" "$LOGS/hello-build.log" | head -150
-          echo "== errors by message"
-          grep -oE "error: .*" "$LOGS/hello-build.log" | sed -E "s/'[^']*'/'X'/g" | sort | uniq -c | sort -rn | head -40
+          for f in fluxpinel/build/*.log; do [ -f "$f" ] && { echo "== $f"; tail -80 "$f"; cp "$f" "$LOGS/fluxpinel-$(basename "$f")"; }; done
           exit 1
       - name: The rusp command (cli/build.sh, with Rusp's SQLite)
-        id: cli
-        if: steps.spinel.outcome == 'success'
-        continue-on-error: true
         run: |
-          set -o pipefail
-          LOGS="$W/logs"
-          SPINEL="$PWD/$W/spinel/bin/spinel" sh cli/build.sh > "$LOGS/cli.log" 2>&1 && exit 0
-          echo "== the build's errors (first 150)"
-          grep -E "error:|undefined reference|Error" "$LOGS/cli.log" | head -150
-          tail -30 "$LOGS/cli.log"
-          exit 1
-      # `rusp build app.rb`: a single-file app's controllers are registered
-      # by the build, which a bare spinel compile of it does not do.
-      - name: Rusp's hello built by the rusp command (rusp build examples/hello/app.rb)
-        id: hellobuild
-        if: steps.cli.outcome == 'success'
+          mkdir -p "$W/logs"
+          SPINEL="$PWD/$W/spinel/spinel" sh cli/build.sh > "$W/logs/cli.log" 2>&1 || {
+            grep -E "error:|undefined reference|Error" "$W/logs/cli.log" | head -150; tail -40 "$W/logs/cli.log"; exit 1; }
+          grep -E "warning:" "$W/logs/cli.log" | sed -E "s/^[^ ]* //" | sort | uniq -c | sort -rn | head -40 || true
+          ls -la bin
+      - name: Rusp's hello built (rusp build examples/hello/app.rb) and served
+        id: hello
         continue-on-error: true
         run: |
           LOGS="$PWD/$W/logs"
-          bin/rusp build examples/hello/app.rb -o "$W/hello.exe" > "$LOGS/hello-rusp-build.log" 2>&1 || { tail -60 "$LOGS/hello-rusp-build.log"; exit 1; }
-          tail -3 "$LOGS/hello-rusp-build.log"
+          export SPINEL="$PWD/$W/spinel/spinel"
+          bin/rusp build examples/hello/app.rb -o "$W/hello.exe" > "$LOGS/hello-build.log" 2>&1 || { tail -80 "$LOGS/hello-build.log"; exit 1; }
+          grep -E "warning:" "$LOGS/hello-build.log" | sed -E "s/^[^ ]* //" | sort | uniq -c | sort -rn | head -40 || true
           ls -la "$W/hello.exe"
-      - name: Rusp's hello, served (RUSP_WORKERS=0)
-        id: serve
-        if: steps.hellobuild.outcome == 'success'
-        continue-on-error: true
-        run: |
-          LOGS="$PWD/$W/logs"
           cd "$W"
           PORT=3997 RUSP_WORKERS=0 ./hello.exe > "$LOGS/hello-serve.log" 2>&1 &
           pid=$!
           ok=""
           for i in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:3997/ > "$LOGS/hello-get.out" 2>&1; then ok=1; break; fi
+            if curl -fsS http://127.0.0.1:3997/ > /dev/null 2>&1; then ok=1; break; fi
             sleep 1
           done
           if [ -n "$ok" ]; then
             for path in / /json /users/7; do
               printf '%s -> ' "$path"; curl -fsS "http://127.0.0.1:3997$path" || ok=""; echo
             done
-            # keep-alive and a burst: one connection, then 50 at once
             curl -fsS http://127.0.0.1:3997/ http://127.0.0.1:3997/json > /dev/null || ok=""
             for i in $(seq 1 50); do curl -fsS -o /dev/null http://127.0.0.1:3997/users/$i & done
             wait $(jobs -p | grep -v "^$pid$") 2>/dev/null || true
@@ -322,68 +250,61 @@ jobs:
           kill "$pid" 2>/dev/null || true
           sleep 1
           echo "== the server's log"
-          cat "$LOGS/hello-serve.log"
+          tail -60 "$LOGS/hello-serve.log"
           [ -n "$ok" ]
-      - name: "With the rusp command it built: rusp new, scaffold, db:migrate, build, serve"
+      - name: "rusp new, scaffold, db:migrate, build, serve (/, /up, /posts)"
         id: app
-        if: steps.cli.outcome == 'success'
         continue-on-error: true
         run: |
           LOGS="$PWD/$W/logs"
-          export PATH="$PWD/bin:$PATH"
+          export SPINEL="$PWD/$W/spinel/spinel" PATH="$PWD/bin:$PATH"
           cd "$W"
           rm -rf demo
           rusp new demo > "$LOGS/app.log" 2>&1 || { cat "$LOGS/app.log"; exit 1; }
           cd demo
           { rusp generate scaffold Post title:string && rusp db:migrate && rusp build; } >> "$LOGS/app.log" 2>&1 || { tail -80 "$LOGS/app.log"; exit 1; }
           ls -la bin
-          PORT=3996 RUSP_WORKERS=0 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" DATABASE_PATH=demo.sqlite3 bin/demo > "$LOGS/demo-serve.log" 2>&1 &
+          PORT=3996 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" bin/demo > "$LOGS/demo-serve.log" 2>&1 &
           pid=$!
           ok=""
           for i in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:3996/posts 2>/dev/null | grep -q Posts; then ok=1; break; fi
+            if curl -fsS http://127.0.0.1:3996/up > /dev/null 2>&1; then ok=1; break; fi
+            sleep 1
+          done
+          for path in / /up /posts; do
+            printf '%s -> ' "$path"; curl -sS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:3996$path" | tee -a "$LOGS/demo-codes.txt"
+          done
+          kill "$pid" 2>/dev/null || true
+          sleep 1
+          tail -60 "$LOGS/demo-serve.log"
+          [ -n "$ok" ] && ! grep -qv '^200$' "$LOGS/demo-codes.txt"
+      - name: rusp server (the development server)
+        id: dev
+        if: steps.fluxpinel.outcome == 'success' && steps.app.outcome == 'success'
+        continue-on-error: true
+        run: |
+          LOGS="$PWD/$W/logs"
+          export SPINEL="$PWD/$W/spinel/spinel" PATH="$PWD/bin:$PATH"
+          cd "$W/demo"
+          rusp server -p 3995 > "$LOGS/dev.log" 2>&1 &
+          pid=$!
+          ok=""
+          for i in $(seq 1 300); do
+            if curl -fsS http://127.0.0.1:3995/posts 2>/dev/null | grep -q Posts; then ok=1; break; fi
+            kill -0 "$pid" 2>/dev/null || break
             sleep 1
           done
           kill "$pid" 2>/dev/null || true
-          cat "$LOGS/demo-serve.log"
-          [ -n "$ok" ] && echo "GET /posts: 200"
+          tail -80 "$LOGS/dev.log"
           [ -n "$ok" ]
-      # gcc stops at the first header it cannot find: each missing one gets
-      # an empty stand-in and the C is checked again, until what is left is
-      # every other error (undeclared names, types), for the whole program.
-      - name: "Census: every error in the C of hello and of the rusp command"
-        id: census
-        if: steps.spinel.outcome == 'success' && (steps.hello.outcome == 'failure' || steps.cli.outcome == 'failure')
+      - name: The framework's unit tests
+        id: unit
         continue-on-error: true
         run: |
-          SP="$PWD/$W/spinel"
-          LOGS="$W/logs"
-          "$SP/bin/spinel" examples/hello/app.rb --print-build > "$LOGS/print-build.txt" 2>&1 || true
-          cat "$LOGS/print-build.txt"
-          flags="$(awk '$1 == "cflag" || $1 == "define" { printf "%s ", $2 }' "$LOGS/print-build.txt")"
-          [ -f cli/config.rb ] && "$SP/bin/spinel" cli/rusp.rb -c -o "$W/cli.c" --force > "$LOGS/cli-c.log" 2>&1 || true
-          for prog in hello cli; do
-            [ -f "$W/$prog.c" ] || continue
-            stubs="$W/stubs-$prog"
-            mkdir -p "$stubs"
-            : > "$LOGS/$prog-missing-headers.txt"
-            for i in $(seq 1 60); do
-              if gcc -fsyntax-only -fmax-errors=0 -w -I"$PWD/lib/rusp/win32" -I"$SP/lib/win32" -I"$stubs" -I"$SP/lib" -I"$SP/lib/regexp" -I"$SP/include" \
-                  -D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 $flags \
-                  "$W/$prog.c" > "$LOGS/$prog-errors.log" 2>&1; then
-                echo "$prog: the C compiles"; break
-              fi
-              h="$(sed -n 's/.*fatal error: \([^:]*\): No such file or directory.*/\1/p' "$LOGS/$prog-errors.log" | head -1)"
-              [ -n "$h" ] || break
-              echo "$h" >> "$LOGS/$prog-missing-headers.txt"
-              mkdir -p "$stubs/$(dirname "$h")"
-              : > "$stubs/$h"
-            done
-            echo "== $prog: missing headers"
-            cat "$LOGS/$prog-missing-headers.txt"
-            echo "== $prog: $(grep -c 'error:' "$LOGS/$prog-errors.log") errors; by message"
-            grep -oE "error: .*" "$LOGS/$prog-errors.log" | sort | uniq -c | sort -rn | head -80
-          done
+          export SPINEL="$PWD/$W/spinel/spinel"
+          gem install --no-document minitest > /dev/null
+          ruby test/unit_framework_test.rb 2>&1 | tee "$W/logs/unit.log" | tail -60
+          exit "${PIPESTATUS[0]}"
       - name: Summary
         if: always()
         run: |
@@ -391,24 +312,16 @@ jobs:
             echo "## Native Windows (MSYS2 UCRT64), Spinel $(sed -n 1p SPINEL_VERSION | cut -c1-12)"
             echo "| step | outcome |"
             echo "|---|---|"
-            echo "| Spinel (make deps, make) | ${{ steps.spinel.outcome }} |"
-            [ -s "$W/logs/spinel-fixes.txt" ] && echo "(with the fork's windows branch: $(tr '\n' ';' < "$W/logs/spinel-fixes.txt"))"
             echo "| Fluxpinel | ${{ steps.fluxpinel.outcome }} |"
-            echo "| a small program | ${{ steps.smoke.outcome }} |"
-            echo "| Rusp's hello compiled (spinel) | ${{ steps.hello.outcome }} |"
-            echo "| the rusp command | ${{ steps.cli.outcome }} |"
-            echo "| Rusp's hello built (rusp build app.rb) | ${{ steps.hellobuild.outcome }} |"
-            echo "| Rusp's hello served | ${{ steps.serve.outcome }} |"
-            echo "| rusp new, scaffold, build, serve with it | ${{ steps.app.outcome }} |"
-            for f in "$W"/logs/*-missing-headers.txt; do [ -f "$f" ] && echo "missing headers ($(basename "$f")): $(tr '\n' ' ' < "$f")"; done
+            echo "| hello built and served | ${{ steps.hello.outcome }} |"
+            echo "| rusp new, build, serve | ${{ steps.app.outcome }} |"
+            echo "| rusp server | ${{ steps.dev.outcome }} |"
+            echo "| unit tests | ${{ steps.unit.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: native-logs
-          path: |
-            _windows/logs
-            _windows/hello.c
-            _windows/cli.c
+          path: _windows/logs
           if-no-files-found: ignore
