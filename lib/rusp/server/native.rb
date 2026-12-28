@@ -48,7 +48,7 @@ module Rusp
          on loopback): on the same machine it is refused or accepted at
          once (no answer within 200 ms: taken as free). The probe ends with
          a reset, so it leaves no TIME_WAIT behind. */
-      static int rusp_port_taken(const char *host, long port) {
+      static int rusp_port_taken(const char *host, intptr_t port) {
         struct sockaddr_in a; memset(&a, 0, sizeof a);
         a.sin_family = AF_INET; a.sin_port = htons((uint16_t)port);
         if (inet_pton(AF_INET, strcmp(host, "0.0.0.0") == 0 ? "127.0.0.1" : host, &a.sin_addr) != 1) return 0;
@@ -74,7 +74,7 @@ module Rusp
          a second server on a port this one holds fails to bind instead of
          taking a share of its connections). Negative return codes name the
          failing step; -5: another program already listens there. */
-      long rusp_listen(const char *host, long port, long backlog) {
+      intptr_t rusp_listen(const char *host, intptr_t port, intptr_t backlog) {
         if (port > 0 && rusp_port_taken(host, port)) return -5;
         int fd = socket(AF_INET, SOCK_STREAM, 0), one = 1;
         if (fd < 0) return -1;
@@ -93,7 +93,7 @@ module Rusp
         return fd;
       }
 
-      long rusp_poller(void) {
+      intptr_t rusp_poller(void) {
       #ifdef RUSP_KQUEUE
         return kqueue();
       #else
@@ -104,7 +104,7 @@ module Rusp
       /* mode: 0 watch reads, 1 also watch writes, 2 stop watching writes,
                3 watch a shared listener, 4 forget the fd entirely,
                5 pause reads (still registered), 6 resume them. */
-      long rusp_watch(long pfd, long fd, long mode) {
+      intptr_t rusp_watch(intptr_t pfd, intptr_t fd, intptr_t mode) {
       #ifdef RUSP_KQUEUE
         struct kevent ev;
         switch (mode) {
@@ -142,7 +142,7 @@ module Rusp
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
       }
-      long rusp_waited_us(void) { return (long)(rusp_waited_ns / 1000); }
+      intptr_t rusp_waited_us(void) { return (intptr_t)(rusp_waited_ns / 1000); }
       /* The loop's pass word on the elastic board (0: none): rusp_wait
          stores (monotonic us << 1) | 1 as it starts waiting and the same
          clock, | 0, when the wait returns -- the clock it reads anyway --
@@ -152,7 +152,7 @@ module Rusp
          (Elastic: shared connections). */
       static int64_t *rusp_pass_word = 0;
       #define RUSP_PROGRESS() do { if (rusp_pass_word) __atomic_store_n(&rusp_pass_word[1], rusp_pass_word[1] + 1, __ATOMIC_RELAXED); } while (0)
-      long rusp_wait_beat(long addr) { rusp_pass_word = (int64_t *)(intptr_t)addr; return 0; }
+      intptr_t rusp_wait_beat(intptr_t addr) { rusp_pass_word = (int64_t *)(intptr_t)addr; return 0; }
       /* Pass times (from a wait's return to the next wait, passes that had
          events), counted into the worker's histogram on the elastic board
          (RUSP_EL_PH buckets, two per power of two of microseconds) when
@@ -161,13 +161,13 @@ module Rusp
       static uint32_t *rusp_pass_hist = 0;
       static _Thread_local uint64_t rusp_pass_t1 = 0;
       static _Thread_local int rusp_pass_had = 0;
-      long rusp_wait_hist(long addr) { rusp_pass_hist = (uint32_t *)(intptr_t)addr; return 0; }
+      intptr_t rusp_wait_hist(intptr_t addr) { rusp_pass_hist = (uint32_t *)(intptr_t)addr; return 0; }
       /* The longest pass (with events) since the last rusp_pass_max_us,
          which answers it in microseconds and starts again: a loop that
          spent long inside one request shares its connections
          (EventLoop#sh_sharing?). */
       static _Thread_local uint64_t rusp_pass_max_ns = 0;
-      long rusp_pass_max_us(void) { long r = (long)(rusp_pass_max_ns / 1000); rusp_pass_max_ns = 0; return r; }
+      intptr_t rusp_pass_max_us(void) { intptr_t r = (intptr_t)(rusp_pass_max_ns / 1000); rusp_pass_max_ns = 0; return r; }
       static void rusp_pass_count(uint64_t t0) {
         if (rusp_pass_had && rusp_pass_t1 != 0 && t0 > rusp_pass_t1 && t0 - rusp_pass_t1 > rusp_pass_max_ns) rusp_pass_max_ns = t0 - rusp_pass_t1;
         if (!rusp_pass_hist || !rusp_pass_had || rusp_pass_t1 == 0 || t0 < rusp_pass_t1) return;
@@ -182,11 +182,11 @@ module Rusp
       }
       /* Both directions of a socket other processes also hold: the peer
          sees the close now, not when the last holder closes its copy. */
-      long rusp_shutdown(long fd) { return shutdown((int)fd, SHUT_RDWR); }
+      intptr_t rusp_shutdown(intptr_t fd) { return shutdown((int)fd, SHUT_RDWR); }
 
       /* Waits for readiness and writes (fd, kind) int32 pairs into `out`.
          kind bits: 1 readable, 2 writable, 4 hangup/error. */
-      long rusp_wait(long pfd, void *out, long max, long timeout_ms) {
+      intptr_t rusp_wait(intptr_t pfd, void *out, intptr_t max, intptr_t timeout_ms) {
         int32_t *o = out; int n;
         if (max > 1024) max = 1024;
         uint64_t t0 = rusp_mono_ns();
@@ -230,7 +230,7 @@ module Rusp
          at once, on its first connection: 0 not yet, 1 yes, 2 no (set
          them on each). */
       static unsigned char rusp_acc_inherits[4096];
-      long rusp_accept(long lfd) {
+      intptr_t rusp_accept(intptr_t lfd) {
         int c = accept((int)lfd, NULL, NULL);
         if (c < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR) ? -1 : -2;
         int one = 1;
@@ -263,14 +263,14 @@ module Rusp
          kernel refused as -(fd + 1) (the caller closes it). Answers the
          count. One FFI call and one registration syscall per batch, not
          per connection. */
-      long rusp_accept_batch(long lfd, long pfd, void *out, long max) {
-        int32_t *o = out; long n = 0;
+      intptr_t rusp_accept_batch(intptr_t lfd, intptr_t pfd, void *out, intptr_t max) {
+        int32_t *o = out; intptr_t n = 0;
         if (max > 64) max = 64;
       #ifdef RUSP_KQUEUE
         struct kevent ch[64], res[64];
       #endif
         while (n < max) {
-          long c = rusp_accept(lfd);
+          intptr_t c = rusp_accept(lfd);
           if (c < 0) break;
           o[n] = (int32_t)c;
       #ifdef RUSP_KQUEUE
@@ -289,12 +289,12 @@ module Rusp
             /* The call failed as a whole (EINTR from a signal, say): register
                one by one, and close only a connection the kernel refuses --
                closing the batch answered good connections with EOF. */
-            for (long i = 0; i < n; i++)
+            for (intptr_t i = 0; i < n; i++)
               if (rusp_watch(pfd, o[i], 0) < 0) o[i] = -o[i] - 1;
           } else {
             for (int i = 0; i < got; i++)
               if ((res[i].flags & EV_ERROR) && res[i].data != 0)
-                for (long k = 0; k < n; k++) if (o[k] == (int32_t)res[i].ident) o[k] = -o[k] - 1;
+                for (intptr_t k = 0; k < n; k++) if (o[k] == (int32_t)res[i].ident) o[k] = -o[k] - 1;
           }
         }
       #endif
@@ -302,10 +302,10 @@ module Rusp
       }
 
       /* > 0 bytes read, 0 peer closed, -1 try again later, -2 error. */
-      long rusp_read(long fd, void *buf, long cap) {
+      intptr_t rusp_read(intptr_t fd, void *buf, intptr_t cap) {
         RUSP_PROGRESS();
         ssize_t r = read((int)fd, buf, (size_t)cap);
-        if (r >= 0) return (long)r;
+        if (r >= 0) return (intptr_t)r;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
       }
 
@@ -314,26 +314,26 @@ module Rusp
          come back as a binary String (:binstr) or packed integers. The
          compiled build reads into IO::Buffers as before (no extra copy). */
       static int32_t rusp_ev_out[2 * 1024];
-      long rusp_wait_ev(long pfd, long max, long timeout_ms) {
+      intptr_t rusp_wait_ev(intptr_t pfd, intptr_t max, intptr_t timeout_ms) {
         return rusp_wait(pfd, rusp_ev_out, max, timeout_ms);
       }
       /* Event i of the last rusp_wait_ev: fd in the low 32 bits, kind above. */
-      long rusp_ev(long i) {
-        return (long)(((uint64_t)(uint32_t)rusp_ev_out[2 * i + 1] << 32) | (uint32_t)rusp_ev_out[2 * i]);
+      intptr_t rusp_ev(intptr_t i) {
+        return (intptr_t)(((uint64_t)(uint32_t)rusp_ev_out[2 * i + 1] << 32) | (uint32_t)rusp_ev_out[2 * i]);
       }
       static char rusp_rd_buf[65536];
-      static long rusp_rd_res;
-      const char *rusp_read_bin(long fd, long cap) {
-        if (cap > (long)sizeof rusp_rd_buf) cap = (long)sizeof rusp_rd_buf;
+      static intptr_t rusp_rd_res;
+      const char *rusp_read_bin(intptr_t fd, intptr_t cap) {
+        if (cap > (intptr_t)sizeof rusp_rd_buf) cap = (intptr_t)sizeof rusp_rd_buf;
         rusp_rd_res = rusp_read(fd, rusp_rd_buf, cap);
         sp_ffi_bin_len = rusp_rd_res > 0 ? (int)rusp_rd_res : 0;
         return rusp_rd_buf;
       }
       /* What the last rusp_read_bin's read returned (bytes, -1 again, -2 error). */
-      long rusp_read_res(void) { return rusp_rd_res; }
+      intptr_t rusp_read_res(void) { return rusp_rd_res; }
       /* 1 when this code runs under an interpreter rather than compiled by
          Spinel (whose runtime header defines SP_RUNTIME_H before it). */
-      long rusp_interpreted(void) {
+      intptr_t rusp_interpreted(void) {
       #ifdef SP_RUNTIME_H
         return 0;
       #else
@@ -342,14 +342,14 @@ module Rusp
       }
 
       /* >= 0 bytes written from offset `off`, -1 try again later, -2 error. */
-      long rusp_write(long fd, const char *s, long off, long len) {
+      intptr_t rusp_write(intptr_t fd, const char *s, intptr_t off, intptr_t len) {
         RUSP_PROGRESS();
       #ifdef MSG_NOSIGNAL
         ssize_t w = send((int)fd, s + off, (size_t)len, MSG_NOSIGNAL);
       #else
         ssize_t w = write((int)fd, s + off, (size_t)len);
       #endif
-        if (w >= 0) return (long)w;
+        if (w >= 0) return (intptr_t)w;
         /* -3: the kernel is out of network buffers (mbufs) -- with 100,000+
            sockets busy on one machine it is; transient, so not an error. */
         if (errno == ENOBUFS || errno == ENOMEM) return -3;
@@ -360,7 +360,7 @@ module Rusp
          response's head in the output buffer, then its body from its own
          String). Answers as rusp_write: bytes written, -1 try again later,
          -3 out of network buffers, -2 error. */
-      long rusp_writev2(long fd, const char *a, long aoff, long alen, const char *b, long boff, long blen) {
+      intptr_t rusp_writev2(intptr_t fd, const char *a, intptr_t aoff, intptr_t alen, const char *b, intptr_t boff, intptr_t blen) {
         if (aoff < 0 || alen < 0 || boff < 0 || blen < 0) return -2;
         struct iovec v[2];
         int n = 0;
@@ -376,7 +376,7 @@ module Rusp
       #else
         ssize_t w = writev((int)fd, v, n);
       #endif
-        if (w >= 0) return (long)w;
+        if (w >= 0) return (intptr_t)w;
         if (errno == ENOBUFS || errno == ENOMEM) return -3;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
       }
@@ -384,24 +384,24 @@ module Rusp
       /* One frame to many sockets (a broadcast's subscribers): n descriptors
          (int32) in fds; what rusp_write would answer for each goes into
          res (int64): bytes written, -1 try later, -2 broken. */
-      long rusp_write_all(const void *fds, long n, const char *s, long len, void *res) {
+      intptr_t rusp_write_all(const void *fds, intptr_t n, const char *s, intptr_t len, void *res) {
         const int32_t *fd = fds;
         int64_t *out = res;
-        for (long i = 0; i < n; i++) out[i] = rusp_write((long)fd[i], s, 0, len);
+        for (intptr_t i = 0; i < n; i++) out[i] = rusp_write((intptr_t)fd[i], s, 0, len);
         return 0;
       }
 
-      long rusp_close(long fd) { return close((int)fd); }
+      intptr_t rusp_close(intptr_t fd) { return close((int)fd); }
 
       /* Bytes the kernel still holds in fd's send queue (not yet sent or
          acknowledged); -1 if unknown. */
-      long rusp_unsent(long fd) {
+      intptr_t rusp_unsent(intptr_t fd) {
       #if defined(SO_NWRITE)
         int n = 0; socklen_t l = sizeof n;
-        return getsockopt((int)fd, SOL_SOCKET, SO_NWRITE, &n, &l) == 0 ? (long)n : -1;
+        return getsockopt((int)fd, SOL_SOCKET, SO_NWRITE, &n, &l) == 0 ? (intptr_t)n : -1;
       #elif defined(__linux__)
         int n = 0;
-        return ioctl((int)fd, TIOCOUTQ, &n) == 0 ? (long)n : -1;
+        return ioctl((int)fd, TIOCOUTQ, &n) == 0 ? (intptr_t)n : -1;
       #else
         return -1;
       #endif
@@ -410,8 +410,8 @@ module Rusp
       /* getpid() here rather than Process.pid: Spinel splices its
          Process.detach support (which starts a Thread, and so links the
          threaded runtime) into any program that calls a method named pid. */
-      long rusp_getpid(void) { return (long)getpid(); }
-      long rusp_getppid(void) { return (long)getppid(); }
+      intptr_t rusp_getpid(void) { return (intptr_t)getpid(); }
+      intptr_t rusp_getppid(void) { return (intptr_t)getppid(); }
 
       /* A worker forked by the master (no exec) under a niced parent: on
          macOS the forked main thread's priority takes the nice value off
@@ -422,7 +422,7 @@ module Rusp
          nice value gives it back the priority of the process it was forked
          from, never more (THREAD_PRECEDENCE_POLICY, no privilege needed).
          Answers the importance set, 0 when nothing was to do. */
-      long rusp_restore_priority(void) {
+      intptr_t rusp_restore_priority(void) {
       #ifdef __APPLE__
         int n = getpriority(PRIO_PROCESS, 0);
         if (n <= 0 || n > 20) return 0;
@@ -436,7 +436,7 @@ module Rusp
 
       /* A connected pair of non-blocking Unix stream sockets: the
          supervisor's broadcast hub talks to each worker through one. */
-      long rusp_socketpair(void *out) {
+      intptr_t rusp_socketpair(void *out) {
         int sv[2];
         if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) < 0) return -1;
         fcntl(sv[0], F_SETFL, O_NONBLOCK); fcntl(sv[1], F_SETFL, O_NONBLOCK);
@@ -451,10 +451,10 @@ module Rusp
       }
 
       /* The peer's IPv4 address as a host-order integer (0 if unknown). */
-      long rusp_peer_ip(long fd) {
+      intptr_t rusp_peer_ip(intptr_t fd) {
         struct sockaddr_in a; socklen_t n = sizeof a;
         if (getpeername((int)fd, (struct sockaddr *)&a, &n) < 0 || a.sin_family != AF_INET) return 0;
-        return (long)ntohl(a.sin_addr.s_addr);
+        return (intptr_t)ntohl(a.sin_addr.s_addr);
       }
 
       /* ---- memory every process of the server shares ----
@@ -515,7 +515,7 @@ module Rusp
       }
       static void rusp_shm_unlock(rusp_shm_head *h) { __atomic_store_n(&h->lock, 0, __ATOMIC_RELEASE); }
       /* The region (before the program starts, in the lean master). */
-      long rusp_shm_init(void *at, long size) {
+      intptr_t rusp_shm_init(void *at, intptr_t size) {
         rusp_shm_head *h = (rusp_shm_head *)at;
         h->magic = 0x527573705348ULL;
         h->brk = rusp_shm_round((int64_t)sizeof(rusp_shm_head));
@@ -552,17 +552,17 @@ module Rusp
       }
       /* The first process's hand-off to the lean master: numbers, strings
          and the descriptors every process inherits (lean_master.rb). */
-      long rusp_lm_iv(long k) {
-        return rusp_lm_arena && k >= 0 && k < RUSP_SHM_IV ? (long)((rusp_shm_head *)rusp_lm_arena)->iv[k] : 0;
+      intptr_t rusp_lm_iv(intptr_t k) {
+        return rusp_lm_arena && k >= 0 && k < RUSP_SHM_IV ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->iv[k] : 0;
       }
-      long rusp_lm_iv_set(long k, long v) {
+      intptr_t rusp_lm_iv_set(intptr_t k, intptr_t v) {
         if (rusp_lm_arena && k >= 0 && k < RUSP_SHM_IV) ((rusp_shm_head *)rusp_lm_arena)->iv[k] = v;
         return 0;
       }
-      const char *rusp_lm_sv(long k) {
+      const char *rusp_lm_sv(intptr_t k) {
         return rusp_lm_arena && k >= 0 && k < RUSP_SHM_SV ? ((rusp_shm_head *)rusp_lm_arena)->sv[k] : "";
       }
-      long rusp_lm_sv_set(long k, const char *s) {
+      intptr_t rusp_lm_sv_set(intptr_t k, const char *s) {
         if (rusp_lm_arena && k >= 0 && k < RUSP_SHM_SV) snprintf(((rusp_shm_head *)rusp_lm_arena)->sv[k], 1024, "%s", s);
         return 0;
       }
@@ -575,14 +575,17 @@ module Rusp
         h->fds[h->nfds] = fd;
         h->fdfl[h->nfds++] = fl;
       }
-      long rusp_lm_fds_note(int skip) {
+      intptr_t rusp_lm_fds_note(int skip) {
         rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
         if (!h) return 0;
         h->nfds = 0;
         /* The open descriptors as the kernel lists them: a loop up to the
            descriptor limit (65,536 under a load generator) took a syscall
            for each number. */
-      #if defined(__APPLE__)
+      #if defined(_WIN32)
+        (void)skip; /* (no fork: no process inherits them) */
+        return 0;
+      #elif defined(__APPLE__)
         int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
         if (bytes > 0) {
           struct proc_fdinfo *list = malloc((size_t)bytes + sizeof(struct proc_fdinfo) * 16);
@@ -590,7 +593,7 @@ module Rusp
             int got = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, list, bytes + (int)sizeof(struct proc_fdinfo) * 16);
             for (int i = 0; got > 0 && i < got / (int)sizeof(struct proc_fdinfo); i++) rusp_lm_fd_note(h, list[i].proc_fd, skip);
             free(list);
-            if (got > 0) return (long)h->nfds;
+            if (got > 0) return (intptr_t)h->nfds;
           }
         }
       #else
@@ -604,21 +607,23 @@ module Rusp
             if (fd != own) rusp_lm_fd_note(h, fd, skip);
           }
           closedir(d);
-          return (long)h->nfds;
+          return (intptr_t)h->nfds;
         }
       #endif
+      #ifndef _WIN32
         int top = getdtablesize();
         if (top > 4096) top = 4096;
         for (int fd = 3; fd < top; fd++) rusp_lm_fd_note(h, fd, skip);
-        return (long)h->nfds;
+      #endif
+        return (intptr_t)h->nfds;
       }
-      long rusp_lm_nfds(void) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->nfds : 0; }
-      long rusp_lm_fd_at(long i) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->fds[i] : -1; }
-      long rusp_lm_fd_flags(long i) { return rusp_lm_arena ? (long)((rusp_shm_head *)rusp_lm_arena)->fdfl[i] : 0; }
+      intptr_t rusp_lm_nfds(void) { return rusp_lm_arena ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->nfds : 0; }
+      intptr_t rusp_lm_fd_at(intptr_t i) { return rusp_lm_arena ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->fds[i] : -1; }
+      intptr_t rusp_lm_fd_flags(intptr_t i) { return rusp_lm_arena ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->fdfl[i] : 0; }
       /* The environment as the first process left it (.env, config/app.rb),
          which the master and every later process take. */
       extern char **environ;
-      long rusp_lm_env_save(void) {
+      intptr_t rusp_lm_env_save(void) {
         rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
         if (!h) return 0;
         size_t k = 0;
@@ -629,9 +634,9 @@ module Rusp
           k += l;
         }
         h->env_len = (int64_t)k;
-        return (long)k;
+        return (intptr_t)k;
       }
-      long rusp_lm_env_apply(void) {
+      intptr_t rusp_lm_env_apply(void) {
         rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
         if (!h || h->env_len <= 0) return 0;
         /* names not in the saved block are removed (RUSP_LISTEN_FD, ...) */
@@ -670,12 +675,12 @@ module Rusp
          updated with atomics, so limits hold across the whole server. */
       typedef struct { uint64_t key; uint64_t window_count; } rusp_rl_slot;
       #define RUSP_RL_SLOTS 65536
-      long rusp_rl_create(void) {
+      intptr_t rusp_rl_create(void) {
         void *p = rusp_shared_map("rl", sizeof(rusp_rl_slot) * RUSP_RL_SLOTS, NULL);
-        return (long)(intptr_t)p;
+        return (intptr_t)(intptr_t)p;
       }
       /* Counts one hit for `key` in window `win`; answers the count so far. */
-      long rusp_rl_hit(long base, long key, long win) {
+      intptr_t rusp_rl_hit(intptr_t base, intptr_t key, intptr_t win) {
         if (!base) return 0;
         rusp_rl_slot *s = (rusp_rl_slot *)(intptr_t)base + ((uint64_t)key % RUSP_RL_SLOTS);
         uint64_t want = ((uint64_t)(uint32_t)win << 32);
@@ -683,7 +688,7 @@ module Rusp
           uint64_t cur = __atomic_load_n(&s->window_count, __ATOMIC_ACQUIRE);
           uint64_t k = __atomic_load_n(&s->key, __ATOMIC_ACQUIRE);
           if ((cur >> 32) == (uint64_t)(uint32_t)win && k == (uint64_t)key) {
-            return (long)((__atomic_add_fetch(&s->window_count, 1, __ATOMIC_ACQ_REL)) & 0xffffffffu);
+            return (intptr_t)((__atomic_add_fetch(&s->window_count, 1, __ATOMIC_ACQ_REL)) & 0xffffffffu);
           }
           if (__atomic_compare_exchange_n(&s->window_count, &cur, want | 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
             __atomic_store_n(&s->key, (uint64_t)key, __ATOMIC_RELEASE);
@@ -694,7 +699,7 @@ module Rusp
 
       /* Are a[off, n] and b[0, n] the same bytes? (Route matching compares
          path segments in place.) */
-      long rusp_bytes_eq(const char *a, long off, const char *b, long n) {
+      intptr_t rusp_bytes_eq(const char *a, intptr_t off, const char *b, intptr_t n) {
         return memcmp(a + off, b, (size_t)n) == 0;
       }
 
@@ -714,12 +719,12 @@ module Rusp
       }
 
       /* Offset of the CRLF CRLF ending the head that starts at off, or -1. */
-      long rusp_head_end(const char *s, long off, long len) {
+      intptr_t rusp_head_end(const char *s, intptr_t off, intptr_t len) {
         const char *p = s + off, *end = s + len;
         while (p < end) {
           const char *r = rusp_crlf(p, end);
           if (!r || r + 3 >= end) return -1;
-          if (r[2] == 13 && r[3] == 10) return (long)(r - s);
+          if (r[2] == 13 && r[3] == 10) return (intptr_t)(r - s);
           p = r + 2;
         }
         return -1;
@@ -731,19 +736,19 @@ module Rusp
          60 set when a header line starts with C, c, T or t (the framing
          fields: Content-Length, Connection, Transfer-Encoding). -1 when the
          head is too large to encode (the parser then scans it itself). */
-      long rusp_head_scan(const char *s, long off, long e) {
+      intptr_t rusp_head_scan(const char *s, intptr_t off, intptr_t e) {
         if (e - off >= 0xFFFFF) return -1;
         const char *b = s + off, *end = s + e + 2;
         const char *le = rusp_crlf(b, end);
         if (!le) return -1;
-        long none = 0xFFFFF, sp1 = none, sp2 = none;
+        intptr_t none = 0xFFFFF, sp1 = none, sp2 = none;
         const char *a = memchr(b, ' ', (size_t)(le - b));
         if (a) {
-          sp1 = (long)(a - b);
+          sp1 = (intptr_t)(a - b);
           const char *c = memchr(a + 1, ' ', (size_t)(le - a - 1));
-          if (c) sp2 = (long)(c - b);
+          if (c) sp2 = (intptr_t)(c - b);
         }
-        long framing = 0;
+        intptr_t framing = 0;
         const char *p = le + 2, *he = s + e;
         while (p < he) {
           char c0 = *p;
@@ -752,7 +757,7 @@ module Rusp
           if (!n) break;
           p = n + 2;
         }
-        return (long)(le - b) | (sp1 << 20) | (sp2 << 40) | (framing << 60);
+        return (intptr_t)(le - b) | (sp1 << 20) | (sp2 << 40) | (framing << 60);
       }
 
       /* One header of the block s[off, off + len) (lines split at CRLF, the
@@ -766,21 +771,21 @@ module Rusp
          line but Upgrade, Connection and Sec-WebSocket-*, copied with its
          CRLF into out from out_off on. Answers the end offset, -1 when
          they do not fit in cap. */
-      long rusp_head_keep(const char *s, long off, long len, void *out, long out_off, long cap) {
+      intptr_t rusp_head_keep(const char *s, intptr_t off, intptr_t len, void *out, intptr_t out_off, intptr_t cap) {
         const char *p = s + off, *end = s + off + len;
         char *o = (char *)out;
-        long n = out_off;
+        intptr_t n = out_off;
         while (p < end) {
           const char *le = p;
           while (le < end && !(le[0] == 13 && le + 1 < end && le[1] == 10)) le++;
           const char *colon = memchr(p, ':', (size_t)(le - p));
-          long nl = colon ? (long)(colon - p) : -1;
+          intptr_t nl = colon ? (intptr_t)(colon - p) : -1;
           int skip = nl < 0 ||
                      (nl == 7 && strncasecmp(p, "upgrade", 7) == 0) ||
                      (nl == 10 && strncasecmp(p, "connection", 10) == 0) ||
                      (nl >= 14 && strncasecmp(p, "sec-websocket-", 14) == 0);
           if (!skip) {
-            long l = (long)(le - p);
+            intptr_t l = (intptr_t)(le - p);
             if (n + l + 2 > cap) return -1;
             memcpy(o + n, p, (size_t)l);
             o[n + l] = 13; o[n + l + 1] = 10;
@@ -791,22 +796,22 @@ module Rusp
         return n;
       }
 
-      long rusp_header_find(const char *s, long off, long len, const char *name, long nlen) {
+      intptr_t rusp_header_find(const char *s, intptr_t off, intptr_t len, const char *name, intptr_t nlen) {
         const char *p = s + off, *end = s + off + len;
-        long found = -1;
+        intptr_t found = -1;
         while (p < end) {
           const char *le = p;
           while (le < end && !(le[0] == 13 && le + 1 < end && le[1] == 10)) le++;
           const char *colon = memchr(p, ':', (size_t)(le - p));
           if (colon && colon - p == nlen) {
-            long k = 0;
+            intptr_t k = 0;
             for (; k < nlen; k++) {
               char c = p[k];
               if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
               if (c != name[k]) break;
             }
             if (k == nlen && le - colon - 1 < 0xFFFFFF)
-              found = ((long)(colon + 1 - s) << 24) | (long)(le - colon - 1);
+              found = ((intptr_t)(colon + 1 - s) << 24) | (intptr_t)(le - colon - 1);
           }
           p = le + 2;
         }
@@ -833,7 +838,7 @@ module Rusp
       extern volatile int sp_gc_poll_due, sp_sig_pending_flag;
       #endif
       static size_t rusp_gc_base;
-      long rusp_gc_due(long pct) {
+      intptr_t rusp_gc_due(intptr_t pct) {
       #ifdef SP_RUNTIME_H
         size_t base = rusp_gc_base < sp_gc_threshold ? rusp_gc_base : 0;
         size_t used = sp_gc_bytes > base ? sp_gc_bytes - base : 0;
@@ -842,7 +847,7 @@ module Rusp
         return 0;
       #endif
       }
-      long rusp_gc_request(void) {
+      intptr_t rusp_gc_request(void) {
       #ifdef SP_RUNTIME_H
         sp_gc_threshold = 0;  /* due now; the collection sets the next threshold */
         sp_gc_poll_due = 1;
@@ -858,9 +863,9 @@ module Rusp
       #ifdef SP_RUNTIME_H
       extern size_t sp_gc_threshold_init;
       #endif
-      long rusp_gc_floor_kb(long kb) {
+      intptr_t rusp_gc_floor_kb(intptr_t kb) {
       #ifdef SP_RUNTIME_H
-        long was = (long)(sp_gc_threshold_init / 1024);
+        intptr_t was = (intptr_t)(sp_gc_threshold_init / 1024);
         if (kb > 0) {
           sp_gc_threshold_init = (size_t)kb * 1024;
           if (sp_gc_threshold != 0 && sp_gc_threshold < sp_gc_threshold_init) sp_gc_threshold = sp_gc_threshold_init;
@@ -897,7 +902,7 @@ module Rusp
         if (sp_gc_threshold > cap) sp_gc_threshold = cap;
       }
       #endif
-      long rusp_gc_policy(long kb, long pct) {
+      intptr_t rusp_gc_policy(intptr_t kb, intptr_t pct) {
       #ifdef SP_RUNTIME_H
         if (pct <= 0) return 0;
         rusp_gc_head_bytes = (size_t)(kb > 0 ? kb : 0) * 1024;
@@ -912,8 +917,8 @@ module Rusp
       #endif
       }
 
-      long rusp_ncpu(void) {
-        long n = sysconf(_SC_NPROCESSORS_ONLN);
+      intptr_t rusp_ncpu(void) {
+        intptr_t n = sysconf(_SC_NPROCESSORS_ONLN);
         return n > 0 ? n : 1;
       }
 
@@ -928,11 +933,11 @@ module Rusp
       #elif defined(__GLIBC__)
       #include <malloc.h>
       #endif
-      long rusp_malloc_release(void) {
+      intptr_t rusp_malloc_release(void) {
       #if defined(__APPLE__)
-        return (long)malloc_zone_pressure_relief(NULL, 0);
+        return (intptr_t)malloc_zone_pressure_relief(NULL, 0);
       #elif defined(__GLIBC__)
-        return (long)malloc_trim(0);
+        return (intptr_t)malloc_trim(0);
       #else
         return 0;
       #endif
@@ -963,7 +968,7 @@ module Rusp
       static int rusp_text_fd = -1;
       static uintptr_t rusp_text_at = 0;
       static size_t rusp_text_len = 0;
-      long rusp_text_open(void) {
+      intptr_t rusp_text_open(void) {
       #if defined(__APPLE__) && defined(__LP64__)
         if (rusp_text_fd >= 0) return 1;
         const struct mach_header_64 *mh = (const struct mach_header_64 *)_dyld_get_image_header(0);
@@ -999,7 +1004,7 @@ module Rusp
       }
       /* Only from a single-threaded process (the master, a worker with one
          loop, the job runner): another thread may be running that text. */
-      long rusp_text_release(void) {
+      intptr_t rusp_text_release(void) {
       #if defined(__APPLE__) && defined(__LP64__)
         if (rusp_text_fd < 0) return 0;
         void *m = mmap((void *)rusp_text_at, rusp_text_len, PROT_READ | PROT_EXEC, MAP_FIXED | MAP_PRIVATE, rusp_text_fd, 0);
@@ -1014,16 +1019,16 @@ module Rusp
       #endif
       }
 
-      long rusp_now_ms(void) {
+      intptr_t rusp_now_ms(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-        return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+        return (intptr_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
       }
 
       /* Microseconds of the monotonic clock: statement timings (DB.sql_ran)
          without a Time object per statement. */
-      long rusp_now_us(void) {
+      intptr_t rusp_now_us(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
-        return (long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+        return (intptr_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
       }
 
       /* The collector's time so far, in microseconds: Spinel keeps one
@@ -1033,20 +1038,20 @@ module Rusp
       #ifdef SP_RUNTIME_H
       extern double sp_gc_stat_seconds;
       #endif
-      long rusp_gc_us(void) {
+      intptr_t rusp_gc_us(void) {
       #ifdef SP_RUNTIME_H
-        return (long)(sp_gc_stat_seconds * 1000000.0);
+        return (intptr_t)(sp_gc_stat_seconds * 1000000.0);
       #else
         return 0;
       #endif
       }
 
       /* Is the descriptor a terminal (log colors)? */
-      long rusp_isatty(long fd) { return isatty((int)fd) ? 1 : 0; }
+      intptr_t rusp_isatty(intptr_t fd) { return isatty((int)fd) ? 1 : 0; }
 
       /* The wall clock's second (the request log formats its timestamps
          once a second). */
-      long rusp_wall_s(void) { return (long)time(0); }
+      intptr_t rusp_wall_s(void) { return (intptr_t)time(0); }
 
       /* Signals, handled in C: TERM/INT ask for a graceful stop, HUP for a
          zero-downtime reload, PIPE is ignored. The handlers only set a
@@ -1057,11 +1062,16 @@ module Rusp
       static volatile sig_atomic_t rusp_sig_stop_v = 0, rusp_sig_reload_v = 0;
       static void rusp_on_stop(int s) { (void)s; rusp_sig_stop_v = 1; }
       static void rusp_on_reload(int s) { (void)s; rusp_sig_reload_v = 1; }
-      long rusp_signals_install(void) {
+      intptr_t rusp_signals_install(void) {
         struct sigaction sa; memset(&sa, 0, sizeof sa); sigemptyset(&sa.sa_mask);
         sa.sa_handler = rusp_on_stop;
         sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
+      #ifdef _WIN32
+        /* Ctrl-Break (the supervisor's stop) and the console's close stop too: no reload on Windows */
+        sigaction(SIGBREAK, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
+      #else
         sa.sa_handler = rusp_on_reload; sigaction(SIGHUP, &sa, NULL);
+      #endif
         sa.sa_handler = SIG_IGN; sigaction(SIGPIPE, &sa, NULL);
         /* (a stop the lean master held across its exec of this program
            arrives now, at the handler) */
@@ -1070,9 +1080,9 @@ module Rusp
         sigprocmask(SIG_UNBLOCK, &held, NULL);
         return 0;
       }
-      long rusp_sig_stop(void) { return rusp_sig_stop_v; }
-      long rusp_sig_reload(void) { return rusp_sig_reload_v; }
-      long rusp_sig_reload_clear(void) { rusp_sig_reload_v = 0; return 0; }
+      intptr_t rusp_sig_stop(void) { return rusp_sig_stop_v; }
+      intptr_t rusp_sig_reload(void) { return rusp_sig_reload_v; }
+      intptr_t rusp_sig_reload_clear(void) { rusp_sig_reload_v = 0; return 0; }
     C
 
     ffi_func :rusp_listen, [:str, :long, :long], :long

@@ -29,24 +29,24 @@ module Rusp
     ffi_source <<~'C'
       #include <stdint.h>
       #include <string.h>
-      extern char *rusp_rr_bytes(long h, long len, int t);
-      extern long rusp_rr_add_int(long h, long v);
-      extern long rusp_rr_add_null(long h);
-      extern long rusp_rr_row_done(long h);
-      extern const int64_t *rusp_rr_kinds(long h, long *n);
+      extern char *rusp_rr_bytes(intptr_t h, intptr_t len, int t);
+      extern intptr_t rusp_rr_add_int(intptr_t h, intptr_t v);
+      extern intptr_t rusp_rr_add_null(intptr_t h);
+      extern intptr_t rusp_rr_row_done(intptr_t h);
+      extern const int64_t *rusp_rr_kinds(intptr_t h, intptr_t *n);
       /* Why rusp_pg_rows stopped: 1 needs more input (rusp_pg_need bytes
          from the read position), 2 ReadyForQuery read, 3 a malformed
          message, 4 a message for Ruby (not consumed), 6 out of memory. */
-      static long rusp_pg_stop_v, rusp_pg_need_v, rusp_pg_z_v, rusp_pg_changes_v = -1;
+      static intptr_t rusp_pg_stop_v, rusp_pg_need_v, rusp_pg_z_v, rusp_pg_changes_v = -1;
       static uint32_t rusp_pg_u32(const unsigned char *p) {
         return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
       }
       /* An optional "-" and 1..18 digits (as Wire.dec_at). */
-      static int rusp_pg_dec(const unsigned char *s, long n, long *out) {
+      static int rusp_pg_dec(const unsigned char *s, intptr_t n, intptr_t *out) {
         if (n <= 0 || n > 18) return 0;
-        long k = s[0] == '-' ? 1 : 0;
+        intptr_t k = s[0] == '-' ? 1 : 0;
         if (k >= n) return 0;
-        long v = 0;
+        intptr_t v = 0;
         for (; k < n; k++) {
           if (s[k] < '0' || s[k] > '9') return 0;
           v = v * 10 + (s[k] - '0');
@@ -54,7 +54,7 @@ module Rusp
         *out = s[0] == '-' ? -v : v;
         return 1;
       }
-      static int rusp_pg_text(long h, const unsigned char *v, long l, int t) {
+      static int rusp_pg_text(intptr_t h, const unsigned char *v, intptr_t l, int t) {
         char *w = rusp_rr_bytes(h, l, t);
         if (!w) return 0;
         if (l > 0) memcpy(w, v, (size_t)l);
@@ -67,27 +67,27 @@ module Rusp
         return 0;
       }
       /* bytea: hex format (\x...) or the escape format (\\ and \ooo). */
-      static int rusp_pg_bytea(long h, const unsigned char *v, long l) {
+      static int rusp_pg_bytea(intptr_t h, const unsigned char *v, intptr_t l) {
         if (l >= 2 && v[0] == 92 && v[1] == 'x') {
-          long n = (l - 2) / 2;
+          intptr_t n = (l - 2) / 2;
           char *w = rusp_rr_bytes(h, n, 4);
           if (!w) return 0;
-          for (long i = 0; i < n; i++) w[i] = (char)((rusp_pg_hexval(v[2 + 2 * i]) << 4) | rusp_pg_hexval(v[3 + 2 * i]));
+          for (intptr_t i = 0; i < n; i++) w[i] = (char)((rusp_pg_hexval(v[2 + 2 * i]) << 4) | rusp_pg_hexval(v[3 + 2 * i]));
           return 1;
         }
-        long n = 0;
-        for (long i = 0; i < l; n++) {
+        intptr_t n = 0;
+        for (intptr_t i = 0; i < l; n++) {
           if (v[i] == 92 && i + 1 < l) i += v[i + 1] == 92 ? 2 : 4;
           else i += 1;
         }
         char *w = rusp_rr_bytes(h, n, 4);
         if (!w) return 0;
-        long o = 0;
-        for (long i = 0; i < l && o < n;) {
+        intptr_t o = 0;
+        for (intptr_t i = 0; i < l && o < n;) {
           if (v[i] == 92 && i + 1 < l) {
             if (v[i + 1] == 92) { w[o++] = 92; i += 2; continue; }
             int x = 0;
-            for (long k = i + 1; k < i + 4 && k < l && v[k] >= '0' && v[k] <= '7'; k++) x = x * 8 + (v[k] - '0');
+            for (intptr_t k = i + 1; k < i + 4 && k < l && v[k] >= '0' && v[k] <= '7'; k++) x = x * 8 + (v[k] - '0');
             w[o++] = (char)(x & 255);
             i += 4;
           } else {
@@ -97,8 +97,8 @@ module Rusp
         return 1;
       }
       /* One cell by its column's kind (PG::K_*). */
-      static int rusp_pg_cell(long h, long k, const unsigned char *v, long l) {
-        long iv = 0;
+      static int rusp_pg_cell(intptr_t h, intptr_t k, const unsigned char *v, intptr_t l) {
+        intptr_t iv = 0;
         switch (k) {
           case 1: /* K_INT */
             if (rusp_pg_dec(v, l, &iv)) return rusp_rr_add_int(h, iv) == 0;
@@ -106,7 +106,7 @@ module Rusp
           case 2: return rusp_pg_text(h, v, l, 2); /* K_FLOAT */
           case 3: return rusp_rr_add_int(h, l == 1 && v[0] == 't' ? 1 : 0) == 0; /* K_BOOL */
           case 4: /* K_NUMERIC: an integer, or a FLOAT's text */
-            for (long i = 0; i < l; i++)
+            for (intptr_t i = 0; i < l; i++)
               if (v[i] == '.' || v[i] == 'e' || v[i] == 'N' || v[i] == 'I') return rusp_pg_text(h, v, l, 2);
             if (rusp_pg_dec(v, l, &iv)) return rusp_rr_add_int(h, iv) == 0;
             return rusp_pg_text(h, v, l, 1);
@@ -115,52 +115,52 @@ module Rusp
         }
       }
       /* 1 a row added, 0 malformed, -1 out of memory. */
-      static int rusp_pg_datarow(long h, const unsigned char *m, long ml) {
+      static int rusp_pg_datarow(intptr_t h, const unsigned char *m, intptr_t ml) {
         if (ml < 2) return 0;
-        long n = ((long)m[0] << 8) | m[1];
-        long p = 2, nk = 0;
+        intptr_t n = ((intptr_t)m[0] << 8) | m[1];
+        intptr_t p = 2, nk = 0;
         const int64_t *kinds = rusp_rr_kinds(h, &nk);
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           if (p + 4 > ml) return 0;
-          long l = (long)(int32_t)rusp_pg_u32(m + p);
+          intptr_t l = (intptr_t)(int32_t)rusp_pg_u32(m + p);
           p += 4;
           if (l < 0) {
             if (rusp_rr_add_null(h) != 0) return -1;
             continue;
           }
           if (p + l > ml) return 0;
-          if (!rusp_pg_cell(h, i < nk ? (long)kinds[i] : 0, m + p, l)) return -1;
+          if (!rusp_pg_cell(h, i < nk ? (intptr_t)kinds[i] : 0, m + p, l)) return -1;
           p += l;
         }
         rusp_rr_row_done(h);
         return 1;
       }
       /* CommandComplete: the row count of INSERT/UPDATE/DELETE/MERGE/COPY. */
-      static void rusp_pg_tag(const unsigned char *m, long ml) {
-        long e = 0;
+      static void rusp_pg_tag(const unsigned char *m, intptr_t ml) {
+        intptr_t e = 0;
         while (e < ml && m[e]) e++;
-        long sp = -1;
-        for (long i = 0; i < e; i++) if (m[i] == ' ') sp = i;
+        intptr_t sp = -1;
+        for (intptr_t i = 0; i < e; i++) if (m[i] == ' ') sp = i;
         if (sp < 0) return;
         if (!((e >= 6 && (memcmp(m, "INSERT", 6) == 0 || memcmp(m, "UPDATE", 6) == 0 || memcmp(m, "DELETE", 6) == 0 ||
                           memcmp(m, "MERGE ", 6) == 0)) || (e >= 4 && memcmp(m, "COPY", 4) == 0))) return;
-        long v = 0;
+        intptr_t v = 0;
         /* (at most 18 digits: a longer count from a hostile server overflowed) */
-        for (long i = sp + 1; i < e && i <= sp + 18 && m[i] >= '0' && m[i] <= '9'; i++) v = v * 10 + (m[i] - '0');
+        for (intptr_t i = sp + 1; i < e && i <= sp + 18 && m[i] >= '0' && m[i] <= '9'; i++) v = v * 10 + (m[i] - '0');
         rusp_pg_changes_v = v;
       }
       /* Parses the messages in buf[pos, end) into store h; answers the
          position after the last one consumed (rusp_pg_stop says why). */
-      long rusp_pg_rows(long h, const char *buf, long pos, long end) {
+      intptr_t rusp_pg_rows(intptr_t h, const char *buf, intptr_t pos, intptr_t end) {
         const unsigned char *b = (const unsigned char *)buf;
         for (;;) {
           if (end - pos < 5) { rusp_pg_need_v = 5; rusp_pg_stop_v = 1; return pos; }
           unsigned char t = b[pos];
           uint32_t len = rusp_pg_u32(b + pos + 1);
           if (len < 4 || len > 0x40000000u) { rusp_pg_stop_v = 3; return pos; }
-          if (end - pos < (long)len + 1) { rusp_pg_need_v = (long)len + 1; rusp_pg_stop_v = 1; return pos; }
+          if (end - pos < (intptr_t)len + 1) { rusp_pg_need_v = (intptr_t)len + 1; rusp_pg_stop_v = 1; return pos; }
           const unsigned char *m = b + pos + 5;
-          long ml = (long)len - 4;
+          intptr_t ml = (intptr_t)len - 4;
           switch (t) {
             case 'D': {
               int r = rusp_pg_datarow(h, m, ml);
@@ -172,19 +172,19 @@ module Rusp
             case 'Z':
               rusp_pg_z_v = ml > 0 ? m[0] : 'I';
               rusp_pg_stop_v = 2;
-              return pos + (long)len + 1;
+              return pos + (intptr_t)len + 1;
             default:
               rusp_pg_stop_v = 4;
               return pos;
           }
-          pos += (long)len + 1;
+          pos += (intptr_t)len + 1;
         }
       }
-      long rusp_pg_stop(void) { return rusp_pg_stop_v; }
-      long rusp_pg_need(void) { return rusp_pg_need_v; }
-      long rusp_pg_z(void) { return rusp_pg_z_v; }
+      intptr_t rusp_pg_stop(void) { return rusp_pg_stop_v; }
+      intptr_t rusp_pg_need(void) { return rusp_pg_need_v; }
+      intptr_t rusp_pg_z(void) { return rusp_pg_z_v; }
       /* The last CommandComplete's row count (-1: none since the last call). */
-      long rusp_pg_changes_take(void) { long v = rusp_pg_changes_v; rusp_pg_changes_v = -1; return v; }
+      intptr_t rusp_pg_changes_take(void) { intptr_t v = rusp_pg_changes_v; rusp_pg_changes_v = -1; return v; }
     C
 
     ffi_func :rusp_pg_rows, [:long, :str, :long, :long], :long

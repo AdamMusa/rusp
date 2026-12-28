@@ -10,6 +10,12 @@ SPINEL="${SPINEL:-$(command -v spinel || echo "$HOME/spinel-src-dl/spinel/spinel
 [ -x "$SPINEL" ] || echo "warning: spinel not found ($SPINEL); set SPINEL=/path/to/spinel (rusp build needs it)" >&2
 RUBY="${RUBY:-$(command -v ruby || true)}"
 [ -n "$RUBY" ] || { echo "ruby not found: the rusp command runs on Ruby (3.1 or newer)" >&2; exit 1; }
+# Windows (MSYS2, RubyInstaller's Devkit): the paths the command keeps
+# (cli/config.rb) as Windows names them, C:/..., for the Windows Ruby that
+# runs it (bin/rusp's first line stays MSYS2's, for its shell).
+case "$(uname -s)" in
+  MINGW*|MSYS*) ROOT="$(cygpath -m "$ROOT")"; SPINEL="$(cygpath -m "$SPINEL")" ;;
+esac
 # Rusp is verified against one Spinel revision (SPINEL_VERSION); another
 # one usually works, but say so.
 WANT="$(head -1 "$ROOT/SPINEL_VERSION" 2>/dev/null | tr -d ' \t\r\n' || true)" # (line 2: its repository)

@@ -73,10 +73,10 @@ module Rusp
       }
       /* A 64-bit hash of s[from, from + n), kept to 62 bits and never 0
          (0 is "no output yet"). */
-      long rusp_live_hash(const char *s, long from, long n) {
+      intptr_t rusp_live_hash(const char *s, intptr_t from, intptr_t n) {
         const unsigned char *p = (const unsigned char *)s + from;
         uint64_t h = 0x9E3779B97F4A7C15ULL ^ (uint64_t)n;
-        long k = n;
+        intptr_t k = n;
         while (k >= 16) {
           uint64_t a, b;
           memcpy(&a, p, 8); memcpy(&b, p + 8, 8);
@@ -92,12 +92,12 @@ module Rusp
         memcpy(&t, p, (size_t)k);
         h = rl_mix(h ^ t ^ 0x589965cc75374cc3ULL, 0x1d8e4e27c47d124fULL ^ (uint64_t)k);
         h &= 0x3FFFFFFFFFFFFFFFULL;
-        return (long)(h ? h : 1);
+        return (intptr_t)(h ? h : 1);
       }
 
       /* Cuts the String whose bytes s are to n bytes; -1 when s is not a
          live buffer. */
-      long rusp_live_trunc(const char *s, long n) {
+      intptr_t rusp_live_trunc(const char *s, intptr_t n) {
         sp_String *h = rl_buf(s);
         if (!h || n < 0 || n > h->len) return -1;
         rl_commit(h, n);
@@ -108,12 +108,12 @@ module Rusp
          what JSON requires is escaped (quote, backslash, control
          characters): the text goes to a WebSocket client's JSON.parse,
          never into a <script>. -1 when dst is not a live buffer. */
-      long rusp_live_json(const char *dst, const char *src, long from, long n) {
+      intptr_t rusp_live_json(const char *dst, const char *src, intptr_t from, intptr_t n) {
         sp_String *h = rl_buf(dst);
         if (!h || h->data == src) return -1;
         const unsigned char *p = (const unsigned char *)src + from;
-        long extra = 2;
-        for (long i = 0; i < n; i++) {
+        intptr_t extra = 2;
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = p[i];
           if (c == '"' || c == '\\\\') extra += 1;
           else if (c < 0x20) extra += (c == '\\n' || c == '\\r' || c == '\\t') ? 1 : 5;
@@ -125,7 +125,7 @@ module Rusp
         if (extra == 2) { memcpy(w, p, (size_t)n); w += n; }
         else {
           static const char hex[] = "0123456789abcdef";
-          for (long i = 0; i < n; i++) {
+          for (intptr_t i = 0; i < n; i++) {
             unsigned char c = p[i];
             if (c == '"' || c == '\\\\') { *w++ = '\\\\'; *w++ = (char)c; }
             else if (c == '\\n') { *w++ = '\\\\'; *w++ = 'n'; }
@@ -137,18 +137,18 @@ module Rusp
         }
         *w++ = '"';
         rl_commit(h, (int64_t)(w - h->data));
-        return (long)h->len;
+        return (intptr_t)h->len;
       }
 
       /* Appends src[from, from + n) to dst as it is. */
-      long rusp_live_append(const char *dst, const char *src, long from, long n) {
+      intptr_t rusp_live_append(const char *dst, const char *src, intptr_t from, intptr_t n) {
         sp_String *h = rl_buf(dst);
         if (!h || h->data == src) return -1;
         int64_t at = h->len;
         if (!rl_room(h, at + n)) return -1;
         memcpy(h->data + at, src + from, (size_t)n);
         rl_commit(h, at + n);
-        return (long)h->len;
+        return (intptr_t)h->len;
       }
     C
 

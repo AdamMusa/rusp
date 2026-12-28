@@ -285,7 +285,7 @@ module Rusp
       #define RUSP_HASH(p) ((((uint32_t)d[p] << 10) ^ ((uint32_t)d[(p) + 1] << 5) ^ (uint32_t)d[(p) + 2]) & (RUSP_HSIZE - 1))
 
       /* The output and match buffers for n input bytes (0 on success). */
-      static int rusp_gz_prepare(long n) {
+      static int rusp_gz_prepare(intptr_t n) {
         rusp_defl_init();
         size_t cap = (size_t)n + (size_t)n / 256 + 1024;
         if (cap > rusp_gz_cap) {
@@ -309,18 +309,18 @@ module Rusp
       /* DEFLATE blocks for d[0..len) into b (the LZ77 window starts empty:
          nothing refers to bytes before d); the final block is marked last
          only when `last`. */
-      static void rusp_deflate_into(rusp_bw *bp, const unsigned char *d, long len, long level, int last) {
+      static void rusp_deflate_into(rusp_bw *bp, const unsigned char *d, intptr_t len, intptr_t level, int last) {
         rusp_bw b = *bp;
         int32_t *head = rusp_gz_head, *prev = rusp_gz_prev;
         rusp_sym *syms = rusp_gz_syms;
         for (int i = 0; i < RUSP_HSIZE; i++) head[i] = -1;
         int good = rusp_cfg[level][0], lazy = rusp_cfg[level][1], nice = rusp_cfg[level][2], chain0 = rusp_cfg[level][3];
         int ns = 0;
-        long blk = 0, done = 0;
+        intptr_t blk = 0, done = 0;
         if (level == 0) {
           rusp_stored(&b, d, (size_t)len, last);
         } else {
-          long s = 0;
+          intptr_t s = 0;
           int prev_len = 2, prev_dist = 0, avail = 0;
           #define RUSP_FLUSH_IF_FULL() do { if (ns == RUSP_SYMS) { rusp_block(&b, syms, ns, d + blk, (size_t)(done - blk), 0); ns = 0; blk = done; } } while (0)
           while (s < len) {
@@ -328,7 +328,7 @@ module Rusp
             int32_t cand = -1;
             if (s + 2 < len) { uint32_t h = RUSP_HASH(s); cand = head[h]; prev[s & RUSP_WMASK] = cand; head[h] = (int32_t)s; }
             if (cand >= 0 && prev_len < lazy && s - cand < RUSP_WSIZE) {
-              long maxlen = len - s > 258 ? 258 : len - s;
+              intptr_t maxlen = len - s > 258 ? 258 : len - s;
               int best = prev_len, chain = prev_len >= good ? chain0 >> 2 : chain0;
               if (best < maxlen) {
                 /* (strictly inside the window: the slot of a position a
@@ -350,9 +350,9 @@ module Rusp
             }
             if (prev_len >= 3 && cur_len <= prev_len) {
               syms[ns].lit = (uint16_t)prev_len; syms[ns].dist = (uint16_t)prev_dist; ns++;
-              long end = s - 1 + prev_len;
+              intptr_t end = s - 1 + prev_len;
               done = end;
-              for (long p = s + 1; p < end; p++)
+              for (intptr_t p = s + 1; p < end; p++)
                 if (p + 2 < len) { uint32_t h = RUSP_HASH(p); prev[p & RUSP_WMASK] = head[h]; head[h] = (int32_t)p; }
               s = end; avail = 0; prev_len = 2;
               RUSP_FLUSH_IF_FULL();
@@ -373,7 +373,7 @@ module Rusp
       }
 
       /* gzip(data[0..n)) at `level` (0-9) as a binary String; empty on failure. */
-      const char *rusp_gzip(const char *data, long n, long level) {
+      const char *rusp_gzip(const char *data, intptr_t n, intptr_t level) {
         sp_ffi_bin_len = 0;
         if (n < 0) return "";
         if (level < 0 || level > 9) level = 6;
@@ -399,7 +399,7 @@ module Rusp
          ends on a byte boundary (zlib's full flush). Bytes of the caller's
          (a stored block) can then go between two parts and the whole is
          still one valid stream. Empty on failure. */
-      const char *rusp_gzs_part(const char *data, long n, long level, long last) {
+      const char *rusp_gzs_part(const char *data, intptr_t n, intptr_t level, intptr_t last) {
         sp_ffi_bin_len = 0;
         if (n < 0) return "";
         if (level < 0 || level > 9) level = 6;
@@ -424,9 +424,9 @@ module Rusp
       static void rusp_gf2_square(uint32_t *sq, const uint32_t *mat) {
         for (int k = 0; k < 32; k++) sq[k] = rusp_gf2_times(mat, mat[k]);
       }
-      long rusp_crc32_combine(long crc1l, long crc2l, long len2) {
+      intptr_t rusp_crc32_combine(intptr_t crc1l, intptr_t crc2l, intptr_t len2) {
         uint32_t crc1 = (uint32_t)crc1l, crc2 = (uint32_t)crc2l;
-        if (len2 <= 0) return (long)(crc1 ^ crc2); /* (B empty: its CRC is 0) */
+        if (len2 <= 0) return (intptr_t)(crc1 ^ crc2); /* (B empty: its CRC is 0) */
         uint32_t even[32], odd[32];
         odd[0] = 0xedb88320u; /* the operator for one zero bit */
         uint32_t row = 1;
@@ -442,7 +442,7 @@ module Rusp
           if (len2 & 1) crc1 = rusp_gf2_times(odd, crc1);
           len2 >>= 1;
         } while (len2 != 0);
-        return (long)(crc1 ^ crc2);
+        return (intptr_t)(crc1 ^ crc2);
       }
 
       /* Holes of a fixed length in a page whose bytes are otherwise fixed
@@ -459,7 +459,7 @@ module Rusp
         memcpy(out, t, sizeof t);
       }
       static _Thread_local char rusp_crc_op_buf[128]; /* per thread: returned until Spinel copies it */
-      const char *rusp_crc_op_add(const char *op, long oplen, long nbytes) {
+      const char *rusp_crc_op_add(const char *op, intptr_t oplen, intptr_t nbytes) {
         uint32_t m[32], acc[32], p[32], two[32], four[32];
         memset(acc, 0, sizeof acc);
         if (oplen == 128) memcpy(acc, op, 128);
@@ -471,7 +471,7 @@ module Rusp
         rusp_gf2_square(four, two);
         rusp_gf2_square(p, four);
         for (int k = 0; k < 32; k++) m[k] = 1u << k;
-        long r = nbytes < 0 ? 0 : nbytes;
+        intptr_t r = nbytes < 0 ? 0 : nbytes;
         while (r) {
           if (r & 1) rusp_gf2_mul(m, p, m);
           rusp_gf2_square(two, p);
@@ -483,17 +483,17 @@ module Rusp
         sp_ffi_bin_len = 128;
         return rusp_crc_op_buf;
       }
-      long rusp_crc_apply(long base, const char *op, long oplen, const char *tok, long n) {
+      intptr_t rusp_crc_apply(intptr_t base, const char *op, intptr_t oplen, const char *tok, intptr_t n) {
         if (oplen != 128) return base;
         rusp_crc_init();
         uint32_t c = 0, m[32];
         const unsigned char *p = (const unsigned char *)tok;
-        for (long i = 0; i < n; i++) c = rusp_crc_t[0][(c ^ p[i]) & 0xff] ^ (c >> 8);
+        for (intptr_t i = 0; i < n; i++) c = rusp_crc_t[0][(c ^ p[i]) & 0xff] ^ (c >> 8);
         memcpy(m, op, 128);
-        return (long)((uint32_t)base ^ rusp_gf2_times(m, c));
+        return (intptr_t)((uint32_t)base ^ rusp_gf2_times(m, c));
       }
 
-      long rusp_crc32(const char *data, long n) { return (long)rusp_crc_update(0, (const unsigned char *)data, (size_t)n); }
+      intptr_t rusp_crc32(const char *data, intptr_t n) { return (intptr_t)rusp_crc_update(0, (const unsigned char *)data, (size_t)n); }
     C
     ffi_func :rusp_gzip, [:str, :long, :long], :binstr
     ffi_func :rusp_crc32, [:str, :long], :long

@@ -26,7 +26,7 @@ module Rusp
       #endif
 
       /* Fills buf with n random bytes; 0, or -1 if the OS refused. */
-      long rusp_random_fill(void *buf, long n) {
+      intptr_t rusp_random_fill(void *buf, intptr_t n) {
       #ifdef RUSP_ARC4RANDOM
         arc4random_buf(buf, (size_t)n);
         return 0;
@@ -46,8 +46,8 @@ module Rusp
          to fill, so it works compiled and under an interpreter). */
       #include <stdlib.h>
       static _Thread_local char *rusp_rand_buf; /* per thread: threaded workers */
-      static _Thread_local long rusp_rand_cap, rusp_rand_res;
-      const char *rusp_random_bin(long n) {
+      static _Thread_local intptr_t rusp_rand_cap, rusp_rand_res;
+      const char *rusp_random_bin(intptr_t n) {
         if (n > rusp_rand_cap) {
           free(rusp_rand_buf);
           rusp_rand_buf = malloc((size_t)n);
@@ -57,7 +57,7 @@ module Rusp
         sp_ffi_bin_len = rusp_rand_res == 0 ? (int)n : 0;
         return rusp_rand_buf ? rusp_rand_buf : "";
       }
-      long rusp_random_res(void) { return rusp_rand_res; }
+      intptr_t rusp_random_res(void) { return rusp_rand_res; }
     C
 
     ffi_func :rusp_random_bin, [:long], :binstr

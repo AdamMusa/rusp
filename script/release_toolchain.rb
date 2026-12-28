@@ -76,13 +76,19 @@ else
   PLATFORM = RuspInstaller.platform
   abort "release_toolchain: no assets for this platform (#{RUBY_PLATFORM})" if PLATFORM.empty?
 end
+# Windows: programs are .exe, and the archive holds no links (making one
+# there needs a privilege a user may not have): each is the file it names.
+WINDOWS = PLATFORM.start_with?("windows")
+def exe(name) = WINDOWS ? "#{name}.exe" : name
 OUT = File.expand_path(opts["out"])
 FileUtils.mkdir_p(OUT)
 spinel_dir = opts["spinel"].to_s.empty? ? "" : File.expand_path(opts["spinel"])
 need_spinel = !opts["no-spinel"]
 if need_spinel
-  abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless File.executable?(File.join(spinel_dir, "spinel"))
-  have = `#{File.join(spinel_dir, "spinel")} -v`[/\(([0-9a-f]+)\)/, 1].to_s
+  # (Windows: spinel.exe, or the copy MSYS2's `ln -s` makes, spinel)
+  spinel_bin = [exe("spinel"), "spinel"].map { |n| File.join(spinel_dir, n) }.find { |f| File.file?(f) }
+  abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless spinel_bin && (WINDOWS || File.executable?(spinel_bin))
+  have = IO.popen([spinel_bin, "-v"], &:read).to_s[/\(([0-9a-f]+)\)/, 1].to_s
   abort "release_toolchain: #{spinel_dir} is Spinel #{have}, not #{REV[0, 12]} (SPINEL_VERSION)" unless REV.start_with?(have) && !have.empty?
   origin = IO.popen(["git", "-C", spinel_dir, "remote", "get-url", "origin"], err: File::NULL, &:read).to_s.strip
   key = ->(u) { u.sub(%r{/+\z}, "").sub(/\.git\z/, "").downcase }
@@ -104,13 +110,13 @@ def tarball(out, entries)
           tar.add_symlink(name, path[1], 0o777)
           next
         end
-        st = File.lstat(path)
+        st = WINDOWS ? File.stat(path) : File.lstat(path)
         if st.symlink?
           tar.add_symlink(name, File.readlink(path), 0o777)
         elsif st.directory?
           tar.mkdir(name, 0o755)
         else
-          mode = (st.mode & 0o111).zero? ? 0o644 : 0o755
+          mode = (st.mode & 0o111).zero? && !name.end_with?(".exe") ? 0o644 : 0o755
           tar.add_file_simple(name, mode, st.size) { |io| File.open(path, "rb") { |src| IO.copy_stream(src, io) } }
         end
       end
@@ -168,22 +174,31 @@ unless opts["no-spinel"]
       keep << [rel, path]
     end
   end
-  %w[spinel LICENSE AUTHORS bin/spinel bin/fluxpinel include builtins packages fluxpinel/build fluxpinel/lib fluxpinel/deps/libs].each { |r| add.call(r) }
+  [exe("spinel"), WINDOWS ? "spinel" : nil, WINDOWS ? "bin/libfluxpinel.a" : nil, "LICENSE", "AUTHORS", exe("bin/spinel"), exe("bin/fluxpinel"), "include", "builtins", "packages",
+   "fluxpinel/build", "fluxpinel/lib", "fluxpinel/deps/libs"].compact.uniq.each { |r| add.call(r) }
   Dir.children(File.join(spinel_dir, "lib")).each do |c|
     # (the threaded runtimes ship: an app that uses Thread, Mutex or Queue links them)
     next if c == "emscripten" || c == "pch" || c.include?("cext")
     add.call("lib/#{c}")
   end
   # (build-time leftovers: objects, and the probe and generator programs, which nothing runs later)
-  keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/(.*\.(o|d)|link_test|bop_gen)\z}) }
+  keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/(.*\.(o|d)|link_test|bop_gen)(\.exe)?\z}) }
   repo_dir = Dir.mktmpdir("rusp-repo")
   repo_file = File.join(repo_dir, ".rusp-repository")
   File.write(repo_file, "#{REPO}\n")
   keep << [".rusp-repository", repo_file] # where this Spinel is from (rusp check compares it with the pin)
-  if keep.none? { |n, _| n == "bin/fluxpinel" } && File.executable?(File.join(spinel_dir, "fluxpinel/build/fluxpinel"))
-    keep << ["bin/fluxpinel", [:link, "../fluxpinel/build/fluxpinel"]] # where Rusp and the installer look for it
+  flux = File.join(spinel_dir, exe("fluxpinel/build/fluxpinel"))
+  if keep.none? { |n, _| n == exe("bin/fluxpinel") } && File.executable?(flux)
+    # where Rusp and the installer look for it
+    keep << [exe("bin/fluxpinel"), WINDOWS ? flux : [:link, "../fluxpinel/build/fluxpinel"]]
   end
-  abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" unless keep.any? { |n, _| n == "bin/fluxpinel" }
+  abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" if keep.none? { |n, _| n == exe("bin/fluxpinel") }
+  # Windows: Spinel's make writes the compiler as `spinel` (no .exe), which
+  # MSYS2's shell runs and a Windows program does not: the asset carries it
+  # as spinel.exe too, the name Rusp runs it by there
+  if WINDOWS && keep.none? { |n, _| n == "spinel.exe" } && (plain = keep.find { |n, _| n == "spinel" })
+    keep << ["spinel.exe", plain[1]]
+  end
   sp = tarball(File.join(OUT, "spinel-#{REV}-#{PLATFORM}.tar.gz"), keep)
   FileUtils.rm_rf(repo_dir)
   built << ["spinel", PLATFORM, record(sp)]

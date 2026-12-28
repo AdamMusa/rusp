@@ -22,14 +22,14 @@ module Rusp
 
       /* 1 when the socket's peer is a loopback address (or a Unix
          socket), 0 otherwise or when it cannot be read. */
-      long rusp_peer_local(long fd) {
+      intptr_t rusp_peer_local(intptr_t fd) {
         struct sockaddr_storage a;
         socklen_t n = sizeof a;
         memset(&a, 0, sizeof a);
         if (getpeername((int)fd, (struct sockaddr *)&a, &n) < 0) return 0;
         if (a.ss_family == AF_UNIX) return 1;
         if (a.ss_family == AF_INET) {
-          unsigned long ip = ntohl(((struct sockaddr_in *)&a)->sin_addr.s_addr);
+          uintptr_t ip = ntohl(((struct sockaddr_in *)&a)->sin_addr.s_addr);
           return (ip >> 24) == 127 ? 1 : 0;
         }
         if (a.ss_family == AF_INET6) {

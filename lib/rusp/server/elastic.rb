@@ -125,22 +125,22 @@ module Rusp
       #define RUSP_SH_PER 256
       #define RUSP_SH_NONE 0xff
       typedef struct { uint64_t word; int64_t last_ms; int32_t opid, pad1; int64_t pad; } rusp_sh_slot;
-      static size_t rusp_el_sh_off(long nworkers) {
+      static size_t rusp_el_sh_off(intptr_t nworkers) {
         return (sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers + 63) & ~(size_t)63;
       }
 
 
       void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
-      long rusp_el_create(long nworkers, long active) {
+      intptr_t rusp_el_create(intptr_t nworkers, intptr_t active) {
         size_t total = rusp_el_sh_off(nworkers) + sizeof(rusp_sh_slot) * RUSP_SH_PER * (size_t)nworkers;
         int fresh = 1;
         void *p = rusp_shared_map("el", total, &fresh);
         if (!p) return 0;
-        if (!fresh) return (long)(intptr_t)p; /* (the lean master's processes: set up by the first) */
+        if (!fresh) return (intptr_t)(intptr_t)p; /* (the lean master's processes: set up by the first) */
         /* (a new anonymous mapping reads as zeros) */
         rusp_el_hdr *h = p;
         h->active = (int32_t)(active < 1 ? 1 : active > nworkers ? nworkers : active); h->nworkers = (int32_t)nworkers;
-        for (long i = 0; i < nworkers; i++) {
+        for (intptr_t i = 0; i < nworkers; i++) {
           rusp_el_w *w = (rusp_el_w *)((char *)p + sizeof(rusp_el_hdr)) + i;
           int sv[2];
           w->in_r = w->in_w = -1;
@@ -152,22 +152,22 @@ module Rusp
             w->in_r = sv[0]; w->in_w = sv[1];
           }
         }
-        return (long)(intptr_t)p;
+        return (intptr_t)(intptr_t)p;
       }
-      static rusp_el_hdr *rusp_el_h(long b) { return (rusp_el_hdr *)(intptr_t)b; }
-      static rusp_el_w *rusp_el_wk(long b, long i) {
+      static rusp_el_hdr *rusp_el_h(intptr_t b) { return (rusp_el_hdr *)(intptr_t)b; }
+      static rusp_el_w *rusp_el_wk(intptr_t b, intptr_t i) {
         return (rusp_el_w *)((char *)(intptr_t)b + sizeof(rusp_el_hdr)) + i;
       }
-      long rusp_el_active(long b) { return __atomic_load_n(&rusp_el_h(b)->active, __ATOMIC_ACQUIRE); }
-      long rusp_el_want(long b) { return __atomic_load_n(&rusp_el_h(b)->want, __ATOMIC_ACQUIRE); }
-      long rusp_el_set_want(long b, long n) { __atomic_store_n(&rusp_el_h(b)->want, (int32_t)n, __ATOMIC_RELEASE); return 0; }
-      long rusp_el_epoch(long b) { return __atomic_load_n(&rusp_el_h(b)->epoch, __ATOMIC_ACQUIRE); }
-      long rusp_el_set_active(long b, long k) {
+      intptr_t rusp_el_active(intptr_t b) { return __atomic_load_n(&rusp_el_h(b)->active, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_want(intptr_t b) { return __atomic_load_n(&rusp_el_h(b)->want, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_set_want(intptr_t b, intptr_t n) { __atomic_store_n(&rusp_el_h(b)->want, (int32_t)n, __ATOMIC_RELEASE); return 0; }
+      intptr_t rusp_el_epoch(intptr_t b) { return __atomic_load_n(&rusp_el_h(b)->epoch, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_set_active(intptr_t b, intptr_t k) {
         __atomic_store_n(&rusp_el_h(b)->active, (int32_t)k, __ATOMIC_RELEASE);
         __atomic_add_fetch(&rusp_el_h(b)->epoch, 1, __ATOMIC_ACQ_REL);
         return 0;
       }
-      long rusp_el_publish(long b, long i, long load, long ws, long http, long work) {
+      intptr_t rusp_el_publish(intptr_t b, intptr_t i, intptr_t load, intptr_t ws, intptr_t http, intptr_t work) {
         rusp_el_w *w = rusp_el_wk(b, i);
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         __atomic_store_n(&w->beat, (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000, __ATOMIC_RELEASE);
@@ -177,86 +177,86 @@ module Rusp
         __atomic_store_n(&w->work, (int64_t)work, __ATOMIC_RELEASE);
         return 0;
       }
-      long rusp_el_add_http(long b, long i, long n) {
+      intptr_t rusp_el_add_http(intptr_t b, intptr_t i, intptr_t n) {
         __atomic_add_fetch(&rusp_el_wk(b, i)->http, (int32_t)n, __ATOMIC_RELAXED); return 0;
       }
-      long rusp_el_add_ws(long b, long i, long n) {
+      intptr_t rusp_el_add_ws(intptr_t b, intptr_t i, intptr_t n) {
         __atomic_add_fetch(&rusp_el_wk(b, i)->ws, (int32_t)n, __ATOMIC_RELAXED); return 0;
       }
       /* A monotonic clock in nanoseconds, the same in every process. */
-      long rusp_el_now_ns(void) {
+      intptr_t rusp_el_now_ns(void) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t);
-        return (long)t.tv_sec * 1000000000L + t.tv_nsec;
+        return (intptr_t)t.tv_sec * ((intptr_t)1000000000) + t.tv_nsec;
       }
       /* Descriptors passed to worker i before `ns` have reached it: it has
          since found its inbox empty. */
-      long rusp_el_received(long b, long i, long ns) {
+      intptr_t rusp_el_received(intptr_t b, intptr_t i, intptr_t ns) {
         return __atomic_load_n(&rusp_el_wk(b, i)->drained, __ATOMIC_ACQUIRE) > (int64_t)ns;
       }
-      long rusp_el_load(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->load, __ATOMIC_RELAXED); }
-      long rusp_el_set_cpu(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
-      long rusp_el_cpu(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
-      long rusp_el_set_run(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->run, (int32_t)v, __ATOMIC_RELAXED); return 0; }
-      long rusp_el_run(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->run, __ATOMIC_RELAXED); }
-      long rusp_el_ws(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
-      long rusp_el_http(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_load(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->load, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_set_cpu(intptr_t b, intptr_t i, intptr_t v) { __atomic_store_n(&rusp_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
+      intptr_t rusp_el_cpu(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_set_run(intptr_t b, intptr_t i, intptr_t v) { __atomic_store_n(&rusp_el_wk(b, i)->run, (int32_t)v, __ATOMIC_RELAXED); return 0; }
+      intptr_t rusp_el_run(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->run, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_ws(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_http(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
       /* Accept balance: publishes worker me's open connections (HTTP and
          WebSocket) and answers 1 while they are at most the mean over the
          workers in mask (bit j: worker j accepts) plus a slack of
          max(4, mean/32); 0 when this worker should let the others take
          the next connections. A worker alone in mask always may. */
-      long rusp_el_conns(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->conns, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_conns(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->conns, __ATOMIC_RELAXED); }
       /* How many more connections worker me may take before it passes the
          mean of the workers in mask plus the slack (publishes its count);
          64 when it is alone in mask. */
-      long rusp_el_set_listening(long b, long i, long v) {
+      intptr_t rusp_el_set_listening(intptr_t b, intptr_t i, intptr_t v) {
         __atomic_store_n(&rusp_el_wk(b, i)->listening, (int32_t)v, __ATOMIC_RELEASE); return 0;
       }
       /* Workers in mask other than me that are on the listener now. */
-      long rusp_el_others_listening(long b, long mask, long me) {
-        long n = 0;
-        for (long j = 0; j < 62; j++)
+      intptr_t rusp_el_others_listening(intptr_t b, intptr_t mask, intptr_t me) {
+        intptr_t n = 0;
+        for (intptr_t j = 0; j < 62; j++)
           if (j != me && ((mask >> j) & 1) && __atomic_load_n(&rusp_el_wk(b, j)->listening, __ATOMIC_ACQUIRE)) n++;
         return n;
       }
-      long rusp_el_room(long b, long me, long mine, long mask) {
+      intptr_t rusp_el_room(intptr_t b, intptr_t me, intptr_t mine, intptr_t mask) {
         __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
-        long n = 0, sum = 0;
-        for (long j = 0; j < 62; j++) {
+        intptr_t n = 0, sum = 0;
+        for (intptr_t j = 0; j < 62; j++) {
           if (!((mask >> j) & 1)) continue;
           n++;
           sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
         }
         if (n < 2) return 64;
-        long mean = sum / n, slack = mean / 32;
+        intptr_t mean = sum / n, slack = mean / 32;
         if (slack < 4) slack = 4;
         return mean + slack - mine;
       }
-      long rusp_el_gate(long b, long me, long mine, long mask) {
+      intptr_t rusp_el_gate(intptr_t b, intptr_t me, intptr_t mine, intptr_t mask) {
         __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
-        long n = 0, sum = 0;
-        for (long j = 0; j < 62; j++) {
+        intptr_t n = 0, sum = 0;
+        for (intptr_t j = 0; j < 62; j++) {
           if (!((mask >> j) & 1)) continue;
           n++;
           sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
         }
         if (n < 2) return 1;
-        long mean = sum / n, slack = mean / 32;
+        intptr_t mean = sum / n, slack = mean / 32;
         if (slack < 4) slack = 4;
         return mine <= mean + slack ? 1 : 0;
       }
-      long rusp_el_work(long b, long i) { return (long)__atomic_load_n(&rusp_el_wk(b, i)->work, __ATOMIC_ACQUIRE); }
-      long rusp_el_set_accepting(long b, long i, long v) {
+      intptr_t rusp_el_work(intptr_t b, intptr_t i) { return (intptr_t)__atomic_load_n(&rusp_el_wk(b, i)->work, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_set_accepting(intptr_t b, intptr_t i, intptr_t v) {
         __atomic_store_n(&rusp_el_wk(b, i)->accepting, (int32_t)v, __ATOMIC_RELEASE); return 0;
       }
-      long rusp_el_accepting(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->accepting, __ATOMIC_ACQUIRE); }
-      long rusp_el_inbox(long b, long i) { return rusp_el_wk(b, i)->in_r; }
+      intptr_t rusp_el_accepting(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->accepting, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_inbox(intptr_t b, intptr_t i) { return rusp_el_wk(b, i)->in_r; }
       /* Is worker i's loop turning? (It published within the last `ms`.) A
          worker stuck in a long request or a blocking call is not. */
-      long rusp_el_set_idle(long b, long i, long v) {
+      intptr_t rusp_el_set_idle(intptr_t b, intptr_t i, intptr_t v) {
         __atomic_store_n(&rusp_el_wk(b, i)->idle, (int32_t)v, __ATOMIC_RELEASE); return 0;
       }
-      long rusp_el_fresh(long b, long i, long ms) {
+      intptr_t rusp_el_fresh(intptr_t b, intptr_t i, intptr_t ms) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         int64_t now = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
         int64_t beat = __atomic_load_n(&rusp_el_wk(b, i)->beat, __ATOMIC_ACQUIRE);
@@ -266,20 +266,20 @@ module Rusp
         return beat != 0 && now - beat <= ms;
       }
 
-      long rusp_el_set_pid(long b, long i, long pid) { __atomic_store_n(&rusp_el_wk(b, i)->pid, (int32_t)pid, __ATOMIC_RELEASE); return 0; }
+      intptr_t rusp_el_set_pid(intptr_t b, intptr_t i, intptr_t pid) { __atomic_store_n(&rusp_el_wk(b, i)->pid, (int32_t)pid, __ATOMIC_RELEASE); return 0; }
       /* Where rusp_wait stores worker i's pass word (Native.rusp_wait_beat). */
-      long rusp_el_pass_addr(long b, long i) { return (long)(intptr_t)&rusp_el_wk(b, i)->pass; }
-      long rusp_el_ph_addr(long b, long i) { return (long)(intptr_t)rusp_el_wk(b, i)->ph; }
+      intptr_t rusp_el_pass_addr(intptr_t b, intptr_t i) { return (intptr_t)(intptr_t)&rusp_el_wk(b, i)->pass; }
+      intptr_t rusp_el_ph_addr(intptr_t b, intptr_t i) { return (intptr_t)(intptr_t)rusp_el_wk(b, i)->ph; }
       /* The p99 bucket of every worker's passes since the last call (two
          buckets per power of two of microseconds: bucket k >= 1 starts at
          2^((k-1)/2) us, times 1.5 for even k); -1 with fewer than 200. */
       static uint64_t rusp_el_ph_prev[48];
-      long rusp_el_ph_window(long b) {
+      intptr_t rusp_el_ph_window(intptr_t b) {
         uint64_t d[48], tot = 0;
-        long n = rusp_el_h(b)->nworkers;
+        intptr_t n = rusp_el_h(b)->nworkers;
         for (int k = 0; k < 48; k++) {
           uint64_t c = 0;
-          for (long j = 0; j < n; j++) c += __atomic_load_n(&rusp_el_wk(b, j)->ph[k], __ATOMIC_RELAXED);
+          for (intptr_t j = 0; j < n; j++) c += __atomic_load_n(&rusp_el_wk(b, j)->ph[k], __ATOMIC_RELAXED);
           d[k] = c >= rusp_el_ph_prev[k] ? c - rusp_el_ph_prev[k] : 0;
           rusp_el_ph_prev[k] = c;
           tot += d[k];
@@ -289,36 +289,36 @@ module Rusp
         for (int k = 0; k < 48; k++) { run += d[k]; if (run >= want) return k; }
         return 47;
       }
-      long rusp_el_set_parked(long b, long i, long n) {
+      intptr_t rusp_el_set_parked(intptr_t b, intptr_t i, intptr_t n) {
         if (b == 0) return 0;
         __atomic_store_n(&rusp_el_wk(b, i)->parked, (int32_t)(n < 0 ? 0 : n), __ATOMIC_RELAXED); return 0;
       }
-      long rusp_el_parked(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->parked, __ATOMIC_RELAXED); }
-      long rusp_el_set_room(long b, long i, long v) {
+      intptr_t rusp_el_parked(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->parked, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_set_room(intptr_t b, intptr_t i, intptr_t v) {
         if (v < 0) v = 0;
         if (v > 0x3fffffff) v = 0x3fffffff;
         __atomic_store_n(&rusp_el_wk(b, i)->room, (int32_t)(v + 1), __ATOMIC_RELAXED); return 0;
       }
-      long rusp_el_fd_room(long b, long i) {
+      intptr_t rusp_el_fd_room(intptr_t b, intptr_t i) {
         int32_t v = __atomic_load_n(&rusp_el_wk(b, i)->room, __ATOMIC_RELAXED);
-        return v == 0 ? 0x3fffffff : (long)v - 1;
+        return v == 0 ? 0x3fffffff : (intptr_t)v - 1;
       }
       /* Takes up to want descriptors of worker i's room before sending it
          that many (a compare-and-swap: two senders never promise the same
          room); answers how many it may send. Its own accepts take from it
          too, so the room stays true between the ticks that publish it. */
-      long rusp_el_fd_take(long b, long i, long want) {
+      intptr_t rusp_el_fd_take(intptr_t b, intptr_t i, intptr_t want) {
         int32_t *p = &rusp_el_wk(b, i)->room;
         int32_t v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
         for (;;) {
           if (v == 0) return want; /* not published yet */
-          long have = (long)v - 1, got = want < have ? want : have;
+          intptr_t have = (intptr_t)v - 1, got = want < have ? want : have;
           if (got <= 0) return 0;
           if (__atomic_compare_exchange_n(p, &v, (int32_t)(have - got + 1), 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return got;
         }
       }
       /* Room taken and not used (fewer sent than taken). */
-      long rusp_el_fd_give(long b, long i, long n) {
+      intptr_t rusp_el_fd_give(intptr_t b, intptr_t i, intptr_t n) {
         int32_t *p = &rusp_el_wk(b, i)->room;
         int32_t v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
         while (v != 0 && n > 0 && !__atomic_compare_exchange_n(p, &v, v + (int32_t)n, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {}
@@ -326,7 +326,7 @@ module Rusp
       }
       /* Descriptors sent to worker i and not yet received there (n < 0:
          received): what its next published room leaves out. */
-      long rusp_el_inflight_add(long b, long i, long n) {
+      intptr_t rusp_el_inflight_add(intptr_t b, intptr_t i, intptr_t n) {
         int32_t *p = &rusp_el_wk(b, i)->inflight;
         int32_t v = __atomic_add_fetch(p, (int32_t)n, __ATOMIC_ACQ_REL);
         if (v < 0) { __atomic_store_n(p, 0, __ATOMIC_RELAXED); v = 0; }
@@ -334,13 +334,13 @@ module Rusp
       }
 
       /* ---- shared connections ---- */
-      static rusp_sh_slot *rusp_sh(long b, long s) {
+      static rusp_sh_slot *rusp_sh(intptr_t b, intptr_t s) {
         return (rusp_sh_slot *)((char *)(intptr_t)b + rusp_el_sh_off(rusp_el_h(b)->nworkers)) + s;
       }
       #define RUSP_SH_GEN(w) ((uint32_t)((w) >> 32))
-      #define RUSP_SH_OWNER(w) ((long)(((w) >> 16) & 0xff))
-      #define RUSP_SH_HOLDER(w) ((long)(((w) >> 8) & 0xff))
-      #define RUSP_SH_STATE(w) ((long)((w) & 0xff))
+      #define RUSP_SH_OWNER(w) ((intptr_t)(((w) >> 16) & 0xff))
+      #define RUSP_SH_HOLDER(w) ((intptr_t)(((w) >> 8) & 0xff))
+      #define RUSP_SH_STATE(w) ((intptr_t)((w) & 0xff))
       #define RUSP_SH_WORD(g, o, h, st) (((uint64_t)(uint32_t)(g) << 32) | ((uint64_t)(o) << 16) | ((uint64_t)(h) << 8) | (uint64_t)(st))
       static int64_t rusp_sh_now_ms(void) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
@@ -350,16 +350,16 @@ module Rusp
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         return (uint64_t)t.tv_sec * 1000000ull + (uint64_t)t.tv_nsec / 1000;
       }
-      long rusp_el_set_slow(long b, long i, long ms) {
+      intptr_t rusp_el_set_slow(intptr_t b, intptr_t i, intptr_t ms) {
         if (b == 0) return 0;
         __atomic_store_n(&rusp_el_wk(b, i)->slow, (int64_t)rusp_sh_now_us() + (int64_t)ms * 1000, __ATOMIC_RELAXED); return 0;
       }
       /* A free slot in worker me's range, taken busy by me as its owner
          (-1: all in use). Only worker me allocates in its range. */
-      static long rusp_sh_cursor = 0;
-      long rusp_sh_alloc(long b, long me, long pid) {
-        for (long k = 0; k < RUSP_SH_PER; k++) {
-          long s = me * RUSP_SH_PER + (rusp_sh_cursor + k) % RUSP_SH_PER;
+      static intptr_t rusp_sh_cursor = 0;
+      intptr_t rusp_sh_alloc(intptr_t b, intptr_t me, intptr_t pid) {
+        for (intptr_t k = 0; k < RUSP_SH_PER; k++) {
+          intptr_t s = me * RUSP_SH_PER + (rusp_sh_cursor + k) % RUSP_SH_PER;
           rusp_sh_slot *x = rusp_sh(b, s);
           uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
           if (RUSP_SH_STATE(w) != 0) continue;
@@ -372,18 +372,18 @@ module Rusp
         }
         return -1;
       }
-      long rusp_sh_gen(long b, long s) { return (long)RUSP_SH_GEN(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
-      long rusp_sh_owner(long b, long s) { return RUSP_SH_OWNER(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
+      intptr_t rusp_sh_gen(intptr_t b, intptr_t s) { return (intptr_t)RUSP_SH_GEN(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
+      intptr_t rusp_sh_owner(intptr_t b, intptr_t s) { return RUSP_SH_OWNER(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE)); }
       /* Slots in use on the whole board (the elastic log). */
-      long rusp_sh_used(long b) {
-        long n = (long)rusp_el_h(b)->nworkers * RUSP_SH_PER, used = 0;
-        for (long s = 0; s < n; s++) if (RUSP_SH_STATE(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_RELAXED)) != 0) used++;
+      intptr_t rusp_sh_used(intptr_t b) {
+        intptr_t n = (intptr_t)rusp_el_h(b)->nworkers * RUSP_SH_PER, used = 0;
+        for (intptr_t s = 0; s < n; s++) if (RUSP_SH_STATE(__atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_RELAXED)) != 0) used++;
         return used;
       }
       /* Before anything reads or writes the connection: 1 it is ours (it
          was idle, or we hold it already), 0 another worker holds it, -1 it
          is gone (closed, or handed on unshared). */
-      long rusp_sh_take(long b, long s, long gen, long me, long pid) {
+      intptr_t rusp_sh_take(intptr_t b, intptr_t s, intptr_t gen, intptr_t me, intptr_t pid) {
         rusp_sh_slot *x = rusp_sh(b, s);
         uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
         for (;;) {
@@ -396,7 +396,7 @@ module Rusp
       /* Nothing of it is left in this process (no partial request, no
          pending output): idle again, with the time of its last request
          for the owner's keep-alive timeout. 0 done, -1 not held by me. */
-      long rusp_sh_release(long b, long s, long gen, long me, long now) {
+      intptr_t rusp_sh_release(intptr_t b, intptr_t s, intptr_t gen, intptr_t me, intptr_t now) {
         rusp_sh_slot *x = rusp_sh(b, s);
         uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
         if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) != 2 || RUSP_SH_HOLDER(w) != me) return -1;
@@ -406,7 +406,7 @@ module Rusp
       }
       /* The connection is closed (or handed on unshared) by its holder:
          every other descriptor of it is stale from now on. */
-      long rusp_sh_free(long b, long s, long gen, long me) {
+      intptr_t rusp_sh_free(intptr_t b, intptr_t s, intptr_t gen, intptr_t me) {
         rusp_sh_slot *x = rusp_sh(b, s);
         uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
         if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) != 2 || RUSP_SH_HOLDER(w) != me) return -1;
@@ -414,24 +414,24 @@ module Rusp
         return __atomic_compare_exchange_n(&x->word, &w, nw, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 0 : -1;
       }
       /* -1 gone, 1 idle, 2 busy (holder << 8 added). */
-      long rusp_sh_state(long b, long s, long gen) {
+      intptr_t rusp_sh_state(intptr_t b, intptr_t s, intptr_t gen) {
         uint64_t w = __atomic_load_n(&rusp_sh(b, s)->word, __ATOMIC_ACQUIRE);
         if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) == 0) return -1;
         return RUSP_SH_STATE(w) | (RUSP_SH_HOLDER(w) << 8);
       }
-      long rusp_sh_last(long b, long s) { return (long)__atomic_load_n(&rusp_sh(b, s)->last_ms, __ATOMIC_RELAXED); }
+      intptr_t rusp_sh_last(intptr_t b, intptr_t s) { return (intptr_t)__atomic_load_n(&rusp_sh(b, s)->last_ms, __ATOMIC_RELAXED); }
       /* Worker i's process is not the one with pid (it died; alive: bit i
          of the live workers). */
-      static int rusp_sh_gone(long b, long i, int32_t pid, long alive) {
+      static int rusp_sh_gone(intptr_t b, intptr_t i, int32_t pid, intptr_t alive) {
         if (i < 0 || i >= 62 || i >= rusp_el_h(b)->nworkers) return 1;
         return !((alive >> i) & 1) || __atomic_load_n(&rusp_el_wk(b, i)->pid, __ATOMIC_ACQUIRE) != pid;
       }
       /* Worker i, holding a slot, is dead (or the slot's holder was
          cleared by its successor: RUSP_SH_NONE). */
-      static int rusp_sh_holder_gone(long b, long i, long alive) {
+      static int rusp_sh_holder_gone(intptr_t b, intptr_t i, intptr_t alive) {
         return i < 0 || i >= 62 || i >= rusp_el_h(b)->nworkers || !((alive >> i) & 1);
       }
-      long rusp_sh_owner_gone(long b, long s, long alive) {
+      intptr_t rusp_sh_owner_gone(intptr_t b, intptr_t s, intptr_t alive) {
         rusp_sh_slot *x = rusp_sh(b, s);
         uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
         return rusp_sh_gone(b, RUSP_SH_OWNER(w), x->opid, alive);
@@ -439,7 +439,7 @@ module Rusp
       /* A worker died holding the connection (mid-request: the answer is
          lost), or its owner died and nobody holds it: takes it, busy, for
          the caller to shut down and free (1). 0 nothing to do, -1 gone. */
-      long rusp_sh_reap(long b, long s, long gen, long me, long pid, long alive) {
+      intptr_t rusp_sh_reap(intptr_t b, intptr_t s, intptr_t gen, intptr_t me, intptr_t pid, intptr_t alive) {
         rusp_sh_slot *x = rusp_sh(b, s);
         uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
         if (RUSP_SH_GEN(w) != (uint32_t)gen || RUSP_SH_STATE(w) == 0) return -1;
@@ -457,9 +457,9 @@ module Rusp
          predecessor (it died mid-request: the answer is lost) lose their
          holder, and a worker with a descriptor of the connection shuts it
          down (rusp_sh_reap). */
-      long rusp_sh_reclaim(long b, long me, long pid, long alive) {
-        long n = (long)rusp_el_h(b)->nworkers * RUSP_SH_PER;
-        for (long s = 0; s < n; s++) {
+      intptr_t rusp_sh_reclaim(intptr_t b, intptr_t me, intptr_t pid, intptr_t alive) {
+        intptr_t n = (intptr_t)rusp_el_h(b)->nworkers * RUSP_SH_PER;
+        for (intptr_t s = 0; s < n; s++) {
           rusp_sh_slot *x = rusp_sh(b, s);
           uint64_t w = __atomic_load_n(&x->word, __ATOMIC_ACQUIRE);
           if (RUSP_SH_STATE(w) == 0) continue;
@@ -489,7 +489,7 @@ module Rusp
          last two kinds. Progress is seen across this worker's looks: the
          last value of each one's counter, and since when. -1: the last
          look was less than look_us ago. */
-      static long rusp_sh_waiting_mask = 0;
+      static intptr_t rusp_sh_waiting_mask = 0;
       static int64_t rusp_sh_prog[62], rusp_sh_prog_us[62], rusp_sh_last_look_us = 0;
       /* RUSP_SHARED_CONNECTIONS=eager (rusp_sh_set_busy): a worker inside one
          pass this long counts as held up even while it reads and writes --
@@ -498,21 +498,21 @@ module Rusp
          whose slow word is ahead of the clock (rusp_el_set_slow) counts so
          after rusp_sh_slow_us whatever the setting. slow_peer: one did at
          the last look (EventLoop#sh_wait_ms). */
-      static long rusp_sh_busy_us = 0, rusp_sh_slow_us = 1000, rusp_sh_slow_peer = 0;
-      long rusp_sh_slow(void) { return rusp_sh_slow_peer; }
+      static intptr_t rusp_sh_busy_us = 0, rusp_sh_slow_us = 1000, rusp_sh_slow_peer = 0;
+      intptr_t rusp_sh_slow(void) { return rusp_sh_slow_peer; }
       #define RUSP_SH_PARKED 2
-      long rusp_sh_set_busy(long us) { rusp_sh_busy_us = us; return 0; }
-      long rusp_sh_stuck(long b, long me, long stuck_us, long idle_us, long run_min, long silent_us, long load_min, long mask,
-                         long look_us) {
+      intptr_t rusp_sh_set_busy(intptr_t us) { rusp_sh_busy_us = us; return 0; }
+      intptr_t rusp_sh_stuck(intptr_t b, intptr_t me, intptr_t stuck_us, intptr_t idle_us, intptr_t run_min, intptr_t silent_us, intptr_t load_min, intptr_t mask,
+                         intptr_t look_us) {
         rusp_el_hdr *h = rusp_el_h(b);
-        long n = h->nworkers, m = 0, wm = 0;
+        intptr_t n = h->nworkers, m = 0, wm = 0;
         if (n > 62) n = 62;
         int64_t now = (int64_t)rusp_sh_now_us();
         if (now - rusp_sh_last_look_us < look_us) return -1;
         rusp_sh_last_look_us = now;
         int32_t mine = __atomic_load_n(&rusp_el_wk(b, me)->parked, __ATOMIC_RELAXED);
-        long slow_peer = 0;
-        for (long j = 0; j < n; j++) {
+        intptr_t slow_peer = 0;
+        for (intptr_t j = 0; j < n; j++) {
           if (j == me || !((mask >> j) & 1)) continue;
           rusp_el_w *w = rusp_el_wk(b, j);
           /* Requests parked behind its one database connection (RUSP_SH_PARKED
@@ -520,7 +520,7 @@ module Rusp
              connections go to workers whose connection is less busy, with no
              second look (its pass word moves with every result). */
           int32_t pk = __atomic_load_n(&w->parked, __ATOMIC_RELAXED);
-          if (pk >= RUSP_SH_PARKED && pk >= mine + RUSP_SH_PARKED) { m |= 1L << j; continue; }
+          if (pk >= RUSP_SH_PARKED && pk >= mine + RUSP_SH_PARKED) { m |= ((intptr_t)1) << j; continue; }
           int64_t p = __atomic_load_n(&w->pass, __ATOMIC_RELAXED);
           int64_t g = __atomic_load_n(&w->prog, __ATOMIC_RELAXED);
           if (g != rusp_sh_prog[j]) { rusp_sh_prog[j] = g; rusp_sh_prog_us[j] = now; }
@@ -529,31 +529,31 @@ module Rusp
           if (p & 1) {
             if (age >= idle_us && (__atomic_load_n(&w->run, __ATOMIC_RELAXED) >= run_min ||
                                    (age >= silent_us && __atomic_load_n(&w->load, __ATOMIC_RELAXED) >= load_min))) {
-              m |= 1L << j;
-              wm |= 1L << j;
+              m |= ((intptr_t)1) << j;
+              wm |= ((intptr_t)1) << j;
             }
           } else {
-            long busy = rusp_sh_busy_us;
+            intptr_t busy = rusp_sh_busy_us;
             if (__atomic_load_n(&w->slow, __ATOMIC_RELAXED) > now) {
               slow_peer = 1;
               if (busy == 0 || busy > rusp_sh_slow_us) busy = rusp_sh_slow_us;
             }
-            if ((age >= stuck_us && now - rusp_sh_prog_us[j] >= stuck_us) || (busy > 0 && age >= busy)) m |= 1L << j;
+            if ((age >= stuck_us && now - rusp_sh_prog_us[j] >= stuck_us) || (busy > 0 && age >= busy)) m |= ((intptr_t)1) << j;
           }
         }
         rusp_sh_slow_peer = slow_peer;
         rusp_sh_waiting_mask = wm;
         return m;
       }
-      long rusp_sh_waiting(void) { return rusp_sh_waiting_mask; }
+      intptr_t rusp_sh_waiting(void) { return rusp_sh_waiting_mask; }
       /* Worker j's pass word now (two looks at a waiting worker: it has not
          run in between if the word did not change). */
-      long rusp_sh_pass(long b, long j) { return (long)__atomic_load_n(&rusp_el_wk(b, j)->pass, __ATOMIC_RELAXED); }
+      intptr_t rusp_sh_pass(intptr_t b, intptr_t j) { return (intptr_t)__atomic_load_n(&rusp_el_wk(b, j)->pass, __ATOMIC_RELAXED); }
 
       /* Duplicates of n shared connections to worker i, in one datagram:
          'S', then the n slots and the n generations (int32 each, after the
          n descriptors in buf); answers how many were sent (0: no room). */
-      long rusp_el_send_shared(long b, long i, void *buf, long n) {
+      intptr_t rusp_el_send_shared(intptr_t b, intptr_t i, void *buf, intptr_t n) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0 || n <= 0) return 0;
         if (n > 64) n = 64;
@@ -562,7 +562,7 @@ module Rusp
         memset(ctl, 0, sizeof ctl);
         char tag = 'S';
         int32_t meta[128];
-        for (long k = 0; k < n; k++) { meta[k] = v[64 + k]; meta[n + k] = v[128 + k]; }
+        for (intptr_t k = 0; k < n; k++) { meta[k] = v[64 + k]; meta[n + k] = v[128 + k]; }
         struct iovec iov[2] = { { &tag, 1 }, { meta, sizeof(int32_t) * 2 * (size_t)n } };
         struct msghdr m; memset(&m, 0, sizeof m);
         m.msg_iov = iov; m.msg_iovlen = 2;
@@ -577,7 +577,7 @@ module Rusp
          in one datagram; answers how many were sent (0: no room, try later). */
       /* Wakes worker i: a datagram without descriptors in its inbox (it
          looks at the board again, EventLoop#el_receive). */
-      long rusp_el_poke(long b, long i) {
+      intptr_t rusp_el_poke(intptr_t b, intptr_t i) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0) return 0;
         char one = 'W';
@@ -585,29 +585,29 @@ module Rusp
       }
       /* This worker's place (rusp_el_set_me), the sender of its datagrams;
          and the number of the last one it sent. */
-      static long rusp_el_me = -1;
-      static long rusp_el_b = 0; /* the board this worker receives on */
+      static intptr_t rusp_el_me = -1;
+      static intptr_t rusp_el_b = 0; /* the board this worker receives on */
       static uint32_t rusp_el_seq_sent = 0;
-      long rusp_el_set_me(long b, long me) { rusp_el_b = b; rusp_el_me = me; return 0; }
-      long rusp_el_last_seq(void) { return (long)rusp_el_seq_sent; }
+      intptr_t rusp_el_set_me(intptr_t b, intptr_t me) { rusp_el_b = b; rusp_el_me = me; return 0; }
+      intptr_t rusp_el_last_seq(void) { return (intptr_t)rusp_el_seq_sent; }
       /* The header of a numbered datagram: tag, sender, number. */
-      static void rusp_el_seq_head(long b, long i, char tag, char *h) {
+      static void rusp_el_seq_head(intptr_t b, intptr_t i, char tag, char *h) {
         uint32_t seq = rusp_el_me >= 0 && rusp_el_me < 62 ? __atomic_load_n(&rusp_el_wk(b, rusp_el_me)->seq_out[i], __ATOMIC_RELAXED) + 1 : 0;
         h[0] = tag; h[1] = (char)(rusp_el_me < 0 ? 255 : rusp_el_me);
         memcpy(h + 2, &seq, 4);
         rusp_el_seq_sent = seq;
       }
-      static void rusp_el_seq_sent_ok(long b, long i) {
+      static void rusp_el_seq_sent_ok(intptr_t b, intptr_t i) {
         if (rusp_el_me >= 0 && rusp_el_me < 62) __atomic_store_n(&rusp_el_wk(b, rusp_el_me)->seq_out[i], rusp_el_seq_sent, __ATOMIC_RELEASE);
       }
       /* Worker r settled the datagram numbered seq from worker me (took it,
          or me took it back)? */
-      long rusp_el_resolved(long b, long r, long me, long seq) {
-        return (long)__atomic_load_n(&rusp_el_wk(b, r)->res[me], __ATOMIC_ACQUIRE) >= seq ? 1 : 0;
+      intptr_t rusp_el_resolved(intptr_t b, intptr_t r, intptr_t me, intptr_t seq) {
+        return (intptr_t)__atomic_load_n(&rusp_el_wk(b, r)->res[me], __ATOMIC_ACQUIRE) >= seq ? 1 : 0;
       }
       /* Worker me takes back its datagram seq to worker r, which has not
          read it: 1 taken back (r will drop it unread), 0 r took it first. */
-      long rusp_el_reclaim(long b, long r, long me, long seq) {
+      intptr_t rusp_el_reclaim(intptr_t b, intptr_t r, intptr_t me, intptr_t seq) {
         uint32_t *p = &rusp_el_wk(b, r)->res[me];
         uint32_t v = __atomic_load_n(p, __ATOMIC_ACQUIRE);
         for (;;) {
@@ -615,7 +615,7 @@ module Rusp
           if (__atomic_compare_exchange_n(p, &v, (uint32_t)seq, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
         }
       }
-      long rusp_el_send_fds(long b, long i, void *fds, long n) {
+      intptr_t rusp_el_send_fds(intptr_t b, intptr_t i, void *fds, intptr_t n) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0 || n <= 0) return 0;
         if (n > 64) n = 64;
@@ -641,7 +641,7 @@ module Rusp
          datagram, 'W' and the bytes read from the socket so far, with the
          socket attached. 1 sent; 0 not (no room, or more than a datagram
          takes): the caller keeps the connection. */
-      long rusp_el_send_ws(long b, long i, long fd, const char *s, long len) {
+      intptr_t rusp_el_send_ws(intptr_t b, intptr_t i, intptr_t fd, const char *s, intptr_t len) {
         int sock = rusp_el_wk(b, i)->in_w;
         if (sock < 0 || len <= 0 || len > RUSP_EL_WS_MAX) return 0;
         char ctl[CMSG_SPACE(sizeof(int))];
@@ -664,37 +664,37 @@ module Rusp
       /* The bytes of the last 'W' datagram rusp_el_recv_fds took (-1: the
          last one was not a hand-off), copied into out by rusp_el_ws_take. */
       static char rusp_el_wbytes[RUSP_EL_WS_MAX];
-      static long rusp_el_wlen = -1;
-      long rusp_el_ws_len(void) { return rusp_el_wlen; }
-      long rusp_el_ws_take(void *out) {
+      static intptr_t rusp_el_wlen = -1;
+      intptr_t rusp_el_ws_len(void) { return rusp_el_wlen; }
+      intptr_t rusp_el_ws_take(void *out) {
         if (rusp_el_wlen > 0) memcpy(out, rusp_el_wbytes, (size_t)rusp_el_wlen);
         return rusp_el_wlen;
       }
       /* The last datagram was shared connections ('S'): their slots and
          generations, int32 each (n slots, then n generations); -1 if not. */
-      static long rusp_el_slen = -1;
-      long rusp_el_shared_meta(long k) {
-        if (rusp_el_slen <= 0 || k < 0 || (k + 1) * (long)sizeof(int32_t) > rusp_el_slen) return -1;
-        return (long)((int32_t *)rusp_el_wbytes)[k];
+      static intptr_t rusp_el_slen = -1;
+      intptr_t rusp_el_shared_meta(intptr_t k) {
+        if (rusp_el_slen <= 0 || k < 0 || (k + 1) * (intptr_t)sizeof(int32_t) > rusp_el_slen) return -1;
+        return (intptr_t)((int32_t *)rusp_el_wbytes)[k];
       }
-      long rusp_el_shared_len(void) { return rusp_el_slen; }
+      intptr_t rusp_el_shared_len(void) { return rusp_el_slen; }
 
       /* When the last receive began (rusp_el_drained publishes it once a
          receive comes back empty). */
-      static long rusp_el_try_ns = 0;
-      long rusp_el_drained(long b, long i) {
+      static intptr_t rusp_el_try_ns = 0;
+      intptr_t rusp_el_drained(intptr_t b, intptr_t i) {
         __atomic_store_n(&rusp_el_wk(b, i)->drained, (int64_t)rusp_el_try_ns, __ATOMIC_RELEASE);
         return 0;
       }
 
       /* Receives that lost descriptors (out of descriptors, or a truncated
          control message): rusp_el_lost answers and clears the count. */
-      static long rusp_el_lost_n = 0;
+      static intptr_t rusp_el_lost_n = 0;
       /* Datagrams dropped unread because their sender took them back. */
-      static long rusp_el_dropped_n = 0;
-      long rusp_el_dropped(void) { long n = rusp_el_dropped_n; rusp_el_dropped_n = 0; return n; }
-      long rusp_el_lost(void) { long n = rusp_el_lost_n; rusp_el_lost_n = 0; return n; }
-      long rusp_el_recv_fds(long s, void *out, long max) {
+      static intptr_t rusp_el_dropped_n = 0;
+      intptr_t rusp_el_dropped(void) { intptr_t n = rusp_el_dropped_n; rusp_el_dropped_n = 0; return n; }
+      intptr_t rusp_el_lost(void) { intptr_t n = rusp_el_lost_n; rusp_el_lost_n = 0; return n; }
+      intptr_t rusp_el_recv_fds(intptr_t s, void *out, intptr_t max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
         char buf[6 + RUSP_EL_WS_MAX];
@@ -717,7 +717,7 @@ module Rusp
            connections itself): then its descriptors are closed unread. */
         int drop = 0;
         if (got >= 6 && (buf[0] == 'F' || buf[0] == 'W') && rusp_el_b != 0 && rusp_el_me >= 0) {
-          long j = (unsigned char)buf[1];
+          intptr_t j = (unsigned char)buf[1];
           uint32_t seq; memcpy(&seq, buf + 2, 4);
           if (j < 62 && seq != 0) {
             uint32_t *p = &rusp_el_wk(rusp_el_b, rusp_el_me)->res[j];
@@ -732,25 +732,25 @@ module Rusp
           rusp_el_dropped_n++;
           for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
             if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
-            long k = (long)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+            intptr_t k = (intptr_t)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
             int *fd = (int *)CMSG_DATA(c);
-            for (long q = 0; q < k; q++) close(fd[q]);
+            for (intptr_t q = 0; q < k; q++) close(fd[q]);
           }
           return -1;
         }
         if (got >= 6 && buf[0] == 'W') {
-          rusp_el_wlen = (long)got - 6;
+          rusp_el_wlen = (intptr_t)got - 6;
           memcpy(rusp_el_wbytes, buf + 6, (size_t)rusp_el_wlen);
         } else if (got >= 1 && buf[0] == 'S') {
-          rusp_el_slen = (long)got - 1;
+          rusp_el_slen = (intptr_t)got - 1;
           memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_slen);
         }
-        long n = 0;
+        intptr_t n = 0;
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
           if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
-          long k = (long)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+          intptr_t k = (intptr_t)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
           int *fd = (int *)CMSG_DATA(c);
-          for (long j = 0; j < k; j++) {
+          for (intptr_t j = 0; j < k; j++) {
             if (n < max) {
               /* (non-blocking already: O_NONBLOCK belongs to the open
                  socket, which every sender set; close-on-exec is the
@@ -776,21 +776,21 @@ module Rusp
       static int32_t rusp_dup_slot[RUSP_SH_FDS], rusp_dup_gen[RUSP_SH_FDS];
       static int64_t rusp_dup_seen[RUSP_SH_FDS], rusp_dup_seen_ms[RUSP_SH_FDS];
       static uint8_t rusp_dup_busy[RUSP_SH_FDS];
-      static long rusp_dup_n = 0, rusp_dup_top = 0, rusp_dup_mask = 0, rusp_sh_soon_v = 0;
+      static intptr_t rusp_dup_n = 0, rusp_dup_top = 0, rusp_dup_mask = 0, rusp_sh_soon_v = 0;
       static int32_t rusp_dup_owner_n[62];
       static int rusp_sh_spfd = -1;
       /* look parameters (rusp_sh_config) */
-      static long rusp_sh_stuck_us = 2000, rusp_sh_idle_us = 2000, rusp_sh_run_min = 50, rusp_sh_run_hi = 300, rusp_sh_silent_us = 20000,
+      static intptr_t rusp_sh_stuck_us = 2000, rusp_sh_idle_us = 2000, rusp_sh_run_min = 50, rusp_sh_run_hi = 300, rusp_sh_silent_us = 20000,
                   rusp_sh_load_min = 5, rusp_sh_look_us = 250, rusp_sh_dups_max = 4096;
-      long rusp_sh_config(long stuck_us, long idle_us, long run_min, long run_hi, long silent_us, long load_min, long look_us,
-                          long dups_max) {
+      intptr_t rusp_sh_config(intptr_t stuck_us, intptr_t idle_us, intptr_t run_min, intptr_t run_hi, intptr_t silent_us, intptr_t load_min, intptr_t look_us,
+                          intptr_t dups_max) {
         rusp_sh_stuck_us = stuck_us; rusp_sh_idle_us = idle_us; rusp_sh_run_min = run_min; rusp_sh_run_hi = run_hi;
         rusp_sh_silent_us = silent_us;
         rusp_sh_load_min = load_min; rusp_sh_look_us = look_us; rusp_sh_dups_max = dups_max;
         return 0;
       }
-      long rusp_sh_dups(void) { return rusp_dup_n; }
-      long rusp_sh_soon(void) { return rusp_sh_soon_v; }
+      intptr_t rusp_sh_dups(void) { return rusp_dup_n; }
+      intptr_t rusp_sh_soon(void) { return rusp_sh_soon_v; }
       static int rusp_sh_standby(void) {
       #ifdef __APPLE__
         if (rusp_sh_spfd < 0) rusp_sh_spfd = kqueue();
@@ -814,48 +814,48 @@ module Rusp
       #endif
       }
       /* Forgets duplicate fd (its descriptor is closed elsewhere, or now). */
-      static void rusp_dup_forget(long fd) {
+      static void rusp_dup_forget(intptr_t fd) {
         if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0) return;
-        long o = (rusp_dup_slot[fd] - 1) / RUSP_SH_PER;
+        intptr_t o = (rusp_dup_slot[fd] - 1) / RUSP_SH_PER;
         rusp_dup_slot[fd] = 0; rusp_dup_busy[fd] = 0;
         rusp_dup_n--;
-        if (o >= 0 && o < 62 && --rusp_dup_owner_n[o] <= 0) { rusp_dup_owner_n[o] = 0; rusp_dup_mask &= ~(1L << o); }
+        if (o >= 0 && o < 62 && --rusp_dup_owner_n[o] <= 0) { rusp_dup_owner_n[o] = 0; rusp_dup_mask &= ~(((intptr_t)1) << o); }
       }
-      long rusp_sh_forget(long fd) { rusp_dup_forget(fd); return rusp_dup_n; }
+      intptr_t rusp_sh_forget(intptr_t fd) { rusp_dup_forget(fd); return rusp_dup_n; }
       /* Duplicate fd stays open here but is no longer one (a borrowed
          connection this worker upgraded): out of the table and of the
          standby poller. */
-      long rusp_sh_keep(long fd) { rusp_dup_forget(fd); rusp_sh_watch((int)fd, 0); return rusp_dup_n; }
-      static void rusp_dup_drop(long fd) { rusp_dup_forget(fd); close((int)fd); }
+      intptr_t rusp_sh_keep(intptr_t fd) { rusp_dup_forget(fd); rusp_sh_watch((int)fd, 0); return rusp_dup_n; }
+      static void rusp_dup_drop(intptr_t fd) { rusp_dup_forget(fd); close((int)fd); }
       /* The duplicates of the last 'S' datagram (n descriptors in fds):
          kept when ok, else (or when they cannot be) closed. Answers how
          many this worker holds. */
-      long rusp_sh_add(long b, void *fds, long n, long ok) {
+      intptr_t rusp_sh_add(intptr_t b, void *fds, intptr_t n, intptr_t ok) {
         int32_t *f = fds;
-        long nslots = (long)rusp_el_h(b)->nworkers * RUSP_SH_PER;
+        intptr_t nslots = (intptr_t)rusp_el_h(b)->nworkers * RUSP_SH_PER;
         if (n > 64) n = 64;
-        for (long k = 0; k < n; k++) {
-          long fd = f[k], s = rusp_el_shared_meta(k), g = rusp_el_shared_meta(n + k);
+        for (intptr_t k = 0; k < n; k++) {
+          intptr_t fd = f[k], s = rusp_el_shared_meta(k), g = rusp_el_shared_meta(n + k);
           if (!ok || fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] != 0 || s < 0 || s >= nslots || rusp_dup_n >= rusp_sh_dups_max ||
               rusp_sh_state(b, s, g) < 0 || rusp_sh_watch((int)fd, 1) < 0) {
             if (fd >= 0) close((int)fd);
             continue;
           }
-          long o = s / RUSP_SH_PER;
+          intptr_t o = s / RUSP_SH_PER;
           rusp_dup_slot[fd] = (int32_t)(s + 1); rusp_dup_gen[fd] = (int32_t)g; rusp_dup_seen[fd] = 0; rusp_dup_busy[fd] = 0;
           rusp_dup_n++;
           if (fd >= rusp_dup_top) rusp_dup_top = fd + 1;
-          if (o < 62) { rusp_dup_owner_n[o]++; rusp_dup_mask |= 1L << o; }
+          if (o < 62) { rusp_dup_owner_n[o]++; rusp_dup_mask |= ((intptr_t)1) << o; }
         }
         return rusp_dup_n;
       }
       /* Every duplicate not being served here closed. */
-      long rusp_sh_drop_all(void) {
-        for (long fd = 0; fd < rusp_dup_top; fd++) if (rusp_dup_slot[fd] != 0 && !rusp_dup_busy[fd]) rusp_dup_drop(fd);
+      intptr_t rusp_sh_drop_all(void) {
+        for (intptr_t fd = 0; fd < rusp_dup_top; fd++) if (rusp_dup_slot[fd] != 0 && !rusp_dup_busy[fd]) rusp_dup_drop(fd);
         return rusp_dup_n;
       }
       /* A borrowed connection is idle again: back to being a duplicate. */
-      long rusp_sh_done(long fd) { if (fd >= 0 && fd < RUSP_SH_FDS) rusp_dup_busy[fd] = 0; return 0; }
+      intptr_t rusp_sh_done(intptr_t fd) { if (fd >= 0 && fd < RUSP_SH_FDS) rusp_dup_busy[fd] = 0; return 0; }
       /* Looks at the other workers (at most every look_us) and offers the
          readable duplicates of held-up ones whose slot is idle (see
          rusp_sh_stuck; a waiting owner's only if it has not run since the
@@ -867,15 +867,15 @@ module Rusp
          (rusp_sh_borrow), so the ones it has not reached when it loses its
          own core stay free for their owner or another worker. Answers how
          many; -1 when it was too soon to look. */
-      long rusp_sh_look(long b, long me, long pid, long now_ms, void *out, long max) {
+      intptr_t rusp_sh_look(intptr_t b, intptr_t me, intptr_t pid, intptr_t now_ms, void *out, intptr_t max) {
         int32_t *o = out;
         if (rusp_dup_n == 0) return 0;
-        long m = rusp_sh_stuck(b, me, rusp_sh_stuck_us, rusp_sh_idle_us, rusp_sh_run_min, rusp_sh_silent_us, rusp_sh_load_min,
+        intptr_t m = rusp_sh_stuck(b, me, rusp_sh_stuck_us, rusp_sh_idle_us, rusp_sh_run_min, rusp_sh_silent_us, rusp_sh_load_min,
                                rusp_dup_mask, rusp_sh_look_us);
         if (m < 0) return -1;
         rusp_sh_soon_v = 0;
         if (m == 0) return 0;
-        long wm = rusp_sh_waiting_mask, taken = 0;
+        intptr_t wm = rusp_sh_waiting_mask, taken = 0;
         if (max > RUSP_SH_LOOK_MAX) max = RUSP_SH_LOOK_MAX;
         int fds[RUSP_SH_LOOK_MAX], n = 0, pfd = rusp_sh_standby();
         if (pfd < 0) return 0;
@@ -889,16 +889,16 @@ module Rusp
         for (int i = 0; i < n; i++) fds[i] = evs[i].data.fd;
       #endif
         for (int i = 0; i < n && taken < max; i++) {
-          long fd = fds[i];
+          intptr_t fd = fds[i];
           if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) continue;
-          long s = rusp_dup_slot[fd] - 1, g = rusp_dup_gen[fd], ow = s / RUSP_SH_PER;
+          intptr_t s = rusp_dup_slot[fd] - 1, g = rusp_dup_gen[fd], ow = s / RUSP_SH_PER;
           if (ow >= 62 || !((m >> ow) & 1)) continue;
           if (((wm >> ow) & 1) && __atomic_load_n(&rusp_el_wk(b, ow)->run, __ATOMIC_RELAXED) < rusp_sh_run_hi) {
             int64_t p = __atomic_load_n(&rusp_el_wk(b, ow)->pass, __ATOMIC_RELAXED);
             if (rusp_dup_seen[fd] != p) { rusp_dup_seen[fd] = p; rusp_dup_seen_ms[fd] = now_ms; rusp_sh_soon_v = 1; continue; }
             if (now_ms - rusp_dup_seen_ms[fd] < 2) { rusp_sh_soon_v = 1; continue; }
           }
-          long st = rusp_sh_state(b, s, g);
+          intptr_t st = rusp_sh_state(b, s, g);
           if (st < 0) { rusp_dup_drop(fd); continue; }
           if ((st & 0xff) != 1) continue;
           o[3 * taken] = (int32_t)fd; o[3 * taken + 1] = (int32_t)s; o[3 * taken + 2] = (int32_t)g;
@@ -909,9 +909,9 @@ module Rusp
       /* Takes duplicate fd (one rusp_sh_look offered) to serve it now: 1
          taken (busy here until rusp_sh_done), 0 another worker holds it
          (or it is no longer a duplicate here), -1 gone (closed here). */
-      long rusp_sh_borrow(long b, long fd, long me, long pid) {
+      intptr_t rusp_sh_borrow(intptr_t b, intptr_t fd, intptr_t me, intptr_t pid) {
         if (fd < 0 || fd >= RUSP_SH_FDS || rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) return 0;
-        long r = rusp_sh_take(b, rusp_dup_slot[fd] - 1, rusp_dup_gen[fd], me, pid);
+        intptr_t r = rusp_sh_take(b, rusp_dup_slot[fd] - 1, rusp_dup_gen[fd], me, pid);
         if (r < 0) { rusp_dup_drop(fd); return -1; }
         if (r == 1) rusp_dup_busy[fd] = 1;
         return r;
@@ -919,11 +919,11 @@ module Rusp
       /* Ten times a second: duplicates of connections closed or handed on
          elsewhere are closed; a connection whose holder died mid-request,
          or whose owner died while nobody held it, is shut down. */
-      long rusp_sh_reap_dups(long b, long me, long pid, long alive) {
-        for (long fd = 0; fd < rusp_dup_top; fd++) {
+      intptr_t rusp_sh_reap_dups(intptr_t b, intptr_t me, intptr_t pid, intptr_t alive) {
+        for (intptr_t fd = 0; fd < rusp_dup_top; fd++) {
           if (rusp_dup_slot[fd] == 0 || rusp_dup_busy[fd]) continue;
-          long s = rusp_dup_slot[fd] - 1, g = rusp_dup_gen[fd];
-          long r = rusp_sh_reap(b, s, g, me, pid, alive);
+          intptr_t s = rusp_dup_slot[fd] - 1, g = rusp_dup_gen[fd];
+          intptr_t r = rusp_sh_reap(b, s, g, me, pid, alive);
           if (r == 0) continue;
           if (r == 1) { shutdown((int)fd, SHUT_RDWR); rusp_sh_free(b, s, g, me); }
           rusp_dup_drop(fd);
@@ -940,19 +940,19 @@ module Rusp
       #ifdef __APPLE__
       #include <libproc.h>
       #endif
-      long rusp_fd_limit(void) {
+      intptr_t rusp_fd_limit(void) {
         struct rlimit r;
         if (getrlimit(RLIMIT_NOFILE, &r) != 0 || r.rlim_cur == RLIM_INFINITY || r.rlim_cur > 0x3fffffff) return 0x3fffffff;
-        return (long)r.rlim_cur;
+        return (intptr_t)r.rlim_cur;
       }
-      long rusp_fd_open(void) {
+      intptr_t rusp_fd_open(void) {
       #ifdef __APPLE__
         int n = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
-        return n > 0 ? (long)(n / PROC_PIDLISTFD_SIZE) : -1;
+        return n > 0 ? (intptr_t)(n / PROC_PIDLISTFD_SIZE) : -1;
       #else
         DIR *d = opendir("/proc/self/fd");
         if (!d) return -1;
-        long n = 0;
+        intptr_t n = 0;
         while (readdir(d)) n++;
         closedir(d);
         return n > 3 ? n - 3 : 0; /* ., .. and the directory's own */
@@ -963,19 +963,19 @@ module Rusp
          in this array, set and read one at a time. The compiled build
          passes its IO::Buffer as before. */
       static int32_t rusp_el_fd_io[64];
-      long rusp_el_fd_at(long k) { return k >= 0 && k < 64 ? rusp_el_fd_io[k] : -1; }
-      long rusp_el_fd_put(long k, long fd) {
+      intptr_t rusp_el_fd_at(intptr_t k) { return k >= 0 && k < 64 ? rusp_el_fd_io[k] : -1; }
+      intptr_t rusp_el_fd_put(intptr_t k, intptr_t fd) {
         if (k >= 0 && k < 64) rusp_el_fd_io[k] = (int32_t)fd;
         return 0;
       }
-      long rusp_el_send_fds_c(long b, long i, long n) { return rusp_el_send_fds(b, i, rusp_el_fd_io, n); }
-      long rusp_el_recv_fds_c(long s, long max) { return rusp_el_recv_fds(s, rusp_el_fd_io, max); }
+      intptr_t rusp_el_send_fds_c(intptr_t b, intptr_t i, intptr_t n) { return rusp_el_send_fds(b, i, rusp_el_fd_io, n); }
+      intptr_t rusp_el_recv_fds_c(intptr_t s, intptr_t max) { return rusp_el_recv_fds(s, rusp_el_fd_io, max); }
 
       /* CPU time this process has used (user + system), in microseconds. */
-      long rusp_cpu_us(void) {
+      intptr_t rusp_cpu_us(void) {
         struct rusage ru;
         if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
-        return (long)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000L + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
+        return (intptr_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * ((intptr_t)1000000) + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
       }
       /* Time this process has been ready to run with no core to run on, in
          microseconds (-1: not known here). Unlike the time outside
@@ -984,26 +984,26 @@ module Rusp
       #ifdef __APPLE__
       #include <libproc.h>
       #include <mach/mach_time.h>
-      long rusp_runnable_us(void) {
+      intptr_t rusp_runnable_us(void) {
         static mach_timebase_info_data_t tb;
         struct rusage_info_v4 ri;
         if (tb.denom == 0) mach_timebase_info(&tb);
         if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *)&ri) != 0) return -1;
-        return (long)(ri.ri_runnable_time * tb.numer / tb.denom / 1000);
+        return (intptr_t)(ri.ri_runnable_time * tb.numer / tb.denom / 1000);
       }
       #elif defined(__linux__)
       #include <stdio.h>
-      long rusp_runnable_us(void) {
+      intptr_t rusp_runnable_us(void) {
         /* (cpu ns, run-queue wait ns, timeslices) of the main thread */
         FILE *f = fopen("/proc/self/schedstat", "r");
         unsigned long long on = 0, wait = 0;
         if (!f) return -1;
         int got = fscanf(f, "%llu %llu", &on, &wait);
         fclose(f);
-        return got == 2 ? (long)(wait / 1000) : -1;
+        return got == 2 ? (intptr_t)(wait / 1000) : -1;
       }
       #else
-      long rusp_runnable_us(void) { return -1; }
+      intptr_t rusp_runnable_us(void) { return -1; }
       #endif
     C
 

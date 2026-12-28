@@ -30,7 +30,11 @@ require "timeout"
 require "socket"
 
 ROOT = File.expand_path("..", __dir__)
-SPINEL_BIN = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
+WINDOWS = Gem.win_platform?
+# (Windows: Spinel's make writes spinel with no .exe, which Ruby does not
+# call executable; bin/rusp is a script run by this Ruby there)
+def runnable?(f) = File.executable?(f) || (WINDOWS && File.file?(f))
+SPINEL_BIN = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && runnable?(f) }
 WORK = Dir.mktmpdir("rusp-co")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
@@ -41,8 +45,10 @@ class CoroutineTest < Minitest::Test
     @bins ||= {}
     @bins[incremental] ||= begin
       out = File.join(WORK, incremental ? "probe-inc" : "probe")
+      out += ".exe" if Gem.win_platform? # (the compiler writes out.exe there)
       args = [SPINEL_BIN, PROBE, "-o", out]
       args << "--incremental" if incremental
+      args << "--cc=gcc -I#{File.join(ROOT, "lib/rusp/win32")}" if Gem.win_platform? # (Rusp's Windows headers first, as `rusp build` puts them)
       log, st = Open3.capture2e(*args)
       [st.success? && File.executable?(out) ? out : nil, log]
     end
@@ -107,8 +113,9 @@ class CoroutineServerTest < Minitest::Test
 
   def self.server_bin
     @server_bin ||= begin
-      out = File.join(WORK, "fault-rusp")
-      log, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", APP, "-o", out)
+      out = File.join(WORK, WINDOWS ? "fault-rusp.exe" : "fault-rusp")
+      rusp = WINDOWS ? [RbConfig.ruby, RUSP] : [RUSP]
+      log, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, *rusp, "build", APP, "-o", out)
       [st.success? ? out : nil, log]
     end
   end
@@ -123,11 +130,14 @@ class CoroutineServerTest < Minitest::Test
   end
 
   def with_server(env)
-    skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
+    skip "no bin/rusp (cli/build.sh)" unless runnable?(RUSP)
     bin, log = self.class.server_bin
     assert bin, "bench/fault-rusp did not build:\n#{log}"
-    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "1" }.merge(env), bin,
-                        out: File::NULL, err: File::NULL, pgroup: true)
+    # (Windows: RUSP_WORKERS=0 serves in the started process, no supervisor)
+    group = WINDOWS ? { new_pgroup: true } : { pgroup: true }
+    # (a production boot needs a secret: SECRET_KEY_BASE_DUMMY makes one per boot)
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => WINDOWS ? "0" : "1", "SECRET_KEY_BASE_DUMMY" => "1" }.merge(env), bin,
+                        out: File::NULL, err: File::NULL, **group)
     Timeout.timeout(30) do
       begin
         TCPSocket.new("127.0.0.1", PORT).close
@@ -139,7 +149,7 @@ class CoroutineServerTest < Minitest::Test
     yield
   ensure
     if pid
-      Process.kill("-TERM", pid) rescue nil
+      Process.kill(WINDOWS ? "KILL" : "-TERM", pid) rescue nil
       Process.wait(pid) rescue nil
     end
   end
@@ -161,7 +171,7 @@ class CoroutineServerTest < Minitest::Test
   end
 
   def test_build_turns_parking_on
-    skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
+    skip "no bin/rusp (cli/build.sh)" unless runnable?(RUSP)
     bin, log = self.class.server_bin
     assert bin, log
     assert_match(/parking\s+on \(app uses /, log)

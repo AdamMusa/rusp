@@ -439,7 +439,7 @@ module RuspCLI
       i += 1
     end
     die("usage: rusp admin:create EMAIL [--password PW]") if email.empty?
-    if password.empty? && system("[ -t 0 ]")
+    if password.empty? && $stdin.tty?
       password = admin_prompt_password("Password: ")
       again = admin_prompt_password("Password (again): ")
       die("rusp admin:create: the passwords differ") unless password == again
@@ -454,6 +454,7 @@ module RuspCLI
     die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
     ENV["DYLD_LIBRARY_PATH"] = sqlite_dir
     ENV["LD_LIBRARY_PATH"] = sqlite_dir
+    ENV["PATH"] = sqlite_dir + File::PATH_SEPARATOR + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
     ENV["RUSP_ENV"] = ENV["RUSP_ENV"] || "development"
     main = build("app", true, false)
     exec([interp, interp], main, "admin:create", email)

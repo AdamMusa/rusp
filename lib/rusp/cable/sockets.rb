@@ -41,7 +41,7 @@ module Rusp
          (rusp_ws_dead_pop) instead, so its descriptor is never reused while
          Ruby may still name it. */
 
-      #define WSK_MAX_MSG (1024L * 1024L)
+      #define WSK_MAX_MSG (((intptr_t)1024) * ((intptr_t)1024))
       #define WSK_MAX_FRAME (WSK_MAX_MSG + 14)
       #define WSK_CLOSING 1u
       #define WSK_WWAIT 2u
@@ -99,10 +99,10 @@ module Rusp
         uint64_t stamp, max_queue;
         int64_t now;
         uint32_t ping_cursor;
-        long io[4]; /* writes, partial, ENOBUFS, retries */
+        intptr_t io[4]; /* writes, partial, ENOBUFS, retries */
         /* the input being read: one socket at a time (rusp_ws_begin .. rusp_ws_end) */
-        wsk *cur; unsigned char *pb; long pn, po; int pk; /* 1 caller's read buffer, 2 caller's merge buffer, 3 the socket's own */
-        long moff, mlen; unsigned char *mp; int mfrag;
+        wsk *cur; unsigned char *pb; intptr_t pn, po; int pk; /* 1 caller's read buffer, 2 caller's merge buffer, 3 the socket's own */
+        intptr_t moff, mlen; unsigned char *mp; int mfrag;
         /* identifiers by their escaped bytes (rusp_ws_known_sub) */
         wsk_ix idix;
         /* kept request heads by id, the index of them by bytes, and the head
@@ -130,9 +130,9 @@ module Rusp
         return 0;
       }
 
-      static wsk *wsk_get(wsk_l *l, long fd) { return fd >= 0 && (unsigned long)fd < l->nfds ? l->fds[fd] : NULL; }
-      static wsk_id *wsk_ident(wsk_l *l, long cid) { return cid > 0 && (unsigned long)cid < l->nids && l->ids[cid].prefix ? &l->ids[cid] : NULL; }
-      static wsk_st *wsk_stream(wsk_l *l, long sid) { return sid > 0 && (unsigned long)sid < l->nst && l->st[sid].used ? &l->st[sid] : NULL; }
+      static wsk *wsk_get(wsk_l *l, intptr_t fd) { return fd >= 0 && (uintptr_t)fd < l->nfds ? l->fds[fd] : NULL; }
+      static wsk_id *wsk_ident(wsk_l *l, intptr_t cid) { return cid > 0 && (uintptr_t)cid < l->nids && l->ids[cid].prefix ? &l->ids[cid] : NULL; }
+      static wsk_st *wsk_stream(wsk_l *l, intptr_t sid) { return sid > 0 && (uintptr_t)sid < l->nst && l->st[sid].used ? &l->st[sid] : NULL; }
 
       static int64_t wsk_mono_ms(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -152,13 +152,13 @@ module Rusp
       }
 
       /* Bytes the kernel still holds in fd's send queue; -1 if unknown. */
-      static long wsk_unsent(int fd) {
+      static intptr_t wsk_unsent(int fd) {
       #if defined(SO_NWRITE)
         int n = 0; socklen_t len = sizeof n;
-        return getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &len) == 0 ? (long)n : -1;
+        return getsockopt(fd, SOL_SOCKET, SO_NWRITE, &n, &len) == 0 ? (intptr_t)n : -1;
       #elif defined(__linux__)
         int n = 0;
-        return ioctl(fd, TIOCOUTQ, &n) == 0 ? (long)n : -1;
+        return ioctl(fd, TIOCOUTQ, &n) == 0 ? (intptr_t)n : -1;
       #else
         (void)fd; return -1;
       #endif
@@ -346,11 +346,11 @@ module Rusp
          with the same bytes, -3 out of network buffers, -2 error), and a
          socket is closed by its close (the session goes with it). Unset,
          the plain calls below. */
-      static long (*wsk_io_write)(long fd, const char *p, long len) = 0;
-      static long (*wsk_io_close)(long fd) = 0;
-      long rusp_ws_set_io(long w, long c) {
-        wsk_io_write = (long (*)(long, const char *, long))(intptr_t)w;
-        wsk_io_close = (long (*)(long))(intptr_t)c;
+      static intptr_t (*wsk_io_write)(intptr_t fd, const char *p, intptr_t len) = 0;
+      static intptr_t (*wsk_io_close)(intptr_t fd) = 0;
+      intptr_t rusp_ws_set_io(intptr_t w, intptr_t c) {
+        wsk_io_write = (intptr_t (*)(intptr_t, const char *, intptr_t))(intptr_t)w;
+        wsk_io_close = (intptr_t (*)(intptr_t))(intptr_t)c;
         return 0;
       }
 
@@ -365,8 +365,8 @@ module Rusp
              until it is taken (an encrypted record of it may be held). */
           for (;;) {
             wsk_f *f = q->e[q->head & (q->cap - 1)];
-            long len = (long)f->len - (long)q->off;
-            long w = len > 0 ? wsk_io_write(s->fd, (const char *)f->d + q->off, len) : 0;
+            intptr_t len = (intptr_t)f->len - (intptr_t)q->off;
+            intptr_t w = len > 0 ? wsk_io_write(s->fd, (const char *)f->d + q->off, len) : 0;
             if (w == -1) { l->io[1]++; wsk_blocked(l, s, 0); return; }
             if (w == -3) { l->io[2]++; wsk_blocked(l, s, 1); return; }
             if (w < 0) { wsk_kill(l, s); return; }
@@ -446,7 +446,7 @@ module Rusp
 
       /* ---- the context ------------------------------------------------------------ */
 
-      long rusp_ws_loop(long pfd, long max_queue) {
+      intptr_t rusp_ws_loop(intptr_t pfd, intptr_t max_queue) {
         wsk_l *l = calloc(1, sizeof *l);
         if (!l) return 0;
         l->pfd = (int)pfd;
@@ -454,22 +454,22 @@ module Rusp
         l->nids = 1; l->nst = 1; /* ids start at 1 */
         l->probe = wsk_f_new(2);
         if (l->probe) { l->probe->d[0] = 0x89; l->probe->d[1] = 0; l->probe->len = 2; }
-        return (long)(intptr_t)l;
+        return (intptr_t)(intptr_t)l;
       }
 
-      long rusp_ws_set_poller(long h, long pfd) { WSK_L(h)->pfd = (int)pfd; return 0; }
-      long rusp_ws_pass(long h, long now) { WSK_L(h)->now = now; return 0; }
-      long rusp_ws_count(long h) { return WSK_L(h)->count; }
-      long rusp_ws_slots(long h) { return WSK_L(h)->nfds; }
-      long rusp_ws_corked(long h) { return WSK_L(h)->cork.n; }
-      long rusp_ws_stat(long h, long k) { return k >= 0 && k < 4 ? WSK_L(h)->io[k] : k == 4 ? (long)WSK_L(h)->waiting.n : (long)WSK_L(h)->nobufs.n; }
-      long rusp_ws_stat_reset(long h) { memset(WSK_L(h)->io, 0, sizeof WSK_L(h)->io); return 0; }
+      intptr_t rusp_ws_set_poller(intptr_t h, intptr_t pfd) { WSK_L(h)->pfd = (int)pfd; return 0; }
+      intptr_t rusp_ws_pass(intptr_t h, intptr_t now) { WSK_L(h)->now = now; return 0; }
+      intptr_t rusp_ws_count(intptr_t h) { return WSK_L(h)->count; }
+      intptr_t rusp_ws_slots(intptr_t h) { return WSK_L(h)->nfds; }
+      intptr_t rusp_ws_corked(intptr_t h) { return WSK_L(h)->cork.n; }
+      intptr_t rusp_ws_stat(intptr_t h, intptr_t k) { return k >= 0 && k < 4 ? WSK_L(h)->io[k] : k == 4 ? (intptr_t)WSK_L(h)->waiting.n : (intptr_t)WSK_L(h)->nobufs.n; }
+      intptr_t rusp_ws_stat_reset(intptr_t h) { memset(WSK_L(h)->io, 0, sizeof WSK_L(h)->io); return 0; }
 
       /* A socket after its upgrade: `len` bytes of output already made for it
          (the 101 and the welcome) and, when `closing`, nothing more after them. */
-      static wsk *wsk_open(wsk_l *l, long fd, long now) {
+      static wsk *wsk_open(wsk_l *l, intptr_t fd, intptr_t now) {
         if (fd < 0 || fd > 0x7ffffff) return NULL;
-        if ((unsigned long)fd >= l->nfds) {
+        if ((uintptr_t)fd >= l->nfds) {
           uint32_t c = l->nfds ? l->nfds : 64;
           while (c <= (uint32_t)fd) c *= 2;
           wsk **a = realloc(l->fds, (size_t)c * sizeof *a);
@@ -488,9 +488,9 @@ module Rusp
         return k;
       }
 
-      static void wsk_head_drop(wsk_l *l, long fd);
+      static void wsk_head_drop(wsk_l *l, intptr_t fd);
 
-      long rusp_ws_open(long h, long fd, long now, const char *s, long len, long closing) {
+      intptr_t rusp_ws_open(intptr_t h, intptr_t fd, intptr_t now, const char *s, intptr_t len, intptr_t closing) {
         wsk_l *l = WSK_L(h);
         if (len < 0) return -1;
         wsk *k = wsk_open(l, fd, now);
@@ -504,30 +504,30 @@ module Rusp
       }
 
       /* 1: an open socket of this context; 2: one marked dead; 0: none. */
-      long rusp_ws_has(long h, long fd) {
+      intptr_t rusp_ws_has(intptr_t h, intptr_t fd) {
         wsk *s = wsk_get(WSK_L(h), fd);
         return s ? ((s->flags & WSK_DEAD) ? 2 : 1) : 0;
       }
 
-      long rusp_ws_closing(long h, long fd) {
+      intptr_t rusp_ws_closing(intptr_t h, intptr_t fd) {
         wsk *s = wsk_get(WSK_L(h), fd);
         return !s || (s->flags & (WSK_CLOSING | WSK_DEAD)) ? 1 : 0;
       }
 
-      long rusp_ws_close_after(long h, long fd) {
+      intptr_t rusp_ws_close_after(intptr_t h, intptr_t fd) {
         wsk *s = wsk_get(WSK_L(h), fd);
         if (s) s->flags |= WSK_CLOSING;
         return 0;
       }
 
-      long rusp_ws_kill(long h, long fd) {
+      intptr_t rusp_ws_kill(intptr_t h, intptr_t fd) {
         wsk_l *l = WSK_L(h);
         wsk *s = wsk_get(l, fd);
         if (s) wsk_kill(l, s);
         return 0;
       }
 
-      long rusp_ws_dead_pop(long h) {
+      intptr_t rusp_ws_dead_pop(intptr_t h) {
         wsk_l *l = WSK_L(h);
         while (l->dead.n) {
           int32_t fd = l->dead.a[--l->dead.n];
@@ -540,7 +540,7 @@ module Rusp
       static void wsk_unstream(wsk_l *l, uint32_t sid, uint32_t pos, int32_t fd, uint32_t cid);
 
       /* Frees socket fd and closes its descriptor (after Ruby's callbacks). */
-      long rusp_ws_free(long h, long fd) {
+      intptr_t rusp_ws_free(intptr_t h, intptr_t fd) {
         wsk_l *l = WSK_L(h);
         wsk *s = wsk_get(l, fd);
         if (!s) return -1;
@@ -563,7 +563,7 @@ module Rusp
       }
 
       /* The loop is ending: every socket closed, no callbacks. */
-      long rusp_ws_close_all(long h) {
+      intptr_t rusp_ws_close_all(intptr_t h) {
         wsk_l *l = WSK_L(h);
         for (uint32_t fd = 0; fd < l->nfds; fd++) if (l->fds[fd]) rusp_ws_free(h, fd);
         l->cork.n = l->cork2.n = l->dead.n = l->waiting.n = l->nobufs.n = 0;
@@ -602,11 +602,11 @@ module Rusp
         return 0;
       }
 
-      static void wsk_unmask(unsigned char *b, long m, long p, long n) {
+      static void wsk_unmask(unsigned char *b, intptr_t m, intptr_t p, intptr_t n) {
         unsigned char key[4] = { b[m], b[m + 1], b[m + 2], b[m + 3] };
         uint32_t k32; memcpy(&k32, key, 4);
         uint64_t k64 = ((uint64_t)k32 << 32) | k32;
-        long i = 0;
+        intptr_t i = 0;
         for (; i + 8 <= n; i += 8) { uint64_t v; memcpy(&v, b + p + i, 8); v ^= k64; memcpy(b + p + i, &v, 8); }
         for (; i < n; i++) b[p + i] ^= key[i & 3];
       }
@@ -621,19 +621,19 @@ module Rusp
       }
 
       /* Is s[0, n) UTF-8 (no overlong form, surrogate, or code point past U+10FFFF)? */
-      static int wsk_utf8(const unsigned char *s, long n) {
-        long i = 0;
+      static int wsk_utf8(const unsigned char *s, intptr_t n) {
+        intptr_t i = 0;
         while (i < n) {
           unsigned char c = s[i];
           if (c < 0x80) { i++; continue; }
-          long k;
+          intptr_t k;
           unsigned int cp, min;
           if (c >= 0xC2 && c <= 0xDF) { k = 1; cp = c & 0x1F; min = 0x80; }
           else if (c >= 0xE0 && c <= 0xEF) { k = 2; cp = c & 0x0F; min = 0x800; }
           else if (c >= 0xF0 && c <= 0xF4) { k = 3; cp = c & 0x07; min = 0x10000; }
           else return 0;
           if (n - i <= k) return 0;
-          for (long j = 1; j <= k; j++) {
+          for (intptr_t j = 1; j <= k; j++) {
             unsigned char d = s[i + j];
             if ((d & 0xC0) != 0x80) return 0;
             cp = (cp << 6) | (d & 0x3F);
@@ -650,7 +650,7 @@ module Rusp
          (wcap bytes) when what was carried and the new bytes fit there, else
          in the socket's own buffer. Then rusp_ws_next for each message and
          rusp_ws_end. Answers -1 when the socket is not being read (closing). */
-      static long wsk_begin(wsk_l *l, long fd, unsigned char *rb, const unsigned char *s, long r, unsigned char *wb, long wcap, long now) {
+      static intptr_t wsk_begin(wsk_l *l, intptr_t fd, unsigned char *rb, const unsigned char *s, intptr_t r, unsigned char *wb, intptr_t wcap, intptr_t now) {
         l->cur = NULL; l->mfrag = 0;
         wsk *k = wsk_get(l, fd);
         if (!k || r < 0) return -1;
@@ -662,7 +662,7 @@ module Rusp
         }
         const unsigned char *src = rb ? rb : s;
         wsk_x *x = k->x;
-        long c = x ? (long)x->inlen : 0;
+        intptr_t c = x ? (intptr_t)x->inlen : 0;
         if (c == 0 && rb) {
           l->pb = rb; l->pn = r; l->pk = 1;
         } else if (wb && c + r <= wcap) {
@@ -683,10 +683,10 @@ module Rusp
         return 0;
       }
 
-      long rusp_ws_begin(long h, long fd, void *rb, long r, void *wb, long wcap, long now) {
+      intptr_t rusp_ws_begin(intptr_t h, intptr_t fd, void *rb, intptr_t r, void *wb, intptr_t wcap, intptr_t now) {
         return wsk_begin(WSK_L(h), fd, rb, NULL, r, wb, wcap, now);
       }
-      long rusp_ws_begin_s(long h, long fd, const char *s, long r, long now) {
+      intptr_t rusp_ws_begin_s(intptr_t h, intptr_t fd, const char *s, intptr_t r, intptr_t now) {
         return wsk_begin(WSK_L(h), fd, NULL, (const unsigned char *)s, r, NULL, 0, now);
       }
 
@@ -695,7 +695,7 @@ module Rusp
          copies it out); 0 when the rest is an incomplete frame (carried to the
          next read); -1 when the socket stopped being read (a close, a protocol
          error: its close frame is queued). Control frames are answered here. */
-      long rusp_ws_next(long h) {
+      intptr_t rusp_ws_next(intptr_t h) {
         wsk_l *l = WSK_L(h);
         wsk *k = l->cur;
         if (!k) return -1;
@@ -708,29 +708,29 @@ module Rusp
           }
         }
         unsigned char *b = l->pb;
-        long len = l->pn;
+        intptr_t len = l->pn;
         while (len - l->po >= 2) {
           if (k->flags & (WSK_CLOSING | WSK_DEAD)) return -1;
-          long off = l->po;
+          intptr_t off = l->po;
           int b0 = b[off], b1 = b[off + 1];
           int fin = (b0 & 0x80) != 0, op = b0 & 0x0f;
           if ((b1 & 0x80) == 0 || (b0 & 0x70) != 0) { wsk_fail(l, k, 1002); return -1; } /* clients mask; no extension */
-          long plen = b1 & 0x7f, hdr = 2;
+          intptr_t plen = b1 & 0x7f, hdr = 2;
           if (plen == 126) {
             if (len - off < 4) break;
-            plen = ((long)b[off + 2] << 8) | b[off + 3];
+            plen = ((intptr_t)b[off + 2] << 8) | b[off + 3];
             hdr = 4;
           } else if (plen == 127) {
             if (len - off < 10) break;
             if (b[off + 2] || b[off + 3] || b[off + 4] || b[off + 5] || b[off + 6]) { wsk_fail(l, k, 1009); return -1; }
-            plen = ((long)b[off + 7] << 16) | ((long)b[off + 8] << 8) | b[off + 9];
+            plen = ((intptr_t)b[off + 7] << 16) | ((intptr_t)b[off + 8] << 8) | b[off + 9];
             hdr = 10;
           }
           if (plen > WSK_MAX_MSG) { wsk_fail(l, k, 1009); return -1; }
           if (op >= 8 && (plen > 125 || !fin)) { wsk_fail(l, k, 1002); return -1; } /* control frames: short, whole */
-          long need = hdr + 4 + plen;
+          intptr_t need = hdr + 4 + plen;
           if (len - off < need) break;
-          long m = off + hdr, p = m + 4;
+          intptr_t m = off + hdr, p = m + 4;
           if (plen > 0) wsk_unmask(b, m, p, plen);
           l->po = off + need;
           if (op == 1 || op == 2) {
@@ -784,11 +784,11 @@ module Rusp
         return 0;
       }
 
-      long rusp_ws_moff(long h) { return WSK_L(h)->moff; }
-      long rusp_ws_mlen(long h) { return WSK_L(h)->mlen; }
+      intptr_t rusp_ws_moff(intptr_t h) { return WSK_L(h)->moff; }
+      intptr_t rusp_ws_mlen(intptr_t h) { return WSK_L(h)->mlen; }
 
       /* Copies a message answered with 3 into big (at least mlen bytes). */
-      long rusp_ws_take(long h, void *big) {
+      intptr_t rusp_ws_take(intptr_t h, void *big) {
         wsk_l *l = WSK_L(h);
         if (!l->cur) return -1;
         if (l->mlen == 0) return 0; /* (an empty message from empty fragments: nothing was buffered) */
@@ -798,14 +798,14 @@ module Rusp
       }
 
       /* The same, as a String (an interpreter). */
-      const char *rusp_ws_take_bin(long h) {
+      const char *rusp_ws_take_bin(intptr_t h) {
         wsk_l *l = WSK_L(h);
         sp_ffi_bin_len = l->cur && l->mp ? (int)l->mlen : 0;
         return l->mp ? (const char *)l->mp : "";
       }
 
       /* The input's unparsed rest is carried to the next read. */
-      long rusp_ws_end(long h) {
+      intptr_t rusp_ws_end(intptr_t h) {
         wsk_l *l = WSK_L(h);
         wsk *k = l->cur;
         l->cur = NULL; l->mp = NULL;
@@ -815,7 +815,7 @@ module Rusp
           wsk_x *x = k->x;
           if (x) { x->fraglen = 0; x->frag_op = 0; if (x->fragcap > 65536) { free(x->frag); x->frag = NULL; x->fragcap = 0; } }
         }
-        long rest = l->pn - l->po;
+        intptr_t rest = l->pn - l->po;
         if (k->flags & (WSK_CLOSING | WSK_DEAD)) rest = 0;
         if (l->pk == 3) {
           wsk_x *x = k->x;
@@ -836,7 +836,7 @@ module Rusp
       /* ---- output --------------------------------------------------------------- */
 
       /* A message to one subscriber: {"identifier":...,"message":<payload>}. */
-      long rusp_ws_send(long h, long fd, long cid, const char *s, long len) {
+      intptr_t rusp_ws_send(intptr_t h, intptr_t fd, intptr_t cid, const char *s, intptr_t len) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         wsk_id *id = wsk_ident(l, cid);
@@ -852,7 +852,7 @@ module Rusp
       }
 
       /* A frame of opcode op around len bytes. */
-      long rusp_ws_send_frame(long h, long fd, long op, const char *s, long len) {
+      intptr_t rusp_ws_send_frame(intptr_t h, intptr_t fd, intptr_t op, const char *s, intptr_t len) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || len < 0 || (k->flags & WSK_DEAD)) return 0;
@@ -861,7 +861,7 @@ module Rusp
       }
 
       /* Bytes already framed. */
-      long rusp_ws_send_raw(long h, long fd, const char *s, long len) {
+      intptr_t rusp_ws_send_raw(intptr_t h, intptr_t fd, const char *s, intptr_t len) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || len <= 0 || (k->flags & WSK_DEAD)) return 0;
@@ -871,17 +871,17 @@ module Rusp
       }
 
       /* A frame built once and shared (the caller keeps its reference). */
-      long rusp_ws_frame(long h, const char *s, long len) {
+      intptr_t rusp_ws_frame(intptr_t h, const char *s, intptr_t len) {
         (void)h;
         if (len < 0) return 0;
         wsk_f *f = wsk_f_new((uint64_t)len);
         if (!f) return 0;
         if (len) memcpy(f->d, s, (size_t)len);
         f->len = (uint32_t)len;
-        return (long)(intptr_t)f;
+        return (intptr_t)(intptr_t)f;
       }
 
-      long rusp_ws_share(long h, long fd, long fh) {
+      intptr_t rusp_ws_share(intptr_t h, intptr_t fd, intptr_t fh) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || !fh) return 0;
@@ -890,7 +890,7 @@ module Rusp
       }
 
       /* Its own replies leave now, not at the end of the pass. */
-      long rusp_ws_flush_now(long h, long fd) {
+      intptr_t rusp_ws_flush_now(intptr_t h, intptr_t fd) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || !(k->flags & WSK_CORKED) || (k->flags & (WSK_WWAIT | WSK_DEAD))) return 0;
@@ -900,7 +900,7 @@ module Rusp
       }
 
       /* The poller says fd takes bytes again. */
-      long rusp_ws_writable(long h, long fd) {
+      intptr_t rusp_ws_writable(intptr_t h, intptr_t fd) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || !(k->flags & WSK_WWAIT)) return 0;
@@ -911,12 +911,12 @@ module Rusp
       /* Writes every corked socket. Fan-out pacing: at most `budget` (> 0)
          sockets whose next frame is a shared one are written per call; the
          rest stay corked for the next. Answers how many stay. */
-      long rusp_ws_uncork(long h, long budget) {
+      intptr_t rusp_ws_uncork(intptr_t h, intptr_t budget) {
         wsk_l *l = WSK_L(h);
         wsk_list list = l->cork;
         l->cork = l->cork2;
         l->cork.n = 0;
-        long left = budget;
+        intptr_t left = budget;
         for (uint32_t i = 0; i < list.n; i++) {
           wsk *k = wsk_get(l, list.a[i]);
           if (!k || !(k->flags & WSK_CORKED)) continue;
@@ -938,13 +938,13 @@ module Rusp
 
       /* A broadcast to a stream's subscribers here: its frame is built once per
          identifier and shared by every socket (never copied per socket). */
-      long rusp_ws_deliver(long h, long sid, const char *s, long len) {
+      intptr_t rusp_ws_deliver(intptr_t h, intptr_t sid, const char *s, intptr_t len) {
         wsk_l *l = WSK_L(h);
         wsk_st *st = wsk_stream(l, sid);
         if (!st || !st->n || len < 0) return 0;
         l->stamp++;
         l->built.n = 0;
-        long n = 0;
+        intptr_t n = 0;
         for (uint32_t i = 0; i < st->n; i++) {
           wsk_se e = st->e[i];
           wsk *k = wsk_get(l, e.fd);
@@ -978,16 +978,16 @@ module Rusp
 
       /* ---- indexes by bytes ---------------------------------------------------------- */
 
-      static uint64_t wsk_hash(const unsigned char *s, long n) {
+      static uint64_t wsk_hash(const unsigned char *s, intptr_t n) {
         uint64_t h = 1469598103934665603ULL; /* FNV-1a */
-        for (long i = 0; i < n; i++) { h ^= s[i]; h *= 1099511628211ULL; }
+        for (intptr_t i = 0; i < n; i++) { h ^= s[i]; h *= 1099511628211ULL; }
         return h ? h : 1;
       }
 
       /* The bytes and hash of id in its table. */
       typedef const unsigned char *(*wsk_keyf)(wsk_l *l, uint32_t id, uint32_t *n, uint64_t *h);
 
-      static uint32_t wsk_ix_find(const wsk_ix *ix, wsk_keyf kf, wsk_l *l, const unsigned char *s, long n, uint64_t h) {
+      static uint32_t wsk_ix_find(const wsk_ix *ix, wsk_keyf kf, wsk_l *l, const unsigned char *s, intptr_t n, uint64_t h) {
         if (!ix->cap) return 0;
         uint32_t mask = ix->cap - 1;
         for (uint32_t i = (uint32_t)h & mask, probes = 0; probes < ix->cap; i = (i + 1) & mask, probes++) {
@@ -995,7 +995,7 @@ module Rusp
           if (!id) return 0;
           uint32_t kn; uint64_t kh;
           const unsigned char *k = kf(l, id, &kn, &kh);
-          if (k && kh == h && (long)kn == n && memcmp(k, s, (size_t)n) == 0) return id;
+          if (k && kh == h && (intptr_t)kn == n && memcmp(k, s, (size_t)n) == 0) return id;
         }
         return 0;
       }
@@ -1057,7 +1057,7 @@ module Rusp
 
       /* ---- identifiers and streams -------------------------------------------------- */
 
-      static unsigned char *wsk_dup(const char *s, long n) {
+      static unsigned char *wsk_dup(const char *s, intptr_t n) {
         unsigned char *d = malloc(n > 0 ? (size_t)n : 1);
         if (d && n > 0) memcpy(d, s, (size_t)n);
         return d;
@@ -1065,7 +1065,7 @@ module Rusp
 
       /* An identifier subscriptions use: as the client escapes it (raw) and the
          prefix of its messages ({"identifier":...,"message":). */
-      long rusp_ws_ident_new(long h, const char *raw, long rawlen, const char *prefix, long plen) {
+      intptr_t rusp_ws_ident_new(intptr_t h, const char *raw, intptr_t rawlen, const char *prefix, intptr_t plen) {
         wsk_l *l = WSK_L(h);
         if (rawlen < 0 || plen < 0 || rawlen > 65536 || plen > 65536) return 0;
         uint32_t cid;
@@ -1092,7 +1092,7 @@ module Rusp
         return cid;
       }
 
-      long rusp_ws_ident_free(long h, long cid) {
+      intptr_t rusp_ws_ident_free(intptr_t h, intptr_t cid) {
         wsk_l *l = WSK_L(h);
         wsk_id *id = wsk_ident(l, cid);
         if (!id) return -1;
@@ -1106,7 +1106,7 @@ module Rusp
 
       /* The identifier's confirm_subscription frame (s: built once, on first
          use) to socket fd. */
-      long rusp_ws_confirm(long h, long fd, long cid, const char *s, long len) {
+      intptr_t rusp_ws_confirm(intptr_t h, intptr_t fd, intptr_t cid, const char *s, intptr_t len) {
         wsk_l *l = WSK_L(h);
         wsk_id *id = wsk_ident(l, cid);
         wsk *k = wsk_get(l, fd);
@@ -1116,7 +1116,7 @@ module Rusp
         return 1;
       }
 
-      long rusp_ws_stream_new(long h) {
+      intptr_t rusp_ws_stream_new(intptr_t h) {
         wsk_l *l = WSK_L(h);
         uint32_t sid;
         if (l->stfree.n) sid = (uint32_t)l->stfree.a[--l->stfree.n];
@@ -1135,7 +1135,7 @@ module Rusp
         return sid;
       }
 
-      long rusp_ws_stream_free(long h, long sid) {
+      intptr_t rusp_ws_stream_free(intptr_t h, intptr_t sid) {
         wsk_l *l = WSK_L(h);
         wsk_st *st = wsk_stream(l, sid);
         if (!st || st->n) return -1;
@@ -1145,9 +1145,9 @@ module Rusp
         return 0;
       }
 
-      long rusp_ws_stream_size(long h, long sid) {
+      intptr_t rusp_ws_stream_size(intptr_t h, intptr_t sid) {
         wsk_st *st = wsk_stream(WSK_L(h), sid);
-        return st ? (long)st->n : -1;
+        return st ? (intptr_t)st->n : -1;
       }
 
       static wsk_sub *wsk_sub_get(wsk *s, uint32_t cid) {
@@ -1194,12 +1194,12 @@ module Rusp
 
       /* Subscription cid on socket fd (obj: the Ruby object index, 0 none).
          1 added, 0 there already, -1 at the cap of `max`, -2 no socket. */
-      long rusp_ws_sub_add(long h, long fd, long cid, long obj, long max) {
+      intptr_t rusp_ws_sub_add(intptr_t h, intptr_t fd, intptr_t cid, intptr_t obj, intptr_t max) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || (k->flags & WSK_DEAD) || !wsk_ident(l, cid)) return -2;
         if (wsk_sub_get(k, (uint32_t)cid)) return 0;
-        long count = (k->sub.ident ? 1 : 0) + (k->x ? (long)k->x->nsubs : 0);
+        intptr_t count = (k->sub.ident ? 1 : 0) + (k->x ? (intptr_t)k->x->nsubs : 0);
         if (count >= max) return -1;
         wsk_sub nsub = { (uint32_t)cid, (uint32_t)obj, 0, 0 };
         if (!k->sub.ident) { k->sub = nsub; return 1; }
@@ -1216,13 +1216,13 @@ module Rusp
       }
 
       /* The object index of subscription cid on fd; -1: no such subscription. */
-      long rusp_ws_sub_find(long h, long fd, long cid) {
+      intptr_t rusp_ws_sub_find(intptr_t h, intptr_t fd, intptr_t cid) {
         wsk *k = wsk_get(WSK_L(h), fd);
         wsk_sub *sb = k ? wsk_sub_get(k, (uint32_t)cid) : NULL;
-        return sb ? (long)sb->obj : -1;
+        return sb ? (intptr_t)sb->obj : -1;
       }
 
-      long rusp_ws_sub_set_obj(long h, long fd, long cid, long obj) {
+      intptr_t rusp_ws_sub_set_obj(intptr_t h, intptr_t fd, intptr_t cid, intptr_t obj) {
         wsk *k = wsk_get(WSK_L(h), fd);
         wsk_sub *sb = k ? wsk_sub_get(k, (uint32_t)cid) : NULL;
         if (!sb) return -1;
@@ -1230,52 +1230,52 @@ module Rusp
         return 0;
       }
 
-      static long wsk_sub_raw(wsk_l *l, wsk *k, const unsigned char *b, long n) {
-        for (long i = -1; ; i++) {
+      static intptr_t wsk_sub_raw(wsk_l *l, wsk *k, const unsigned char *b, intptr_t n) {
+        for (intptr_t i = -1; ; i++) {
           wsk_sub *sb;
           if (i < 0) sb = &k->sub;
-          else if (k->x && i < (long)k->x->nsubs) sb = &k->x->subs[i];
+          else if (k->x && i < (intptr_t)k->x->nsubs) sb = &k->x->subs[i];
           else break;
           if (!sb->ident) continue;
           wsk_id *id = wsk_ident(l, sb->ident);
-          if (id && (long)id->rawlen == n && memcmp(id->raw, b, (size_t)n) == 0) return ((long)sb->obj << 32) | sb->ident;
+          if (id && (intptr_t)id->rawlen == n && memcmp(id->raw, b, (size_t)n) == 0) return ((intptr_t)sb->obj << 32) | sb->ident;
         }
         return -1;
       }
 
       /* The subscription whose identifier, as the client escaped it, is
          buf[off, off + n): (object index << 32) | identifier id, or -1. */
-      long rusp_ws_sub_raw(long h, long fd, const void *buf, long off, long n) {
+      intptr_t rusp_ws_sub_raw(intptr_t h, intptr_t fd, const void *buf, intptr_t off, intptr_t n) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || off < 0 || n < 0) return -1;
         return wsk_sub_raw(l, k, (const unsigned char *)buf + off, n);
       }
-      long rusp_ws_sub_raw_s(long h, long fd, const char *s, long n) {
+      intptr_t rusp_ws_sub_raw_s(intptr_t h, intptr_t fd, const char *s, intptr_t n) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         if (!k || n < 0) return -1;
         return wsk_sub_raw(l, k, (const unsigned char *)s, n);
       }
 
-      long rusp_ws_sub_count(long h, long fd) {
+      intptr_t rusp_ws_sub_count(intptr_t h, intptr_t fd) {
         wsk *k = wsk_get(WSK_L(h), fd);
         if (!k || !k->sub.ident) return 0;
-        return 1 + (k->x ? (long)k->x->nsubs : 0);
+        return 1 + (k->x ? (intptr_t)k->x->nsubs : 0);
       }
 
       /* Subscription i of fd: (object index << 32) | identifier id, or -1. */
-      long rusp_ws_sub_at(long h, long fd, long i) {
+      intptr_t rusp_ws_sub_at(intptr_t h, intptr_t fd, intptr_t i) {
         wsk *k = wsk_get(WSK_L(h), fd);
         if (!k || !k->sub.ident || i < 0) return -1;
-        if (i == 0) return ((long)k->sub.obj << 32) | k->sub.ident;
-        if (!k->x || i - 1 >= (long)k->x->nsubs) return -1;
+        if (i == 0) return ((intptr_t)k->sub.obj << 32) | k->sub.ident;
+        if (!k->x || i - 1 >= (intptr_t)k->x->nsubs) return -1;
         wsk_sub *sb = &k->x->subs[i - 1];
-        return ((long)sb->obj << 32) | sb->ident;
+        return ((intptr_t)sb->obj << 32) | sb->ident;
       }
 
       /* Ends subscription cid (its streams were left first). */
-      long rusp_ws_sub_del(long h, long fd, long cid) {
+      intptr_t rusp_ws_sub_del(intptr_t h, intptr_t fd, intptr_t cid) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         wsk_sub *sb = k ? wsk_sub_get(k, (uint32_t)cid) : NULL;
@@ -1302,7 +1302,7 @@ module Rusp
       }
 
       /* Socket fd's subscription cid streams from sid too: 1 added, 0 already, -1 no such subscription. */
-      long rusp_ws_stream_add(long h, long fd, long cid, long sid) {
+      intptr_t rusp_ws_stream_add(intptr_t h, intptr_t fd, intptr_t cid, intptr_t sid) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         wsk_sub *sb = k ? wsk_sub_get(k, (uint32_t)cid) : NULL;
@@ -1340,7 +1340,7 @@ module Rusp
 
       /* Socket fd's subscription cid leaves stream sid: the subscribers left
          on it, or -1 when it was not there. */
-      long rusp_ws_stream_del(long h, long fd, long cid, long sid) {
+      intptr_t rusp_ws_stream_del(intptr_t h, intptr_t fd, intptr_t cid, intptr_t sid) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         wsk_sub *sb = k ? wsk_sub_get(k, (uint32_t)cid) : NULL;
@@ -1370,14 +1370,14 @@ module Rusp
       }
 
       /* Stream i of fd's subscription cid (0 the first), or -1. */
-      long rusp_ws_sub_stream_at(long h, long fd, long cid, long i) {
+      intptr_t rusp_ws_sub_stream_at(intptr_t h, intptr_t fd, intptr_t cid, intptr_t i) {
         wsk *k = wsk_get(WSK_L(h), fd);
         wsk_sub *sb = k ? wsk_sub_get(k, (uint32_t)cid) : NULL;
         if (!sb || !sb->stream || i < 0) return -1;
         if (i == 0) return sb->stream;
         wsk_x *x = k->x;
         if (!x) return -1;
-        long j = 0;
+        intptr_t j = 0;
         for (uint32_t m = 0; m < x->nxs; m++)
           if (x->xs[m].ident == (uint32_t)cid && ++j == i) return x->xs[m].stream;
         return -1;
@@ -1386,7 +1386,7 @@ module Rusp
       /* ---- housekeeping ----------------------------------------------------------- */
 
       /* The cable heartbeat of this second: {"type":"ping","message":sec}. */
-      long rusp_ws_ping_frame(long h, long sec) {
+      intptr_t rusp_ws_ping_frame(intptr_t h, intptr_t sec) {
         wsk_l *l = WSK_L(h);
         char p[64];
         int n = 0;
@@ -1394,7 +1394,7 @@ module Rusp
         size_t al = strlen(a);
         memcpy(p, a, al); n = (int)al;
         char d[24]; int dn = 0;
-        unsigned long v = sec < 0 ? 0 : (unsigned long)sec;
+        uintptr_t v = sec < 0 ? 0 : (uintptr_t)sec;
         do { d[dn++] = (char)('0' + v % 10); v /= 10; } while (v && dn < 20);
         while (dn) p[n++] = d[--dn];
         p[n++] = '}';
@@ -1419,7 +1419,7 @@ module Rusp
          next frame (or alone after ride_ms: rusp_ws_riders), an idle one now
          if nothing is on its way to it. Out every 16 pings; stops once
          budget_ms went to it. Answers the slots still owed. */
-      long rusp_ws_ping_round(long h, long owed, long ping_ms, long budget_ms) {
+      intptr_t rusp_ws_ping_round(intptr_t h, intptr_t owed, intptr_t ping_ms, intptr_t budget_ms) {
         wsk_l *l = WSK_L(h);
         if (!l->ping || l->nfds == 0) return 0;
         int64_t t0 = wsk_mono_ms(), now = l->now;
@@ -1465,7 +1465,7 @@ module Rusp
       }
 
       /* Heartbeats that waited ride_ms for a frame to ride on go alone. */
-      long rusp_ws_riders(long h, long ride_ms) {
+      intptr_t rusp_ws_riders(intptr_t h, intptr_t ride_ms) {
         wsk_l *l = WSK_L(h);
         uint32_t i = l->rhead, n = l->rn;
         while (i < n && l->now - l->rms[i] >= ride_ms) {
@@ -1490,11 +1490,11 @@ module Rusp
          sent nothing for idle_ms (> 0) is closed, and half way there sent a
          protocol ping (which a client answers by itself). Answers how many
          were cut. */
-      long rusp_ws_sweep(long h, long from, long to, long write_ms, long idle_ms) {
+      intptr_t rusp_ws_sweep(intptr_t h, intptr_t from, intptr_t to, intptr_t write_ms, intptr_t idle_ms) {
         wsk_l *l = WSK_L(h);
-        long cut = 0;
-        if (to > (long)l->nfds) to = l->nfds;
-        for (long fd = from < 0 ? 0 : from; fd < to; fd++) {
+        intptr_t cut = 0;
+        if (to > (intptr_t)l->nfds) to = l->nfds;
+        for (intptr_t fd = from < 0 ? 0 : from; fd < to; fd++) {
           wsk *k = l->fds[fd];
           if (!k || (k->flags & WSK_DEAD)) continue;
           int64_t idle = l->now - k->last_ms;
@@ -1513,9 +1513,9 @@ module Rusp
          ones stuck past write_ms (or over the cap) cut loose when cut is set;
          answers their backlog -- each counted up to per_cap, and only while it
          moved within stalled_ms. */
-      long rusp_ws_backlog(long h, long stalled_ms, long per_cap, long write_ms, long cut) {
+      intptr_t rusp_ws_backlog(intptr_t h, intptr_t stalled_ms, intptr_t per_cap, intptr_t write_ms, intptr_t cut) {
         wsk_l *l = WSK_L(h);
-        long total = 0;
+        intptr_t total = 0;
         uint32_t kept = 0;
         for (uint32_t i = 0; i < l->waiting.n; i++) {
           wsk *k = wsk_get(l, l->waiting.a[i]);
@@ -1526,17 +1526,17 @@ module Rusp
           int64_t idle = l->now - k->last_ms;
           uint64_t q = wsk_queued(k);
           if (cut && (idle > write_ms || q > l->max_queue)) { wsk_kill(l, k); continue; }
-          if (idle < stalled_ms) total += (long)(q > (uint64_t)per_cap ? (uint64_t)per_cap : q);
+          if (idle < stalled_ms) total += (intptr_t)(q > (uint64_t)per_cap ? (uint64_t)per_cap : q);
         }
         l->waiting.n = kept;
         for (uint32_t i = 0; i < kept; i++) { wsk *k = wsk_get(l, l->waiting.a[i]); if (k) k->flags &= ~WSK_SEEN; }
         return total;
       }
 
-      long rusp_ws_waiting(long h) { return WSK_L(h)->waiting.n; }
+      intptr_t rusp_ws_waiting(intptr_t h) { return WSK_L(h)->waiting.n; }
 
       /* Writes that met ENOBUFS go again (from the tick). */
-      long rusp_ws_retry(long h) {
+      intptr_t rusp_ws_retry(intptr_t h) {
         wsk_l *l = WSK_L(h);
         wsk_list list = l->nobufs;
         memset(&l->nobufs, 0, sizeof l->nobufs);
@@ -1554,7 +1554,7 @@ module Rusp
       }
 
       /* Shutdown: every socket is told to reconnect elsewhere (frames s), then closed. */
-      long rusp_ws_drain_all(long h, const char *s, long len) {
+      intptr_t rusp_ws_drain_all(intptr_t h, const char *s, intptr_t len) {
         wsk_l *l = WSK_L(h);
         for (uint32_t fd = 0; fd < l->nfds; fd++) {
           wsk *k = l->fds[fd];
@@ -1577,8 +1577,8 @@ module Rusp
 
       /* The id of a head with bytes s[0, n), one more reference to it; 0 when
          there is no memory for it. */
-      static uint32_t wsk_head_ref(wsk_l *l, const unsigned char *s, long n) {
-        if (n < 0 || n > 0x7fffffffL) return 0;
+      static uint32_t wsk_head_ref(wsk_l *l, const unsigned char *s, intptr_t n) {
+        if (n < 0 || n > ((intptr_t)0x7fffffff)) return 0;
         uint64_t h = wsk_hash(s, n);
         uint32_t id = wsk_ix_find(&l->hdix, wsk_hd_key, l, s, n, h);
         if (id) {
@@ -1619,9 +1619,9 @@ module Rusp
       }
 
       /* Descriptor fd's head is now id (whose reference it takes); -1: no memory. */
-      static int wsk_head_put(wsk_l *l, long fd, uint32_t id) {
+      static int wsk_head_put(wsk_l *l, intptr_t fd, uint32_t id) {
         if (fd < 0 || fd > 0x7ffffff) return -1;
-        if ((unsigned long)fd >= l->nhof) {
+        if ((uintptr_t)fd >= l->nhof) {
           uint32_t c = l->nhof ? l->nhof : 64;
           while (c <= (uint32_t)fd) c *= 2;
           uint32_t *a = realloc(l->hof, (size_t)c * sizeof *a);
@@ -1635,8 +1635,8 @@ module Rusp
         return 0;
       }
 
-      static void wsk_head_drop(wsk_l *l, long fd) {
-        if (fd < 0 || (unsigned long)fd >= l->nhof) return;
+      static void wsk_head_drop(wsk_l *l, intptr_t fd) {
+        if (fd < 0 || (uintptr_t)fd >= l->nhof) return;
         uint32_t id = l->hof[fd];
         l->hof[fd] = 0;
         wsk_head_unref(l, id);
@@ -1644,7 +1644,7 @@ module Rusp
 
       /* Socket fd keeps the head s[0, n) (copied; shared with the sockets that
          keep the same bytes). 0, or -1: no such socket, no memory. */
-      long rusp_ws_head_set(long h, long fd, const char *s, long n) {
+      intptr_t rusp_ws_head_set(intptr_t h, intptr_t fd, const char *s, intptr_t n) {
         wsk_l *l = WSK_L(h);
         if (!wsk_get(l, fd) || n < 0) return -1;
         uint32_t id = wsk_head_ref(l, (const unsigned char *)s, n);
@@ -1654,9 +1654,9 @@ module Rusp
       }
 
       /* Socket fd's kept head ("" when none). */
-      const char *rusp_ws_head_bin(long h, long fd) {
+      const char *rusp_ws_head_bin(intptr_t h, intptr_t fd) {
         wsk_l *l = WSK_L(h);
-        uint32_t id = fd >= 0 && (unsigned long)fd < l->nhof ? l->hof[fd] : 0;
+        uint32_t id = fd >= 0 && (uintptr_t)fd < l->nhof ? l->hof[fd] : 0;
         if (!id || id >= l->nhds || !l->hds[id]) { sp_ffi_bin_len = 0; return ""; }
         sp_ffi_bin_len = (int)l->hds[id]->len;
         return (const char *)l->hds[id]->d;
@@ -1670,11 +1670,11 @@ module Rusp
       #define WSK_HS_LINES 128
 
       /* A path the handshake answers (the app's `cable` routes, normalized). */
-      long rusp_ws_cable_path(long h, const char *p, long n) {
+      intptr_t rusp_ws_cable_path(intptr_t h, const char *p, intptr_t n) {
         wsk_l *l = WSK_L(h);
         if (n <= 0 || n > 1024) return -1;
         for (uint32_t i = 0; i < l->npaths; i++)
-          if ((long)l->plens[i] == n && memcmp(l->paths[i], p, (size_t)n) == 0) return 0;
+          if ((intptr_t)l->plens[i] == n && memcmp(l->paths[i], p, (size_t)n) == 0) return 0;
         if (l->npaths >= WSK_PATHS) return -1;
         unsigned char *d = malloc((size_t)n);
         if (!d) return -1;
@@ -1683,7 +1683,7 @@ module Rusp
         return 0;
       }
 
-      long rusp_ws_hs_flags(long h, long flags) { WSK_L(h)->hsflags = (uint32_t)flags; return 0; }
+      intptr_t rusp_ws_hs_flags(intptr_t h, intptr_t flags) { WSK_L(h)->hsflags = (uint32_t)flags; return 0; }
 
       static unsigned char wsk_lc(unsigned char c) { return c >= 'A' && c <= 'Z' ? (unsigned char)(c + 32) : c; }
 
@@ -1694,25 +1694,25 @@ module Rusp
       }
 
       /* a[0, n) equals the lower-case ASCII s, ignoring ASCII case. */
-      static int wsk_ieq(const unsigned char *a, long n, const char *s) {
-        long sn = (long)strlen(s);
+      static int wsk_ieq(const unsigned char *a, intptr_t n, const char *s) {
+        intptr_t sn = (intptr_t)strlen(s);
         if (n != sn) return 0;
-        for (long i = 0; i < n; i++) if (wsk_lc(a[i]) != (unsigned char)s[i]) return 0;
+        for (intptr_t i = 0; i < n; i++) if (wsk_lc(a[i]) != (unsigned char)s[i]) return 0;
         return 1;
       }
 
       /* a[0, n) contains s (lower-case ASCII), ignoring ASCII case when icase. */
-      static int wsk_has(const unsigned char *a, long n, const char *s, int icase) {
-        long sn = (long)strlen(s);
-        for (long i = 0; i + sn <= n; i++) {
-          long k = 0;
+      static int wsk_has(const unsigned char *a, intptr_t n, const char *s, int icase) {
+        intptr_t sn = (intptr_t)strlen(s);
+        for (intptr_t i = 0; i + sn <= n; i++) {
+          intptr_t k = 0;
           while (k < sn && (icase ? wsk_lc(a[i + k]) : a[i + k]) == (unsigned char)s[k]) k++;
           if (k == sn) return 1;
         }
         return 0;
       }
 
-      long rusp_digest(long alg, const char *data, long n, void *out); /* lib/rusp/crypto/digest.rb */
+      intptr_t rusp_digest(intptr_t alg, const char *data, intptr_t n, void *out); /* lib/rusp/crypto/digest.rb */
 
       /* Socket fd's first bytes, b[0, n) of the loop's read buffer: when they
          are one whole WebSocket upgrade request for a cable path and nothing
@@ -1726,37 +1726,37 @@ module Rusp
          Only for an app with no connection callback (EventLoop#ws_fast).
          With check set, only whether it would answer (1) or not (0): nothing
          is opened or kept (a request another worker is to answer). */
-      long rusp_ws_hs(long h, long fd, const void *buf, long n, long now, long max_head, long max_fields, long check) {
+      intptr_t rusp_ws_hs(intptr_t h, intptr_t fd, const void *buf, intptr_t n, intptr_t now, intptr_t max_head, intptr_t max_fields, intptr_t check) {
         wsk_l *l = WSK_L(h);
         const unsigned char *b = buf;
         if (!l->npaths || n < 18 || n > WSK_HS_MAX || n - 4 > max_head || wsk_get(l, fd)) return 0;
         if (memcmp(b, "GET /", 5) != 0 || memcmp(b + n - 4, "\r\n\r\n", 4) != 0) return 0;
         /* the request line: GET target HTTP/1.1 */
-        long i = 4;
+        intptr_t i = 4;
         while (i < n && b[i] > 32 && b[i] < 127) i++;
-        long te = i;
+        intptr_t te = i;
         if (n - i < 13 || memcmp(b + i, " HTTP/1.1\r\n", 11) != 0) return 0;
-        long pe = 4;
+        intptr_t pe = 4;
         while (pe < te && b[pe] != '?') pe++;
         int pathok = 0;
         for (uint32_t k = 0; k < l->npaths && !pathok; k++)
-          pathok = (long)l->plens[k] == pe - 4 && memcmp(l->paths[k], b + 4, (size_t)(pe - 4)) == 0;
+          pathok = (intptr_t)l->plens[k] == pe - 4 && memcmp(l->paths[k], b + 4, (size_t)(pe - 4)) == 0;
         if (!pathok) return 0;
         i += 11;
         /* the field lines: name ":" value CRLF, up to the blank line at n - 2 */
-        long hv[8][2] = {{0}};  /* host, origin, upgrade, connection, key, version, protocol, x-forwarded-proto */
-        long ks[WSK_HS_LINES], kl[WSK_HS_LINES]; /* the lines kept with the head */
+        intptr_t hv[8][2] = {{0}};  /* host, origin, upgrade, connection, key, version, protocol, x-forwarded-proto */
+        intptr_t ks[WSK_HS_LINES], kl[WSK_HS_LINES]; /* the lines kept with the head */
         int seen = 0, nf = 0, nk = 0;
         while (i < n - 2) {
-          long ls = i;
+          intptr_t ls = i;
           while (i < n && wsk_tchar(b[i])) i++;
           if (i == ls || i >= n || b[i] != ':') return 0;
-          long nl = i - ls;
+          intptr_t nl = i - ls;
           i++;
-          long vs = i;
+          intptr_t vs = i;
           while (i < n && (b[i] == 9 || (b[i] >= 32 && b[i] != 127))) i++;
           if (i + 1 >= n || b[i] != 13 || b[i + 1] != 10) return 0;
-          long ve = i;
+          intptr_t ve = i;
           i += 2;
           if (++nf > max_fields || nf > WSK_HS_LINES) return 0;
           while (vs < ve && (b[vs] == 32 || b[vs] == 9)) vs++;
@@ -1790,7 +1790,7 @@ module Rusp
         if (!wsk_ieq(b + hv[2][0], hv[2][1], "websocket")) return 0;
         if (!wsk_has(b + hv[3][0], hv[3][1], "upgrade", 1)) return 0;
         if (hv[5][1] != 2 || b[hv[5][0]] != '1' || b[hv[5][0] + 1] != '3') return 0;
-        long kn = hv[4][1];
+        intptr_t kn = hv[4][1];
         if (kn < 1 || kn > 256) return 0;
         int proto = (seen & 0x40) && wsk_has(b + hv[6][0], hv[6][1], "actioncable-v1-json", 0);
         /* the Origin (Rusp.cable_origin_allowed?): none, empty, or the
@@ -1800,20 +1800,20 @@ module Rusp
         if ((seen & 2) && hv[1][1] > 0 && !(l->hsflags & WSK_HS_ANY_ORIGIN)) {
           int https = (l->hsflags & WSK_HS_HTTPS) != 0;
           if (!https && (seen & 0x80)) {
-            long ps = hv[7][0], pe = ps;
-            for (long q = ps; q < ps + hv[7][1]; q++) if (b[q] >= 128) return 0; /* (only ASCII is read the same on both paths) */
+            intptr_t ps = hv[7][0], pe = ps;
+            for (intptr_t q = ps; q < ps + hv[7][1]; q++) if (b[q] >= 128) return 0; /* (only ASCII is read the same on both paths) */
             while (pe < hv[7][0] + hv[7][1] && b[pe] != ',') pe++;
             while (pe > ps && (b[pe - 1] == 32 || b[pe - 1] == 9)) pe--;
             https = wsk_ieq(b + ps, pe - ps, "https");
           }
           const unsigned char *o = b + hv[1][0];
-          long on = hv[1][1];
+          intptr_t on = hv[1][1];
           if (o[on - 1] == '/') on--;
-          long sk = https ? (on >= 8 && wsk_ieq(o, 8, "https://") ? 8 : 0) : (on >= 7 && wsk_ieq(o, 7, "http://") ? 7 : 0);
-          long hn = hv[0][1];
+          intptr_t sk = https ? (on >= 8 && wsk_ieq(o, 8, "https://") ? 8 : 0) : (on >= 7 && wsk_ieq(o, 7, "http://") ? 7 : 0);
+          intptr_t hn = hv[0][1];
           if (!sk || !(seen & 1) || hn == 0 || on - sk != hn) return 0;
           const unsigned char *hs = b + hv[0][0];
-          for (long k = 0; k < hn; k++)
+          for (intptr_t k = 0; k < hn; k++)
             if (hs[k] >= 128 || o[sk + k] >= 128 || wsk_lc(hs[k]) != wsk_lc(o[sk + k])) return 0;
         }
         if (check) return 1;
@@ -1824,12 +1824,12 @@ module Rusp
           if (!nb) return 0;
           l->hsb = nb; l->hscap = WSK_HS_MAX;
         }
-        long hl = te - 4;
-        if (hl + 1 > (long)l->hscap) return 0;
+        intptr_t hl = te - 4;
+        if (hl + 1 > (intptr_t)l->hscap) return 0;
         memcpy(l->hsb, b + 4, (size_t)hl);
         l->hsb[hl++] = '\n';
         for (int k = 0; k < nk; k++) {
-          if (hl + kl[k] > (long)l->hscap) return 0;
+          if (hl + kl[k] > (intptr_t)l->hscap) return 0;
           memcpy(l->hsb + hl, b + ks[k], (size_t)kl[k]);
           hl += kl[k];
         }
@@ -1870,17 +1870,17 @@ module Rusp
 
       /* ---- subscribe commands -------------------------------------------------------------- */
 
-      long rusp_cable_scan_sub(const void *buf, long p, long e, void *tokp); /* lib/rusp/cable/cable.rb */
+      intptr_t rusp_cable_scan_sub(const void *buf, intptr_t p, intptr_t e, void *tokp); /* lib/rusp/cable/cable.rb */
 
       /* A subscribe command in buf[p, e): the id of its identifier when this
          context knows it (by its bytes as the client escaped them), 0 when it
          does not, -1 when the bytes are not a plain subscribe command. */
-      long rusp_ws_known_sub(long h, const void *buf, long p, long e) {
+      intptr_t rusp_ws_known_sub(intptr_t h, const void *buf, intptr_t p, intptr_t e) {
         wsk_l *l = WSK_L(h);
         int64_t tok[2] = { -1, 0 };
         if (rusp_cable_scan_sub(buf, p, e, tok) != 1 || tok[0] < p || tok[1] < 0 || tok[0] + tok[1] > e) return -1;
         const unsigned char *s = (const unsigned char *)buf + tok[0];
-        return (long)wsk_ix_find(&l->idix, wsk_id_key, l, s, tok[1], wsk_hash(s, tok[1]));
+        return (intptr_t)wsk_ix_find(&l->idix, wsk_id_key, l, s, tok[1], wsk_hash(s, tok[1]));
       }
 
       /* ---- a message's data, as JSON ----------------------------------------------------------- */
@@ -1896,11 +1896,11 @@ module Rusp
 
       #define WSK_DV_MAXF 64
 
-      static int wsk_dv_ok(const unsigned char *b, long lim, const int64_t *tok) {
+      static int wsk_dv_ok(const unsigned char *b, intptr_t lim, const int64_t *tok) {
         (void)b;
-        long nf = tok[2];
+        intptr_t nf = tok[2];
         if (nf < 0 || nf > WSK_DV_MAXF) return 0;
-        for (long j = 0; j < nf; j++) {
+        for (intptr_t j = 0; j < nf; j++) {
           const int64_t *f = tok + 8 + 6 * j;
           if (f[1] < 0 || f[2] < 0 || f[2] > lim || f[1] > lim - f[2]) return 0;
           if (f[3] < 0 || f[3] > 4) return 0;
@@ -1910,8 +1910,8 @@ module Rusp
       }
 
       /* Where in s[0, n) the first byte JSON escapes (html: < > & too) is; n: none. */
-      static long wsk_dv_plain(const unsigned char *s, long n, int html) {
-        long i = 0;
+      static intptr_t wsk_dv_plain(const unsigned char *s, intptr_t n, int html) {
+        intptr_t i = 0;
       #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
         /* eight bytes at a time (the lowest flagged byte of each test is exact) */
         while (i + 8 <= n) {
@@ -1938,16 +1938,16 @@ module Rusp
         return n;
       }
 
-      static long wsk_dv_str(unsigned char *o, const unsigned char *s, long n, int html) {
-        long p = wsk_dv_plain(s, n, html);
+      static intptr_t wsk_dv_str(unsigned char *o, const unsigned char *s, intptr_t n, int html) {
+        intptr_t p = wsk_dv_plain(s, n, html);
         if (p == n) { /* nothing to escape: the bytes as they are */
           if (o) { o[0] = '"'; memcpy(o + 1, s, (size_t)n); o[n + 1] = '"'; }
           return n + 2;
         }
-        long w = 0;
+        intptr_t w = 0;
         if (o) o[w] = '"';
         w++;
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = s[i];
           if (html && (c == '<' || c == '>' || c == '&')) {
             if (o) { memcpy(o + w, "\\u00", 4); o[w + 4] = c == '&' ? '2' : '3'; o[w + 5] = c == '<' ? 'c' : c == '>' ? 'e' : '6'; }
@@ -1964,7 +1964,7 @@ module Rusp
         return w + 1;
       }
 
-      static long wsk_dv_int(unsigned char *o, int64_t v) {
+      static intptr_t wsk_dv_int(unsigned char *o, int64_t v) {
         char t[24];
         int k = 0;
         uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
@@ -1980,19 +1980,19 @@ module Rusp
 
       /* Writes the JSON to o (NULL: only counts); answers its length, -1 when
          tok does not describe bytes of buf. */
-      static long wsk_dv_json(unsigned char *o, const unsigned char *b, long lim, const int64_t *tok, int html) {
+      static intptr_t wsk_dv_json(unsigned char *o, const unsigned char *b, intptr_t lim, const int64_t *tok, int html) {
         if (!wsk_dv_ok(b, lim, tok)) return -1;
-        long nf = tok[2], w = 0;
+        intptr_t nf = tok[2], w = 0;
         if (o) o[w] = '{';
         w++;
         int first = 1;
-        for (long j = 0; j < nf; j++) {
+        for (intptr_t j = 0; j < nf; j++) {
           const int64_t *f = tok + 8 + 6 * j;
           int dup = 0;
-          for (long q = 0; q < j && !dup; q++) dup = wsk_dv_same(b, f, tok + 8 + 6 * q);
+          for (intptr_t q = 0; q < j && !dup; q++) dup = wsk_dv_same(b, f, tok + 8 + 6 * q);
           if (dup) continue;
           const int64_t *v = f;
-          for (long q = j + 1; q < nf; q++) if (wsk_dv_same(b, f, tok + 8 + 6 * q)) v = tok + 8 + 6 * q;
+          for (intptr_t q = j + 1; q < nf; q++) if (wsk_dv_same(b, f, tok + 8 + 6 * q)) v = tok + 8 + 6 * q;
           if (!first) { if (o) o[w] = ','; w++; }
           first = 0;
           w += wsk_dv_str(o ? o + w : NULL, b + f[1], f[2], html);
@@ -2004,7 +2004,7 @@ module Rusp
             case 1: w += wsk_dv_int(o ? o + w : NULL, v[4]); break;
             default: {
               const char *t = lits[v[3] - 2];
-              long tn = (long)strlen(t);
+              intptr_t tn = (intptr_t)strlen(t);
               if (o) memcpy(o + w, t, (size_t)tn);
               w += tn;
             }
@@ -2015,12 +2015,12 @@ module Rusp
       }
 
       /* Transmit of a message's data to one subscriber, framed straight from it. */
-      long rusp_ws_send_view(long h, long fd, long cid, const void *buf, long lim, const void *tokp, long html) {
+      intptr_t rusp_ws_send_view(intptr_t h, intptr_t fd, intptr_t cid, const void *buf, intptr_t lim, const void *tokp, intptr_t html) {
         wsk_l *l = WSK_L(h);
         wsk *k = wsk_get(l, fd);
         wsk_id *id = wsk_ident(l, cid);
         if (!k || !id || (k->flags & WSK_DEAD)) return 0;
-        long jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
+        intptr_t jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
         if (jl < 0) return -1;
         uint64_t n = (uint64_t)id->plen + (uint64_t)jl + 1;
         unsigned char *o = wsk_room(l, k, wsk_hdr_len(n) + n);
@@ -2033,24 +2033,24 @@ module Rusp
       }
 
       /* A broadcast of a message's data to stream sid here (rusp_ws_deliver). */
-      long rusp_ws_deliver_view(long h, long sid, const void *buf, long lim, const void *tokp, long html) {
-        long jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
+      intptr_t rusp_ws_deliver_view(intptr_t h, intptr_t sid, const void *buf, intptr_t lim, const void *tokp, intptr_t html) {
+        intptr_t jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
         if (jl < 0) return -1;
         unsigned char sb[1024];
-        unsigned char *t = jl <= (long)sizeof sb ? sb : malloc((size_t)jl);
+        unsigned char *t = jl <= (intptr_t)sizeof sb ? sb : malloc((size_t)jl);
         if (!t) return -1;
         wsk_dv_json(t, buf, lim, tokp, (int)html);
-        long r = rusp_ws_deliver(h, sid, (const char *)t, jl);
+        intptr_t r = rusp_ws_deliver(h, sid, (const char *)t, jl);
         if (t != sb) free(t);
         return r;
       }
 
       /* The JSON as a String (a broadcast that other workers or servers hear). */
-      const char *rusp_ws_view_json(long h, const void *buf, long lim, const void *tokp, long html) {
+      const char *rusp_ws_view_json(intptr_t h, const void *buf, intptr_t lim, const void *tokp, intptr_t html) {
         wsk_l *l = WSK_L(h);
         sp_ffi_bin_len = 0;
-        long jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
-        if (jl < 0 || jl > 0x7fffffffL) return "";
+        intptr_t jl = wsk_dv_json(NULL, buf, lim, tokp, (int)html);
+        if (jl < 0 || jl > ((intptr_t)0x7fffffff)) return "";
         if ((uint64_t)jl > l->hscap) {
           unsigned char *nb = realloc(l->hsb, (size_t)jl);
           if (!nb) return "";
@@ -2062,11 +2062,11 @@ module Rusp
       }
 
       /* The last field of tok whose key is k[0, kn): its first slot (8 + 6j), or -1. */
-      long rusp_ws_dv_find(const void *buf, long lim, const void *tokp, const char *k, long kn) {
+      intptr_t rusp_ws_dv_find(const void *buf, intptr_t lim, const void *tokp, const char *k, intptr_t kn) {
         const int64_t *tok = tokp;
         const unsigned char *b = buf;
         if (kn < 0 || !wsk_dv_ok(b, lim, tok)) return -1;
-        for (long j = tok[2] - 1; j >= 0; j--) {
+        for (intptr_t j = tok[2] - 1; j >= 0; j--) {
           const int64_t *f = tok + 8 + 6 * j;
           if (f[2] == kn && memcmp(b + f[1], k, (size_t)kn) == 0) return 8 + 6 * j;
         }

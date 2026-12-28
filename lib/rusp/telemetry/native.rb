@@ -24,6 +24,7 @@ module Rusp
   module TelemetryNative
     ffi_source <<~C
       #include <sys/types.h>
+      #include <inttypes.h>
       #include <sys/mman.h>
       #include <sys/time.h>
       #include <sys/resource.h>
@@ -412,7 +413,7 @@ module Rusp
       /* Maps the shared region (master, before any fork): one slot per
          worker, one for the job runner, one for the master. */
       void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
-      long rusp_tm_create(long nworkers) {
+      intptr_t rusp_tm_create(intptr_t nworkers) {
         if (tm_base) return 1;
         if (nworkers < 0) nworkers = 0;
         if (nworkers > 256) nworkers = 256;
@@ -439,11 +440,11 @@ module Rusp
         tm_seed();
         return 1;
       }
-      long rusp_tm_slot_size(void) { return (long)sizeof(tm_slot); }
+      intptr_t rusp_tm_slot_size(void) { return (intptr_t)sizeof(tm_slot); }
 
       /* In a forked child: take over the slot of worker `idx` (-1: the job
          runner). The slot's previous owner, if any, has died. */
-      long rusp_tm_attach(long idx) {
+      intptr_t rusp_tm_attach(intptr_t idx) {
         if (!tm_base) return 0;
         int64_t s;
         if (idx < 0) s = tm_nworkers;
@@ -459,14 +460,14 @@ module Rusp
         return s;
       }
 
-      long rusp_tm_config(double rate, long slow_us) {
+      intptr_t rusp_tm_config(double rate, intptr_t slow_us) {
         tm_rate = rate < 0 ? 0 : rate > 1 ? 1 : rate;
         tm_slow_us = slow_us > 0 ? slow_us : 500000;
         return 1;
       }
 
       /* CPU time, resident memory and a heartbeat for this process. */
-      long rusp_tm_sample(void) {
+      intptr_t rusp_tm_sample(void) {
         if (!tm_me) return 0;
         struct rusage ru;
         if (getrusage(RUSAGE_SELF, &ru) == 0) {
@@ -479,7 +480,7 @@ module Rusp
           tm_me->rss = (int64_t)info.resident_size;
       #else
         FILE *f = fopen("/proc/self/statm", "r");
-        if (f) { long a = 0, b = 0; if (fscanf(f, "%ld %ld", &a, &b) == 2) tm_me->rss = (int64_t)b * sysconf(_SC_PAGESIZE); fclose(f); }
+        if (f) { intptr_t a = 0, b = 0; if (fscanf(f, "%" SCNdPTR " %" SCNdPTR, &a, &b) == 2) tm_me->rss = (int64_t)b * sysconf(_SC_PAGESIZE); fclose(f); }
       #endif
         tm_me->heartbeat_us = tm_wall_us();
         tm_wall_off = tm_me->heartbeat_us - tm_mono_us();
@@ -521,7 +522,7 @@ module Rusp
       /* ---- traces and spans ------------------------------------------------------- */
       /* The value of header `name` (lower case) in a raw header block, one
          line at a time; -1 if absent. */
-      static int tm_hdr(const char *h, long n, const char *name, const char **val) {
+      static int tm_hdr(const char *h, intptr_t n, const char *name, const char **val) {
         size_t nl = strlen(name);
         const char *p = h, *end = h + n;
         while (p < end) {
@@ -560,7 +561,7 @@ module Rusp
         tm_trace cur; int64_t t0; int stack[TM_STACK];
         int depth, route_idx, active, sampled, hdr_done, ids;
       } tm_parked;
-      long rusp_tm_park_save(void) {
+      intptr_t rusp_tm_park_save(void) {
         if (!tm_active) return 0;
         tm_parked *p = (tm_parked *)malloc(sizeof *p);
         if (!p) return 0;
@@ -569,9 +570,9 @@ module Rusp
         p->t0 = tm_t0; p->depth = tm_depth; p->route_idx = tm_route_idx; p->active = tm_active;
         p->sampled = tm_sampled; p->hdr_done = tm_hdr_done; p->ids = tm_ids;
         tm_active = 0;
-        return (long)(intptr_t)p;
+        return (intptr_t)(intptr_t)p;
       }
-      long rusp_tm_park_restore(long h) {
+      intptr_t rusp_tm_park_restore(intptr_t h) {
         tm_parked *p = (tm_parked *)(intptr_t)h;
         if (!p) { tm_active = 0; return 0; }
         memcpy(&tm_cur, &p->cur, sizeof tm_cur);
@@ -626,7 +627,7 @@ module Rusp
          header block (traceparent, X-Request-Id), method and path are handed
          over only when needed (rusp_tm_req_headers / rusp_tm_req_detail),
          since every String passed to C is copied. */
-      long rusp_tm_req_begin(void) {
+      intptr_t rusp_tm_req_begin(void) {
         if (!tm_me) return 0;
         tm_begin_trace(1);
         return 1;
@@ -635,7 +636,7 @@ module Rusp
       /* The trace context from the raw header block (once per request):
          a W3C traceparent's trace id and parent span, the client's
          X-Request-Id. */
-      long rusp_tm_req_headers(const char *raw, long off, long len) {
+      intptr_t rusp_tm_req_headers(const char *raw, intptr_t off, intptr_t len) {
         if (!tm_active || tm_hdr_done) return 0;
         tm_hdr_done = 1;
         if (!raw || len <= 0) return 0;
@@ -665,7 +666,7 @@ module Rusp
 
       /* Registers a route in this process's table (once per route per
          process); answers its index. */
-      long rusp_tm_route_register(const char *verb, const char *pattern, const char *ctrl, const char *action) {
+      intptr_t rusp_tm_route_register(const char *verb, const char *pattern, const char *ctrl, const char *action) {
         if (!tm_me) return -1;
         uint64_t h = tm_fnv(verb, strlen(verb), 0);
         h = tm_fnv(" ", 1, h); h = tm_fnv(pattern, strlen(pattern), h);
@@ -690,7 +691,7 @@ module Rusp
       /* The router matched `idx` (from rusp_tm_route_register): the
          controller action span opens (its text is filled in from the route
          table only if the trace is kept). */
-      long rusp_tm_route(long idx) {
+      intptr_t rusp_tm_route(intptr_t idx) {
         if (!tm_active || !tm_me) return 0;
         tm_route_idx = (int)idx;
         if (idx >= 0 && idx < TM_ROUTES) {
@@ -700,7 +701,7 @@ module Rusp
         return 1;
       }
 
-      long rusp_tm_span_begin(long kind, const char *text, long len) {
+      intptr_t rusp_tm_span_begin(intptr_t kind, const char *text, intptr_t len) {
         int s = tm_span_open((int)kind, text, (size_t)len, tm_mono_us());
         if (s >= 0 && tm_depth < TM_STACK) tm_stack[tm_depth++] = s;
         return s;
@@ -713,7 +714,7 @@ module Rusp
         if (err) s->err = 1;
       }
 
-      long rusp_tm_span_end(long idx, long err) {
+      intptr_t rusp_tm_span_end(intptr_t idx, intptr_t err) {
         if (!tm_active || idx < 0 || idx >= tm_cur.nspans) return 0;
         int64_t now = tm_mono_us();
         tm_span *s = &tm_cur.spans[idx];
@@ -728,7 +729,7 @@ module Rusp
       }
 
       /* Counters without a trace: mail, render outside requests. */
-      long rusp_tm_count(long what) {
+      intptr_t rusp_tm_count(intptr_t what) {
         if (!tm_me) return 0;
         if (what == 1) { tm_me->mails++; TM_BUMP(mail, 1); }
         else if (what == 2) { tm_me->jobs_enq++; }
@@ -777,7 +778,7 @@ module Rusp
          stats. Answers 1 when the trace is to be kept (sampled, failed or
          slow): the caller then hands over the request's text with
          rusp_tm_req_detail, which stores it. */
-      long rusp_tm_req_end(long status) {
+      intptr_t rusp_tm_req_end(intptr_t status) {
         if (!tm_active || !tm_me || tm_cur.kind != 1) { tm_active = 0; return 0; }
         int64_t now = tm_mono_us();
         int64_t dur = now - tm_t0; if (dur < 0) dur = 0;
@@ -813,7 +814,7 @@ module Rusp
 
       /* A kept request's text: method, path and query string (secret-looking
          parameters filtered), into the recent-requests ring and its trace. */
-      long rusp_tm_req_detail(const char *raw, long off, long len, const char *method, const char *path, const char *query) {
+      intptr_t rusp_tm_req_detail(const char *raw, intptr_t off, intptr_t len, const char *method, const char *path, const char *query) {
         if (!tm_active || !tm_me || tm_cur.kind != 1) return 0;
         rusp_tm_req_headers(raw, off, len);
         tm_slot *m = tm_me;
@@ -844,7 +845,7 @@ module Rusp
 
       /* An exception (any process): grouped by class and first frame; the
          active trace, if any, is marked as failed. */
-      long rusp_tm_error(const char *cls, const char *msg, const char *where, const char *bt) {
+      intptr_t rusp_tm_error(const char *cls, const char *msg, const char *where, const char *bt) {
         if (!tm_me) return 0;
         const char *nl = strchr(bt, '\\n');
         size_t first = nl ? (size_t)(nl - bt) : strlen(bt);
@@ -920,7 +921,7 @@ module Rusp
 
       /* For the regression test: normalizes into a 1024-byte buffer that is
          followed by canary bytes; 1 when they survived. */
-      long rusp_tm_sql_norm_check(const char *sql, long len) {
+      intptr_t rusp_tm_sql_norm_check(const char *sql, intptr_t len) {
         struct { char norm[1024]; char canary[16]; } b;
         memset(b.canary, 0x5a, sizeof b.canary);
         tm_sql_norm(sql, (size_t)len, b.norm, sizeof b.norm);
@@ -949,7 +950,7 @@ module Rusp
         return h ? h : 1;
       }
 
-      long rusp_tm_db(const char *sql, long len, long dur_us, long rows) {
+      intptr_t rusp_tm_db(const char *sql, intptr_t len, intptr_t dur_us, intptr_t rows) {
         if (!tm_me) return 0;
         uint64_t raw = tm_hash64(sql, (size_t)len);
         int ci = (int)(raw % TM_SQLC);
@@ -998,19 +999,19 @@ module Rusp
       }
 
       /* ---- jobs ------------------------------------------------------------------- */
-      long rusp_tm_job_begin(const char *cls, const char *queue, long id, long attempt) {
+      intptr_t rusp_tm_job_begin(const char *cls, const char *queue, intptr_t id, intptr_t attempt) {
         if (!tm_me) return 0;
         tm_begin_trace(2);
         tm_copy(tm_cur.name, sizeof tm_cur.name, cls, strlen(cls), 0);
         snprintf(tm_cur.route, sizeof tm_cur.route, "queue:%.80s", queue);
-        snprintf(tm_cur.path, sizeof tm_cur.path, "%.60s #%ld (attempt %ld)", cls, id, attempt);
+        snprintf(tm_cur.path, sizeof tm_cur.path, "%.60s #%" PRIdPTR " (attempt %" PRIdPTR ")", cls, id, attempt);
         snprintf(tm_cur.method, sizeof tm_cur.method, "JOB");
         int s = tm_span_open(6, cls, strlen(cls), tm_t0);
         if (s >= 0 && tm_depth < TM_STACK) tm_stack[tm_depth++] = s;
         return 1;
       }
       /* outcome: 0 done, 1 will retry, 2 failed for good, 3 discarded */
-      long rusp_tm_job_end(long outcome) {
+      intptr_t rusp_tm_job_end(intptr_t outcome) {
         if (!tm_me) return 0;
         if (outcome == 0) { tm_me->jobs_ok++; TM_BUMP(jobs_ok, 1); }
         else { tm_me->jobs_fail++; TM_BUMP(jobs_fail, 1); if (outcome == 1) tm_me->jobs_retry++; }
@@ -1040,7 +1041,7 @@ module Rusp
       }
       /* what: 1 connect, 2 disconnect, 3 subscribe (channel), 4 unsubscribe,
          5 stream_from (+1), 6 stream stopped (-1), 7 broadcast, 8 message in */
-      long rusp_tm_cable(long what, const char *name) {
+      intptr_t rusp_tm_cable(intptr_t what, const char *name) {
         if (!tm_me) return 0;
         tm_slot *m = tm_me;
         switch (what) {
@@ -1059,7 +1060,7 @@ module Rusp
         }
         return 1;
       }
-      long rusp_tm_msg_begin(const char *channel, const char *action) {
+      intptr_t rusp_tm_msg_begin(const char *channel, const char *action) {
         if (!tm_me) return 0;
         tm_begin_trace(3);
         char a[160]; snprintf(a, sizeof a, "%s#%s", channel, action);
@@ -1071,7 +1072,7 @@ module Rusp
         if (s >= 0 && tm_depth < TM_STACK) tm_stack[tm_depth++] = s;
         return 1;
       }
-      long rusp_tm_msg_end(long err) {
+      intptr_t rusp_tm_msg_end(intptr_t err) {
         if (!tm_active || tm_cur.kind != 3) { tm_active = 0; return 0; }
         int64_t now = tm_mono_us();
         int64_t dur = now - tm_t0; if (dur < 0) dur = 0;
@@ -1082,7 +1083,7 @@ module Rusp
       }
 
       /* ---- cache, logs, metrics ---------------------------------------------------------- */
-      long rusp_tm_cache(long hit, const char *key, long len) {
+      intptr_t rusp_tm_cache(intptr_t hit, const char *key, intptr_t len) {
         if (!tm_me) return 0;
         if (hit) { tm_me->hit++; TM_BUMP(hit, 1); } else { tm_me->miss++; TM_BUMP(miss, 1); }
         if (tm_active) {
@@ -1093,7 +1094,7 @@ module Rusp
         return 1;
       }
 
-      long rusp_tm_log(long level, const char *msg, long len) {
+      intptr_t rusp_tm_log(intptr_t level, const char *msg, intptr_t len) {
         if (!tm_me) return 0;
         tm_log *l = &tm_me->logs[tm_me->log_seq % TM_LOGS];
         tm_me->log_seq++;
@@ -1106,7 +1107,7 @@ module Rusp
       }
 
       const char *rusp_tm_rid(void) { return tm_active ? tm_rid_now() : ""; }
-      long rusp_tm_active(void) { return tm_active; }
+      intptr_t rusp_tm_active(void) { return tm_active; }
 
       const char *rusp_tm_traceparent(void) {
         static _Thread_local char tp[64];
@@ -1120,7 +1121,7 @@ module Rusp
       }
 
       /* Filtered copy of a string (Rusp::Telemetry.filter). */
-      const char *rusp_tm_filter(const char *s, long len) {
+      const char *rusp_tm_filter(const char *s, intptr_t len) {
         tm_out_reset();
         if (len < 0) len = 0;
         size_t cap = (size_t)len * 2 + 64;
@@ -1133,7 +1134,7 @@ module Rusp
       }
 
       /* One observation of app metric `id` with tag string `tags`. */
-      long rusp_tm_metric(long id, const char *tags, double v) {
+      intptr_t rusp_tm_metric(intptr_t id, const char *tags, double v) {
         if (!tm_me) return 0;
         uint64_t h = tm_fnv(tags, strlen(tags), (uint64_t)(id + 1) * 1099511628211ULL);
         int start = (int)(h % TM_SERIES), pick = -1;
@@ -1167,10 +1168,10 @@ module Rusp
         tm_head *h = (tm_head *)tm_base;
         struct utsname u; memset(&u, 0, sizeof u); uname(&u);
         double la[3] = {0, 0, 0}; getloadavg(la, 3);
-        tm_put("%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%.2f" TM_US "%.2f" TM_US "%.2f" TM_US "%ld" TM_US "%lld" TM_US "%ld" TM_RS,
+        tm_put("%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%s" TM_US "%s" TM_US "%s" TM_US "%.2f" TM_US "%.2f" TM_US "%.2f" TM_US "%" PRIdPTR TM_US "%lld" TM_US "%" PRIdPTR TM_RS,
                (long long)h->nslots, (long long)h->nworkers, (long long)h->created_us, (long long)h->master_pid,
                u.sysname, u.release, u.machine, la[0], la[1], la[2], sysconf(_SC_NPROCESSORS_ONLN),
-               (long long)tm_wall_us(), (long)getpid());
+               (long long)tm_wall_us(), (intptr_t)getpid());
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1192,7 +1193,7 @@ module Rusp
       }
 
       /* `points` buckets of `res` seconds (1 or 60) ending now, merged. */
-      const char *rusp_tm_series(long res, long points) {
+      const char *rusp_tm_series(intptr_t res, intptr_t points) {
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
@@ -1201,7 +1202,7 @@ module Rusp
         if (points > n) points = n;
         if (points < 1) points = 1;
         int64_t now = tm_wall_us() / 1000000 / res * res;
-        for (long p = points - 1; p >= 0; p--) {
+        for (intptr_t p = points - 1; p >= 0; p--) {
           int64_t t = now - p * res;
           uint64_t req = 0, e5 = 0, e4 = 0, dur = 0, db = 0, dbus = 0, jok = 0, jf = 0, wsin = 0, bc = 0, hit = 0, miss = 0, mail = 0, rn = 0;
           uint64_t hist[TM_HB]; memset(hist, 0, sizeof hist);
@@ -1235,7 +1236,7 @@ module Rusp
       /* Routes merged across processes (by verb + pattern). Each record:
          verb, pattern, action, count, 4xx, 5xx, sum us, max us, p50, p95,
          p99 (us), then the sqrt(2) bucket counts as a comma list. */
-      const char *rusp_tm_routes(long with_buckets) {
+      const char *rusp_tm_routes(intptr_t with_buckets) {
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
@@ -1318,7 +1319,7 @@ module Rusp
 
       /* App metric series merged by (metric, tags): id, tags, count, sum,
          min, max, last, last time, p50, p95, p99, bucket counts. */
-      const char *rusp_tm_metrics(long with_buckets) {
+      const char *rusp_tm_metrics(intptr_t with_buckets) {
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
@@ -1366,7 +1367,7 @@ module Rusp
       }
 
       /* Upper bound of bucket k (for Prometheus `le`), in value units. */
-      double rusp_tm_bucket_hi(long k, double scale) { return tm_fb_hi((int)k) / scale; }
+      double rusp_tm_bucket_hi(intptr_t k, double scale) { return tm_fb_hi((int)k) / scale; }
 
       typedef struct { int64_t wall; int slot; int idx; int ring; } tm_ref;
       static int tm_ref_cmp(const void *a, const void *b) {
@@ -1376,7 +1377,7 @@ module Rusp
 
       /* Recent requests (newest first): wall us, dur us, status, kind,
          flags, trace id, method, path, route. */
-      const char *rusp_tm_recent(long limit, long min_dur_us, long only_flags) {
+      const char *rusp_tm_recent(intptr_t limit, intptr_t min_dur_us, intptr_t only_flags) {
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
@@ -1393,7 +1394,7 @@ module Rusp
           }
         }
         qsort(refs, n, sizeof(tm_ref), tm_ref_cmp);
-        long out = 0;
+        intptr_t out = 0;
         for (size_t k = 0; k < n && out < limit; k++) {
           tm_recent c;
           if (!tm_snap(&c, &tm_slot_at(refs[k].slot)->recent[refs[k].idx], sizeof c)) continue;
@@ -1426,7 +1427,7 @@ module Rusp
          name contains), status class (0 = any; 1 = errors), min duration,
          kind (0 = any). wall, dur, status, kind, flags, trace id, method,
          path, route, name, spans, error, pid. */
-      const char *rusp_tm_traces(long limit, const char *text, long status_class, long min_dur_us, long kind) {
+      const char *rusp_tm_traces(intptr_t limit, const char *text, intptr_t status_class, intptr_t min_dur_us, intptr_t kind) {
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
@@ -1440,7 +1441,7 @@ module Rusp
           for (int r = 0; r < TM_KEEP; r++) if (s->keep[r].seq && s->keep[r].wall_us) { refs[n].wall = s->keep[r].wall_us; refs[n].slot = (int)i; refs[n].idx = r; refs[n].ring = 1; n++; }
         }
         qsort(refs, n, sizeof(tm_ref), tm_ref_cmp);
-        long out = 0;
+        intptr_t out = 0;
         static _Thread_local tm_trace t;
         for (size_t k = 0; k < n && out < limit; k++) {
           tm_slot *s = tm_slot_at(refs[k].slot);
@@ -1509,7 +1510,7 @@ module Rusp
       }
 
       /* Log lines, newest first: wall us, level, pid, request id, message. */
-      const char *rusp_tm_logs(long limit, long min_level, const char *text) {
+      const char *rusp_tm_logs(intptr_t limit, intptr_t min_level, const char *text) {
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
@@ -1522,7 +1523,7 @@ module Rusp
           for (int r = 0; r < TM_LOGS; r++) if (s->logs[r].seq && s->logs[r].wall_us) { refs[n].wall = s->logs[r].wall_us; refs[n].slot = (int)i; refs[n].idx = r; n++; }
         }
         qsort(refs, n, sizeof(tm_ref), tm_ref_cmp);
-        long out = 0;
+        intptr_t out = 0;
         for (size_t k = 0; k < n && out < limit; k++) {
           tm_log l;
           if (!tm_snap(&l, &tm_slot_at(refs[k].slot)->logs[refs[k].idx], sizeof l)) continue;
@@ -1608,19 +1609,19 @@ module Rusp
         return tm_out;
       }
 
-      long rusp_tm_now_us(void) { return (long)tm_mono_us(); }
+      intptr_t rusp_tm_now_us(void) { return (intptr_t)tm_mono_us(); }
       /* The wall clock in us (the ORM's statements are timed from a
          Time.now.to_f; this ends them without another Time). */
-      long rusp_tm_wall_us(void) { struct timeval tv; gettimeofday(&tv, 0); return (long)tv.tv_sec * 1000000L + tv.tv_usec; }
+      intptr_t rusp_tm_wall_us(void) { struct timeval tv; gettimeofday(&tv, 0); return (intptr_t)tv.tv_sec * ((intptr_t)1000000) + tv.tv_usec; }
       /* Forget the trace in progress (the dashboard does not observe itself). */
-      long rusp_tm_discard(void) { tm_active = 0; tm_depth = 0; return 1; }
+      intptr_t rusp_tm_discard(void) { tm_active = 0; tm_depth = 0; return 1; }
       /* Duration of the last finished request/job/message trace, in us. */
-      long rusp_tm_last_dur(void) { return (long)tm_last_dur; }
-      long rusp_tm_span_dur(long idx) { return tm_active && idx >= 0 && idx < tm_cur.nspans ? (long)tm_cur.spans[idx].dur_us : 0; }
+      intptr_t rusp_tm_last_dur(void) { return (intptr_t)tm_last_dur; }
+      intptr_t rusp_tm_span_dur(intptr_t idx) { return tm_active && idx >= 0 && idx < tm_cur.nspans ? (intptr_t)tm_cur.spans[idx].dur_us : 0; }
 
       /* A dead worker's open sockets are gone: its replacement starts from
          zero open connections and subscriptions (counters stay). */
-      long rusp_tm_reset_live(void) {
+      intptr_t rusp_tm_reset_live(void) {
         if (!tm_me) return 0;
         tm_me->ws_open = 0; tm_me->ws_subs = 0;
         for (int r = 0; r < TM_STREAMS; r++) tm_me->streams[r].subs = 0;

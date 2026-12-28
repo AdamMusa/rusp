@@ -16,29 +16,47 @@
 # and built, linking Rusp's SQLite stand-in (no SQLite downloaded or compiled).
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
 #
-#   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT]
+#   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT] [APP_PARENT]
 #
 # ASSETS_DIR: the release's assets and gems (RUSP_TOOLCHAIN_URL=file://DIR:
 # rusp_pg and rusp_mysql are installed from the .gem files there, before
 # they are on RubyGems); without it they are downloaded from the URLs in the
 # gem's toolchain.json (or RUSP_TOOLCHAIN_URL) and from RubyGems. Release CI
 # runs it on each platform before the draft release exists.
+# APP_PARENT: where `rusp new demo` runs (default: the scratch directory);
+# windows.yml points it at a Windows drive under WSL2 (/mnt/c/...).
+# INSTALL_TEST_CRLF=1 rewrites the app's sources with CRLF line ends after
+# the scaffold, as a Windows editor saves them.
 set -eu
 GEM="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ASSETS="${2:-}"
 PORT="${3:-3999}"
 [ -n "$ASSETS" ] && ASSETS="$(cd "$ASSETS" && pwd)"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/rusp-install.XXXXXX")"
+APPS="${4:-$WORK}"
+mkdir -p "$APPS"
+APPS="$(cd "$APPS" && pwd)"
 RUBY_BIN="$(dirname "$(command -v ruby)")"
 export HOME="$WORK/home" GEM_HOME="$WORK/gems" GEM_PATH="$WORK/gems"
 export PATH="$WORK/gems/bin:$RUBY_BIN:/usr/bin:/bin:/usr/sbin:/sbin"
 unset SPINEL RUSP_CACHE_DIR RUSP_SPINEL_CACHE XDG_CACHE_HOME RUBYOPT RUBYLIB BUNDLE_GEMFILE RUSP_GEM_PATH 2>/dev/null || true
+# (MSYS2: a Windows Ruby reads the directory by its Windows name, C:/...)
+case "$(uname -s)" in MINGW*|MSYS*) [ -n "$ASSETS" ] && ASSETS="$(cygpath -m "$ASSETS")" ;; esac
 [ -n "$ASSETS" ] && export RUSP_TOOLCHAIN_URL="file://$ASSETS"
 mkdir -p "$HOME"
 step() { printf '\n== %s\n' "$*"; }
 PID=""
 DEV=""
-cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; [ -n "$DEV" ] && kill "$DEV" 2>/dev/null; true; }
+# stop PID: the process and, on Windows (MSYS2), the processes it started
+# (the interpreter rusp server runs, the server under a supervisor), which
+# a kill there leaves running with the scratch directory's files open
+stop() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*) [ -r "/proc/$1/winpid" ] && { taskkill //F //T //PID "$(cat "/proc/$1/winpid")" > /dev/null 2>&1 || true; } ;;
+  esac
+  kill "$1" 2>/dev/null || true
+}
+cleanup() { [ -n "$PID" ] && stop "$PID"; [ -n "$DEV" ] && stop "$DEV"; true; }
 elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 fail() { echo "FAIL: $*"; exit 1; }
 trap cleanup EXIT
@@ -88,8 +106,10 @@ rusp new myapp --database mysql > "$WORK/new-my.log" 2>&1 || { cat "$WORK/new-my
 grep -v '^ *create ' "$WORK/new-my.log"
 expect rusp_mysql yes; expect sqlite no; expect spinel no
 
+cd "$APPS"
+rm -rf demo
 STEP="rusp new demo"
-step "$STEP: SQLite only"
+step "$STEP: SQLite only (in $APPS)"
 rusp new demo > "$WORK/new.log" 2>&1 || { cat "$WORK/new.log"; fail "$STEP"; }
 grep -v '^ *create ' "$WORK/new.log"
 grep -q "Downloading SQLite" "$WORK/new.log" || fail "rusp new did not say it downloads SQLite"
@@ -100,6 +120,13 @@ STEP="rusp generate scaffold Post title:string"
 step "$STEP: downloads nothing"
 rusp generate scaffold Post title:string
 expect spinel no
+if [ "${INSTALL_TEST_CRLF:-}" = "1" ]; then
+  step "the app's sources with CRLF line ends"
+  find app config db -type f \( -name '*.rb' -o -name '*.erb' -o -name '*.yml' \) | while read -r f; do
+    sed 's/\r*$/\r/' "$f" > "$f.crlf" && mv "$f.crlf" "$f"
+  done
+  grep -c "$(printf '\r')$" config/routes.rb
+fi
 step "rusp generate scaffold User email:string password_digest:string, with has_secure_password (bcrypt)"
 rusp generate scaffold User email:string password_digest:string
 # (plain sh: a stock container image may have no awk)
@@ -166,7 +193,7 @@ until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q edited-
   sleep 1
 done
 elapsed "the edited view served" "$START"
-kill "$DEV"
+stop "$DEV"
 wait "$DEV" 2>/dev/null || true
 DEV=""
 tail -20 "$WORK/dev.log"
@@ -195,11 +222,11 @@ done
 c="$(code /)"; [ "$c" = 404 ] || { cat "$WORK/server.log"; fail "GET / answered $c: without a root route a release build answers 404"; }
 curl -fsS -m 30 "http://127.0.0.1:$PORT/posts" | grep -q Posts || { cat "$WORK/server.log"; fail "GET /posts (answered $(code /posts))"; }
 echo "GET /up and GET /posts: 200, GET / (no root route): 404"
-kill "$PID"
+stop "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
 
-cd "$WORK/demo"
+cd "$APPS/demo"
 step "a controller that uses Thread, Mutex and Queue (the demo app rebuilt: the build links Spinel's threaded runtime, which the toolchain ships)"
 rusp generate controller Threads show many > /dev/null
 cat > app/controllers/threads_controller.rb <<'RUBY'
@@ -258,7 +285,7 @@ while [ "$j" -lt 16 ]; do
 done
 curl -fsS -m 30 "http://127.0.0.1:$PORT/posts" | grep -q Posts || { cat "$WORK/threads.log"; fail "GET /posts (the threaded build)"; }
 echo "GET /threads/many, 16 at once: sum=10 queued=6; GET /posts: 200"
-kill "$PID"
+stop "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
 
@@ -276,4 +303,6 @@ sqlite_there && fail "the PostgreSQL app installed SQLite"
 echo "(built in $(( $(date +%s) - START ))s)"
 
 step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp console, rusp server, build, serve, threads, the PostgreSQL build"
+cd /
+[ "$APPS" = "$WORK" ] || rm -rf "$APPS/demo"
 rm -rf "$WORK"

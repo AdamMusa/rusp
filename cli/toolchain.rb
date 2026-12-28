@@ -58,7 +58,7 @@ module RuspCLI
     rev = pinned_spinel if rev.empty?
     return if rev.empty?
     have = spinel_cached(rev)
-    return if !have.empty? && File.exist?(File.join(File.dirname(have), "bin/fluxpinel"))
+    return if !have.empty? && File.exist?(exe(File.join(File.dirname(have), "bin/fluxpinel")))
     tc = toolchain
     return unless tc # a clone: the Spinel cli/build.sh found
     setup = toolchain_installer::Setup
@@ -147,9 +147,9 @@ module RuspCLI
     bin = spinel_cached(rev)
     return if bin.empty?
     dir = File.dirname(bin)
-    why = RuspLoad.problem(File.join(dir, "bin/spinel"))
+    why = RuspLoad.problem(exe(File.join(dir, "bin/spinel")))
     die("Spinel #{rev[0, 12]} does not start on this machine:\n  " + why.gsub("\n", "\n  ")) unless why.empty?
-    why = RuspLoad.problem(File.join(dir, "bin/fluxpinel"))
+    why = RuspLoad.problem(exe(File.join(dir, "bin/fluxpinel")))
     check_item("fail", "Fluxpinel does not start on this machine (rusp server and rusp console need it): #{why.lines.first.to_s.strip}",
                "", why.lines.last.to_s.strip) unless why.empty?
   end

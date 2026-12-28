@@ -502,7 +502,7 @@ module Rusp
       }
 
       /* 1 when fd's peer is a public address, 0 otherwise (or unknown). */
-      long rusp_peer_public(long fd) {
+      intptr_t rusp_peer_public(intptr_t fd) {
         struct sockaddr_storage ss; socklen_t n = sizeof ss;
         memset(&ss, 0, sizeof ss);
         if (getpeername((int)fd, (struct sockaddr *)&ss, &n) < 0) return 0;
@@ -515,7 +515,7 @@ module Rusp
       }
 
       /* The same judgment of a raw address, 4 or 16 bytes (tests). */
-      long rusp_ip_public(const char *a, long n) {
+      intptr_t rusp_ip_public(const char *a, intptr_t n) {
         if (n == 4) return !rusp_v4_private(rusp_v4_at((const uint8_t *)a));
         if (n == 16) return rusp_v6_public((const uint8_t *)a);
         return 0;

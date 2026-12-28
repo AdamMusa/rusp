@@ -38,17 +38,17 @@ module Rusp
       #include <limits.h>
       #include <stdio.h>
       /* the plain socket calls of lib/rusp/server/native.rb */
-      long rusp_read(long fd, void *buf, long cap);
-      long rusp_write(long fd, const char *s, long off, long len);
-      long rusp_writev2(long fd, const char *a, long aoff, long alen, const char *b, long boff, long blen);
-      long rusp_close(long fd);
-      long rusp_accept(long lfd);
-      long rusp_accept_batch(long lfd, long pfd, void *out, long max);
+      intptr_t rusp_read(intptr_t fd, void *buf, intptr_t cap);
+      intptr_t rusp_write(intptr_t fd, const char *s, intptr_t off, intptr_t len);
+      intptr_t rusp_writev2(intptr_t fd, const char *a, intptr_t aoff, intptr_t alen, const char *b, intptr_t boff, intptr_t blen);
+      intptr_t rusp_close(intptr_t fd);
+      intptr_t rusp_accept(intptr_t lfd);
+      intptr_t rusp_accept_batch(intptr_t lfd, intptr_t pfd, void *out, intptr_t max);
       /* the WebSocket sockets' output and close (lib/rusp/cable/sockets.rb) */
-      long rusp_ws_set_io(long w, long c);
+      intptr_t rusp_ws_set_io(intptr_t w, intptr_t c);
       /* the session of each descriptor (0: plain) */
       static void **rusp_tls_tab = 0;
-      static long rusp_tls_cap = 0;
+      static intptr_t rusp_tls_cap = 0;
       static int rusp_tls_ready = 0;
       #define RUSP_TLS_FD(fd) (rusp_tls_tab && (fd) >= 0 && (fd) < rusp_tls_cap && rusp_tls_tab[(fd)])
 
@@ -59,7 +59,7 @@ module Rusp
       static int (*rt_SSL_CTX_use_certificate_chain_file)(RUSP_SSL_CTX *, const char *);
       static int (*rt_SSL_CTX_use_PrivateKey_file)(RUSP_SSL_CTX *, const char *, int);
       static int (*rt_SSL_CTX_check_private_key)(const RUSP_SSL_CTX *);
-      static long (*rt_SSL_CTX_ctrl)(RUSP_SSL_CTX *, int, long, void *);
+      static intptr_t (*rt_SSL_CTX_ctrl)(RUSP_SSL_CTX *, int, intptr_t, void *);
       static uint64_t (*rt_SSL_CTX_set_options)(RUSP_SSL_CTX *, uint64_t);
       static void (*rt_SSL_CTX_set_alpn_select_cb)(RUSP_SSL_CTX *,
           int (*)(RUSP_SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned int, void *), void *);
@@ -71,8 +71,8 @@ module Rusp
       static int (*rt_SSL_get_error)(const RUSP_SSL *, int);
       static int (*rt_SSL_shutdown)(RUSP_SSL *);
       static void (*rt_SSL_free)(RUSP_SSL *);
-      static unsigned long (*rt_ERR_get_error)(void);
-      static void (*rt_ERR_error_string_n)(unsigned long, char *, size_t);
+      static uintptr_t (*rt_ERR_get_error)(void);
+      static void (*rt_ERR_error_string_n)(uintptr_t, char *, size_t);
       static void (*rt_ERR_clear_error)(void);
       static RUSP_SSL_CTX *rt_ctx = 0;
       static char rt_err[512];
@@ -85,9 +85,9 @@ module Rusp
       #define RT_MODE_PARTIAL_WRITE 1
       #define RT_MODE_MOVING_BUFFER 2
       #define RT_MODE_RELEASE_BUFFERS 16
-      #define RT_OP_NO_COMPRESSION (1UL << 17)
-      #define RT_OP_SERVER_PREFERENCE (1UL << 22)
-      #define RT_OP_NO_RENEGOTIATION (1UL << 30)
+      #define RT_OP_NO_COMPRESSION (((uintptr_t)1) << 17)
+      #define RT_OP_SERVER_PREFERENCE (((uintptr_t)1) << 22)
+      #define RT_OP_NO_RENEGOTIATION (((uintptr_t)1) << 30)
       #define RT_WANT_READ 2
       #define RT_WANT_WRITE 3
       #define RT_SYSCALL 5
@@ -96,7 +96,7 @@ module Rusp
       #define RT_ALPN_NOACK 3
 
       static void rt_openssl_error(const char *what) {
-        unsigned long e = rt_ERR_get_error ? rt_ERR_get_error() : 0;
+        uintptr_t e = rt_ERR_get_error ? rt_ERR_get_error() : 0;
         char buf[256] = "";
         if (e && rt_ERR_error_string_n) rt_ERR_error_string_n(e, buf, sizeof buf);
         snprintf(rt_err, sizeof rt_err, "%s%s%s", what, buf[0] ? ": " : "", buf);
@@ -117,7 +117,7 @@ module Rusp
         return RT_ALPN_NOACK;
       }
 
-      static void rt_drop(long fd) {
+      static void rt_drop(intptr_t fd) {
         if (fd < 0 || fd >= rusp_tls_cap || !rusp_tls_tab[fd]) return;
         RUSP_SSL *s = rusp_tls_tab[fd];
         rusp_tls_tab[fd] = 0;
@@ -125,10 +125,10 @@ module Rusp
         rt_SSL_free(s);
       }
 
-      static void rt_accept(long fd) {
+      static void rt_accept(intptr_t fd) {
         if (fd < 0) return;
         if (fd >= rusp_tls_cap) {
-          long cap = rusp_tls_cap ? rusp_tls_cap : 1024;
+          intptr_t cap = rusp_tls_cap ? rusp_tls_cap : 1024;
           while (cap <= fd) cap *= 2;
           void **t = realloc(rusp_tls_tab, (size_t)cap * sizeof(void *));
           if (!t) return;
@@ -148,13 +148,13 @@ module Rusp
          called only with room for a whole record (16 KB), so OpenSSL never
          keeps decrypted bytes back: anything not read yet is still in the
          socket, and the poller says so. */
-      static long rt_read(long fd, void *buf, long cap) {
+      static intptr_t rt_read(intptr_t fd, void *buf, intptr_t cap) {
         RUSP_SSL *s = rusp_tls_tab[fd];
         char *b = buf;
-        long got = 0;
+        intptr_t got = 0;
         rt_ERR_clear_error();
         while (got == 0 || cap - got >= 16384) {
-          long room = cap - got;
+          intptr_t room = cap - got;
           int n = rt_SSL_read(s, b + got, room > INT_MAX ? INT_MAX : (int)room);
           if (n > 0) { got += n; continue; }
           int e = rt_SSL_get_error(s, n);
@@ -168,7 +168,7 @@ module Rusp
 
       /* Like rusp_write: >= 0 bytes taken, -1 try again later (with the same
          bytes: OpenSSL may hold an encrypted record of them), -2 error. */
-      static long rt_write(long fd, const char *p, long len) {
+      static intptr_t rt_write(intptr_t fd, const char *p, intptr_t len) {
         RUSP_SSL *s = rusp_tls_tab[fd];
         if (len <= 0) return 0;
         rt_ERR_clear_error();
@@ -185,7 +185,7 @@ module Rusp
       /* Loads libssl and the certificate; installs the hooks. 0 ok, -1
          error (rusp_tls_error says what), -2 no libssl could be loaded
          (rusp_tls_error names what was tried). */
-      long rusp_tls_setup(const char *libpath, const char *cert, const char *key) {
+      intptr_t rusp_tls_setup(const char *libpath, const char *cert, const char *key) {
         void *lib = 0;
         const char *path = libpath;
         if (libpath && libpath[0]) {
@@ -226,10 +226,10 @@ module Rusp
       /* The server's socket calls once TLS is set up (Native's methods of
          the same names call these, below): a descriptor with a session
          goes through OpenSSL, any other to the plain call. */
-      long rusp_tls_rd(long fd, void *buf, long cap) {
+      intptr_t rusp_tls_rd(intptr_t fd, void *buf, intptr_t cap) {
         return RUSP_TLS_FD(fd) ? rt_read(fd, buf, cap) : rusp_read(fd, buf, cap);
       }
-      long rusp_tls_wr(long fd, const char *p, long off, long len) {
+      intptr_t rusp_tls_wr(intptr_t fd, const char *p, intptr_t off, intptr_t len) {
         return RUSP_TLS_FD(fd) ? rt_write(fd, p + off, len) : rusp_write(fd, p, off, len);
       }
       /* rusp_writev2 (a response's head, then its body from its own bytes):
@@ -237,52 +237,52 @@ module Rusp
          other, answering as rusp_writev2 does (bytes taken, or -1 / -2 when
          nothing was). A run OpenSSL could not take whole is offered again
          from the same byte (the caller's next write starts there). */
-      long rusp_tls_wv2(long fd, const char *a, long aoff, long alen, const char *b, long boff, long blen) {
+      intptr_t rusp_tls_wv2(intptr_t fd, const char *a, intptr_t aoff, intptr_t alen, const char *b, intptr_t boff, intptr_t blen) {
         if (!RUSP_TLS_FD(fd)) return rusp_writev2(fd, a, aoff, alen, b, boff, blen);
         if (aoff < 0 || alen < 0 || boff < 0 || blen < 0) return -2;
-        long w = 0;
+        intptr_t w = 0;
         if (alen > 0) {
-          long r = rt_write(fd, a + aoff, alen);
+          intptr_t r = rt_write(fd, a + aoff, alen);
           if (r < 0) return r;
           if (r < alen) return r;
           w = r;
         }
         if (blen > 0) {
-          long r = rt_write(fd, b + boff, blen);
+          intptr_t r = rt_write(fd, b + boff, blen);
           if (r < 0) return w > 0 ? w : r;
           w += r;
         }
         return w;
       }
-      long rusp_tls_wr_all(const void *fds, long n, const char *p, long len, void *res) {
+      intptr_t rusp_tls_wr_all(const void *fds, intptr_t n, const char *p, intptr_t len, void *res) {
         const int32_t *fd = fds;
         int64_t *out = res;
-        for (long i = 0; i < n; i++) out[i] = rusp_tls_wr((long)fd[i], p, 0, len);
+        for (intptr_t i = 0; i < n; i++) out[i] = rusp_tls_wr((intptr_t)fd[i], p, 0, len);
         return 0;
       }
-      long rusp_tls_cl(long fd) {
+      intptr_t rusp_tls_cl(intptr_t fd) {
         if (RUSP_TLS_FD(fd)) rt_drop(fd);
         return rusp_close(fd);
       }
-      long rusp_tls_acc(long lfd) {
-        long c = rusp_accept(lfd);
+      intptr_t rusp_tls_acc(intptr_t lfd) {
+        intptr_t c = rusp_accept(lfd);
         if (c >= 0 && rusp_tls_ready) rt_accept(c);
         return c;
       }
-      long rusp_tls_acc_batch(long lfd, long pfd, void *out, long max) {
-        long n = rusp_accept_batch(lfd, pfd, out, max);
+      intptr_t rusp_tls_acc_batch(intptr_t lfd, intptr_t pfd, void *out, intptr_t max) {
+        intptr_t n = rusp_accept_batch(lfd, pfd, out, max);
         const int32_t *o = out;
-        if (rusp_tls_ready) for (long i = 0; i < n; i++) if (o[i] >= 0) rt_accept(o[i]);
+        if (rusp_tls_ready) for (intptr_t i = 0; i < n; i++) if (o[i] >= 0) rt_accept(o[i]);
         return n;
       }
       /* The WebSocket sockets' writes and closes (the C side writes their
          frames itself) go through OpenSSL as well. */
-      static long rt_ws_write(long fd, const char *p, long len) {
+      static intptr_t rt_ws_write(intptr_t fd, const char *p, intptr_t len) {
         return RUSP_TLS_FD(fd) ? rt_write(fd, p, len) : rusp_write(fd, p, 0, len);
       }
-      static long rt_ws_close(long fd) { return rusp_tls_cl(fd); }
-      long rusp_tls_ws_hooks(void) {
-        return rusp_ws_set_io((long)(intptr_t)&rt_ws_write, (long)(intptr_t)&rt_ws_close);
+      static intptr_t rt_ws_close(intptr_t fd) { return rusp_tls_cl(fd); }
+      intptr_t rusp_tls_ws_hooks(void) {
+        return rusp_ws_set_io((intptr_t)&rt_ws_write, (intptr_t)&rt_ws_close);
       }
       /* The last error, or the library loaded. */
       const char *rusp_tls_error(void) { return rt_err; }

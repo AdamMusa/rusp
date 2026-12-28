@@ -2,7 +2,7 @@
 
 ## 0.1.0.alpha4 (unreleased)
 
-Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby and downloads only what a command needs, the first time it needs it. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby, downloads only what a command needs, the first time it needs it, and runs on Windows itself, without WSL2. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
 
 ### The `rusp` command is Ruby
 
@@ -16,6 +16,15 @@ Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby and downloads only what a 
 - **Each download is one line saying what it is, its size and why** (`Downloading Spinel 5ce2007b398a with Fluxpinel (24.6 MB): rusp server needs it (once per Spinel revision)`), then its progress bar and the line saying it was verified. In 0.1.0.alpha3 the setup prompt listed every piece before one total ("Spinel compiler, framework, rusp command, SQLite: 34.5 MB"), which read as if SQLite alone were 34.5 MB, and it downloaded SQLite for apps that never use it. Checksums are still checked against the gem's toolchain.json.
 - `rusp check --fix` still installs everything the app in the current directory needs, up front (outside an app: Spinel), and **`rusp check --fix --all`** every piece and adapter gem, for CI images and offline use. `RUSP_NO_DOWNLOAD=1` refuses every download.
 - `rusp_linter` and `rusp_console`, which every new app's Gemfile names, are now published to RubyGems with the other gems (they ship inside the `rusp` gem too).
+
+### Windows, natively
+
+- **`gem install rusp --pre` on a Windows Ruby** (RubyInstaller with its Devkit, or MSYS2's UCRT64 Ruby) now installs a working `rusp`: `rusp new`, `generate`, `db:migrate`, `console`, `server` and `build` run in PowerShell or an MSYS2 shell, and the built app is `bin\myapp.exe`. Before, a Windows Ruby was told to use WSL2, which still works as it did.
+- **A prebuilt `windows-x86_64` toolchain**: Spinel with Fluxpinel, and SQLite, built with MinGW-w64 gcc against the UCRT and checked to load only Windows' own DLLs. A built app links statically and needs no MinGW DLL beside it.
+- **`rusp server` on Fluxpinel**, as on macOS and Linux, except that a change restarts the interpreter (Windows has no `SIGHUP` to send it); Rusp's SQLite DLL is found through `PATH`.
+- **Serving**: one process, its event loops on threads (`RUSP_THREADS`), under a supervisor that restarts it when it crashes with the POSIX supervisor's backoff and restart limits, and turns Ctrl-C, Ctrl-Break and closing the console into a graceful stop. Worker processes, elastic workers and zero-downtime reload are not on Windows yet.
+- **Rusp's C carries integers as `intptr_t`**, not `long`: under Windows' LLP64 model `long` is 32 bits, which cut pointers, clocks and byte counts. On macOS and Linux `intptr_t` is `long`: the same machine code.
+- Release CI runs the install test on Windows too (`gem install`, `rusp check --fix`, `new`, scaffold, `db:migrate`, `rusp server`, `build`, serve). See docs/windows.md for where Windows stands and its design.
 
 ### Added
 
@@ -52,7 +61,7 @@ Apps written for the previous `Rusp::Live` keep working without changes: the sam
 
 - **An app pinned to an older Rusp whose toolchain does not start here** (a Linux toolchain from before 0.1.0.alpha3 needs libcrypt.so.1, libffi and OpenSSL as shared libraries) now stops with one message saying so, and `rusp check --fix` moves it to this version, as `rusp upgrade` does.
 - `rusp server` says why the app stopped (its exit status; when Fluxpinel itself cannot start, the missing library and the package that provides it) and that it starts again on the next save.
-- `rusp console` says in one line when IRB does not load on Fluxpinel. Spinel is pinned at 799b7fce2d35, whose Fluxpinel finds its IRB libraries in the tree it was unpacked in; `cli/spinel_install.sh` fetches only the commit it builds.
+- `rusp console` says in one line when IRB does not load on Fluxpinel. Spinel is pinned at 49eda357b122 (799b7fce2d35 and its Windows port), whose Fluxpinel finds its IRB libraries in the tree it was unpacked in; `cli/spinel_install.sh` fetches only the commit it builds.
 - **`/admin`, `/dashboard` and `/jobs` on a new app's first run.** In 0.1.0.alpha3 they answered a bare "Not Found": the dashboard lived at `/rusp/dashboard`, the job monitor had no page and the admin panel needed `rusp generate admin` first. A new app's `config/routes.rb` now mounts all three (`mount Rusp::Admin => "/admin"`, and so on). Signed out, each sends you to the admin's login page, which says how to make the first admin (`bin/rusp admin:create you@example.com`); with no data yet each shows an empty state that says what to do next ("No jobs yet. Enqueue one with `bin/rusp generate job Cleanup`, then `CleanupJob.perform_later`"). In production they stay behind the admin login.
 - **Error pages.** A new app's `public/400.html`, `404.html`, `422.html` and `500.html` are plain, centered pages: the status beside a short title ("404 | Page not found", "500 | Something went wrong"), one line of explanation and a link home, in light and dark, each a self-contained file (no external assets). `rusp check --fix`, which `rusp upgrade` runs, adds the pages an app lacks and replaces those still as an older `rusp new` wrote them; a page you edited is kept.
 - **Development's error pages.** In development a browser no longer gets a bare "Not Found" or a text backtrace. An unknown path shows the 404 page with the request and the app's routes (at `/admin`, `/dashboard`, `/jobs` or `/mail`, also the line that mounts that tool); an exception shows the 500 page with the exception and its backtrace, to this machine only. API clients still get JSON and other clients plain text.
@@ -152,7 +161,7 @@ Rusp is a Ruby full-stack framework with the conventions of Rails. [Spinel](http
 
 ### Install
 
-You need macOS or Linux, Ruby 3.1 or newer (only to install the gem) and a C compiler: `xcode-select --install` on macOS, or `build-essential` on Debian and Ubuntu.
+You need macOS, Linux or Windows with WSL2, Ruby 3.1 or newer (only to install the gem) and a C compiler: `xcode-select --install` on macOS, or `build-essential` on Debian and Ubuntu (WSL2's included).
 
 ```sh
 gem install rusp --pre   # an alpha: --pre installs prereleases
@@ -174,7 +183,7 @@ Prebuilt toolchains (the Spinel compiler with its Fluxpinel interpreter, the `ru
 - Linux x86_64
 - Linux arm64
 
-On those platforms `rusp check --fix` downloads the toolchain and compiles nothing. Every download is checked against the sha256 recorded in the gem before it is unpacked. On any other platform `rusp check --fix` builds the toolchain from source, which takes several minutes. Windows is not supported; WSL2 is untested.
+On those platforms `rusp check --fix` downloads the toolchain and compiles nothing. Every download is checked against the sha256 recorded in the gem before it is unpacked. On any other platform `rusp check --fix` builds the toolchain from source, which takes several minutes. On Windows, Rusp runs under WSL2 with the Linux x86_64 toolchain, which CI checks there (`gem install`, `rusp check --fix`, `rusp new`, a scaffold, `rusp server`, `rusp build` and the built app serving); see `docs/installation.md#windows`. Windows itself, without WSL2, is not supported yet.
 
 ### What's in the gem
 

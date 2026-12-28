@@ -307,7 +307,8 @@ class SecurityTest < Rusp::TestCase
   end
 
   def test_multipart_temp_files_are_private_and_removed_on_errors
-    dir = "/tmp/rusp-unit-uploads-" + SecureRandom.hex(4) # (/private/tmp is macOS only)
+    base = RUBY_PLATFORM.include?("mingw") ? ENV["TEMP"].to_s.tr("\\", "/") : "/tmp" # (/private/tmp is macOS only)
+    dir = base.chomp("/") + "/rusp-unit-uploads-" + SecureRandom.hex(4)
     Dir.mkdir(dir)
     old = ENV["TMPDIR"]
     ENV["TMPDIR"] = dir
@@ -317,7 +318,7 @@ class SecurityTest < Rusp::TestCase
     m = Rusp::Multipart.parse(ok, "B")
     files = Dir.children(dir)
     assert_equal 1, files.size
-    assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8)
+    assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8) unless RUBY_PLATFORM.include?("mingw") # (Windows: no POSIX modes)
     m.cleanup
     bad = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n#{big}\r\n--B\r\nX: y\r\n\r\nno name\r\n--B--\r\n"
     assert_raises(Rusp::BadRequest) { Rusp::Multipart.parse(bad, "B") }

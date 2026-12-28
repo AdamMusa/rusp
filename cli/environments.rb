@@ -660,7 +660,7 @@ module RuspCLI
 
   #: () -> String
   def self.release_binary_path
-    BIN_SCRIPTS.include?(app_name) ? "build/#{app_name}" : "bin/#{app_name}"
+    exe(BIN_SCRIPTS.include?(app_name) ? "build/#{app_name}" : "bin/#{app_name}")
   end
 
   # config/application.rb: the Application class (settings for every

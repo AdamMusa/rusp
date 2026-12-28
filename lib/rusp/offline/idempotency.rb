@@ -68,13 +68,13 @@ module Rusp
         return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
       }
 
-      static rusp_idem_head *rusp_idem_hd(long base) { return (rusp_idem_head *)(intptr_t)base; }
+      static rusp_idem_head *rusp_idem_hd(intptr_t base) { return (rusp_idem_head *)(intptr_t)base; }
 
-      static rusp_idem_set *rusp_idem_setp(long base, int64_t i) {
+      static rusp_idem_set *rusp_idem_setp(intptr_t base, int64_t i) {
         return (rusp_idem_set *)((char *)(intptr_t)base + sizeof(rusp_idem_head)) + i;
       }
 
-      static rusp_idem_slot *rusp_idem_slotp(long base, int64_t i) {
+      static rusp_idem_slot *rusp_idem_slotp(intptr_t base, int64_t i) {
         rusp_idem_head *h = rusp_idem_hd(base);
         char *slots = (char *)(intptr_t)base + sizeof(rusp_idem_head) + sizeof(rusp_idem_set) * (size_t)h->sets;
         return (rusp_idem_slot *)(slots + (size_t)i * (size_t)h->slot_bytes);
@@ -82,7 +82,7 @@ module Rusp
 
       /* Makes the table: `sets` sets of 8 slots, `data_max` response bytes
          each. 0 if the memory cannot be mapped. */
-      long rusp_idem_create(long sets, long data_max) {
+      intptr_t rusp_idem_create(intptr_t sets, intptr_t data_max) {
         if (sets < 1) sets = 1;
         if (data_max < 256) data_max = 256;
         size_t slot = (sizeof(rusp_idem_slot) + (size_t)data_max + 1 + 63) & ~(size_t)63;
@@ -100,18 +100,18 @@ module Rusp
         h->sets = sets;
         h->data_max = data_max;
         h->slot_bytes = (int64_t)slot;
-        return (long)(intptr_t)p;
+        return (intptr_t)(intptr_t)p;
       }
 
       /* FNV-1a over n bytes, continuing from h (0: start a new hash). */
-      long rusp_idem_hash(const char *s, long n, long h) {
+      intptr_t rusp_idem_hash(const char *s, intptr_t n, intptr_t h) {
         uint64_t x = h ? (uint64_t)h : 0xcbf29ce484222325ull;
-        for (long i = 0; i < n; i++) { x ^= (uint8_t)s[i]; x *= 0x100000001b3ull; }
+        for (intptr_t i = 0; i < n; i++) { x ^= (uint8_t)s[i]; x *= 0x100000001b3ull; }
         x ^= (uint64_t)n;
-        return (long)(x ? x : 1);
+        return (intptr_t)(x ? x : 1);
       }
 
-      static uint64_t rusp_idem_khash(long base, const char *key, long klen) {
+      static uint64_t rusp_idem_khash(intptr_t base, const char *key, intptr_t klen) {
         uint64_t x = (uint64_t)rusp_idem_hash(key, klen, 0) ^ rusp_idem_hd(base)->seed;
         x *= 0x9E3779B97F4A7C15ull;
         return x ? x : 1;
@@ -133,7 +133,7 @@ module Rusp
       static void rusp_idem_unlock(rusp_idem_set *s) { __atomic_store_n(&s->lock, 0, __ATOMIC_RELEASE); }
 
       /* The slot of `key` in its set (live entries only), or -1. */
-      static int64_t rusp_idem_find(long base, int64_t set, uint64_t kh, const char *key, long klen, int64_t now) {
+      static int64_t rusp_idem_find(intptr_t base, int64_t set, uint64_t kh, const char *key, intptr_t klen, int64_t now) {
         for (int i = 0; i < RUSP_IDEM_WAYS; i++) {
           int64_t si = set * RUSP_IDEM_WAYS + i;
           rusp_idem_slot *sl = rusp_idem_slotp(base, si);
@@ -147,7 +147,7 @@ module Rusp
          slot << 3 | code: 1 claimed (run the request; the claim lasts run_ms),
          2 done (replay the kept response), 3 running elsewhere, 4 used by a
          different request, 5 no slot free, 6 not a usable key. */
-      long rusp_idem_claim(long base, const char *key, long klen, long fh, long run_ms) {
+      intptr_t rusp_idem_claim(intptr_t base, const char *key, intptr_t klen, intptr_t fh, intptr_t run_ms) {
         if (!base || klen <= 0 || klen > RUSP_IDEM_KEYMAX) return 6;
         rusp_idem_head *h = rusp_idem_hd(base);
         uint64_t kh = rusp_idem_khash(base, key, klen);
@@ -155,12 +155,12 @@ module Rusp
         rusp_idem_set *st = rusp_idem_setp(base, set);
         if (!rusp_idem_lock(st)) return 5;
         int64_t now = rusp_idem_now();
-        long out;
+        intptr_t out;
         int64_t hit = rusp_idem_find(base, set, kh, key, klen, now);
         if (hit >= 0) {
           rusp_idem_slot *sl = rusp_idem_slotp(base, hit);
           int code = sl->state == 1 ? 3 : (sl->fhash == (uint64_t)fh ? 2 : 4);
-          out = (long)(hit << 3) | code;
+          out = (intptr_t)(hit << 3) | code;
         } else {
           int64_t victim = -1, vexp = INT64_MAX;
           for (int i = 0; i < RUSP_IDEM_WAYS; i++) {
@@ -180,7 +180,7 @@ module Rusp
             sl->dlen = 0;
             sl->expires = now + (run_ms > 0 ? run_ms : 60000);
             sl->state = 1;
-            out = (long)(victim << 3) | 1;
+            out = (intptr_t)(victim << 3) | 1;
           }
         }
         rusp_idem_unlock(st);
@@ -189,8 +189,8 @@ module Rusp
 
       /* Ends the running claim on `key`: keeps head+body for ttl_ms (head
          only if both do not fit). 1 kept whole, 2 head only, 0 no claim. */
-      long rusp_idem_complete(long base, const char *key, long klen, const char *head, long hlen,
-                              const char *body, long blen, long ttl_ms) {
+      intptr_t rusp_idem_complete(intptr_t base, const char *key, intptr_t klen, const char *head, intptr_t hlen,
+                              const char *body, intptr_t blen, intptr_t ttl_ms) {
         if (!base || klen <= 0 || klen > RUSP_IDEM_KEYMAX) return 0;
         rusp_idem_head *h = rusp_idem_hd(base);
         uint64_t kh = rusp_idem_khash(base, key, klen);
@@ -198,7 +198,7 @@ module Rusp
         rusp_idem_set *st = rusp_idem_setp(base, set);
         if (!rusp_idem_lock(st)) return 0;
         int64_t now = rusp_idem_now();
-        long out = 0;
+        intptr_t out = 0;
         int64_t hit = rusp_idem_find(base, set, kh, key, klen, now);
         if (hit >= 0 && rusp_idem_slotp(base, hit)->state == 1) {
           rusp_idem_slot *sl = rusp_idem_slotp(base, hit);
@@ -220,7 +220,7 @@ module Rusp
       }
 
       /* Drops the running claim on `key` (the request may run again). */
-      long rusp_idem_release(long base, const char *key, long klen) {
+      intptr_t rusp_idem_release(intptr_t base, const char *key, intptr_t klen) {
         if (!base || klen <= 0 || klen > RUSP_IDEM_KEYMAX) return 0;
         rusp_idem_head *h = rusp_idem_hd(base);
         uint64_t kh = rusp_idem_khash(base, key, klen);
@@ -228,7 +228,7 @@ module Rusp
         rusp_idem_set *st = rusp_idem_setp(base, set);
         if (!rusp_idem_lock(st)) return 0;
         int64_t hit = rusp_idem_find(base, set, kh, key, klen, rusp_idem_now());
-        long out = 0;
+        intptr_t out = 0;
         if (hit >= 0 && rusp_idem_slotp(base, hit)->state == 1) {
           rusp_idem_slotp(base, hit)->state = 0;
           out = 1;
@@ -239,8 +239,8 @@ module Rusp
 
       /* The kept response of `key` (flag byte first), "" when there is none. */
       static _Thread_local char *rusp_idem_buf;
-      static _Thread_local long rusp_idem_cap;
-      const char *rusp_idem_fetch(long base, const char *key, long klen) {
+      static _Thread_local intptr_t rusp_idem_cap;
+      const char *rusp_idem_fetch(intptr_t base, const char *key, intptr_t klen) {
         sp_ffi_bin_len = 0;
         if (!base || klen <= 0 || klen > RUSP_IDEM_KEYMAX) return "";
         rusp_idem_head *h = rusp_idem_hd(base);
@@ -249,10 +249,10 @@ module Rusp
         rusp_idem_set *st = rusp_idem_setp(base, set);
         if (!rusp_idem_lock(st)) return "";
         int64_t hit = rusp_idem_find(base, set, kh, key, klen, rusp_idem_now());
-        long n = 0;
+        intptr_t n = 0;
         if (hit >= 0 && rusp_idem_slotp(base, hit)->state == 2) {
           rusp_idem_slot *sl = rusp_idem_slotp(base, hit);
-          n = (long)sl->dlen;
+          n = (intptr_t)sl->dlen;
           if (n > rusp_idem_cap) {
             char *nb = realloc(rusp_idem_buf, (size_t)n);
             if (nb) { rusp_idem_buf = nb; rusp_idem_cap = n; } else n = 0;
@@ -265,11 +265,11 @@ module Rusp
       }
 
       /* Live entries (running or done): tests and the dashboard. */
-      long rusp_idem_count(long base) {
+      intptr_t rusp_idem_count(intptr_t base) {
         if (!base) return 0;
         rusp_idem_head *h = rusp_idem_hd(base);
         int64_t now = rusp_idem_now();
-        long n = 0;
+        intptr_t n = 0;
         for (int64_t i = 0; i < h->sets * RUSP_IDEM_WAYS; i++) {
           rusp_idem_slot *sl = rusp_idem_slotp(base, i);
           if (sl->state != 0 && sl->expires > now) n++;
@@ -278,9 +278,9 @@ module Rusp
       }
 
       /* The set a key maps to (tests). */
-      long rusp_idem_set_of(long base, const char *key, long klen) {
+      intptr_t rusp_idem_set_of(intptr_t base, const char *key, intptr_t klen) {
         if (!base) return -1;
-        return (long)((rusp_idem_khash(base, key, klen) >> 33) % (uint64_t)rusp_idem_hd(base)->sets);
+        return (intptr_t)((rusp_idem_khash(base, key, klen) >> 33) % (uint64_t)rusp_idem_hd(base)->sets);
       }
     C
     ffi_func :rusp_idem_create, [:long, :long], :long

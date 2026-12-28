@@ -28,12 +28,16 @@ if [ "$1" = "stub" ]; then
   if [ "$2" = "shared" ]; then
     case "$(uname -s)" in
       Darwin) SO="$OUT/librusp_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/librusp_sqlite3.dylib" ;;
+      MINGW*|MSYS*) SO="$OUT/librusp_sqlite3.dll"; SOFLAGS="-shared" ;;
       *) SO="$OUT/librusp_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
     esac
     [ -f "$SO" ] && [ "$(cat "$OUT/stamp.shared" 2>/dev/null)" = "$STAMP" ] && exit 0
+    # (under its own name, then moved: below)
+    rm -rf "$OUT/so.$$" && mkdir -p "$OUT/so.$$"
     # shellcheck disable=SC2086
-    $CC -O2 $SOFLAGS "$STUB" -o "$SO.tmp.$$"
-    mv -f "$SO.tmp.$$" "$SO"
+    $CC -O2 $SOFLAGS "$STUB" -o "$OUT/so.$$/${SO##*/}"
+    mv -f "$OUT/so.$$/${SO##*/}" "$SO"
+    rmdir "$OUT/so.$$"
     printf '%s' "$STAMP" > "$OUT/stamp.shared"
     exit 0
   fi
@@ -63,7 +67,7 @@ fi
 # first (cli/toolchain.rb).
 if [ ! -f "$SRC" ]; then
   case "$1" in
-    shared) for so in "$OUT/librusp_sqlite3.dylib" "$OUT/librusp_sqlite3.so"; do [ -f "$so" ] && exit 0; done ;;
+    shared) for so in "$OUT/librusp_sqlite3.dylib" "$OUT/librusp_sqlite3.so" "$OUT/librusp_sqlite3.dll"; do [ -f "$so" ] && exit 0; done ;;
     *) [ -f "$LIB" ] && exit 0 ;;
   esac
   echo "rusp: $SRC is missing (the rusp gem downloads SQLite when an app needs it)" >&2
@@ -85,6 +89,7 @@ STAMP="$CC $FLAGS $(cksum < "$SRC")"
 if [ "$1" = "shared" ]; then
   case "$(uname -s)" in
     Darwin) SO="$OUT/librusp_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/librusp_sqlite3.dylib" ;;
+    MINGW*|MSYS*) SO="$OUT/librusp_sqlite3.dll"; SOFLAGS="-shared" ;;
     *) SO="$OUT/librusp_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
   esac
   if [ -f "$SO" ] && [ "$(cat "$OUT/stamp.shared" 2>/dev/null)" = "$STAMP" ]; then
@@ -92,9 +97,14 @@ if [ "$1" = "shared" ]; then
   fi
   mkdir -p "$OUT"
   echo "rusp: compiling SQLite as a shared library (once, for rusp server) -> $SO" >&2
+  # (linked under its own name in a directory of its own, then moved: a
+  # Windows DLL keeps the name it was linked as, and a DLL linked against
+  # it imports from that name)
+  rm -rf "$OUT/so.$$" && mkdir -p "$OUT/so.$$"
   # shellcheck disable=SC2086
-  $CC $FLAGS $SOFLAGS "$SRC" -o "$SO.tmp.$$"
-  mv -f "$SO.tmp.$$" "$SO"
+  $CC $FLAGS $SOFLAGS "$SRC" -o "$OUT/so.$$/${SO##*/}"
+  mv -f "$OUT/so.$$/${SO##*/}" "$SO"
+  rmdir "$OUT/so.$$"
   printf '%s' "$STAMP" > "$OUT/stamp.shared"
   exit 0
 fi
@@ -103,11 +113,11 @@ if [ -f "$LIB" ] && [ "$(cat "$LIB.stamp" 2>/dev/null)" = "$STAMP" ]; then
 fi
 mkdir -p "$OUT"
 echo "rusp: compiling SQLite $(sed -n 's/^#define SQLITE_VERSION  *"\(.*\)"/\1/p' "$ROOT/vendor/sqlite/sqlite3.h") (once) -> ${LIB#$ROOT/}" >&2
-TMP="$OUT/tmp.$$"
+PART="$OUT/tmp.$$" # (not TMP: an exported TMP is where the compiler writes its own temporary files)
 # shellcheck disable=SC2086
-$CC $FLAGS -c "$SRC" -o "$TMP.o"
-rm -f "$TMP.a"
-ar rcs "$TMP.a" "$TMP.o"
-rm -f "$TMP.o"
-mv -f "$TMP.a" "$LIB"
+$CC $FLAGS -c "$SRC" -o "$PART.o"
+rm -f "$PART.a"
+ar rcs "$PART.a" "$PART.o"
+rm -f "$PART.o"
+mv -f "$PART.a" "$LIB"
 printf '%s' "$STAMP" > "$LIB.stamp"

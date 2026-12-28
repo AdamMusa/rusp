@@ -58,7 +58,7 @@ module Rusp
       }
 
       /* Is the field name p[0, n) "host", in any case? */
-      static inline int rusp_is_host(const unsigned char *p, long n) {
+      static inline int rusp_is_host(const unsigned char *p, intptr_t n) {
         return n == 4 && (p[0] | 32) == 'h' && (p[1] | 32) == 'o' && (p[2] | 32) == 's' && (p[3] | 32) == 't';
       }
 
@@ -66,20 +66,20 @@ module Rusp
          CRLF that ends it (Native.rusp_head_end), so s[e .. e + 3] are in
          bounds and every read below stays below s + e + 2.
          1 yes, 0 malformed, -1 more than max_fields field lines. */
-      long rusp_head_valid(const char *s, long off, long e, long max_fields) {
+      intptr_t rusp_head_valid(const char *s, intptr_t off, intptr_t e, intptr_t max_fields) {
         const unsigned char *p = (const unsigned char *)s + off;
         const unsigned char *end = (const unsigned char *)s + e + 2;
         /* the request line: no control bytes (SP separates its parts) */
         p = rusp_ctl(p, end);
         if (p >= end || *p != 13 || p[1] != 10) return 0;
         p += 2;
-        long fields = 0, hosts = 0;
+        intptr_t fields = 0, hosts = 0;
         while (p < end) {
           if (++fields > max_fields) return -1;
           const unsigned char *name = p;
           while (p < end && rusp_tchar[*p]) p++;
           if (p == name || p >= end || *p != ':') return 0; /* obs-fold, bad name, no colon */
-          if (rusp_is_host(name, (long)(p - name)) && ++hosts > 1) return 0; /* a second Host */
+          if (rusp_is_host(name, (intptr_t)(p - name)) && ++hosts > 1) return 0; /* a second Host */
           p++;
           for (;;) {
             p = rusp_ctl(p, end);
@@ -102,29 +102,29 @@ module Rusp
          before the head's end has arrived.
          Answers the offset of the ending CRLF CRLF, or -1 more bytes are
          needed, -2 malformed (400), -3 more than max_fields lines (431). */
-      static _Thread_local long rusp_hp_info = -1; /* per event loop: RUSP_THREADS */
-      long rusp_head_parse(const char *s, long off, long len, long max_fields) {
+      static _Thread_local intptr_t rusp_hp_info = -1; /* per event loop: RUSP_THREADS */
+      intptr_t rusp_head_parse(const char *s, intptr_t off, intptr_t len, intptr_t max_fields) {
         const unsigned char *b = (const unsigned char *)s + off;
         const unsigned char *end = (const unsigned char *)s + len;
         /* the request line: no control bytes (SP separates its parts) */
         const unsigned char *p = rusp_ctl(b, end);
         if (p + 1 >= end) return -1;
         if (*p != 13 || p[1] != 10) return 0 - 2;
-        long none = 0xFFFFF, le = (long)(p - b), sp1 = none, sp2 = none;
+        intptr_t none = 0xFFFFF, le = (intptr_t)(p - b), sp1 = none, sp2 = none;
         const unsigned char *a = memchr(b, ' ', (size_t)le);
         if (a) {
-          sp1 = (long)(a - b);
+          sp1 = (intptr_t)(a - b);
           const unsigned char *c = memchr(a + 1, ' ', (size_t)(p - a - 1));
-          if (c) sp2 = (long)(c - b);
+          if (c) sp2 = (intptr_t)(c - b);
         }
         p += 2;
-        long fields = 0, framing = 0, hosts = 0;
+        intptr_t fields = 0, framing = 0, hosts = 0;
         for (;;) {
           if (p + 1 >= end) return -1;
           if (*p == 13) {
             if (p[1] != 10) return 0 - 2;
-            long e = (long)(p - 2 - (const unsigned char *)s);
-            long hb = hosts == 1 ? 1 : hosts > 1 ? 2 : 0;
+            intptr_t e = (intptr_t)(p - 2 - (const unsigned char *)s);
+            intptr_t hb = hosts == 1 ? 1 : hosts > 1 ? 2 : 0;
             rusp_hp_info = e - off >= 0xFFFFF ? -1 : (le | (sp1 << 20) | (sp2 << 40) | (framing << 60) | (hb << 61));
             return e;
           }
@@ -135,7 +135,7 @@ module Rusp
           while (p < end && rusp_tchar[*p]) p++;
           if (p >= end) return -1;
           if (p == name || *p != ':') return 0 - 2; /* obs-fold, bad name, no colon */
-          if (rusp_is_host(name, (long)(p - name)) && ++hosts > 1) return 0 - 2; /* a second Host */
+          if (rusp_is_host(name, (intptr_t)(p - name)) && ++hosts > 1) return 0 - 2; /* a second Host */
           p++;
           for (;;) {
             p = rusp_ctl(p, end);
@@ -155,24 +155,24 @@ module Rusp
          (0xFFFFF: none), bit 60 a field line starting with C, c, T or t,
          bits 61-62 the Host fields (0 none, 1 one, 2 more than one);
          -1 when the head is too large to encode. */
-      long rusp_head_info(void) { return rusp_hp_info; }
+      intptr_t rusp_head_info(void) { return rusp_hp_info; }
 
       /* Response fields (Response#write_to): a value may not hold CR, LF or
          NUL (it would end the line or the head: header injection, response
          splitting); a name is also non-empty with no colon or space. One
          pass over the bytes, instead of a String#index call per byte value. */
-      long rusp_resp_value_ok(const char *v, long n) {
+      intptr_t rusp_resp_value_ok(const char *v, intptr_t n) {
         const unsigned char *p = (const unsigned char *)v;
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = p[i];
           if (c <= 13 && (c == 13 || c == 10 || c == 0)) return 0;
         }
         return 1;
       }
-      long rusp_resp_name_ok(const char *k, long n) {
+      intptr_t rusp_resp_name_ok(const char *k, intptr_t n) {
         const unsigned char *p = (const unsigned char *)k;
         if (n <= 0) return 0;
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = p[i];
           if (c <= 58 && (c == 58 || c == 32 || c == 13 || c == 10 || c == 0)) return 0;
         }

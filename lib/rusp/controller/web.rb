@@ -830,28 +830,28 @@ module Rusp
       #include <stdio.h>
       #define RUSP_CG_SLOTS 65536
       void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
-      long rusp_cg_create(void) {
+      intptr_t rusp_cg_create(void) {
         static int made; /* one table per cache store, in the order they are made */
         char tag[24];
         snprintf(tag, sizeof tag, "cg%d", made++);
-        return (long)(intptr_t)rusp_shared_map(tag, sizeof(uint64_t) * (RUSP_CG_SLOTS + 1), NULL);
+        return (intptr_t)(intptr_t)rusp_shared_map(tag, sizeof(uint64_t) * (RUSP_CG_SLOTS + 1), NULL);
       }
       /* The generation of the key whose hash is h: its slot's plus clear's
          (both only grow, so the sum moves whenever either does). */
-      long rusp_cg_get(long base, long h) {
+      intptr_t rusp_cg_get(intptr_t base, intptr_t h) {
         if (!base) return 0;
         uint64_t *t = (uint64_t *)(intptr_t)base;
-        return (long)(__atomic_load_n(&t[0], __ATOMIC_ACQUIRE) + __atomic_load_n(&t[1 + ((uint64_t)h & (RUSP_CG_SLOTS - 1))], __ATOMIC_ACQUIRE));
+        return (intptr_t)(__atomic_load_n(&t[0], __ATOMIC_ACQUIRE) + __atomic_load_n(&t[1 + ((uint64_t)h & (RUSP_CG_SLOTS - 1))], __ATOMIC_ACQUIRE));
       }
       /* Moves the slot of the key whose hash is h (any value, negative too). */
-      long rusp_cg_bump(long base, long h) {
+      intptr_t rusp_cg_bump(intptr_t base, intptr_t h) {
         if (!base) return 0;
         uint64_t *t = (uint64_t *)(intptr_t)base;
         __atomic_add_fetch(&t[1 + ((uint64_t)h & (RUSP_CG_SLOTS - 1))], 1, __ATOMIC_ACQ_REL);
         return 0;
       }
       /* Moves every key's generation (clear). */
-      long rusp_cg_clear(long base) {
+      intptr_t rusp_cg_clear(intptr_t base) {
         if (!base) return 0;
         __atomic_add_fetch(&((uint64_t *)(intptr_t)base)[0], 1, __ATOMIC_ACQ_REL);
         return 0;

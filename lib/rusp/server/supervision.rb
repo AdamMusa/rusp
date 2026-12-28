@@ -129,6 +129,7 @@ module Rusp
   module SupervisionNative
     ffi_source <<~C
       #include <stdint.h>
+      #include <inttypes.h>
       #include <string.h>
       #include <signal.h>
       #include <errno.h>
@@ -201,39 +202,39 @@ module Rusp
       }
 
       void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
-      long rusp_sv_create(void) {
+      intptr_t rusp_sv_create(void) {
         int fresh = 1;
         void *p = rusp_shared_map("sv", sizeof(sv_board), &fresh);
         if (!p) return 0;
-        if (!fresh) return (long)(intptr_t)p;
+        if (!fresh) return (intptr_t)(intptr_t)p;
         /* (a new anonymous mapping reads as zeros: no memset, which would make
            this process pay for every page of the board) */
         ((sv_board *)p)->magic = 0x52757370535631ULL;
-        return (long)(intptr_t)p;
+        return (intptr_t)(intptr_t)p;
       }
 
-      long rusp_sv_beat(long base, long slot) {
+      intptr_t rusp_sv_beat(intptr_t base, intptr_t slot) {
         if (!base || slot < 0 || slot >= SV_BEATS) return 0;
         __atomic_store_n(&((sv_board *)(intptr_t)base)->beats[slot], sv_now_ms() + 1, __ATOMIC_RELAXED);
         return 1;
       }
 
-      long rusp_sv_beat_reset(long base, long slot) {
+      intptr_t rusp_sv_beat_reset(intptr_t base, intptr_t slot) {
         if (!base || slot < 0 || slot >= SV_BEATS) return 0;
         __atomic_store_n(&((sv_board *)(intptr_t)base)->beats[slot], 0, __ATOMIC_RELAXED);
         return 1;
       }
 
       /* ms since the slot's last heartbeat; -1 if it never beat. */
-      long rusp_sv_beat_age(long base, long slot) {
+      intptr_t rusp_sv_beat_age(intptr_t base, intptr_t slot) {
         if (!base || slot < 0 || slot >= SV_BEATS) return -1;
         int64_t b = __atomic_load_n(&((sv_board *)(intptr_t)base)->beats[slot], __ATOMIC_RELAXED);
         if (b == 0) return -1;
         int64_t age = sv_now_ms() + 1 - b;
-        return (long)(age < 0 ? 0 : age);
+        return (intptr_t)(age < 0 ? 0 : age);
       }
 
-      long rusp_sv_publish(long base, const char *text, long tlen, const char *reason, long rlen, long failed) {
+      intptr_t rusp_sv_publish(intptr_t base, const char *text, intptr_t tlen, const char *reason, intptr_t rlen, intptr_t failed) {
         if (!base) return 0;
         sv_board *b = (sv_board *)(intptr_t)base;
         if (tlen > SV_TEXT) tlen = SV_TEXT;
@@ -248,7 +249,7 @@ module Rusp
         return 1;
       }
 
-      static const char *sv_copy(long base, int which) {
+      static const char *sv_copy(intptr_t base, int which) {
         sv_out[0] = 0;
         if (!base) return sv_out;
         sv_board *b = (sv_board *)(intptr_t)base;
@@ -266,24 +267,24 @@ module Rusp
         return sv_out;
       }
 
-      const char *rusp_sv_text(long base) { return sv_copy(base, 0); }
-      const char *rusp_sv_reason(long base) { return sv_copy(base, 1); }
+      const char *rusp_sv_text(intptr_t base) { return sv_copy(base, 0); }
+      const char *rusp_sv_reason(intptr_t base) { return sv_copy(base, 1); }
 
-      long rusp_sv_failed(long base) {
+      intptr_t rusp_sv_failed(intptr_t base) {
         if (!base) return 0;
-        return (long)__atomic_load_n(&((sv_board *)(intptr_t)base)->failed, __ATOMIC_SEQ_CST);
+        return (intptr_t)__atomic_load_n(&((sv_board *)(intptr_t)base)->failed, __ATOMIC_SEQ_CST);
       }
 
       /* 1 when a process with this pid exists (`bin/<app> supervisor`). */
-      long rusp_sv_pid_alive(long pid) {
+      intptr_t rusp_sv_pid_alive(intptr_t pid) {
         if (pid <= 0) return 0;
         return kill((pid_t)pid, 0) == 0 || errno == EPERM ? 1 : 0;
       }
 
-      long rusp_sv_beats_max(void) { return SV_BEATS; }
+      intptr_t rusp_sv_beats_max(void) { return SV_BEATS; }
 
       /* A worker's heartbeat: one store per housekeeping tick of its loop. */
-      long rusp_sv_wbeat(long base, long slot, long now) {
+      intptr_t rusp_sv_wbeat(intptr_t base, intptr_t slot, intptr_t now) {
         if (base && slot >= 0 && slot < SV_WORKERS) ((sv_board *)(intptr_t)base)->wbeats[slot] = now;
         return 0;
       }
@@ -297,7 +298,7 @@ module Rusp
         if (sv_chld_fd >= 0) { char c = 2; ssize_t w = write(sv_chld_fd, &c, 1); (void)w; }
         errno = e;
       }
-      long rusp_sv_sigchld(long fd) {
+      intptr_t rusp_sv_sigchld(intptr_t fd) {
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
         sigemptyset(&sa.sa_mask);
@@ -314,17 +315,17 @@ module Rusp
       #include <libproc.h>
       #include <mach/mach_time.h>
       #endif
-      long rusp_sv_cpu_ms(long pid) {
+      intptr_t rusp_sv_cpu_ms(intptr_t pid) {
       #if defined(__APPLE__)
         struct rusage_info_v2 ri;
         if (proc_pid_rusage((int)pid, RUSAGE_INFO_V2, (rusage_info_t *)&ri) != 0) return -1;
         static mach_timebase_info_data_t tb;
         if (tb.denom == 0) mach_timebase_info(&tb);
         uint64_t t = ri.ri_user_time + ri.ri_system_time; /* mach time units */
-        return (long)(t * tb.numer / tb.denom / 1000000ULL);
+        return (intptr_t)(t * tb.numer / tb.denom / 1000000ULL);
       #else
         char path[64], buf[1024];
-        snprintf(path, sizeof path, "/proc/%ld/stat", pid);
+        snprintf(path, sizeof path, "/proc/%" PRIdPTR "/stat", pid);
         FILE *f = fopen(path, "r");
         if (!f) return -1;
         size_t n = fread(buf, 1, sizeof buf - 1, f);
@@ -332,16 +333,16 @@ module Rusp
         buf[n] = 0;
         char *p = strrchr(buf, ')'); /* after the command name */
         if (!p) return -1;
-        unsigned long ut = 0, st = 0;
+        uintptr_t ut = 0, st = 0;
         /* state ppid pgrp session tty tpgid flags minflt cminflt majflt cmajflt utime stime */
-        if (sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu", &ut, &st) != 2) return -1;
-        long hz = sysconf(_SC_CLK_TCK);
-        return hz > 0 ? (long)((ut + st) * 1000 / (unsigned long)hz) : -1;
+        if (sscanf(p + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %" SCNuPTR " %" SCNuPTR, &ut, &st) != 2) return -1;
+        intptr_t hz = sysconf(_SC_CLK_TCK);
+        return hz > 0 ? (intptr_t)((ut + st) * 1000 / (uintptr_t)hz) : -1;
       #endif
       }
 
-      long rusp_sv_wbeat_at(long base, long slot) {
-        return base && slot >= 0 && slot < SV_WORKERS ? (long)((sv_board *)(intptr_t)base)->wbeats[slot] : 0;
+      intptr_t rusp_sv_wbeat_at(intptr_t base, intptr_t slot) {
+        return base && slot >= 0 && slot < SV_WORKERS ? (intptr_t)((sv_board *)(intptr_t)base)->wbeats[slot] : 0;
       }
 
       static int sv_alive(int64_t pid) { return pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM); }
@@ -397,12 +398,12 @@ module Rusp
 
       /* gen * 1024 + slot * 4 + role (1: run it, 2: wait for the run);
          -1 table full, -2 key too long, -3 this process runs it already. */
-      long rusp_sv_task_claim(long base, const char *key) {
+      intptr_t rusp_sv_task_claim(intptr_t base, const char *key) {
         if (!base) return -1;
         if (strlen(key) >= 128) return -2;
         sv_board *b = (sv_board *)(intptr_t)base;
         int64_t me = (int64_t)getpid();
-        long ret = -1;
+        intptr_t ret = -1;
         sv_lock(b);
         int found = -1, freei = -1, reuse = -1;
         for (int i = 0; i < SV_TASKS; i++) {
@@ -417,7 +418,7 @@ module Rusp
           if (t->pid == me) { sv_unlock(b); return -3; }
           if (sv_alive(t->pid)) {
             t->waiters++;
-            ret = (long)(t->gen * 1024 + found * 4 + 2);
+            ret = (intptr_t)(t->gen * 1024 + found * 4 + 2);
             sv_unlock(b);
             return ret;
           }
@@ -430,13 +431,13 @@ module Rusp
           t->gen++;
           t->state = 1; t->pid = me; t->result = 0; t->started_ms = sv_now_ms();
           __atomic_add_fetch(&b->claimed, 1, __ATOMIC_RELEASE);
-          ret = (long)(t->gen * 1024 + slot * 4 + 1);
+          ret = (intptr_t)(t->gen * 1024 + slot * 4 + 1);
         }
         sv_unlock(b);
         return ret;
       }
 
-      long rusp_sv_task_finish(long base, long slot, long gen, long result) {
+      intptr_t rusp_sv_task_finish(intptr_t base, intptr_t slot, intptr_t gen, intptr_t result) {
         if (!base || slot < 0 || slot >= SV_TASKS) return 0;
         sv_board *b = (sv_board *)(intptr_t)base;
         sv_lock(b);
@@ -448,18 +449,18 @@ module Rusp
 
       /* A waiter: 0 still running, else the run's result (1 ok, 2 error,
          3 its runner died). */
-      long rusp_sv_task_poll(long base, long slot, long gen) {
+      intptr_t rusp_sv_task_poll(intptr_t base, intptr_t slot, intptr_t gen) {
         if (!base || slot < 0 || slot >= SV_TASKS) return 3;
         sv_board *b = (sv_board *)(intptr_t)base;
-        long r;
+        intptr_t r;
         sv_lock(b);
         sv_task *t = &b->tasks[slot];
         if (t->gen == gen) {
           if (t->state == 1) {
             if (sv_alive(t->pid)) r = 0;
             else { t->state = 2; t->result = 3; r = 3; }
-          } else r = (long)t->result;
-        } else if (t->prev_gen == gen) r = (long)t->prev_result;
+          } else r = (intptr_t)t->result;
+        } else if (t->prev_gen == gen) r = (intptr_t)t->prev_result;
         else r = 3;
         if (r != 0 && t->waiters > 0) t->waiters--;
         sv_unlock(b);
@@ -467,11 +468,11 @@ module Rusp
       }
 
       /* The master, as it reaps a process: the keys it was running are released. */
-      long rusp_sv_task_release_pid(long base, long pid) {
+      intptr_t rusp_sv_task_release_pid(intptr_t base, intptr_t pid) {
         if (!base) return 0;
         sv_board *b = (sv_board *)(intptr_t)base;
         if (__atomic_load_n(&b->claimed, __ATOMIC_ACQUIRE) == 0) return 0; /* (no unique task ever ran) */
-        long n = 0;
+        intptr_t n = 0;
         sv_lock(b);
         for (int i = 0; i < SV_TASKS; i++) {
           sv_task *t = &b->tasks[i];
@@ -482,7 +483,7 @@ module Rusp
       }
 
       /* Keys running now: key, pid, ms running, waiters; one line each. */
-      const char *rusp_sv_tasks_text(long base) {
+      const char *rusp_sv_tasks_text(intptr_t base) {
         sv_out[0] = 0;
         if (!base) return sv_out;
         sv_board *b = (sv_board *)(intptr_t)base;
@@ -501,7 +502,7 @@ module Rusp
       }
 
       /* A process asks the master: the slot, or -1 when every slot is busy. */
-      long rusp_sv_req_submit(long base, long op, const char *group, const char *id, const char *arg, long restart) {
+      intptr_t rusp_sv_req_submit(intptr_t base, intptr_t op, const char *group, const char *id, const char *arg, intptr_t restart) {
         if (!base) return -1;
         sv_board *b = (sv_board *)(intptr_t)base;
         for (int i = 0; i < SV_REQS; i++) {
@@ -519,15 +520,15 @@ module Rusp
         return -1;
       }
 
-      long rusp_sv_req_state(long base, long i) {
+      intptr_t rusp_sv_req_state(intptr_t base, intptr_t i) {
         if (!base || i < 0 || i >= SV_REQS) return -1;
-        return (long)__atomic_load_n(&((sv_board *)(intptr_t)base)->reqs[i].state, __ATOMIC_ACQUIRE);
+        return (intptr_t)__atomic_load_n(&((sv_board *)(intptr_t)base)->reqs[i].state, __ATOMIC_ACQUIRE);
       }
-      long rusp_sv_req_result(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].result : 0; }
-      long rusp_sv_req_pid(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].pid : 0; }
-      long rusp_sv_req_op(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].op : 0; }
-      long rusp_sv_req_restart(long base, long i) { return base && i >= 0 && i < SV_REQS ? (long)((sv_board *)(intptr_t)base)->reqs[i].restart : -1; }
-      static const char *sv_req_field(long base, long i, int which) {
+      intptr_t rusp_sv_req_result(intptr_t base, intptr_t i) { return base && i >= 0 && i < SV_REQS ? (intptr_t)((sv_board *)(intptr_t)base)->reqs[i].result : 0; }
+      intptr_t rusp_sv_req_pid(intptr_t base, intptr_t i) { return base && i >= 0 && i < SV_REQS ? (intptr_t)((sv_board *)(intptr_t)base)->reqs[i].pid : 0; }
+      intptr_t rusp_sv_req_op(intptr_t base, intptr_t i) { return base && i >= 0 && i < SV_REQS ? (intptr_t)((sv_board *)(intptr_t)base)->reqs[i].op : 0; }
+      intptr_t rusp_sv_req_restart(intptr_t base, intptr_t i) { return base && i >= 0 && i < SV_REQS ? (intptr_t)((sv_board *)(intptr_t)base)->reqs[i].restart : -1; }
+      static const char *sv_req_field(intptr_t base, intptr_t i, int which) {
         char *o = sv_small[which];
         o[0] = 0;
         if (!base || i < 0 || i >= SV_REQS) return o;
@@ -535,13 +536,13 @@ module Rusp
         sv_copy_str(o, sizeof sv_small[0], which == 0 ? r->group : which == 1 ? r->id : which == 2 ? r->arg : r->err);
         return o;
       }
-      const char *rusp_sv_req_group(long base, long i) { return sv_req_field(base, i, 0); }
-      const char *rusp_sv_req_id(long base, long i) { return sv_req_field(base, i, 1); }
-      const char *rusp_sv_req_arg(long base, long i) { return sv_req_field(base, i, 2); }
-      const char *rusp_sv_req_err(long base, long i) { return sv_req_field(base, i, 3); }
+      const char *rusp_sv_req_group(intptr_t base, intptr_t i) { return sv_req_field(base, i, 0); }
+      const char *rusp_sv_req_id(intptr_t base, intptr_t i) { return sv_req_field(base, i, 1); }
+      const char *rusp_sv_req_arg(intptr_t base, intptr_t i) { return sv_req_field(base, i, 2); }
+      const char *rusp_sv_req_err(intptr_t base, intptr_t i) { return sv_req_field(base, i, 3); }
 
       /* The asker is done with its slot (answered, or given up on). */
-      long rusp_sv_req_free(long base, long i) {
+      intptr_t rusp_sv_req_free(intptr_t base, intptr_t i) {
         if (!base || i < 0 || i >= SV_REQS) return 0;
         sv_req *r = &((sv_board *)(intptr_t)base)->reqs[i];
         int64_t s = 2;
@@ -554,7 +555,7 @@ module Rusp
       }
 
       /* The master: the next submitted request (now taken), or -1. */
-      long rusp_sv_req_next(long base) {
+      intptr_t rusp_sv_req_next(intptr_t base) {
         if (!base) return -1;
         sv_board *b = (sv_board *)(intptr_t)base;
         for (int i = 0; i < SV_REQS; i++) {
@@ -564,7 +565,7 @@ module Rusp
         return -1;
       }
 
-      long rusp_sv_req_done(long base, long i, long result, long pid, const char *err) {
+      intptr_t rusp_sv_req_done(intptr_t base, intptr_t i, intptr_t result, intptr_t pid, const char *err) {
         if (!base || i < 0 || i >= SV_REQS) return 0;
         sv_req *r = &((sv_board *)(intptr_t)base)->reqs[i];
         r->result = result; r->pid = pid; r->done_ms = sv_now_ms();
@@ -576,7 +577,7 @@ module Rusp
       }
 
       /* The master: answers nobody collected (the asker died) are freed after 10 s. */
-      long rusp_sv_req_sweep(long base) {
+      intptr_t rusp_sv_req_sweep(intptr_t base) {
         if (!base) return 0;
         sv_board *b = (sv_board *)(intptr_t)base;
         int64_t now = sv_now_ms();
@@ -591,17 +592,17 @@ module Rusp
 
       /* The wake pipe: an asker writes a byte; the master's wait between
          turns of its loop is a poll on the read end (and drains it). */
-      long rusp_sv_wake(long fd) {
+      intptr_t rusp_sv_wake(intptr_t fd) {
         if (fd < 0) return 0;
         char c = 1;
-        return (long)write((int)fd, &c, 1);
+        return (intptr_t)write((int)fd, &c, 1);
       }
 
       /* ---- zero-downtime reload (SIGHUP), in C ----
          `[interp] bin --check` in a child: 1 when it boots and exits 0.
          Under `rusp server`, RUSP_DEV_CHECK_LOG names a file that takes
          the check's output instead (the app shows it: rusp/server/dev_loop). */
-      long rusp_sv_reexec_check(const char *interp, const char *bin) {
+      intptr_t rusp_sv_reexec_check(const char *interp, const char *bin) {
         pid_t p = fork();
         if (p < 0) return 0;
         if (p == 0) {
@@ -623,9 +624,9 @@ module Rusp
          by \x1f) with the listening socket and the processes to drain in
          its environment. Returns only when exec failed (errno), with the
          environment as it was. */
-      long rusp_sv_reexec(const char *interp, const char *bin, long lfd, const char *pids, const char *args) {
+      intptr_t rusp_sv_reexec(const char *interp, const char *bin, intptr_t lfd, const char *pids, const char *args) {
         char fd[24];
-        snprintf(fd, sizeof fd, "%ld", lfd);
+        snprintf(fd, sizeof fd, "%" PRIdPTR, lfd);
         setenv("RUSP_LISTEN_FD", fd, 1);
         setenv("RUSP_OLD_PIDS", pids, 1);
         size_t n = 0;
@@ -653,9 +654,9 @@ module Rusp
         return e;
       }
 
-      const char *rusp_sv_strerror(long e) { return strerror((int)e); }
+      const char *rusp_sv_strerror(intptr_t e) { return strerror((int)e); }
 
-      long rusp_sv_sleep(long fd, long ms) {
+      intptr_t rusp_sv_sleep(intptr_t fd, intptr_t ms) {
         if (fd < 0) { struct pollfd n = { -1, 0, 0 }; poll(&n, 0, (int)ms); return 0; }
         struct pollfd p = { (int)fd, POLLIN, 0 };
         int got = poll(&p, 1, (int)ms);
@@ -666,10 +667,10 @@ module Rusp
       /* ---- the master's reap, in integers (no Process::Status) ---- */
       static int sv_wst;
       /* A child that exited: its pid (0: none yet, -1: no child left). */
-      long rusp_sv_reap(void) {
+      intptr_t rusp_sv_reap(void) {
         int st = 0;
         pid_t p = waitpid(-1, &st, WNOHANG);
-        if (p > 0) { sv_wst = st; return (long)p; }
+        if (p > 0) { sv_wst = st; return (intptr_t)p; }
         return p == 0 ? 0 : -1;
       }
 
@@ -681,7 +682,7 @@ module Rusp
       static const char *SV_STATE[] = { "running", "restarting", "stopping", "held", "exited", "idle", "waiting", "stopped", "done", "failed" };
       static char sv_pub[SV_TEXT + 1];
       static size_t sv_pub_len;
-      static const char *sv_name(const char **t, long n, long i) { return i >= 0 && i < n ? t[i] : "?"; }
+      static const char *sv_name(const char **t, intptr_t n, intptr_t i) { return i >= 0 && i < n ? t[i] : "?"; }
       static void sv_put(const char *fmt, ...) {
         if (sv_pub_len >= SV_TEXT) return;
         va_list ap; va_start(ap, fmt);
@@ -695,43 +696,43 @@ module Rusp
         for (; *s && sv_pub_len < SV_TEXT; s++) sv_pub[sv_pub_len++] = (*s == '\\t' || *s == '\\n' || *s == '\\r') ? ' ' : *s;
         sv_pub[sv_pub_len] = 0;
       }
-      static long rusp_sv_out_master(long pid, long port, long started, long wall) {
+      static intptr_t rusp_sv_out_master(intptr_t pid, intptr_t port, intptr_t started, intptr_t wall) {
         sv_pub_len = 0; sv_pub[0] = 0;
-        sv_put("M\\t%ld\\t%ld\\t%ld\\t%ld\\n", pid, port, started, wall);
+        sv_put("M\\t%" PRIdPTR "\\t%" PRIdPTR "\\t%" PRIdPTR "\\t%" PRIdPTR "\\n", pid, port, started, wall);
         return 0;
       }
-      static long rusp_sv_out_group(const char *name, long strategy, long maxr, long within, long cooldown, long failed, long recent,
-                             long retry_wall, const char *reason, const char *parent, long depth) {
-        sv_put("G\\t%s\\t%s\\t%ld\\t%ld\\t%ld\\t%s\\t%ld\\t%ld", name, sv_name(SV_STRAT, 3, strategy), maxr, within, cooldown,
+      static intptr_t rusp_sv_out_group(const char *name, intptr_t strategy, intptr_t maxr, intptr_t within, intptr_t cooldown, intptr_t failed, intptr_t recent,
+                             intptr_t retry_wall, const char *reason, const char *parent, intptr_t depth) {
+        sv_put("G\\t%s\\t%s\\t%" PRIdPTR "\\t%" PRIdPTR "\\t%" PRIdPTR "\\t%s\\t%" PRIdPTR "\\t%" PRIdPTR, name, sv_name(SV_STRAT, 3, strategy), maxr, within, cooldown,
                failed ? "failed" : "running", recent, retry_wall);
         sv_put_field(reason);
-        sv_put("\\t%s\\t%ld\\n", parent, depth);
+        sv_put("\\t%s\\t%" PRIdPTR "\\n", parent, depth);
         return 0;
       }
-      static long rusp_sv_out_child(const char *group, const char *id, long kind, long policy, long shutdown_ms, long state, long pid,
-                             long started, long restarts, const char *reason, long exited, long hb_ms, long beat_wall, long depth) {
-        sv_put("C\\t%s\\t%s\\t%s\\t%s\\t%ld\\t%s\\t%ld\\t%ld\\t%ld", group, id, sv_name(SV_KIND, 8, kind), sv_name(SV_POLICY, 3, policy),
+      static intptr_t rusp_sv_out_child(const char *group, const char *id, intptr_t kind, intptr_t policy, intptr_t shutdown_ms, intptr_t state, intptr_t pid,
+                             intptr_t started, intptr_t restarts, const char *reason, intptr_t exited, intptr_t hb_ms, intptr_t beat_wall, intptr_t depth) {
+        sv_put("C\\t%s\\t%s\\t%s\\t%s\\t%" PRIdPTR "\\t%s\\t%" PRIdPTR "\\t%" PRIdPTR "\\t%" PRIdPTR, group, id, sv_name(SV_KIND, 8, kind), sv_name(SV_POLICY, 3, policy),
                shutdown_ms, sv_name(SV_STATE, 10, state), pid, started, restarts);
         sv_put_field(reason);
-        sv_put("\\t%ld\\t%ld\\t%ld\\t%ld\\n", exited, hb_ms, beat_wall, depth);
+        sv_put("\\t%" PRIdPTR "\\t%" PRIdPTR "\\t%" PRIdPTR "\\t%" PRIdPTR "\\n", exited, hb_ms, beat_wall, depth);
         return 0;
       }
-      static long rusp_sv_out_event(long wall, const char *child, const char *what, const char *reason, long ms) {
-        sv_put("E\\t%ld", wall);
+      static intptr_t rusp_sv_out_event(intptr_t wall, const char *child, const char *what, const char *reason, intptr_t ms) {
+        sv_put("E\\t%" PRIdPTR, wall);
         sv_put_field(child);
         sv_put_field(what);
         sv_put_field(reason);
-        sv_put("\\t%ld\\n", ms);
+        sv_put("\\t%" PRIdPTR "\\n", ms);
         return 0;
       }
       /* Into the shared mapping, and into the state file when `path` is
          not empty (written beside it, then renamed): -1 if the file could
          not be written. */
-      static long rusp_sv_out_publish(long base, const char *reason, long failed, const char *path) {
-        rusp_sv_publish(base, sv_pub, (long)sv_pub_len, reason, (long)strlen(reason), failed);
+      static intptr_t rusp_sv_out_publish(intptr_t base, const char *reason, intptr_t failed, const char *path) {
+        rusp_sv_publish(base, sv_pub, (intptr_t)sv_pub_len, reason, (intptr_t)strlen(reason), failed);
         if (!path[0]) return 0;
         char tmp[1100];
-        snprintf(tmp, sizeof tmp, "%s.%ld", path, (long)getpid());
+        snprintf(tmp, sizeof tmp, "%s.%" PRIdPTR, path, (intptr_t)getpid());
         FILE *f = fopen(tmp, "w");
         if (!f) {
           /* the directory may not exist yet (tmp/) */
@@ -756,13 +757,13 @@ module Rusp
         va_end(ap);
         if (n > 0) { sv_rend_len += (size_t)n; if (sv_rend_len > sizeof sv_rend - 1) sv_rend_len = sizeof sv_rend - 1; }
       }
-      static void sv_span(char *out, size_t cap, long ms) {
-        long s = ms / 1000;
+      static void sv_span(char *out, size_t cap, intptr_t ms) {
+        intptr_t s = ms / 1000;
         if (s < 0) s = 0;
-        if (s >= 86400) snprintf(out, cap, "%ldd %ldh", s / 86400, (s % 86400) / 3600);
-        else if (s >= 3600) snprintf(out, cap, "%ldh %02ldm", s / 3600, (s % 3600) / 60);
-        else if (s >= 60) snprintf(out, cap, "%ldm %02lds", s / 60, s % 60);
-        else snprintf(out, cap, "%lds", s);
+        if (s >= 86400) snprintf(out, cap, "%" PRIdPTR "d %" PRIdPTR "h", s / 86400, (s % 86400) / 3600);
+        else if (s >= 3600) snprintf(out, cap, "%" PRIdPTR "h %02" PRIdPTR "m", s / 3600, (s % 3600) / 60);
+        else if (s >= 60) snprintf(out, cap, "%" PRIdPTR "m %02" PRIdPTR "s", s / 60, s % 60);
+        else snprintf(out, cap, "%" PRIdPTR "s", s);
       }
       #define SV_MAXF 16
       static int sv_split(char *line, char **f) {
@@ -773,12 +774,12 @@ module Rusp
       }
       static const char *sv_f(char **f, int n, int i) { return i < n ? f[i] : ""; }
       /* The master's pid in the published text (0: none). */
-      long rusp_sv_text_master(const char *text) {
-        return strncmp(text, "M\\t", 2) == 0 ? strtol(text + 2, NULL, 10) : 0;
+      intptr_t rusp_sv_text_master(const char *text) {
+        return strncmp(text, "M\\t", 2) == 0 ? strtoll(text + 2, NULL, 10) : 0;
       }
       /* Groups failed in the published text. */
-      long rusp_sv_text_failed(const char *text) {
-        long n = 0;
+      intptr_t rusp_sv_text_failed(const char *text) {
+        intptr_t n = 0;
         for (const char *p = text; (p = strstr(p, "\\tfailed\\t")) != NULL; p++) {
           const char *l = p;
           while (l > text && l[-1] != '\\n') l--;
@@ -788,7 +789,7 @@ module Rusp
       }
       #define SV_COLS 10
       typedef struct { char c[SV_COLS][300]; int group; } sv_row;
-      const char *rusp_sv_render(const char *text, long now) {
+      const char *rusp_sv_render(const char *text, intptr_t now) {
         static sv_row rows[600];
         int nr = 0;
         sv_rend_len = 0; sv_rend[0] = 0;
@@ -808,13 +809,13 @@ module Rusp
           if (line[0] == 'E') { if (ne < 64) evs[ne++] = line; continue; }
           int n = sv_split(line, f);
           if (f[0][0] == 'M') {
-            sv_span(tbuf, sizeof tbuf, now - strtol(sv_f(f, n, 3), NULL, 10));
+            sv_span(tbuf, sizeof tbuf, now - strtoll(sv_f(f, n, 3), NULL, 10));
             sv_r("Supervision tree: master pid %s, port %s, up %s\\n", sv_f(f, n, 1), sv_f(f, n, 2), tbuf);
           } else if (f[0][0] == 'G' && nr < 600) {
             int failed = strcmp(sv_f(f, n, 6), "failed") == 0;
             int depth = atoi(sv_f(f, n, 11));
             char retry[120] = "";
-            long rw = strtol(sv_f(f, n, 8), NULL, 10);
+            intptr_t rw = strtoll(sv_f(f, n, 8), NULL, 10);
             if (failed) { sv_span(tbuf, sizeof tbuf, rw > 0 ? rw - now : 0); snprintf(retry, sizeof retry, " (retry in %s)", rw > 0 ? tbuf : ""); }
             const char *reason = sv_f(f, n, 9);
             snprintf(rows[nr].c[0], 300, "%*s%s (%s; %s in %ss, cool-down %ss): %s%s; restarts in window: %s%s%s", depth * 2, "",
@@ -825,18 +826,18 @@ module Rusp
             sv_row *r = &rows[nr++];
             r->group = 0;
             const char *st = sv_f(f, n, 6);
-            long pid = strtol(sv_f(f, n, 7), NULL, 10), started = strtol(sv_f(f, n, 8), NULL, 10);
-            long exited = strtol(sv_f(f, n, 11), NULL, 10), hb_ms = strtol(sv_f(f, n, 12), NULL, 10), beat = strtol(sv_f(f, n, 13), NULL, 10);
+            intptr_t pid = strtoll(sv_f(f, n, 7), NULL, 10), started = strtoll(sv_f(f, n, 8), NULL, 10);
+            intptr_t exited = strtoll(sv_f(f, n, 11), NULL, 10), hb_ms = strtoll(sv_f(f, n, 12), NULL, 10), beat = strtoll(sv_f(f, n, 13), NULL, 10);
             int depth = atoi(sv_f(f, n, 14));
             snprintf(r->c[0], 300, "%*s%s", (depth + 1) * 2, "", sv_f(f, n, 2));
             snprintf(r->c[1], 300, "%s", sv_f(f, n, 3));
             snprintf(r->c[2], 300, "%s", st);
-            if (pid > 0) snprintf(r->c[3], 300, "%ld", pid); else snprintf(r->c[3], 300, "-");
+            if (pid > 0) snprintf(r->c[3], 300, "%" PRIdPTR, pid); else snprintf(r->c[3], 300, "-");
             if ((strcmp(st, "running") == 0 || strcmp(st, "stopping") == 0) && started > 0) { sv_span(up, sizeof up, now - started); snprintf(r->c[4], 300, "%s", up); }
             else snprintf(r->c[4], 300, "-");
             snprintf(r->c[5], 300, "%s", sv_f(f, n, 9));
             snprintf(r->c[6], 300, "%s", sv_f(f, n, 4));
-            snprintf(r->c[7], 300, "%lds", strtol(sv_f(f, n, 5), NULL, 10) / 1000);
+            snprintf(r->c[7], 300, "%" PRIdPTR "s", strtoll(sv_f(f, n, 5), NULL, 10) / 1000);
             if (hb_ms <= 0) snprintf(hb, sizeof hb, "-");
             else {
               char to[64]; sv_span(to, sizeof to, hb_ms);
@@ -868,11 +869,11 @@ module Rusp
           for (int i = ne - 1, k = 0; i >= 0 && k < 20; i--, k++) {
             char *f[SV_MAXF];
             int n = sv_split(evs[i], f);
-            time_t t = (time_t)(strtol(sv_f(f, n, 1), NULL, 10) / 1000);
+            time_t t = (time_t)(strtoll(sv_f(f, n, 1), NULL, 10) / 1000);
             struct tm tmv; localtime_r(&t, &tmv);
             strftime(tbuf, sizeof tbuf, "%Y-%m-%d %H:%M:%S", &tmv);
-            long ms = strtol(sv_f(f, n, 5), NULL, 10);
-            char lat[40]; if (ms >= 0) snprintf(lat, sizeof lat, "%ld ms", ms); else snprintf(lat, sizeof lat, "-");
+            intptr_t ms = strtoll(sv_f(f, n, 5), NULL, 10);
+            char lat[40]; if (ms >= 0) snprintf(lat, sizeof lat, "%" PRIdPTR " ms", ms); else snprintf(lat, sizeof lat, "-");
             sv_r("  %s  %s  %s  %s  %s\\n", tbuf, sv_f(f, n, 2), sv_f(f, n, 3), sv_f(f, n, 4), lat);
           }
         }
@@ -884,15 +885,15 @@ module Rusp
          generated code an interpolated String costs a few KB a site, a
          call into this one switch a few hundred bytes. */
       static char sv_msg[2048];
-      const char *rusp_sv_msg(long id, const char *a, const char *b, const char *c, long x, long y, long z) {
+      const char *rusp_sv_msg(intptr_t id, const char *a, const char *b, const char *c, intptr_t x, intptr_t y, intptr_t z) {
         sv_msg[0] = 0;
         switch (id) {
           case 5: snprintf(sv_msg, sizeof sv_msg, "boot step %s failed (%s)", a, b); break;
-          case 6: snprintf(sv_msg, sizeof sv_msg, "boot step %s: done in %ld ms", a, x); break;
-          case 7: snprintf(sv_msg, sizeof sv_msg, "cannot listen on %s:%ld", a, x); break;
+          case 6: snprintf(sv_msg, sizeof sv_msg, "boot step %s: done in %" PRIdPTR " ms", a, x); break;
+          case 7: snprintf(sv_msg, sizeof sv_msg, "cannot listen on %s:%" PRIdPTR, a, x); break;
           case 8: snprintf(sv_msg, sizeof sv_msg, "%s; not starting", a); break;
           case 27: snprintf(sv_msg, sizeof sv_msg, "supervision: cannot write %s; `supervisor` will not see this server", a); break;
-          case 28: snprintf(sv_msg, sizeof sv_msg, "%s booted (pid %ld)", a, x); break;
+          case 28: snprintf(sv_msg, sizeof sv_msg, "%s booted (pid %" PRIdPTR ")", a, x); break;
           default: break;
         }
         (void)c; (void)y; (void)z;
@@ -938,7 +939,7 @@ module Rusp
       static int64_t sv_ng, sv_capg;
       static int64_t sv_wci[SV_WORKERS]; /* a worker slot's child, +1 (0: none) */
       static sv_board *sv_b;
-      static long sv_base;
+      static intptr_t sv_base;
       static int64_t sv_stall, sv_tel, sv_dirty = 1, sv_hb, sv_pub_ms, sv_shut, sv_t0;
       static int64_t sv_crash, sv_dbst, sv_retire, sv_recycle, sv_poison, sv_memcap;
       static sv_ev sv_evs[64];
@@ -970,9 +971,9 @@ module Rusp
       static void sv_vpush(sv_vec *v, int64_t x) {
         if (sv_grow((void **)&v->v, &v->cap, v->n + 1, sizeof(int64_t))) v->v[v->n++] = x;
       }
-      static int sv_ok(long ci) { return ci >= 0 && ci < sv_nc && sv_c[ci].live; }
+      static int sv_ok(intptr_t ci) { return ci >= 0 && ci < sv_nc && sv_c[ci].live; }
 
-      long rusp_sv_init(long base, long stall_ms, long telemetry, long crash, long dbst, long retire, long recycle, long poison, long memcap) {
+      intptr_t rusp_sv_init(intptr_t base, intptr_t stall_ms, intptr_t telemetry, intptr_t crash, intptr_t dbst, intptr_t retire, intptr_t recycle, intptr_t poison, intptr_t memcap) {
         sv_base = base;
         sv_b = (sv_board *)(intptr_t)base;
         sv_stall = stall_ms; sv_tel = telemetry;
@@ -991,13 +992,13 @@ module Rusp
         return e;
       }
       /* The next command (its kind; 0: none left), then its fields. */
-      long rusp_sv_q_next(void) {
+      intptr_t rusp_sv_q_next(void) {
         if (sv_qh >= sv_qn) { sv_qh = sv_qn = 0; return 0; }
         sv_qcur = sv_q[sv_qh++];
-        return (long)sv_qcur.kind;
+        return (intptr_t)sv_qcur.kind;
       }
-      long rusp_sv_q_n(long i) { return i >= 0 && i < 4 ? (long)sv_qcur.n[i] : 0; }
-      const char *rusp_sv_q_s(long i) { return i == 0 ? sv_qcur.s0 : i == 1 ? sv_qcur.s1 : i == 2 ? sv_qcur.s2 : sv_qcur.s3; }
+      intptr_t rusp_sv_q_n(intptr_t i) { return i >= 0 && i < 4 ? (intptr_t)sv_qcur.n[i] : 0; }
+      const char *rusp_sv_q_s(intptr_t i) { return i == 0 ? sv_qcur.s0 : i == 1 ? sv_qcur.s1 : i == 2 ? sv_qcur.s2 : sv_qcur.s3; }
 
       /* lvl: Logging's levels (1 info, 2 warn, 3 error) */
       static void sv_log(int64_t lvl, const char *fmt, ...) {
@@ -1034,7 +1035,7 @@ module Rusp
       /* A group: -1 settings take the defaults (RUSP_MAX_RESTARTS,
          RUSP_MAX_RESTARTS_WITHIN_S, RUSP_GROUP_COOLDOWN_S); floor raises
          the default restart limit (the web group: one per worker). */
-      long rusp_sv_g_add(const char *name, long strategy, long maxr, long within_ms, long cooldown_ms, long parent, long level, long floor) {
+      intptr_t rusp_sv_g_add(const char *name, intptr_t strategy, intptr_t maxr, intptr_t within_ms, intptr_t cooldown_ms, intptr_t parent, intptr_t level, intptr_t floor) {
         if (!sv_grow((void **)&sv_g, &sv_capg, sv_ng + 1, sizeof(sv_gr))) return -1;
         sv_gr *g = &sv_g[sv_ng];
         memset(g, 0, sizeof *g);
@@ -1049,12 +1050,12 @@ module Rusp
         g->level = level;
         g->first = g->last = -1;
         sv_dirty = 1;
-        return (long)sv_ng++;
+        return (intptr_t)sv_ng++;
       }
 
       /* A child, last in its group: its index (a slot a removed dynamic
          child left is reused). A worker with no id is "worker.<idx>". */
-      long rusp_sv_c_add(long gi, const char *id, long kind, long idx, long policy, long shutdown_ms, long hb_ms, long beat) {
+      intptr_t rusp_sv_c_add(intptr_t gi, const char *id, intptr_t kind, intptr_t idx, intptr_t policy, intptr_t shutdown_ms, intptr_t hb_ms, intptr_t beat) {
         if (gi < 0 || gi >= sv_ng) return -1;
         int64_t ci = -1;
         for (int64_t i = 0; i < sv_nc; i++) if (!sv_c[i].live) { ci = i; break; }
@@ -1066,7 +1067,7 @@ module Rusp
         memset(c, 0, sizeof *c);
         c->live = 1; c->gi = gi; c->kind = kind; c->idx = idx; c->policy = policy; c->shutdown_ms = shutdown_ms;
         c->hb_ms = hb_ms; c->beat = beat; c->hub = -1; c->state = S_IDLE; c->backoff = 50; c->sub = -1; c->app = -1; c->ev = -1;
-        if (kind == K_WORKER && !id[0]) snprintf(c->id, sizeof c->id, "worker.%ld", idx);
+        if (kind == K_WORKER && !id[0]) snprintf(c->id, sizeof c->id, "worker.%" PRIdPTR, idx);
         else sv_copy_str(c->id, sizeof c->id, id);
         if (hb_ms > 0) sv_hb = 1;
         sv_gr *g = &sv_g[gi];
@@ -1075,11 +1076,11 @@ module Rusp
         g->last = ci;
         if (kind == K_WORKER && idx >= 0 && idx < SV_WORKERS) sv_wci[idx] = ci + 1;
         sv_dirty = 1;
-        return (long)ci;
+        return (intptr_t)ci;
       }
 
-      long rusp_sv_c_int(long ci, long f) { return sv_ok(ci) && f >= 0 && f < SV_NF ? (long)((int64_t *)&sv_c[ci])[f] : 0; }
-      long rusp_sv_c_set(long ci, long f, long v) {
+      intptr_t rusp_sv_c_int(intptr_t ci, intptr_t f) { return sv_ok(ci) && f >= 0 && f < SV_NF ? (intptr_t)((int64_t *)&sv_c[ci])[f] : 0; }
+      intptr_t rusp_sv_c_set(intptr_t ci, intptr_t f, intptr_t v) {
         if (!sv_ok(ci) || f < 0 || f >= SV_NF) return 0;
         ((int64_t *)&sv_c[ci])[f] = v;
         if (f == 6 && v > 0) sv_hb = 1; /* hb_ms */
@@ -1087,12 +1088,12 @@ module Rusp
         return 1;
       }
       /* 0 id, 1 owner group (a dynamic child), 2 last exit, 3 the log name */
-      const char *rusp_sv_c_str(long ci, long w) {
+      const char *rusp_sv_c_str(intptr_t ci, intptr_t w) {
         if (!sv_ok(ci)) return "";
         sv_ch *c = &sv_c[ci];
         return w == 0 ? c->id : w == 1 ? c->owner : w == 2 ? c->reason : sv_lname(c);
       }
-      long rusp_sv_c_set_str(long ci, long w, const char *s) {
+      intptr_t rusp_sv_c_set_str(intptr_t ci, intptr_t w, const char *s) {
         if (!sv_ok(ci)) return 0;
         if (w == 1) sv_copy_str(sv_c[ci].owner, sizeof sv_c[ci].owner, s);
         else sv_copy_str(sv_c[ci].reason, sizeof sv_c[ci].reason, s);
@@ -1100,27 +1101,27 @@ module Rusp
         return 1;
       }
       /* 6 failed, 7 retry_at */
-      long rusp_sv_g_int(long gi, long f) { return gi >= 0 && gi < sv_ng && f >= 0 && f < 14 ? (long)((int64_t *)&sv_g[gi])[f] : 0; }
-      long rusp_sv_g_find(const char *name) {
-        for (int64_t i = 0; i < sv_ng; i++) if (strcmp(sv_g[i].name, name) == 0) return (long)i;
+      intptr_t rusp_sv_g_int(intptr_t gi, intptr_t f) { return gi >= 0 && gi < sv_ng && f >= 0 && f < 14 ? (intptr_t)((int64_t *)&sv_g[gi])[f] : 0; }
+      intptr_t rusp_sv_g_find(const char *name) {
+        for (int64_t i = 0; i < sv_ng; i++) if (strcmp(sv_g[i].name, name) == 0) return (intptr_t)i;
         return -1;
       }
       /* The child of a process index (-1: none). */
-      long rusp_sv_find(long idx) {
-        if (idx >= 0 && idx < SV_WORKERS && sv_wci[idx]) return (long)(sv_wci[idx] - 1);
+      intptr_t rusp_sv_find(intptr_t idx) {
+        if (idx >= 0 && idx < SV_WORKERS && sv_wci[idx]) return (intptr_t)(sv_wci[idx] - 1);
         for (int64_t i = 0; i < sv_nc; i++)
-          if (sv_c[i].live && sv_c[i].kind != K_GROUP && sv_c[i].kind != K_WORKER && sv_c[i].idx == idx) return (long)i;
+          if (sv_c[i].live && sv_c[i].kind != K_GROUP && sv_c[i].kind != K_WORKER && sv_c[i].idx == idx) return (intptr_t)i;
         return -1;
       }
       /* A member of the group with this id (-1: none). */
-      long rusp_sv_g_child(long gi, const char *id) {
+      intptr_t rusp_sv_g_child(intptr_t gi, const char *id) {
         if (gi < 0 || gi >= sv_ng) return -1;
         for (int64_t m = sv_g[gi].first; m >= 0; m = sv_c[m].next)
-          if (sv_c[m].kind != K_GROUP && strcmp(sv_c[m].id, id) == 0) return (long)m;
+          if (sv_c[m].kind != K_GROUP && strcmp(sv_c[m].id, id) == 0) return (intptr_t)m;
         return -1;
       }
-      long rusp_sv_g_count(long gi) {
-        long n = 0;
+      intptr_t rusp_sv_g_count(intptr_t gi) {
+        intptr_t n = 0;
         if (gi >= 0 && gi < sv_ng) for (int64_t m = sv_g[gi].first; m >= 0; m = sv_c[m].next) n++;
         return n;
       }
@@ -1129,11 +1130,11 @@ module Rusp
         return 0;
       }
       /* The group or one it sits in is failed. */
-      long rusp_sv_g_blocked(long gi) { return gi >= 0 && gi < sv_ng && (sv_g[gi].failed || sv_anc_failed(gi)) ? 1 : 0; }
+      intptr_t rusp_sv_g_blocked(intptr_t gi) { return gi >= 0 && gi < sv_ng && (sv_g[gi].failed || sv_anc_failed(gi)) ? 1 : 0; }
       /* Whether on-demand placement may fork this worker slot (not while it
          waits out a backoff or its group is failed). */
-      long rusp_sv_slot_free(long idx) {
-        long ci = rusp_sv_find(idx);
+      intptr_t rusp_sv_slot_free(intptr_t idx) {
+        intptr_t ci = rusp_sv_find(idx);
         return ci < 0 || sv_c[ci].state == S_IDLE ? 1 : 0;
       }
 
@@ -1149,8 +1150,8 @@ module Rusp
         for (int64_t i = 0; i < sv_ng; i++) if (sv_g[i].parent < 0) sv_collect(i, v);
       }
       /* Every child of the tree, in start order: how many (then rusp_sv_leaf). */
-      long rusp_sv_leaves(void) { sv_all(&sv_lvs); return (long)sv_lvs.n; }
-      long rusp_sv_leaf(long k) { return k >= 0 && k < sv_lvs.n ? (long)sv_lvs.v[k] : -1; }
+      intptr_t rusp_sv_leaves(void) { sv_all(&sv_lvs); return (intptr_t)sv_lvs.n; }
+      intptr_t rusp_sv_leaf(intptr_t k) { return k >= 0 && k < sv_lvs.n ? (intptr_t)sv_lvs.v[k] : -1; }
 
       /* ---- the rules ---- */
       static int64_t sv_recent(sv_gr *g, int64_t now) {
@@ -1166,7 +1167,7 @@ module Rusp
       /* Starts (or restarts) a child: a restart counts in its restarts. A
          task runs in the master; a process is forked by Ruby (fork: 0
          returns 1 for the caller to fork it, 1 queues the fork). */
-      static long sv_launch(int64_t ci, int64_t now, int queue) {
+      static intptr_t sv_launch(int64_t ci, int64_t now, int queue) {
         sv_ch *c = &sv_c[ci];
         if (c->kind == K_STEP || c->kind == K_GROUP) return 0;
         if (c->started_wall > 0) c->restarts++;
@@ -1184,11 +1185,11 @@ module Rusp
         sv_push(Q_LAUNCH)->n[0] = ci;
         return 0;
       }
-      long rusp_sv_launch(long ci) { return sv_ok(ci) ? sv_launch(ci, sv_now_ms(), 0) : 0; }
+      intptr_t rusp_sv_launch(intptr_t ci) { return sv_ok(ci) ? sv_launch(ci, sv_now_ms(), 0) : 0; }
 
       /* A process forked for the child of this process index. */
-      long rusp_sv_started(long idx, long pid, long started_ms) {
-        long ci = rusp_sv_find(idx);
+      intptr_t rusp_sv_started(intptr_t idx, intptr_t pid, intptr_t started_ms) {
+        intptr_t ci = rusp_sv_find(idx);
         if (ci < 0) return 0;
         sv_ch *c = &sv_c[ci];
         c->pid = pid; c->state = S_RUN; c->started_ms = started_ms; c->started_wall = sv_wall();
@@ -1205,7 +1206,7 @@ module Rusp
         if (c->pid > 0) kill((pid_t)c->pid, SIGTERM);
         sv_dirty = 1;
       }
-      long rusp_sv_halt(long ci, long why) {
+      intptr_t rusp_sv_halt(intptr_t ci, intptr_t why) {
         if (sv_ok(ci)) sv_halt(&sv_c[ci], why, sv_now_ms());
         return 0;
       }
@@ -1223,7 +1224,7 @@ module Rusp
         c->live = 0; c->beat = -1; c->hub = -1;
         sv_dirty = 1;
       }
-      long rusp_sv_remove(long ci) {
+      intptr_t rusp_sv_remove(intptr_t ci) {
         if (sv_ok(ci) && sv_c[ci].kind == K_DYNAMIC) sv_remove(ci);
         return 0;
       }
@@ -1409,7 +1410,7 @@ module Rusp
          tree does about it. stopping: the server is shutting down;
          dbsetup: worker 0 runs the database setup. The child's index, or
          -1 when the pid is none of the tree's. */
-      long rusp_sv_exit(long pid, long stopping, long dbsetup) {
+      intptr_t rusp_sv_exit(intptr_t pid, intptr_t stopping, intptr_t dbsetup) {
         int64_t sig = WIFSIGNALED(sv_wst) ? WTERMSIG(sv_wst) : 0, code = WIFEXITED(sv_wst) ? WEXITSTATUS(sv_wst) : -1;
         int64_t ci = -1, now = sv_now_ms();
         for (int64_t i = 0; i < sv_nc; i++) if (sv_c[i].live && sv_c[i].kind != K_GROUP && sv_c[i].pid == pid) { ci = i; break; }
@@ -1423,15 +1424,15 @@ module Rusp
         else snprintf(c->reason, sizeof c->reason, "status %lld", (long long)code);
         c->exited_wall = sv_wall();
         sv_dirty = 1;
-        if (stopping) { c->state = S_STOPPED; c->batch = 0; return (long)ci; }
-        if (c->kind == K_WORKER && c->idx == 0 && dbsetup && sig == 0 && code == sv_dbst) { sv_push(Q_DBFAIL); return (long)ci; }
+        if (stopping) { c->state = S_STOPPED; c->batch = 0; return (intptr_t)ci; }
+        if (c->kind == K_WORKER && c->idx == 0 && dbsetup && sig == 0 && code == sv_dbst) { sv_push(Q_DBFAIL); return (intptr_t)ci; }
         if (c->kind == K_WORKER && sig == 0 && c->stop == W_NONE) {
           /* Stopped for being idle (EventLoop#retire_check): the load forks it again. */
-          if (code == sv_retire) { c->state = S_IDLE; sv_copy_str(c->reason, sizeof c->reason, "idle"); return (long)ci; }
+          if (code == sv_retire) { c->state = S_IDLE; sv_copy_str(c->reason, sizeof c->reason, "idle"); return (intptr_t)ci; }
           if (code == sv_recycle) { /* it gave its memory back (Config#recycle_mb); nothing failed */
             sv_copy_str(c->reason, sizeof c->reason, "recycled");
             sv_push(Q_SPAWN)->n[0] = c->idx;
-            return (long)ci;
+            return (intptr_t)ci;
           }
           if (code == sv_poison || code == sv_memcap) { /* past its error budget or its memory cap: replaced at once, not a crash */
             const char *what = code == sv_poison ? "error budget" : "memory cap";
@@ -1439,11 +1440,11 @@ module Rusp
             sv_log(1, "%s (pid %lld) retired (%s); replacing it", sv_lname(c), (long long)pid, what);
             sv_note(c, what, "pid %lld retired", (long long)pid);
             sv_push(Q_SPAWN)->n[0] = c->idx;
-            return (long)ci;
+            return (intptr_t)ci;
           }
         }
         sv_exited(ci, sig != 0 || code != 0, pid, now);
-        return (long)ci;
+        return (intptr_t)ci;
       }
 
       static void sv_gtick(int64_t gi, int64_t now) {
@@ -1482,7 +1483,7 @@ module Rusp
       /* Every turn of the master's loop: replacement latencies, stalled
          workers, kill deadlines, heartbeats; then, unless shutting down,
          due restarts, batches (rest_for_one, one_for_all), cool-downs. */
-      long rusp_sv_tick(void) {
+      intptr_t rusp_sv_tick(void) {
         int64_t now = sv_now_ms();
         for (int64_t ci = 0; ci < sv_nc; ci++) {
           sv_ch *c = &sv_c[ci];
@@ -1544,7 +1545,7 @@ module Rusp
       /* SIGTERM/SIGINT: children stop in the reverse of the tree's order,
          one step at a time (all the workers are one step); a step's
          children that outlive their shutdown timeout are killed. */
-      long rusp_sv_shutdown_begin(void) {
+      intptr_t rusp_sv_shutdown_begin(void) {
         sv_vec v = {0};
         sv_shut = 1;
         sv_all(&v);
@@ -1564,7 +1565,7 @@ module Rusp
         return 0;
       }
       /* 1 once every step has stopped. */
-      long rusp_sv_shutdown_step(void) {
+      intptr_t rusp_sv_shutdown_step(void) {
         int64_t now = sv_now_ms();
         while (sv_stop_i < sv_stop.n) {
           int64_t *o = sv_stop.v, i = sv_stop_i, j = i + 1;
@@ -1586,7 +1587,7 @@ module Rusp
       }
 
       /* A boot step, run by Ruby in a process of its own. */
-      long rusp_sv_step_begin(long ci) {
+      intptr_t rusp_sv_step_begin(intptr_t ci) {
         if (!sv_ok(ci)) return 0;
         sv_c[ci].state = S_RUN;
         sv_c[ci].started_wall = sv_wall();
@@ -1594,19 +1595,19 @@ module Rusp
         return 1;
       }
       /* why: "" when it finished, else why not. */
-      long rusp_sv_step_end(long ci, const char *why, long took) {
+      intptr_t rusp_sv_step_end(intptr_t ci, const char *why, intptr_t took) {
         if (!sv_ok(ci)) return 0;
         sv_ch *c = &sv_c[ci];
         c->state = why[0] ? S_FAILED : S_DONE;
-        if (why[0]) snprintf(c->reason, sizeof c->reason, "%s after %ld ms", why, took);
-        else snprintf(c->reason, sizeof c->reason, "done in %ld ms", took);
+        if (why[0]) snprintf(c->reason, sizeof c->reason, "%s after %" PRIdPTR " ms", why, took);
+        else snprintf(c->reason, sizeof c->reason, "done in %" PRIdPTR " ms", took);
         c->exited_wall = sv_wall();
         sv_dirty = 1;
         return 1;
       }
 
       /* ---- the published state, from the tables ---- */
-      static void sv_pub_group(int64_t gi, int64_t now, int64_t wall, long me) {
+      static void sv_pub_group(int64_t gi, int64_t now, int64_t wall, intptr_t me) {
         sv_gr *g = &sv_g[gi];
         rusp_sv_out_group(g->name, g->strategy, g->maxr, g->within / 1000, g->cooldown / 1000, g->failed ? 1 : 0, sv_recent(g, now),
                           g->failed ? wall + g->retry_at - now : 0, g->reason, g->parent >= 0 ? sv_g[g->parent].name : "", g->level);
@@ -1623,16 +1624,16 @@ module Rusp
          something changed (and once a second while children report
          heartbeats): 1 published, 0 nothing to do, -1 the file could not
          be written. */
-      long rusp_sv_pub_tree(long port, const char *path) {
+      intptr_t rusp_sv_pub_tree(intptr_t port, const char *path) {
         int64_t now = sv_now_ms();
         if (!sv_dirty && !(sv_hb && now - sv_pub_ms >= 1000)) return 0;
         sv_dirty = 0;
         sv_pub_ms = now;
         int64_t wall = sv_wall();
-        long me = (long)getpid();
+        intptr_t me = (intptr_t)getpid();
         static char reason[SV_REASON];
         size_t rl = 0;
-        long failed = 0;
+        intptr_t failed = 0;
         reason[0] = 0;
         rusp_sv_out_master(me, port, sv_t0, wall);
         for (int64_t i = 0; i < sv_ng; i++) {

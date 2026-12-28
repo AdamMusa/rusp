@@ -526,7 +526,7 @@ the same into `~/.cache/rusp/spinel`):
 
 ```sh
 git clone https://github.com/AdamMusa/spinel ~/spinel
-(cd ~/spinel && git checkout 799b7fce2d35 && make deps && make && make fluxpinel)
+(cd ~/spinel && git checkout 49eda357b122 && make deps && make && make fluxpinel)
 export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
 ```
 

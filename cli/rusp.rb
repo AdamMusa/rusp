@@ -25,6 +25,55 @@ end
 # would read them as US-ASCII, and a non-ASCII character would stop a regexp.
 Encoding.default_external = Encoding::UTF_8
 Encoding.default_internal = nil
+# Windows: Ruby writes a file opened as text with CRLF line ends. What the
+# command writes (the app's files, bin/ scripts MSYS2's sh runs, the
+# sources and C it hands Spinel) is written as it is, LF, as on every
+# other system; files are still read as text there (a CRLF source reads
+# as LF).
+if RUBY_PLATFORM.match?(/mingw|mswin/)
+  module RuspWriteAsIs
+    # mode with "b" (binary: no newline translation) when it writes
+    def self.mode(m)
+      if m.is_a?(String)
+        return m if m.match?(/[bt]/) || !m.match?(/\A[wa]|\+/)
+        m[0] + "b" + m[1..].to_s
+      elsif m.is_a?(Integer) && (m & (File::WRONLY | File::RDWR)) != 0
+        m | File::BINARY
+      else
+        m
+      end
+    end
+
+    module Write
+      def write(name, data, *rest, **opts)
+        opts[:mode] = RuspWriteAsIs.mode(opts[:mode] || "w") if rest.empty?
+        super(name, data, *rest, **opts)
+      end
+    end
+
+    module Open
+      def open(name, *rest, **opts, &blk)
+        if rest.empty?
+          opts[:mode] = RuspWriteAsIs.mode(opts[:mode]) if opts.key?(:mode)
+        else
+          rest = [RuspWriteAsIs.mode(rest[0]), *rest[1..]]
+        end
+        super(name, *rest, **opts, &blk)
+      end
+
+      def new(name, *rest, **opts, &blk)
+        if rest.empty?
+          opts[:mode] = RuspWriteAsIs.mode(opts[:mode]) if opts.key?(:mode)
+        else
+          rest = [RuspWriteAsIs.mode(rest[0]), *rest[1..]]
+        end
+        super(name, *rest, **opts, &blk)
+      end
+    end
+  end
+  File.singleton_class.prepend(RuspWriteAsIs::Write)
+  File.singleton_class.prepend(RuspWriteAsIs::Open)
+end
 $rusp_t0 ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) # (the launcher sets it at its first line)
 $rusp_nested = !ENV["RUSP_NESTED"].to_s.empty? # run by another rusp command (self_command), which says the time
 # when this command started, for the programs it runs (rusp console's "ready in")
@@ -558,9 +607,9 @@ module RuspCLI
       STREAM_CONSTS.each { |c| mod << c }
       mod << "  ffi_source <<~'C'\n"
       mod << "    #include <string.h>\n    #ifdef SP_RUNTIME_H\n    extern void *rusp_out_handle(const char *dst);\n    extern char *rusp_out_at(void *h);\n"
-      mod << "    extern char *rusp_out_need(void *h, char *w, long more);\n    extern void rusp_out_done(void *h, char *end);\n"
-      mod << "    extern char *rusp_row_cell(void *h, char *w, long st, int col);\n    extern char *rusp_row_slice(void *h, char *w, long st, int col, long a, long b);\n"
-      mod << "    extern int rusp_row_has(long st, int idcol);\n    extern char *rusp_out_str(void *h, char *w, const char *s);\n    #endif\n"
+      mod << "    extern char *rusp_out_need(void *h, char *w, intptr_t more);\n    extern void rusp_out_done(void *h, char *end);\n"
+      mod << "    extern char *rusp_row_cell(void *h, char *w, intptr_t st, int col);\n    extern char *rusp_row_slice(void *h, char *w, intptr_t st, int col, intptr_t a, intptr_t b);\n"
+      mod << "    extern int rusp_row_has(intptr_t st, int idcol);\n    extern char *rusp_out_str(void *h, char *w, const char *s);\n    #endif\n"
       STREAM_ROWS.each { |f| f.each_line { |fl| mod << "    " << fl } }
       mod << "  C\n"
       STREAM_ROWS.each_index { |k| mod << "  ffi_func :rusp_row_#{k}, [:ptr, :long#{", :ptr" * STREAM_ROW_ARGS[k].to_i}], :long\n" }
@@ -726,7 +775,7 @@ module RuspCLI
           used << cp.delete_prefix("@INV") if cp.start_with?("@INV") && !used.include?(cp.delete_prefix("@INV"))
         end
         params = used.map { |u| ", const char *inv#{u}" }.join
-        f = +"long #{fname}(const char *dst, long st#{params}) {\n#ifdef SP_RUNTIME_H\n  void *h = rusp_out_handle(dst);\n  if (!h) return -1;\n  char *w = rusp_out_at(h);\n"
+        f = +"intptr_t #{fname}(const char *dst, intptr_t st#{params}) {\n#ifdef SP_RUNTIME_H\n  void *h = rusp_out_handle(dst);\n  if (!h) return -1;\n  char *w = rusp_out_at(h);\n"
         (i...j).each do |x|
           cp = cpart[x].to_s
           f << (cp.start_with?("@INV") ? "  if (!(w = rusp_out_str(h, w, inv#{cp.delete_prefix("@INV")}))) return -1;\n" : cp)
@@ -1475,8 +1524,12 @@ module RuspCLI
     c = +"module RuspAssetBlobs\n  ffi_source <<~'C'\n"
     # (ELF: .pushsection/.popsection put the compiler's own section back
     # after the blobs; left in .rodata, GNU as stops on the debug line
-    # labels of the C that follows under -g, as Fluxpinel compiles it)
+    # labels of the C that follows under -g, as Fluxpinel compiles it).
+    # COFF (Windows) has no section stack: the blobs go to .rdata and .text
+    # follows, where the compiler was (left in .rdata, the functions after
+    # them would be data).
     c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_SYM(n) \"_\" n\n    #define RUSP_BLOB_SECTION \".const\\n\"\n    #define RUSP_BLOB_END \"\"\n"
+    c << "    #elif defined(_WIN32)\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".section .rdata,\\\"dr\\\"\\n\"\n    #define RUSP_BLOB_END \".text\\n\"\n"
     c << "    #else\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".pushsection .rodata\\n\"\n    #define RUSP_BLOB_END \".popsection\\n\"\n    #endif\n"
     c << "    __asm__(RUSP_BLOB_SECTION\n"
     paths.each_with_index do |p, i|
@@ -1486,8 +1539,8 @@ module RuspCLI
     c << "    RUSP_BLOB_END);\n"
     paths.each_index { |i| c << "    extern const char rusp_blob_#{i}[];\n" }
     c << "    static const char *const rusp_blob_ptrs[] = {" << paths.each_index.map { |i| "rusp_blob_#{i}" }.join(", ") << "};\n"
-    c << "    static const long rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
-    c << "    const char *rusp_asset_blob(long i) {\n"
+    c << "    static const intptr_t rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
+    c << "    const char *rusp_asset_blob(intptr_t i) {\n"
     c << "      if (i < 0 || i >= #{paths.size}) { sp_ffi_bin_len = 0; return \"\"; }\n"
     c << "      sp_ffi_bin_len = (int)rusp_blob_lens[i];\n      return rusp_blob_ptrs[i];\n    }\n"
     c << "  C\n  ffi_func :rusp_asset_blob, [:long], :binstr\nend\n"
@@ -4319,6 +4372,7 @@ module RuspCLI
     base = File.basename(path, ".rb")
     out = File.join(Dir.pwd, "build", base) if out.empty?
     out = File.expand_path(out)
+    out = exe(out) unless out.end_with?(".exe")
     mkdir_p(File.dirname(out))
     gen = out + ".dispatch.rb"
     gem_lines = gems_prepare(dir, "app", false, true) # a Gemfile beside APP.rb (cli/gems.rb), ahead of the dispatch: its concerns' callbacks
@@ -4332,6 +4386,7 @@ module RuspCLI
     loaded = false
     gen_render_json(lower_controller_blocks(File.read(path), cb_key(path))).each_line do |line| # blocks as methods (cli/lowering.rb)
       if !loaded && line.match?(/\ARusp\.run\b/)
+        main << windows_require
         main << "require_relative #{gen.dump}\n"
         loaded = true
       end
@@ -4553,6 +4608,7 @@ module RuspCLI
       m << "RUSP_SPA = true\n" if spa_used?("")
       m << "RUSP_ERROR_PAGES = true\n" unless Dir.glob("public/{400,404,422,500}.html").empty?
     end
+    m << windows_headers
     m << "require_relative #{File.join(lib, "rusp/support/environment").dump}\n"
     has_config = compile_environments
     # the settings object only for apps with config files (or the alias names, which reopen it)
@@ -4727,11 +4783,12 @@ module RuspCLI
     m << "Rusp::Admin.dispatch_command(ARGV)\n" if $rusp_cli_admin_create # bin/<app> admin:create EMAIL (cli/modules.rb)
     m << "Rusp::DbTasks.dispatch(ARGV)\n" if uses_db
     m << "Rusp.cache_share\n" if cache_used?
+    m << windows_require
     m << "Rusp.run\n"
     File.write("build/main.rb", m)
     return "build/main.rb" unless compile # rusp server: the interpreter runs it
     # Development builds go to build/, so bin/<app> is always a release build.
-    out = dev ? "build/#{app_name}-dev" : release_binary_path # bin/<app> (cli/environments.rb)
+    out = dev ? exe("build/#{app_name}-dev") : release_binary_path # bin/<app> (cli/environments.rb)
     # RUSP_TASKS_BINARY=1 (size-critical deployments): a release build of a
     # database app becomes two binaries, bin/<app>-tasks (everything, with
     # the migrations and the db: commands) and bin/<app>, the server without
@@ -4746,7 +4803,7 @@ module RuspCLI
     # (`rusp check` reads the whole program, as one, and writes no binary)
     split = !$rusp_cli_check && !dev && uses_db && !dashboard && $rusp_cli_named_dbs.empty? &&
             (tb == "1" || (tb.empty? && app_source_match?(READONLY_DB_LINE)))
-    tasks = "bin/#{app_name}-tasks"
+    tasks = exe("bin/#{app_name}-tasks")
     File.delete(tasks) if !dev && !split && !$rusp_cli_check && File.exist?(tasks)
     if split
       status("compile", "db: commands and migrations -> #{tasks}")
@@ -5976,7 +6033,7 @@ module RuspCLI
     # (lib/rusp/server/lean_master.rb): release builds of an app with the
     # fixed tree and no database (whose master checkpoints SQLite and
     # starts the job runner); development and test builds keep it in Ruby.
-    argv << "-D" << "RUSP_LEAN_MASTER=false" if incremental || tree || File.read(src).include?("rusp/record/base\"")
+    argv << "-D" << "RUSP_LEAN_MASTER=false" if incremental || tree || windows_host? || File.read(src).include?("rusp/record/base\"") # (Windows: no fork)
     layers = request_layers_used(src)
     argv << "-D" << "RUSP_TEMPLATES=false" unless layers.include?("templates")
     argv << "-D" << "RUSP_SESSIONS=false" unless layers.include?("sessions")
@@ -5988,6 +6045,9 @@ module RuspCLI
     # (Release builds only: an incremental build compiles its units with
     # -c, where clang warns that the linker flag is unused.)
     argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
+    # Windows: lib/rusp/win32 first on the C include path, the POSIX headers
+    # Rusp's C uses that Windows lacks (docs/windows.md).
+    argv << windows_cc if windows_host?
     # Linux before glibc 2.34 (AlmaLinux 8 has 2.28) keeps pthread_create,
     # pthread_once and the rest in libpthread, which Spinel links only with
     # its threaded runtime; Rusp's own C calls them in an app without
@@ -6019,12 +6079,49 @@ module RuspCLI
     ["build/models/", "build/controllers/", "build/test/", "build/migrate/", "build/runner_script.rb"].any? { |d| rel.start_with?(d) }
   end
 
+  # (the Ruby running the command says where it is: no uname, which a
+  # Windows Ruby outside MSYS2 has not)
   def self.darwin?
-    capture(["uname", "-s"]).strip == "Darwin"
+    RUBY_PLATFORM.include?("darwin")
+  end
+
+  # A native Windows build (Spinel's MinGW-w64 port), not WSL2.
+  def self.windows_host?
+    RUBY_PLATFORM.include?("mingw")
+  end
+
+  # A program's file name: with .exe on Windows, where the compiler writes
+  # `-o out` as out.exe.
+  #: (String) -> String
+  def self.exe(path)
+    windows_host? ? "#{path}.exe" : path
+  end
+
+  # Windows: Rusp's Windows headers for the C Fluxpinel compiles (an
+  # ffi_source's #include <sys/epoll.h>), as `rusp build` gives them to
+  # Spinel's compile (windows_cc); nothing elsewhere.
+  #: () -> String
+  def self.windows_headers
+    return "" unless windows_host?
+    dir = File.join(RUSP_HOME, "lib/rusp/win32")
+    "module RuspWindowsHeaders\n  ffi_cflags #{("-I" + dir + " -include " + File.join(dir, "rusp_win32.h")).dump}\nend\n"
+  end
+
+  # Windows: the server's supervisor (lib/rusp/server/windows.rb), loaded
+  # before Rusp.run; nothing elsewhere.
+  #: () -> String
+  def self.windows_require
+    windows_host? ? "require_relative #{File.join(RUSP_HOME, "lib/rusp/server/windows").dump}\n" : ""
+  end
+
+  # Spinel's C compiler on Windows, with Rusp's Windows headers ahead of
+  # Spinel's own (lib/rusp/win32 wraps some of those).
+  def self.windows_cc
+    "--cc=gcc -I#{File.join(RUSP_HOME, "lib/rusp/win32")}"
   end
 
   def self.linux?
-    capture(["uname", "-s"]).strip == "Linux"
+    RUBY_PLATFORM.include?("linux")
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks
@@ -7106,6 +7203,7 @@ module RuspCLI
     dev_port!
     cli = self_command
     dev_frontend_start # cli/frontend.rb: Vite's dev server beside the app
+    return dev_server_compiled if dev_compiled? # Windows without Fluxpinel
     dev_server_interpreted(cli, dev_runner) # Fluxpinel: only `rusp build` compiles
   end
 
@@ -7158,13 +7256,58 @@ module RuspCLI
         next
       end
       dev_note_change("full") # (stylesheet, template and method edits took dev_fast_reload)
-      if pid > 0
+      if pid > 0 && windows_host?
+        # (Windows has no SIGHUP to send: the interpreter starts again with the new sources)
+        stop_child(pid)
+        pid = Process.spawn(interp, main)
+        status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms, restarted)")
+      elsif pid > 0
         Process.kill("HUP", pid)
         status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms)")
       else
         pid = Process.spawn(interp, main)
         status("starting", "the app again (sources in #{((Time.now - t0) * 1000).round} ms)")
       end
+    end
+  end
+
+  # Windows, where Fluxpinel is not built yet: the development commands
+  # run a compiled development build (`rusp build --dev`, incremental).
+  #: () -> bool
+  def self.dev_compiled?
+    return false unless windows_host?
+    need_spinel(cli_command_name) # (Fluxpinel comes with Spinel: looked for beside it)
+    dev_interpreter.empty?
+  end
+
+  # `rusp server` on a compiled development build: rebuilt (incrementally)
+  # on every saved change, then the new binary replaces the running one.
+  # A change that does not build leaves the previous version serving.
+  def self.dev_server_compiled
+    stamp = dev_stamp
+    bin = build("app", true)
+    pid = Process.spawn(bin)
+    status("watching", "app/ config/ db/ lib/ public/ -- compiled, rebuilt on save (Ctrl-C to stop)")
+    while true
+      sleep 0.2
+      dev_stop_if_asked(pid)
+      dev_frontend_supervise
+      if pid > 0 && !Process.wait(pid, Process::WNOHANG).nil?
+        status("server", "stopped; it starts again after the next change")
+        pid = 0
+      end
+      now = dev_stamp
+      next if now == stamp
+      sleep 0.05 # an editor saving several files at once: one rebuild
+      stamp = dev_stamp
+      t0 = Time.now
+      unless system(*self_command, "build", "--dev")
+        status("failed", "still serving the previous version; fix the error above and save")
+        next
+      end
+      stop_child(pid) if pid > 0
+      pid = Process.spawn(bin)
+      status("reloaded", "(rebuilt in #{elapsed(t0.to_f)})")
     end
   end
 
@@ -7344,7 +7487,7 @@ module RuspCLI
     e = ENV["RUSP_INTERPRETER"].to_s
     return e if !e.empty? && File.exist?(e)
     dir = File.dirname(spinel_bin)
-    [File.join(dir, "bin/fluxpinel"), File.join(dir, "fluxpinel/build/fluxpinel")].each do |f|
+    [exe(File.join(dir, "bin/fluxpinel")), exe(File.join(dir, "fluxpinel/build/fluxpinel"))].each do |f|
       return f if File.exist?(f)
     end
     ""
@@ -7413,6 +7556,7 @@ module RuspCLI
     end
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
+    ENV["PATH"] = sq + File::PATH_SEPARATOR + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
     ENV["RUSP_INTERPRETER"] = interp
     if ENV["FLUXPINEL_CACHE"].to_s.empty?
       key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
@@ -7435,6 +7579,7 @@ module RuspCLI
   # build/test_main.rb).
   #: (String) -> Array[String]
   def self.dev_program(mode)
+    return [build(mode, true)] if mode == "app" && dev_compiled? # (Windows without Fluxpinel)
     interp = dev_runner
     interpreter_env(interp)
     script = with_spinner("Writing the app's Ruby for Fluxpinel (views, routes, models)") { build(mode, mode == "app", false) }
@@ -7449,7 +7594,7 @@ module RuspCLI
   def self.dev_exec(prog, args)
     pid = Process.spawn([prog[0], prog[0]], *(prog[1..].to_a + args))
     trap("INT") { nil }
-    trap("TERM") { Process.kill("TERM", pid) rescue nil }
+    trap("TERM") { Process.kill(windows_host? ? "KILL" : "TERM", pid) rescue nil } # (Windows: no TERM to send)
     _, st = Process.wait2(pid)
     exit(st.exitstatus || 128 + st.termsig.to_i)
   end

@@ -165,7 +165,7 @@ module RuspLauncher
   # The installed Spinel of a revision, nil if none.
   def self.installed(rev)
     return nil if rev.empty?
-    Dir.glob(File.join(spinel_root, "#{rev}*", "spinel")).sort.each do |f|
+    Dir.glob(File.join(spinel_root, "#{rev}*", windows? ? "spinel.exe" : "spinel")).sort.each do |f|
       next unless executable?(f)
       private!(File.dirname(f), true) # it is a program Rusp runs
       return f
@@ -266,7 +266,7 @@ module RuspLauncher
     return "" unless ENV["SPINEL"].to_s.empty?
     require File.join(ROOT, "cli/load_problem")
     spin = installed(wanted_revision)
-    [spin ? File.join(File.dirname(spin), "bin/fluxpinel") : "", cli].each do |bin|
+    [spin ? File.join(File.dirname(spin), windows? ? "bin/fluxpinel.exe" : "bin/fluxpinel") : "", cli].each do |bin|
       next unless executable?(bin)
       why = RuspLoad.problem(bin)
       return why.lines.first.to_s.strip unless why.empty?
@@ -569,14 +569,13 @@ module RuspLauncher
 
   # ---- the command -----------------------------------------------------------------
 
-  # A Ruby for Windows itself (RubyInstaller, MSYS2, Cygwin): Rusp runs
-  # there under WSL2, with the Linux toolchain.
-  def self.native_windows!
-    warn "rusp: Rusp #{GEM_VERSION} runs on Windows under WSL2 (Windows Subsystem for Linux), not on Windows itself yet.\n\n" \
-         "  wsl --install -d Ubuntu-24.04        # in PowerShell, once; then open Ubuntu\n" \
-         "  sudo apt install ruby build-essential\n" \
-         "  gem install --user-install rusp --pre\n\n" \
-         "WSL2: https://learn.microsoft.com/windows/wsl/install"
+  # Cygwin's Ruby: Rusp on Windows is Spinel's MinGW-w64 port, with a
+  # Windows Ruby (RubyInstaller with its Devkit, MSYS2's UCRT64), or the
+  # Linux toolchain under WSL2 (docs/windows.md).
+  def self.cygwin!
+    warn "rusp: Rusp #{GEM_VERSION} does not run on Cygwin's Ruby. On Windows, use RubyInstaller (with its Devkit) " \
+         "or MSYS2's UCRT64 Ruby, or WSL2.\n\n" \
+         "See https://github.com/AdamMusa/rusp/blob/main/docs/windows.md"
     exit(1)
   end
 
@@ -593,7 +592,7 @@ module RuspLauncher
       say_time(true)
       return
     end
-    native_windows! if windows? || RUBY_PLATFORM.include?("cygwin")
+    cygwin! if RUBY_PLATFORM.include?("cygwin")
     cache = cache_dir
     private_dir(cache) unless cmd.empty? || cmd == "help" || argv.include?("--help") || argv.include?("-h")
     ENV["RUSP_HOME"] = ROOT

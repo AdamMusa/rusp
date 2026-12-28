@@ -91,7 +91,7 @@ module Rusp
       #endif
 
       /* Encrypts n 16-byte blocks in place (ECB) under a 16- or 32-byte key. */
-      static int rusp_aes_ecb(const uint8_t *key, long keylen, uint8_t *blocks, size_t n) {
+      static int rusp_aes_ecb(const uint8_t *key, intptr_t keylen, uint8_t *blocks, size_t n) {
         if (keylen != 16 && keylen != 32) return -1;
       #ifdef RUSP_CC_AES
         size_t moved = 0;
@@ -202,7 +202,7 @@ module Rusp
 
       /* GCTR keystream for n bytes starting at counter block J0+1, plus E(K, J0)
          in ks0. Returns NULL on failure. */
-      static uint8_t *rusp_gcm_keystream(const uint8_t *key, long keylen, const uint8_t *iv, size_t n,
+      static uint8_t *rusp_gcm_keystream(const uint8_t *key, intptr_t keylen, const uint8_t *iv, size_t n,
                                           uint8_t *ks0, uint64_t *hh, uint64_t *hl) {
         size_t nb = (n + 15) / 16;
         uint8_t *b = malloc((nb + 2) * 16);
@@ -234,21 +234,21 @@ module Rusp
       }
 
       /* out <- ciphertext (ptlen bytes) || tag (16). Returns ptlen + 16, or -1. */
-      long rusp_gcm_seal(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
-                          const char *pt, long ptlen, void *out) {
+      intptr_t rusp_gcm_seal(const char *key, intptr_t keylen, const char *iv, const char *aad, intptr_t aadlen,
+                          const char *pt, intptr_t ptlen, void *out) {
         uint8_t ks0[16]; uint64_t hh, hl;
         uint8_t *ks = rusp_gcm_keystream((const uint8_t *)key, keylen, (const uint8_t *)iv, (size_t)ptlen, ks0, &hh, &hl);
         if (!ks) return -1;
         uint8_t *o = out;
-        for (long i = 0; i < ptlen; i++) o[i] = (uint8_t)pt[i] ^ ks[32 + i];
+        for (intptr_t i = 0; i < ptlen; i++) o[i] = (uint8_t)pt[i] ^ ks[32 + i];
         rusp_gcm_tag(hh, hl, (const uint8_t *)aad, (size_t)aadlen, o, (size_t)ptlen, ks0, o + ptlen);
         memset(ks, 0, 32 + (size_t)ptlen); free(ks);
         return ptlen + 16;
       }
 
       /* out <- plaintext. Returns ctlen, or -1 if the tag does not verify. */
-      long rusp_gcm_open(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
-                          const char *ct, long ctlen, const char *tag, void *out) {
+      intptr_t rusp_gcm_open(const char *key, intptr_t keylen, const char *iv, const char *aad, intptr_t aadlen,
+                          const char *ct, intptr_t ctlen, const char *tag, void *out) {
         uint8_t ks0[16], want[16]; uint64_t hh, hl;
         uint8_t *ks = rusp_gcm_keystream((const uint8_t *)key, keylen, (const uint8_t *)iv, (size_t)ctlen, ks0, &hh, &hl);
         if (!ks) return -1;
@@ -257,7 +257,7 @@ module Rusp
         for (int i = 0; i < 16; i++) d |= want[i] ^ (uint8_t)tag[i];
         if (d != 0) { free(ks); return -1; }
         uint8_t *o = out;
-        for (long i = 0; i < ctlen; i++) o[i] = (uint8_t)ct[i] ^ ks[32 + i];
+        for (intptr_t i = 0; i < ctlen; i++) o[i] = (uint8_t)ct[i] ^ ks[32 + i];
         memset(ks, 0, 32 + (size_t)ctlen); free(ks);
         return ctlen;
       }
@@ -267,8 +267,8 @@ module Rusp
          :binstr; rusp_gcm_res says what the call returned. */
       #include <stdlib.h>
       static _Thread_local char *rusp_gcm_tmp;
-      static _Thread_local long rusp_gcm_cap, rusp_gcm_last;
-      static char *rusp_gcm_room(long n) {
+      static _Thread_local intptr_t rusp_gcm_cap, rusp_gcm_last;
+      static char *rusp_gcm_room(intptr_t n) {
         if (n > rusp_gcm_cap) {
           free(rusp_gcm_tmp);
           rusp_gcm_tmp = malloc((size_t)n);
@@ -276,21 +276,21 @@ module Rusp
         }
         return rusp_gcm_tmp;
       }
-      const char *rusp_gcm_seal_bin(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
-                                     const char *pt, long ptlen) {
+      const char *rusp_gcm_seal_bin(const char *key, intptr_t keylen, const char *iv, const char *aad, intptr_t aadlen,
+                                     const char *pt, intptr_t ptlen) {
         char *o = rusp_gcm_room(ptlen + 16);
         rusp_gcm_last = o ? rusp_gcm_seal(key, keylen, iv, aad, aadlen, pt, ptlen, o) : -1;
         sp_ffi_bin_len = rusp_gcm_last > 0 ? (int)rusp_gcm_last : 0;
         return o ? o : "";
       }
-      const char *rusp_gcm_open_bin(const char *key, long keylen, const char *iv, const char *aad, long aadlen,
-                                     const char *ct, long ctlen, const char *tag) {
+      const char *rusp_gcm_open_bin(const char *key, intptr_t keylen, const char *iv, const char *aad, intptr_t aadlen,
+                                     const char *ct, intptr_t ctlen, const char *tag) {
         char *o = rusp_gcm_room(ctlen > 0 ? ctlen : 1);
         rusp_gcm_last = o ? rusp_gcm_open(key, keylen, iv, aad, aadlen, ct, ctlen, tag, o) : -1;
         sp_ffi_bin_len = rusp_gcm_last > 0 ? (int)rusp_gcm_last : 0;
         return o ? o : "";
       }
-      long rusp_gcm_res(void) { return rusp_gcm_last; }
+      intptr_t rusp_gcm_res(void) { return rusp_gcm_last; }
     C
 
     ffi_func :rusp_gcm_seal, [:str, :long, :str, :str, :long, :str, :long, :ptr], :long

@@ -955,7 +955,7 @@ module Rusp
 
       /* Master: SIGUSR2 (from a worker that queued a job) asks for the
          job runner. 0, or -1 if the handler could not be installed. */
-      long rusp_jobs_listen(void) {
+      intptr_t rusp_jobs_listen(void) {
         rusp_jobs_master = getpid();
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
@@ -965,21 +965,21 @@ module Rusp
         return sigaction(SIGUSR2, &sa, NULL) == 0 ? 0 : -1;
       }
 
-      long rusp_jobs_asked_p(void) { return rusp_jobs_asked ? 1 : 0; }
+      intptr_t rusp_jobs_asked_p(void) { return rusp_jobs_asked ? 1 : 0; }
 
       /* Before exec (reload): a caught signal reverts to its default
          action across exec, which for SIGUSR2 is to terminate; ignored,
          it stays ignored until the new program installs its handler. */
-      long rusp_jobs_ignore(void) { return signal(SIGUSR2, SIG_IGN) == SIG_ERR ? -1 : 0; }
+      intptr_t rusp_jobs_ignore(void) { return signal(SIGUSR2, SIG_IGN) == SIG_ERR ? -1 : 0; }
 
       /* Worker: wake the master after queueing a job -- the one recorded
          at listen, and only while it is still this process's parent: a
          worker whose master died was reparented, and the process that
          adopted it (init, a service manager) must not get the signal. */
-      long rusp_jobs_wake(void) {
+      intptr_t rusp_jobs_wake(void) {
         pid_t m = rusp_jobs_master;
         if (m <= 1 || getppid() != m) return -1;
-        return (long)kill(m, SIGUSR2);
+        return (intptr_t)kill(m, SIGUSR2);
       }
     C
 

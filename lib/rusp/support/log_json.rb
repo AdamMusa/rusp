@@ -21,46 +21,46 @@ module Rusp
       #include <unistd.h>
       #include <errno.h>
       static char *rusp_al_buf = 0;
-      static long rusp_al_len = 0, rusp_al_cap = 0, rusp_al_batch = -1;
+      static intptr_t rusp_al_len = 0, rusp_al_cap = 0, rusp_al_batch = -1;
       static time_t rusp_al_sec = (time_t)-1;
       static char rusp_al_ts[32];
-      static void rusp_al_room(long n) {
+      static void rusp_al_room(intptr_t n) {
         if (rusp_al_len + n <= rusp_al_cap) return;
-        long cap = rusp_al_cap ? rusp_al_cap : 65536;
+        intptr_t cap = rusp_al_cap ? rusp_al_cap : 65536;
         while (cap < rusp_al_len + n) cap *= 2;
         char *b = realloc(rusp_al_buf, (size_t)cap);
         if (!b) return;
         rusp_al_buf = b; rusp_al_cap = cap;
       }
-      static void rusp_al_raw(const char *s, long n) {
+      static void rusp_al_raw(const char *s, intptr_t n) {
         rusp_al_room(n);
         if (rusp_al_len + n > rusp_al_cap) return;
         memcpy(rusp_al_buf + rusp_al_len, s, (size_t)n); rusp_al_len += n;
       }
-      #define RUSP_AL_LIT(s) rusp_al_raw(s, (long)sizeof(s) - 1)
-      static void rusp_al_num(long v) {
+      #define RUSP_AL_LIT(s) rusp_al_raw(s, (intptr_t)sizeof(s) - 1)
+      static void rusp_al_num(intptr_t v) {
         char t[24]; int i = 24, neg = v < 0;
-        unsigned long u = neg ? (unsigned long)(-v) : (unsigned long)v;
+        uintptr_t u = neg ? (uintptr_t)(-v) : (uintptr_t)v;
         do { t[--i] = (char)('0' + u % 10); u /= 10; } while (u);
         if (neg) t[--i] = '-';
         rusp_al_raw(t + i, 24 - i);
       }
       /* A JSON string: quotes, backslashes and control bytes escaped;
          other bytes (UTF-8) as they are. */
-      static void rusp_al_str(const char *s, long n) {
+      static void rusp_al_str(const char *s, intptr_t n) {
         static const char hex[] = "0123456789abcdef";
         rusp_al_room(n * 6 + 2);
         if (rusp_al_len + n * 6 + 2 > rusp_al_cap) return;
         char *o = rusp_al_buf + rusp_al_len;
         *o++ = '"';
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = (unsigned char)s[i];
           if (c >= 0x80) {
             /* UTF-8 as it is; a malformed sequence (header bytes are not
                checked as UTF-8) becomes U+FFFD, so the line stays JSON */
-            long k = c >= 0xF0 && c <= 0xF4 ? 3 : c >= 0xE0 ? 2 : c >= 0xC2 && c <= 0xDF ? 1 : -1;
+            intptr_t k = c >= 0xF0 && c <= 0xF4 ? 3 : c >= 0xE0 ? 2 : c >= 0xC2 && c <= 0xDF ? 1 : -1;
             if (c >= 0xF5) k = -1;
-            long j = 1;
+            intptr_t j = 1;
             while (k > 0 && j <= k && i + j < n && ((unsigned char)s[i + j] & 0xC0) == 0x80) j++;
             if (k > 0 && j == k + 1) { memcpy(o, s + i, (size_t)(k + 1)); o += k + 1; i += k; }
             else { memcpy(o, "\\\\ufffd", 6); o += 6; }
@@ -77,8 +77,8 @@ module Rusp
         *o++ = '"';
         rusp_al_len = o - rusp_al_buf;
       }
-      long rusp_access_flush(void) {
-        long off = 0;
+      intptr_t rusp_access_flush(void) {
+        intptr_t off = 0;
         while (off < rusp_al_len) {
           ssize_t w = write(2, rusp_al_buf + off, (size_t)(rusp_al_len - off));
           if (w < 0 && errno == EINTR) continue;
@@ -89,8 +89,8 @@ module Rusp
         return off;
       }
       static void rusp_al_atexit(void) { rusp_access_flush(); }
-      long rusp_access_log(const char *method, long mlen, const char *path, long plen, long status, long ms,
-                           const char *rid, long rlen, const char *query, long qlen, const char *ua, long ulen) {
+      intptr_t rusp_access_log(const char *method, intptr_t mlen, const char *path, intptr_t plen, intptr_t status, intptr_t ms,
+                           const char *rid, intptr_t rlen, const char *query, intptr_t qlen, const char *ua, intptr_t ulen) {
         if (rusp_al_batch < 0) {
           /* Buffered when each process runs one event loop (RUSP_THREADS
              unset or 1): the loop's tick writes the lines, and so does any
@@ -106,13 +106,13 @@ module Rusp
           strftime(rusp_al_ts, sizeof rusp_al_ts, "%Y-%m-%dT%H:%M:%S.", &tm);
           rusp_al_sec = ts.tv_sec;
         }
-        long msec = ts.tv_nsec / 1000000;
+        intptr_t msec = ts.tv_nsec / 1000000;
         char frac[5] = { (char)('0' + msec / 100), (char)('0' + msec / 10 % 10), (char)('0' + msec % 10), 'Z', 0 };
         RUSP_AL_LIT("{\\"time\\":\\"");
-        rusp_al_raw(rusp_al_ts, (long)strlen(rusp_al_ts));
+        rusp_al_raw(rusp_al_ts, (intptr_t)strlen(rusp_al_ts));
         rusp_al_raw(frac, 4);
         RUSP_AL_LIT("\\",\\"level\\":\\"info\\",\\"pid\\":");
-        rusp_al_num((long)getpid());
+        rusp_al_num((intptr_t)getpid());
         RUSP_AL_LIT(",\\"request_id\\":");
         rusp_al_str(rid, rlen);
         RUSP_AL_LIT(",\\"method\\":");

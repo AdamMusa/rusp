@@ -170,10 +170,10 @@ module RuspCLI
   def self.spinel_cached(rev)
     return "" if rev.empty?
     root = spinel_cache_root
-    f = File.join(root, rev, "spinel")
+    f = File.join(root, rev, exe("spinel"))
     return f if File.exist?(f)
     return "" if rev.length >= 40
-    Dir.glob(File.join(root, "#{rev}*", "spinel")).sort.each { |g| return g }
+    Dir.glob(File.join(root, "#{rev}*", exe("spinel"))).sort.each { |g| return g }
     ""
   end
 

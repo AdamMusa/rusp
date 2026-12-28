@@ -9,6 +9,7 @@ module Rusp
   module DBNet
     ffi_source <<~C
       #include <sys/types.h>
+      #include <inttypes.h>
       #include <sys/socket.h>
       #include <sys/un.h>
       #include <netinet/in.h>
@@ -34,7 +35,7 @@ module Rusp
 
       /* Waits for fd to be readable (ev = POLLIN) or writable (POLLOUT).
          1 ready, 0 timed out, -1 error. timeout_ms < 0 waits forever. */
-      static int rusp_dbn_wait(int fd, short ev, long timeout_ms) {
+      static int rusp_dbn_wait(int fd, short ev, intptr_t timeout_ms) {
         struct pollfd p; p.fd = fd; p.events = ev; p.revents = 0;
         for (;;) {
           int r = poll(&p, 1, (int)timeout_ms);
@@ -48,7 +49,7 @@ module Rusp
          one of this machine's interfaces (by getaddrinfo, compared with
          getifaddrs), else 0 (a name that does not resolve counts as
          another machine). */
-      long rusp_dbn_host_local(const char *host) {
+      intptr_t rusp_dbn_host_local(const char *host) {
         if (!host || !*host || strcmp(host, "localhost") == 0) return 1;
         struct addrinfo hints, *res = NULL, *ai;
         memset(&hints, 0, sizeof hints);
@@ -56,7 +57,7 @@ module Rusp
         if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return 0;
         struct ifaddrs *ifs = NULL;
         getifaddrs(&ifs);
-        long local = 0;
+        intptr_t local = 0;
         for (ai = res; ai && !local; ai = ai->ai_next) {
           if (ai->ai_family == AF_INET) {
             struct in_addr a = ((struct sockaddr_in *)ai->ai_addr)->sin_addr;
@@ -79,14 +80,14 @@ module Rusp
 
       /* A connected TCP socket to host:port (any address family getaddrinfo
          answers), or -1 unknown host, -2 refused/unreachable, -3 timeout. */
-      long rusp_dbn_tcp(const char *host, long port, long timeout_ms) {
+      intptr_t rusp_dbn_tcp(const char *host, intptr_t port, intptr_t timeout_ms) {
         struct addrinfo hints, *res = NULL, *ai;
         char ps[16];
         memset(&hints, 0, sizeof hints);
         hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
-        snprintf(ps, sizeof ps, "%ld", port);
+        snprintf(ps, sizeof ps, "%" PRIdPTR, port);
         if (getaddrinfo(host, ps, &hints, &res) != 0 || !res) return -1;
-        long rc = -2;
+        intptr_t rc = -2;
         for (ai = res; ai; ai = ai->ai_next) {
           int fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
           if (fd < 0) continue;
@@ -110,7 +111,7 @@ module Rusp
       }
 
       /* A connected Unix-domain stream socket, or -2. */
-      long rusp_dbn_unix(const char *path, long timeout_ms) {
+      intptr_t rusp_dbn_unix(const char *path, intptr_t timeout_ms) {
         struct sockaddr_un a;
         if (strlen(path) >= sizeof a.sun_path) return -1;
         memset(&a, 0, sizeof a);
@@ -131,10 +132,10 @@ module Rusp
       }
 
       /* > 0 bytes read, 0 peer closed, -1 timed out, -2 error. */
-      long rusp_dbn_read(long fd, void *buf, long cap, long timeout_ms) {
+      intptr_t rusp_dbn_read(intptr_t fd, void *buf, intptr_t cap, intptr_t timeout_ms) {
         for (;;) {
           ssize_t r = read((int)fd, buf, (size_t)cap);
-          if (r >= 0) return (long)r;
+          if (r >= 0) return (intptr_t)r;
           if (errno == EINTR) continue;
           if (errno != EAGAIN && errno != EWOULDBLOCK) return -2;
           int w = rusp_dbn_wait((int)fd, POLLIN, timeout_ms);
@@ -144,8 +145,8 @@ module Rusp
       }
 
       /* Writes all of s[off, off + len): len, or -1 timed out, -2 error. */
-      long rusp_dbn_write(long fd, const char *s, long off, long len, long timeout_ms) {
-        long done = 0;
+      intptr_t rusp_dbn_write(intptr_t fd, const char *s, intptr_t off, intptr_t len, intptr_t timeout_ms) {
+        intptr_t done = 0;
         while (done < len) {
       #ifdef MSG_NOSIGNAL
           ssize_t w = send((int)fd, s + off + done, (size_t)(len - done), MSG_NOSIGNAL);
@@ -165,7 +166,7 @@ module Rusp
       /* Is the idle connection still open? 0 when the peer has closed it
          (or sent something unasked, which an idle protocol connection
          never should: a server's goodbye), 1 otherwise. */
-      long rusp_dbn_alive(long fd) {
+      intptr_t rusp_dbn_alive(intptr_t fd) {
         struct pollfd p; p.fd = (int)fd; p.events = POLLIN; p.revents = 0;
         int r = poll(&p, 1, 0);
         if (r <= 0) return 1;
@@ -179,9 +180,9 @@ module Rusp
          process: database calls never overlap (one per worker, under
          Rusp.synchronize with several loops). */
       static char rusp_dbn_buf[65536];
-      static long rusp_dbn_res;
-      const char *rusp_dbn_read_bin(long fd, long cap, long timeout_ms) {
-        if (cap > (long)sizeof rusp_dbn_buf) cap = (long)sizeof rusp_dbn_buf;
+      static intptr_t rusp_dbn_res;
+      const char *rusp_dbn_read_bin(intptr_t fd, intptr_t cap, intptr_t timeout_ms) {
+        if (cap > (intptr_t)sizeof rusp_dbn_buf) cap = (intptr_t)sizeof rusp_dbn_buf;
         rusp_dbn_res = rusp_dbn_read(fd, rusp_dbn_buf, cap, timeout_ms);
         sp_ffi_bin_len = rusp_dbn_res > 0 ? (int)rusp_dbn_res : 0;
         return rusp_dbn_buf;
@@ -189,7 +190,7 @@ module Rusp
       /* The same, waiting for input first: right after a query was sent
          its answer cannot be there yet, and the read that would find
          nothing is a wasted system call. */
-      const char *rusp_dbn_read_bin_wait(long fd, long cap, long timeout_ms) {
+      const char *rusp_dbn_read_bin_wait(intptr_t fd, intptr_t cap, intptr_t timeout_ms) {
         int w = rusp_dbn_wait((int)fd, POLLIN, timeout_ms);
         if (w <= 0) {
           rusp_dbn_res = w == 0 ? -1 : -2;
@@ -199,18 +200,18 @@ module Rusp
         return rusp_dbn_read_bin(fd, cap, timeout_ms);
       }
       /* What the last rusp_dbn_read_bin returned (bytes, 0, -1, -2). */
-      long rusp_dbn_read_res(void) { return rusp_dbn_res; }
+      intptr_t rusp_dbn_read_res(void) { return rusp_dbn_res; }
 
-      long rusp_dbn_close(long fd) { return close((int)fd); }
+      intptr_t rusp_dbn_close(intptr_t fd) { return close((int)fd); }
 
       /* Integers as wire bytes (one String each, :binstr): big-endian
          (PostgreSQL) when big, else little-endian (MySQL); n bytes. */
       static char rusp_dbn_int_buf[8];
-      const char *rusp_dbn_int_bytes(long v, long n, long big) {
-        unsigned long u = (unsigned long)v;
+      const char *rusp_dbn_int_bytes(intptr_t v, intptr_t n, intptr_t big) {
+        uintptr_t u = (uintptr_t)v;
         if (n < 1) n = 1;
         if (n > 8) n = 8;
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = (unsigned char)((u >> (8 * i)) & 255);
           rusp_dbn_int_buf[big ? n - 1 - i : i] = (char)c;
         }

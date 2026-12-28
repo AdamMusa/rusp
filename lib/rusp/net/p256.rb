@@ -187,7 +187,7 @@ module Rusp
       }
 
       /* An uncompressed point on the curve (public data: may branch). */
-      static int fp_decode(fp_pt *o, const unsigned char *b, long n) {
+      static int fp_decode(fp_pt *o, const unsigned char *b, intptr_t n) {
         uint64_t x[4], y[4], lhs[4], rhs[4], t[4];
         if (n != 65 || b[0] != 4) return 0;
         fp_from_bytes(x, b + 1);
@@ -206,7 +206,7 @@ module Rusp
       static _Thread_local unsigned char rusp_p256_out[65];
 
       /* priv (32 bytes) -> 04 || X || Y; nothing (length 0) when priv is not in [1, n-1]. */
-      const char *rusp_p256_public(const char *priv, long privlen) {
+      const char *rusp_p256_public(const char *priv, intptr_t privlen) {
         sp_ffi_bin_len = 0;
         if (privlen != 32 || !fp_scalar_ok((const unsigned char *)priv)) return "";
         fp_pt g, r;
@@ -221,7 +221,7 @@ module Rusp
       }
 
       /* The x coordinate of priv * peer; nothing for an invalid peer point or scalar. */
-      const char *rusp_p256_shared(const char *priv, long privlen, const char *peer, long peerlen) {
+      const char *rusp_p256_shared(const char *priv, intptr_t privlen, const char *peer, intptr_t peerlen) {
         sp_ffi_bin_len = 0;
         fp_pt q, r;
         if (privlen != 32 || !fp_scalar_ok((const unsigned char *)priv)) return "";
@@ -296,7 +296,7 @@ module Rusp
       static int fn_zero(const uint64_t a[4]) { return (a[0] | a[1] | a[2] | a[3]) == 0; }
 
       /* r || s over hash with nonce k; nothing when k (or r, s) is unusable: take another k. */
-      const char *rusp_p256_sign(const char *priv, long privlen, const char *hash, const char *nonce) {
+      const char *rusp_p256_sign(const char *priv, intptr_t privlen, const char *hash, const char *nonce) {
         sp_ffi_bin_len = 0;
         if (privlen != 32 || !fp_scalar_ok((const unsigned char *)priv) || !fp_scalar_ok((const unsigned char *)nonce)) return "";
         fn_init();
@@ -328,7 +328,7 @@ module Rusp
       }
 
       /* 1 when sig (r || s) is pub's signature of hash (public values only). */
-      long rusp_p256_verify(const char *pub, long publen, const char *hash, const char *sig) {
+      intptr_t rusp_p256_verify(const char *pub, intptr_t publen, const char *hash, const char *sig) {
         fp_pt q, g, a, b, sum;
         if (!fp_decode(&q, (const unsigned char *)pub, publen)) return 0;
         if (!fp_scalar_ok((const unsigned char *)sig) || !fp_scalar_ok((const unsigned char *)sig + 32)) return 0;
