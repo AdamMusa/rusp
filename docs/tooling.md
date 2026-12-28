@@ -835,6 +835,12 @@ rusp check --fix
 rusp build        # in an app
 ```
 
+Each step shows what it is doing while it runs: on a terminal a spinner
+with the step and its elapsed time ("Checking the build steps (routes,
+controllers, migrations, environments, views)  3.2s"), replaced by its
+result line; a download shows its progress bar. Piped or `--json`, only the
+results are printed.
+
 **`rusp check --fix`** does, idempotently, and says what it did:
 
 * clones Spinel at the pinned revision (the app's `rusp.lock`; outside an

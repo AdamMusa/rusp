@@ -6133,16 +6133,8 @@ module RuspCLI
         s.connect_nonblock(Socket.sockaddr_in(port, probe))
         return false
       rescue IO::WaitWritable
-        if IO.select(nil, [s], nil, 0.2)
-          begin
-            s.connect_nonblock(Socket.sockaddr_in(port, probe))
-            return false
-          rescue Errno::EISCONN
-            return false
-          rescue SystemCallError
-            nil # refused: nothing listens there
-          end
-        end
+        # done within 200 ms: accepted (SO_ERROR 0) means taken, refused means free
+        return false if IO.select(nil, [s], nil, 0.2) && s.getsockopt(Socket::SOL_SOCKET, Socket::SO_ERROR).int.zero?
       rescue SystemCallError
         nil
       ensure
@@ -6458,7 +6450,9 @@ module RuspCLI
       if pid > 0
         done = Process.wait(pid, Process::WNOHANG)
         unless done.nil?
-          status("server", "stopped; it starts again after the next change")
+          st = $?
+          why = st && st.signaled? ? "killed by signal #{st.termsig}" : "exit status #{st ? st.exitstatus : "?"}"
+          status("stopped", "the app exited (#{why}); its error is above. Fix it and save: it starts again on the next change")
           pid = 0
         end
       end
@@ -6476,6 +6470,7 @@ module RuspCLI
         status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms)")
       else
         pid = Process.spawn(interp, main)
+        status("starting", "the app again (sources in #{((Time.now - t0) * 1000).round} ms)")
       end
     end
   end

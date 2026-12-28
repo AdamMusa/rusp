@@ -1,25 +1,24 @@
 # The rusp gem end to end, offline: every release asset built for this
-# machine (script/release_toolchain.rb) into a scratch directory, the gem
-# built (it must stay under 100 KB: the launcher only) and installed into a
-# scratch GEM_HOME with that toolchain.json, a scratch HOME, no SPINEL, a
-# PATH of that bin/ and the system tools. Then:
+# machine (script/release_toolchain.rb, and --sqlite-source) into a scratch
+# directory, the gems built (rusp must stay under GEM_LIMIT: the command and
+# the framework, in Ruby) and rusp installed into a scratch GEM_HOME with
+# that toolchain.json, a scratch HOME, no SPINEL, a PATH of that bin/ and
+# the system tools, RUSP_TOOLCHAIN_URL=file://... Then:
 #
-#   - before --fix: --version and help answer, check reports, new refuses;
-#   - `rusp check --fix` with RUSP_TOOLCHAIN_URL=file://... installs the
-#     framework, the prebuilt command and Spinel, each checked, no compile;
-#   - `rusp new`, a scaffold, `rusp build`, the binary serving / and /posts
-#     (ports 10240-10249), `rusp server` serving /, none of them compiling
-#     SQLite (the prebuilt libraries are used: their files never change);
-#   - a tampered rusp-cli asset is refused and the command compiled instead;
-#   - a platform with no assets falls back to building (its Spinel is the
-#     one installed above, copied, unless RUSP_TEST_FULL=1: then Spinel is
-#     built from a file clone of the local checkout too, tens of minutes).
+#   - --version, help and check answer, downloading nothing;
+#   - `rusp new` (SQLite) downloads SQLite only; `rusp new --database
+#     postgresql` installs the rusp_pg gem (from the assets' directory) and
+#     downloads no SQLite; neither downloads Spinel;
+#   - a scaffold, `rusp build` (which downloads Spinel), the binary serving /
+#     and /posts (ports 10240-10249), `rusp server` serving /, none of them
+#     compiling SQLite (the prebuilt libraries are used: their files never change);
+#   - a tampered Spinel asset is refused, nothing half installed.
 #
 #   ruby test/gem_install_feature_test.rb
 #   RUSP_TEST_ASSETS=DIR ruby test/gem_install_feature_test.rb   # assets built already (DIR/toolchain.json)
 #
-# Needs the local Spinel checkout built with Fluxpinel (SPINEL, or
-# ~/spinel-src-dl/spinel); only read. Skips without it.
+# Needs the local Spinel checkout built with Fluxpinel at the pin (SPINEL,
+# or ~/spinel-src-dl/spinel) to build the assets; only read. Skips without it.
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
@@ -35,7 +34,7 @@ VERSION = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1
 PINNED = File.read(File.join(ROOT, "SPINEL_VERSION")).lines.first.strip
 LOCAL_SPINEL = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
 REPO = LOCAL_SPINEL ? File.dirname(LOCAL_SPINEL) : ""
-GEM_LIMIT = 100 * 1024
+GEM_LIMIT = 2 * 1024 * 1024
 
 module GemInstall
   WORK = Dir.mktmpdir("rusp-gem")
@@ -75,6 +74,13 @@ module GemInstall
       out, st = Open3.capture2e({ "RUSP_RELEASE_UNCHECKED" => "1" }, "ruby", File.join(ROOT, "script/release_toolchain.rb"), "--spinel", REPO, "--out", @assets,
                                 "--toolchain", File.join(@assets, "toolchain.json"), "--base-url", "https://example.invalid/rusp", chdir: ROOT)
       raise "release_toolchain failed:\n#{out}" unless st.success?
+      out, st = Open3.capture2e({ "RUSP_RELEASE_UNCHECKED" => "1" }, "ruby", File.join(ROOT, "script/release_toolchain.rb"), "--sqlite-source", "--out", @assets,
+                                "--toolchain", File.join(@assets, "toolchain.json"), "--base-url", "https://example.invalid/rusp", chdir: ROOT)
+      raise "release_toolchain --sqlite-source failed:\n#{out}" unless st.success?
+    end
+    %w[rusp_pg rusp_mysql].each do |g| # installed from here when an app's database needs one
+      out, st = Open3.capture2e("gem", "build", "#{g}.gemspec", "--output", File.join(@assets, "#{g}-#{VERSION}.gem"), chdir: File.join(ROOT, "gems", g))
+      raise "gem build #{g} failed:\n#{out}" unless st.success?
     end
     @gem = File.join(WORK, "rusp-#{VERSION}.gem")
     out, st = Open3.capture2e("gem", "build", "rusp.gemspec", "--output", @gem, chdir: ROOT)
@@ -117,55 +123,47 @@ class GemInstallTest < Minitest::Test
     end
   end
 
-  def test_a_the_gem_is_the_launcher_only
+  def test_a_the_gem_is_the_command_and_the_framework
     size = File.size(GemInstall.gem_file)
     assert_operator size, :<, GEM_LIMIT, "the gem is #{size} bytes"
     files = IO.popen(["tar", "-xOf", GemInstall.gem_file, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.split("\n").sort
-    assert_equal %w[LICENSE README.md exe/rusp installer/rusp_installer.rb installer/toolchain.json], files
+    %w[exe/rusp cli/rusp.rb cli/host.rb cli/toolchain.rb lib/rusp.rb installer/rusp_installer.rb installer/toolchain.json
+       vendor/sqlite/build.sh vendor/sqlite/stub.c gems/rusp_sqlite/integration.rusp SPINEL_VERSION].each { |f| assert_includes files, f }
+    refute_includes files, "vendor/sqlite/sqlite3.c", "the SQLite source is downloaded only where no prebuilt one fits"
+    assert_empty files.grep(%r{\Agems/rusp_(pg|mysql)/}), "the adapter gems are their own gems"
     spec = IO.popen(["tar", "-xOf", GemInstall.gem_file, "metadata.gz"]) { |io| IO.popen(%w[gunzip -c], in: io, &:read) }
     assert_match(/^  version: #{Regexp.escape(VERSION)}$/, spec)
     assert_match(/rubygems_mfa_required: 'true'|rubygems_mfa_required: "true"/, spec)
     tc = JSON.parse(File.read(File.join(GemInstall.assets, "toolchain.json")))
-    plat = tc.dig("assets", "cli").keys.first
-    refute_nil plat
-    assert tc.dig("assets", "spinel", PINNED, plat), "a Spinel asset for #{plat}"
+    refute tc.dig("assets", "framework") || tc.dig("assets", "cli"), "no framework or command asset"
     puts "\n  gem: #{size} bytes; assets: " +
          Dir.glob(File.join(GemInstall.assets, "*.tar.gz")).map { |f| "#{File.basename(f)} #{(File.size(f) / 1048576.0).round(1)} MB" }.join(", ")
   end
 
-  def test_b_before_the_fix
+  def test_b_version_help_and_check_download_nothing
     out, st = rusp("--version")
     assert st.success?, out
-    assert_equal "Rusp #{VERSION} (verified with Spinel #{PINNED[0, 12]})", out.strip
+    assert_equal "Rusp #{VERSION} (verified with Spinel #{PINNED[0, 12]})", out.lines.first.strip
+    assert_match(/^done in \d+ms$/, out)
     out, st = rusp("help")
     assert st.success?, out
-    assert_match "rusp check --fix", out
     out, st = rusp("check")
     refute st.success?
-    assert_match(/(?:✗|FAIL) framework: Rusp #{Regexp.escape(VERSION)} is not installed yet/, out)
-    out, st = rusp("new", "early")
-    refute st.success?
-    assert_match "rusp check --fix", out
+    assert_match(/rusp check --fix \(downloads \([\d.]+ MB with Fluxpinel\) Spinel #{PINNED[0, 12]}/, out)
+    refute File.exist?(GemInstall.spinels), "nothing downloaded"
+    refute File.exist?(File.join(GemInstall.cache, "sqlite"))
   end
 
-  def test_c_check_fix_installs_the_assets
-    out, st = rusp("check", "--fix")
+  def test_c_new_downloads_only_the_database_pieces
+    out, st = rusp("new", "pgapp", "--database", "postgresql")
     assert st.success?, out
-    assert_match(/^  downloading framework #{Regexp.escape(VERSION)} \([\d.]+ (MB|KB)\)$/, out)
-    assert_match(/framework #{Regexp.escape(VERSION)}: downloaded, sha256 verified, installed in .* \([\d.]+ (MB|KB) in [\d.]+s\)/, out)
-    assert_match(/Rusp #{Regexp.escape(VERSION)} is set up: [\d.]+ MB downloaded and verified in [\d.]+s/, out)
-    assert_match(/Spinel #{PINNED[0, 12]} with Fluxpinel: downloaded, sha256 verified/, out)
-    assert_match "rusp command #{VERSION}: downloaded, sha256 verified (no compile)", out
-    assert_match "SQLite: downloaded, sha256 verified (no compile)", out
-    refute_match "compiling SQLite", out
-    refute_match "compiling the rusp command", out
-    assert_match "Everything Rusp needs is here", out
-    assert File.exist?(File.join(GemInstall.cache, "framework/lib/rusp.rb"))
-    assert File.executable?(File.join(GemInstall.cache, "cli/rusp"))
-    assert File.executable?(File.join(GemInstall.spinels, PINNED, "bin/fluxpinel"))
-    out, st = rusp("check", "--fix") # again: only reports
+    assert_match(/Installing rusp_pg #{Regexp.escape(VERSION)} from .*: the new app's database is PostgreSQL/, out)
+    refute File.exist?(File.join(GemInstall.cache, "sqlite")), "no SQLite for a PostgreSQL app"
+    out, st = rusp("new", "early")
     assert st.success?, out
-    assert_match "framework #{VERSION}: installed already", out
+    assert_match(/^Downloading SQLite for [\w-]+ \([\d.]+ (MB|KB)\): the new app's database is SQLite$/, out)
+    assert File.exist?(File.join(GemInstall.cache, "sqlite/librusp_sqlite3.a"))
+    refute File.exist?(GemInstall.spinels), "rusp new downloads no Spinel"
   end
 
   def test_d_new_build_serve_and_server
@@ -237,59 +235,14 @@ class GemInstallTest < Minitest::Test
     tampered = File.join(GemInstall::WORK, "tampered")
     FileUtils.mkdir_p(tampered)
     Dir.glob(File.join(GemInstall.assets, "*")).each { |f| FileUtils.cp(f, tampered) }
-    cli = Dir.glob(File.join(tampered, "rusp-cli-*.tar.gz")).first
-    File.open(cli, "ab") { |f| f.write("x") }
-    out, st = rusp("check", "--fix", n: "2", url: tampered)
-    assert st.success?, out
-    assert_match(/rusp-cli-#{Regexp.escape(VERSION)}-[\w-]+\.tar\.gz: \d+ bytes, but the gem's toolchain\.json says \d+/, out)
-    assert_match "compiling it from the framework with Spinel", out
-    refute File.exist?(File.join(GemInstall.cache("2"), "cli/rusp")), "the refused asset is not installed"
-    # a tampered framework has no fallback
-    fw = Dir.glob(File.join(tampered, "rusp-framework-*.tar.gz")).first
-    bytes = File.binread(fw)
+    sp = Dir.glob(File.join(tampered, "spinel-*.tar.gz")).first
+    bytes = File.binread(sp)
     bytes.setbyte(bytes.size / 2, bytes.getbyte(bytes.size / 2) ^ 1)
-    File.binwrite(fw, bytes)
-    out, st = rusp("check", "--fix", n: "3", url: tampered)
+    File.binwrite(sp, bytes)
+    out, st = rusp("check", "--fix", dir: GemInstall::WORK, n: "3", url: tampered)
     refute st.success?
     assert_match(/sha256 \h+ does not match the gem's toolchain\.json/, out)
     assert_match "The file is not the one this gem expects", out
-    refute File.exist?(File.join(GemInstall.cache("3"), "framework")), "nothing half installed"
-  end
-
-  def test_f_a_platform_with_no_assets_builds_instead
-    bare = File.join(GemInstall::WORK, "bare")
-    FileUtils.mkdir_p(bare)
-    FileUtils.cp(Dir.glob(File.join(GemInstall.assets, "rusp-framework-*.tar.gz")), bare)
-    # the gem's toolchain.json lists no command and no Spinel for this platform
-    json = File.join(GemInstall.gem_dir, "installer/toolchain.json")
-    saved = File.read(json)
-    tc = JSON.parse(saved)
-    tc["assets"]["cli"] = {}
-    tc["assets"]["spinel"] = {}
-    tc["assets"]["sqlite"] = {}
-    system("chmod", "u+w", File.dirname(json), json)
-    File.write(json, JSON.generate(tc))
-    unless ENV["RUSP_TEST_FULL"] == "1"
-      FileUtils.mkdir_p(GemInstall.spinels("4"))
-      system("cp", "-Rc", File.join(GemInstall.spinels, PINNED), GemInstall.spinels("4")) ||
-        system("cp", "-R", File.join(GemInstall.spinels, PINNED), GemInstall.spinels("4"))
-    end
-    begin
-      out, st = rusp("check", "--fix", n: "4", url: bare)
-      assert st.success?, out
-      assert_match "no prebuilt rusp command for", out
-      assert_match "compiling it from the framework with Spinel", out
-      assert_match "no prebuilt SQLite for", out
-      assert_match "SQLite: compiled into", out # by the command's own check --fix
-      if ENV["RUSP_TEST_FULL"] == "1"
-        assert_match "Building Spinel #{PINNED[0, 12]} from source", out
-        assert_match(/Building Spinel \(make\) \(\d+s\)/, out)
-      else
-        assert_match "Spinel #{PINNED[0, 12]}: installed already", out
-      end
-      assert_match "Everything Rusp needs is here", out
-    ensure
-      File.write(json, saved)
-    end
+    assert_empty Dir.glob(File.join(GemInstall.spinels("3"), "*", "spinel")), "nothing half installed"
   end
 end

@@ -69,6 +69,24 @@ class CliTest < Minitest::Test
     assert_match "def initialize(label:, tone:)", File.read(File.join(APP, "app/components/badge_component.rb"))
   end
 
+  # Every command says how long it took, as its last line on standard error:
+  # stdout (piped, --json) carries the command's own output alone.
+  def test_a3_every_command_says_how_long_it_took
+    env = { "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_NESTED" => nil }
+    out, err, st = Open3.capture3(env, RUSP, "generate", "controller", "Timing", "show", chdir: APP)
+    assert st.success?, out + err
+    assert_match(/^done in \d+(ms|\.\d+s)\n\z/, err)
+    refute_match(/done in|failed after/, out)
+    _out, err, st = Open3.capture3(env, RUSP, "nosuchcommand", chdir: APP)
+    refute st.success?
+    assert_match(/^failed after \d+(ms|\.\d+s)\n\z/, err)
+    out, err, = Open3.capture3(env, RUSP, "check", "--json", chdir: APP)
+    require "json"
+    assert JSON.parse(out), "stdout is the JSON document alone"
+    assert_match(/^(done in|failed after) /, err)
+    rusp("destroy", "controller", "Timing")
+  end
+
   # rusp test runs on Fluxpinel: nothing is compiled.
   def test_b_generated_tests_pass
     out, st = rusp("test")

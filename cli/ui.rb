@@ -32,7 +32,7 @@ module RuspCLI
                 "note" => "cyan", "warn" => "yellow", "warning" => "yellow", "port" => "yellow",
                 "failed" => "red", "fail" => "red", "error" => "red", "refused" => "red", "truncate" => "yellow",
                 "stopping" => "yellow", "server" => "yellow", "change" => "cyan", "watching" => "cyan",
-                "reloaded" => "green", "probing" => "cyan", "check" => "cyan" }
+                "reloaded" => "green", "probing" => "cyan", "check" => "cyan", "stopped" => "red", "starting" => "cyan" }
 
   #: (bool) -> bool
   def self.ui_color?(err)
@@ -239,6 +239,36 @@ module RuspCLI
     $stderr.puts paint_err("ready in #{duration_text(since_start)}", "dim")
   end
   $rusp_time_said = false
+
+  # A step that takes a while and prints nothing itself: on a terminal a
+  # spinner with the step and its elapsed time, "⠹ Checking the build
+  # steps  3.2s", cleared when it ends (the caller then prints its result
+  # line); elsewhere (a pipe, a log, --json) nothing. Answers the block's value.
+  def self.with_spinner(label)
+    return yield unless $stdout.tty? && !$rusp_spinner_off
+    frames = ui_utf8? ? %w[⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏] : ["|", "/", "-", "\\"]
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    stop = false
+    th = Thread.new do
+      i = 0
+      until stop
+        t = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+        $stdout.print "\r\e[2K  #{paint(frames[i % frames.size], "cyan")} #{label}  #{dim(duration_text(t))}"
+        $stdout.flush
+        i += 1
+        sleep 0.1
+      end
+    end
+    begin
+      yield
+    ensure
+      stop = true
+      th.join
+      $stdout.print "\r\e[2K"
+      $stdout.flush
+    end
+  end
+  $rusp_spinner_off = false
 
   # A path as the user sees it: relative to here when it is below here.
   #: (String) -> String

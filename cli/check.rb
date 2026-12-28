@@ -785,12 +785,20 @@ module RuspCLI
     deep = args.include?("--deep") # Spinel's analysis and the gem probes (slow: rusp build runs them anyway)
     in_app = File.exist?("config/routes.rb")
     done = [""].first(0)
-    check_fix(done) if args.include?("--fix")
+    $rusp_spinner_off = json
+    if args.include?("--fix")
+      heading "rusp check --fix" unless json # (what it sets up shows as it happens; the summary follows)
+      check_fix(done)
+      unless json
+        done.each { |d| check_item("ok", d, "", "") }
+        say ""
+      end
+    end
     probs = [[""]].first(0)
     warns = [[""]].first(0)
     steps = [["", "", ""]].first(0) # [name, ok/FAIL/skip, detail]
 
-    usable = check_toolchain(probs, steps)
+    usable = with_spinner("Checking the toolchain (each program run once)") { check_toolchain(probs, steps) }
     locked = lock_spinel(".")
     have = spinel_revision
     if in_app
@@ -803,7 +811,7 @@ module RuspCLI
 
       n = probs.length
       check_adapter_hook(probs) # the database adapter's gem (cli/gems.rb)
-      detail = check_gems(probs, warns, usable && deep)
+      detail = with_spinner(usable && deep ? "Resolving the Gemfile and probing each gem with Spinel" : "Resolving the Gemfile") { check_gems(probs, warns, usable && deep) }
       detail = detail.sub("Spinel is not usable", "probed with --deep") if usable && !deep
       steps << ["gems", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
       gem_trouble = probs.length > n
@@ -819,7 +827,9 @@ module RuspCLI
       else
         File.delete(CHECK_FILE) if File.exist?(CHECK_FILE)
         ENV["SPINEL"] = spinel_bin
-        out = IO.popen(self_command + ["build", "--check"] + (deep ? ["--deep"] : [""].first(0)), err: [:child, :out]) { |io| io.read }.to_s
+        out = with_spinner(deep ? "Checking the build steps and Spinel's analysis of the whole app" : "Checking the build steps (routes, controllers, migrations, environments, views)") do
+          IO.popen(self_command + ["build", "--check"] + (deep ? ["--deep"] : [""].first(0)), err: [:child, :out]) { |io| io.read }.to_s
+        end
         rows = File.exist?(CHECK_FILE) ? File.read(CHECK_FILE).lines.map { |l| l.chomp.split("\t", -1) } : [[""]].first(0)
         rows.each do |r|
           next if gem_trouble && r[4].to_s.start_with?("gems refused")
@@ -842,11 +852,6 @@ module RuspCLI
           "\"problems\": [#{probs.map { |p| json_problem(p) }.join(", ")}], " \
           "\"warnings\": [#{warns.map { |p| json_problem(p) }.join(", ")}]}"
       exit(probs.empty? ? 0 : 1)
-    end
-    unless done.empty?
-      heading "rusp check --fix"
-      done.each { |d| check_item("ok", d, "", "") }
-      say ""
     end
     heading "rusp check  #{in_app ? app_name : "(no app here: the toolchain)"}"
     steps.each { |s| check_item(s[1] == "ok" ? "ok" : (s[1] == "FAIL" ? "fail" : "skip"), s[0], s[2], "") }

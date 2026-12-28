@@ -254,7 +254,7 @@ module RuspLauncher
 
   # [path, how] of version v's toolchain.json, from a source this Rusp trusts
   # (installer/rusp_installer.rb says which and why); exits when none.
-  def self.trusted_toolchain(v, keys)
+  def self.trusted_toolchain(v, keys, dry = false)
     require "json"
     return [TOOLCHAIN_JSON, "the installed gem's toolchain.json"] if v == GEM_VERSION
     cached = File.join(version_dir(v), "toolchain.json")
@@ -263,7 +263,7 @@ module RuspLauncher
     if dir && File.exist?(File.join(dir, "installer/toolchain.json"))
       return [File.join(dir, "installer/toolchain.json"), "the toolchain.json of the installed rusp #{v} gem"]
     end
-    if ruby_cli?(v)
+    if ruby_cli?(v) && !dry
       install_gem("rusp", v, "rusp upgrade #{v}: its command and framework come with its gem")
       dir = gem_dir(v)
       return [File.join(dir, "installer/toolchain.json"), "the toolchain.json of the rusp #{v} gem, installed by RubyGems"] if dir
@@ -282,11 +282,17 @@ module RuspLauncher
 
   # `gem install NAME -v V` through this Ruby's RubyGems (into the user's gem
   # directory when the default one is not writable); exits when it fails.
+  # (A RUSP_TOOLCHAIN_URL=file:///dir that holds NAME-V.gem is used instead
+  # of RubyGems: offline installs, and Rusp's own tests.)
   def self.install_gem(name, v, why)
-    say "#{paint("Installing", "bold")} #{name} #{v} from RubyGems: #{why}"
+    url = ENV["RUSP_TOOLCHAIN_URL"].to_s
+    local = url.start_with?("file://") ? File.join(url.delete_prefix("file://").gsub("{version}", v), "#{name}-#{v}.gem") : ""
+    local = "" unless File.file?(local)
+    say "#{paint("Installing", "bold")} #{name} #{v} from #{local.empty? ? "RubyGems" : local}: #{why}"
     require "rubygems/dependency_installer"
-    inst = Gem::DependencyInstaller.new(user_install: !File.writable?(File.exist?(Gem.dir) ? Gem.dir : File.dirname(Gem.dir)), document: [], prerelease: Gem::Version.new(v).prerelease?)
-    inst.install(name, Gem::Requirement.new("= #{v}"))
+    inst = Gem::DependencyInstaller.new(user_install: !File.writable?(File.exist?(Gem.dir) ? Gem.dir : File.dirname(Gem.dir)), document: [],
+                                        prerelease: Gem::Version.new(v).prerelease?, domain: local.empty? ? :both : :local)
+    inst.install(local.empty? ? name : local, Gem::Requirement.new("= #{v}"))
     Gem::Specification.reset
   rescue Gem::Exception, SystemCallError, SocketError => e
     error "could not install #{name} #{v}: #{e.message.lines.first.to_s.strip}\n      Install it yourself (gem install #{name} -v #{v}), then run the command again."
@@ -343,7 +349,7 @@ module RuspLauncher
     inst = installer
     tc = inst::Toolchain.new(tc_path)
     plat = inst.platform
-    say "  have            rusp #{v} gem (#{gem_dir(v)})" if gem_dir(v)
+    say(gem_dir(v) ? "  have            rusp #{v} gem (#{gem_dir(v)})" : "  would install   the rusp #{v} gem (gem install rusp -v #{v})")
     if ENV["SPINEL"].to_s.empty? && !installed(rev)
       _full, asset = tc.spinel_asset(rev, plat)
       say(asset ? "  would download  #{asset["name"]} (#{inst.size_text(asset["size"].to_i)})" : "  would build     Spinel #{rev[0, 12]} from source (no asset for #{plat})")
@@ -439,7 +445,7 @@ module RuspLauncher
       warn "usage: rusp upgrade [VERSION] [--dry-run]"
       exit(1)
     end
-    tc_path, how = trusted_toolchain(target, keys)
+    tc_path, how = trusted_toolchain(target, keys, dry)
     tc = JSON.parse(File.read(tc_path))
     rev = tc["spinel"].to_s
     in_app = File.exist?("config/routes.rb")
