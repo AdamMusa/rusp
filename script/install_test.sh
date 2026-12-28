@@ -9,9 +9,11 @@
 #   rusp generate scaffold User (has_secure_password)
 #   rusp db:migrate                       Spinel with Fluxpinel
 # then rusp console (expressions, a query, bcrypt), rusp server (on PORT + 1: / and /posts fetched, a view edited and the
-# edit served), rusp build (no SQLite compiled), the binary started, / and
-# /posts fetched; and the PostgreSQL app scaffolded and built, linking Rusp's
-# SQLite stand-in (no SQLite downloaded or compiled).
+# edit served), rusp build (no SQLite compiled), the binary started, /up and
+# /posts fetched (/ is a 404: no root route); the demo rebuilt with a
+# controller using Thread, Mutex and Queue (Spinel's threaded runtime),
+# served alone and 16 requests at once; and the PostgreSQL app scaffolded
+# and built, linking Rusp's SQLite stand-in (no SQLite downloaded or compiled).
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
 #
 #   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT] [APP_PARENT]
@@ -197,15 +199,81 @@ step "bin/demo on port $PORT"
 PORT="$PORT" RUSP_WORKERS=1 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" \
   DATABASE_PATH="$WORK/demo.sqlite3" bin/demo > "$WORK/server.log" 2>&1 &
 PID=$!
+# (/up, the health check: a release build has no welcome page, so / is a
+# 404 until config/routes.rb has a root route)
+code() { curl -sS -m 30 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT$1" 2>/dev/null || true; }
 i=0
-until curl -fsS -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; do
+until [ "$(code /up)" = 200 ]; do
   i=$((i + 1))
-  if [ "$i" -gt 120 ]; then cat "$WORK/server.log"; fail "the app did not answer"; fi
+  if [ "$i" -gt 120 ]; then cat "$WORK/server.log"; fail "the app did not answer GET /up (last answer: $(code /up))"; fi
   sleep 1
 done
-curl -fsS "http://127.0.0.1:$PORT/" > /dev/null
-curl -fsS "http://127.0.0.1:$PORT/posts" | grep -q Posts
-echo "GET / and GET /posts: 200"
+c="$(code /)"; [ "$c" = 404 ] || { cat "$WORK/server.log"; fail "GET / answered $c: without a root route a release build answers 404"; }
+curl -fsS -m 30 "http://127.0.0.1:$PORT/posts" | grep -q Posts || { cat "$WORK/server.log"; fail "GET /posts (answered $(code /posts))"; }
+echo "GET /up and GET /posts: 200, GET / (no root route): 404"
+kill "$PID"
+wait "$PID" 2>/dev/null || true
+PID=""
+
+cd "$APPS/demo"
+step "a controller that uses Thread, Mutex and Queue (the demo app rebuilt: the build links Spinel's threaded runtime, which the toolchain ships)"
+rusp generate controller Threads show many > /dev/null
+cat > app/controllers/threads_controller.rb <<'RUBY'
+class ThreadsController < ApplicationController
+  def show
+    lock = Mutex.new
+    n = 0
+    t = Thread.new { lock.synchronize { n += 21 } }
+    t.join
+    lock.synchronize { n += 21 }
+    render plain: "threads=#{n}"
+  end
+
+  def many
+    lock = Mutex.new
+    q = Queue.new
+    n = 0
+    ts = Array.new(4) { |i| Thread.new(i) { |k| lock.synchronize { n += k + 1 }; q << k } }
+    ts.each(&:join)
+    got = 0
+    4.times { got += q.pop }
+    render plain: "sum=#{n} queued=#{got}"
+  end
+end
+RUBY
+START=$(date +%s)
+rusp build > "$WORK/build-threads.log" 2>&1 || { cat "$WORK/build-threads.log"; fail "rusp build (Thread and Mutex)"; }
+tail -3 "$WORK/build-threads.log"
+echo "(built in $(( $(date +%s) - START ))s)"
+PORT="$PORT" RUSP_WORKERS=1 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" \
+  DATABASE_PATH="$WORK/demo.sqlite3" bin/demo > "$WORK/threads.log" 2>&1 &
+PID=$!
+i=0
+until curl -fsS -m 30 "http://127.0.0.1:$PORT/threads/show" 2>/dev/null | grep -qx "threads=42"; do
+  i=$((i + 1))
+  if [ "$i" -gt 60 ]; then
+    cat "$WORK/threads.log"
+    fail "GET /threads/show (Thread and Mutex) did not answer threads=42 (last answer: $(code /threads/show) $(curl -sS -m 30 "http://127.0.0.1:$PORT/threads/show" 2>&1 | head -c 200))"
+  fi
+  sleep 1
+done
+echo "GET /threads/show: threads=42"
+# Concurrent requests, each spawning threads, on the one worker
+j=0
+PIDS=""
+while [ "$j" -lt 16 ]; do
+  curl -fsS -m 60 "http://127.0.0.1:$PORT/threads/many" > "$WORK/many.$j" 2>&1 &
+  PIDS="$PIDS $!"
+  j=$((j + 1))
+done
+for p in $PIDS; do wait "$p" || true; done
+j=0
+while [ "$j" -lt 16 ]; do
+  grep -qx "sum=10 queued=6" "$WORK/many.$j" || { cat "$WORK/many.$j" "$WORK/threads.log"; fail "GET /threads/many, 16 at once: request $j did not answer sum=10 queued=6"; }
+  j=$((j + 1))
+done
+curl -fsS -m 30 "http://127.0.0.1:$PORT/posts" | grep -q Posts || { cat "$WORK/threads.log"; fail "GET /posts (the threaded build)"; }
+echo "GET /threads/many, 16 at once: sum=10 queued=6; GET /posts: 200"
 kill "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
@@ -223,38 +291,7 @@ sqlite_there && fail "the PostgreSQL app installed SQLite"
 [ -x bin/pgapp ] || fail "no bin/pgapp"
 echo "(built in $(( $(date +%s) - START ))s)"
 
-cd "$WORK/myapp"
-step "a controller that uses Thread and Mutex (its own app, myapp: the build links Spinel's threaded runtime, which the toolchain ships)"
-rusp generate controller Threads show > /dev/null
-cat > app/controllers/threads_controller.rb <<'RUBY'
-class ThreadsController < ApplicationController
-  def show
-    lock = Mutex.new
-    n = 0
-    t = Thread.new { lock.synchronize { n += 21 } }
-    t.join
-    lock.synchronize { n += 21 }
-    render plain: "threads=#{n}"
-  end
-end
-RUBY
-
-rusp build > "$WORK/build-threads.log" 2>&1 || { cat "$WORK/build-threads.log"; fail "rusp build (Thread and Mutex)"; }
-tail -3 "$WORK/build-threads.log"
-PORT="$PORT" RUSP_WORKERS=1 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" bin/myapp > "$WORK/threads.log" 2>&1 &
-PID=$!
-i=0
-until curl -fsS "http://127.0.0.1:$PORT/threads/show" 2>/dev/null | grep -qx "threads=42"; do
-  i=$((i + 1))
-  if [ "$i" -gt 60 ]; then cat "$WORK/threads.log"; fail "GET /threads/show (Thread and Mutex) did not answer threads=42"; fi
-  sleep 1
-done
-echo "GET /threads/show: threads=42"
-kill "$PID"
-wait "$PID" 2>/dev/null || true
-PID=""
-
-step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp console, rusp server, build, serve, the PostgreSQL build"
+step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp console, rusp server, build, serve, threads, the PostgreSQL build"
 cd /
 [ "$APPS" = "$WORK" ] || rm -rf "$APPS/demo"
 rm -rf "$WORK"

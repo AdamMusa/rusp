@@ -5942,6 +5942,12 @@ module RuspCLI
     # Windows: lib/rusp/win32 first on the C include path, the POSIX headers
     # Rusp's C uses that Windows lacks (docs/windows.md).
     argv << windows_cc if windows_host?
+    # Linux before glibc 2.34 (AlmaLinux 8 has 2.28) keeps pthread_create,
+    # pthread_once and the rest in libpthread, which Spinel links only with
+    # its threaded runtime; Rusp's own C calls them in an app without
+    # threads too (the gzip CRC table, bcrypt's hashing threads). On a
+    # later glibc the library is an empty stub.
+    argv << "--link" << "-lpthread" if linux? && !$rusp_cli_check
     # (what detection turned off, for rusp build --report)
     $rusp_cli_folded = [""].first(0)
     argv.each { |a| $rusp_cli_folded << a.delete_suffix("=false") if a.start_with?("RUSP_") && a.end_with?("=false") }
@@ -6004,6 +6010,10 @@ module RuspCLI
   # Spinel's own (lib/rusp/win32 wraps some of those).
   def self.windows_cc
     "--cc=gcc -I#{File.join(RUSP_HOME, "lib/rusp/win32")}"
+  end
+
+  def self.linux?
+    capture(["uname", "-s"]).strip == "Linux"
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks

@@ -632,9 +632,12 @@ A release is built by CI from a tag, `.github/workflows/release.yml`:
    the `rusp_pg` / `rusp_mysql` gem, and never Spinel), then runs
    `rusp new demo`, a scaffold, `rusp db:migrate` (which downloads Spinel),
    `rusp server` (a page fetched, a view edited and the edit served),
-   `rusp build` (which must compile no SQLite), and fetches `/` and
-   `/posts` from the binary, and builds the PostgreSQL app, which must
-   link no SQLite.
+   `rusp build` (which must compile no SQLite), and fetches `/up` and
+   `/posts` from the binary (`/` is a 404 there: no root route, and the
+   welcome page is development-only); then rebuilds the demo with a
+   controller using Thread, Mutex and Queue (Spinel's threaded runtime)
+   and fetches it alone and 16 times at once, and builds the PostgreSQL
+   app, which must link no SQLite.
 5. **A draft release** with every asset, gem and toolchain file is created
    only when all nine install tests pass. Then, by hand: check the draft,
    `gem push pkg/rusp-0.1.1.gem` (and each `rusp_*` gem) with your own
