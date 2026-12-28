@@ -4298,6 +4298,7 @@ module RuspCLI
     globs.each do |g|
       Dir.glob(g).sort.each { |d| roots << d if File.directory?(d) && !roots.include?(d) && !d.start_with?("build/") }
     end
+    gems_engine_roots_of_gemfile(".").each { |d| roots << d unless roots.include?(d) } # (a gem engine's: cli/gems.rb)
     $rusp_cli_app_roots = roots
     roots
   end

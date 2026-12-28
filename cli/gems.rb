@@ -869,6 +869,54 @@ module RuspCLI
     lower_options_code(lower_option_names(files))
   end
 
+  # The app/ folders of the gems that are engines (a Rails::Engine
+  # subclass in their lib/): their controllers, helpers, mailers, models and
+  # views are the app's, through the app folders (app_roots, cli/rusp.rb).
+  $rusp_cli_engine_app_roots = [""].first(0)
+  $rusp_cli_engine_roots_dir = ""
+
+  # The same, read early (before the build resolves the gems: the views
+  # are compiled first) from the Gemfile's gems, their newest copy.
+  #: (String) -> Array[String]
+  def self.gems_engine_roots_of_gemfile(root)
+    here = File.expand_path(root)
+    return $rusp_cli_engine_app_roots if $rusp_cli_engine_roots_dir == here
+    $rusp_cli_engine_roots_dir = here
+    roots = [""].first(0)
+    gemfile = File.join(root, "Gemfile")
+    if File.exist?(gemfile)
+      File.read(gemfile).scan(/^\s*gem\s+["']([\w.-]+)["']/).each do |m|
+        cands = gems_candidates(m[0].to_s, root)
+        next if cands.empty?
+        best = cands[0]
+        cands.each { |c| best = c if gems_vcmp(c[0].to_s, best[0].to_s) > 0 }
+        dir = best[1].to_s
+        app = File.join(dir, "app")
+        next unless File.directory?(app)
+        engine = Dir.glob(File.join(dir, "lib/**/*.rb")).any? { |f| File.read(f).match?(/<\s*(::)?Rails::Engine\b/) }
+        roots << app if engine
+      end
+    end
+    $rusp_cli_engine_app_roots = roots
+  end
+
+  #: (Array[RuspCLI::GemFound]) -> void
+  def self.gems_engine_roots(found)
+    roots = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      app = File.join(g.dir, "app")
+      next unless File.directory?(app)
+      engine = g.require_paths.any? do |p|
+        Dir.glob(File.join(g.dir, p, "**/*.rb")).any? { |f| File.read(f).match?(/<\s*(::)?Rails::Engine\b/) }
+      end
+      roots << app if engine
+    end
+    $rusp_cli_engine_app_roots = roots
+    $rusp_cli_engine_roots_dir = File.expand_path(".")
+    $rusp_cli_app_roots_dir = "" # (app_roots read again, with these)
+  end
+
   # Is this gem's API provided by Rusp (GEMS_RUSP_PROVIDED)?
   #: (String) -> bool
   def self.gems_rusp_provided?(name)
@@ -1965,6 +2013,7 @@ module RuspCLI
     found.each { |g| g.cext_links.each { |a| $rusp_cli_cext_links << a } }
     gems_scan(found, gems_app_sources(root))
     lower_gems(found) # hook mixins and Zeitwerk loaders resolved at build time (cli/lowering.rb)
+    gems_engine_roots(found)
     $rusp_cli_ctrl_roots = lower_controller_roots(gems_app_sources(root))
     $rusp_cli_stdlib_own = gems_stdlib_own(found)
     found.each do |g|
