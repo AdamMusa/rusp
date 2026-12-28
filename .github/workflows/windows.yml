@@ -278,9 +278,10 @@ jobs:
           # user's machine: Fluxpinel reads its libraries from where the asset
           # is unpacked)
           mv "$W/spinel" "$W/spinel.aside"
-          sh script/install_test.sh "pkg/rusp-$v.gem" pkg 3989 2>&1 | tee "$W/logs/install-test.log"
-          st="${PIPESTATUS[0]}"
+          st=0
+          sh script/install_test.sh "pkg/rusp-$v.gem" pkg 3989 > "$W/logs/install-test.log" 2>&1 || st=$?
           mv "$W/spinel.aside" "$W/spinel"
+          grep -v '^ *\(create\|identical\) ' "$W/logs/install-test.log" | tail -150
           exit "$st"
       - name: The rusp command (cli/build.sh, with Rusp's SQLite)
         if: ${{ !inputs.spinel_only }}
