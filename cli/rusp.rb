@@ -5401,6 +5401,32 @@ module RuspCLI
 
   # ---- new app -------------------------------------------------------------------------
 
+  # config/importmap.rb of a new app: Turbo (Drive, Frames, Streams, hover
+  # prefetch) and Stimulus, both vendored with Rusp, pinned under their
+  # npm package names.
+  #: (bool) -> String
+  def self.new_app_importmap(hotwire)
+    s = +"# JavaScript modules for the browser, no bundler (javascript_importmap_tags).\npin \"application\"\n"
+    unless hotwire
+      return s + "# No Turbo or Stimulus (rusp new --skip-hotwire); docs/views-and-frontend.md says how to add them.\n"
+    end
+    s << "pin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"          # Turbo 8, vendored with Rusp\n"
+    s << "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"          # vendored with Rusp\n"
+    s << "pin \"@hotwired/stimulus-loading\", to: \"stimulus-loading.js\"\n"
+    s << "pin_all_from \"app/javascript/controllers\", under: \"controllers\"\n"
+    s
+  end
+
+  # app/javascript/application.js of a new app. Importing Turbo turns on
+  # Turbo Drive: links and forms load the next page with fetch and swap
+  # the <body>, and a link is fetched as the pointer rests on it.
+  #: (bool) -> String
+  def self.new_app_application_js(hotwire)
+    s = +"// Loaded by every page (config/importmap.rb, javascript_importmap_tags).\n"
+    return s + "// No Turbo or Stimulus (rusp new --skip-hotwire).\n" unless hotwire
+    s + "import \"@hotwired/turbo-rails\"\nimport \"controllers\"\n"
+  end
+
   def self.new_app(name)
     die("#{name} already exists") if Dir.exist?(name)
     mkdir_p(name)
@@ -5411,13 +5437,13 @@ module RuspCLI
     # the app routes it (lib/rusp/support/welcome.rb); the tools are mounted.
     write("config/routes.rb", new_app_routes($rusp_new_skip_tools)) # (cli/modules.rb)
     write("config/application.rb", application_rb(name, "\n# Rusp::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE))
-    write("config/importmap.rb", "# JavaScript modules for the browser, no bundler (javascript_importmap_tags).\npin \"application\"\n" \
-                                 "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"          # vendored with Rusp\n" \
-                                 "pin \"@hotwired/stimulus-loading\", to: \"stimulus-loading.js\"\n" \
-                                 "pin_all_from \"app/javascript/controllers\", under: \"controllers\"\n")
-    write("app/javascript/application.js", "// Loaded by every page (config/importmap.rb, javascript_importmap_tags).\nimport \"controllers\"\n")
-    write("app/javascript/controllers/index.js", "// Registers every controllers/*_controller module of the import map\n// (data-controller=\"hello\" -> hello_controller.js).\nimport { application } from \"controllers/application\"\nimport { eagerLoadControllersFrom } from \"@hotwired/stimulus-loading\"\neagerLoadControllersFrom(\"controllers\", application)\n")
-    write("app/javascript/controllers/application.js", "import { Application } from \"@hotwired/stimulus\"\n\nconst application = Application.start()\n\napplication.debug = false\nwindow.Stimulus = application\n\nexport { application }\n")
+    hotwire = !$rusp_new_skip_hotwire # rusp new --skip-hotwire: no Turbo, no Stimulus
+    write("config/importmap.rb", new_app_importmap(hotwire))
+    write("app/javascript/application.js", new_app_application_js(hotwire))
+    if hotwire
+      write("app/javascript/controllers/index.js", "// Registers every controllers/*_controller module of the import map\n// (data-controller=\"hello\" -> hello_controller.js).\nimport { application } from \"controllers/application\"\nimport { eagerLoadControllersFrom } from \"@hotwired/stimulus-loading\"\neagerLoadControllersFrom(\"controllers\", application)\n")
+      write("app/javascript/controllers/application.js", "import { Application } from \"@hotwired/stimulus\"\n\nconst application = Application.start()\n\napplication.debug = false\nwindow.Stimulus = application\n\nexport { application }\n")
+    end
     write("app/controllers/application_controller.rb",
           "class ApplicationController < ActionController::Base\n  protect_from_forgery\nend\n")
     write("app/views/layouts/application.html.erb", <<~ERB)
@@ -5429,7 +5455,7 @@ module RuspCLI
         <title><%= @title || "#{camelize(name)}" %></title>
         <link rel="icon" href="/icon.svg" type="image/svg+xml">
         <%= csrf_meta_tags %>
-        <%= stylesheet_link_tag "application" %>
+        <%= stylesheet_link_tag "application", "data-turbo-track": "reload" %>
         <%= javascript_importmap_tags %>
       </head>
       <body>

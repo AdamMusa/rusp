@@ -39,6 +39,8 @@
   <p id="class-names"><%= class_names("btn", { "btn-primary" => true, "hidden" => false }, ["x", nil]) %>|<%= token_list("a", "a", "b") %></p>
   <%= turbo_frame_tag "frame-demo" do %><p>in a frame</p><% end %>
   <%= turbo_frame_tag "lazy-frame", src: "/products", loading: "lazy" %>
+  <p id="turbo-links"><%= link_to "Drop", "/products/1", data: { turbo_method: :delete, turbo_confirm: "Sure?" } %> <%= link_to "Off", "/products/1", method: :delete, data: { turbo_prefetch: false } %> <%= link_to "Out", "/helpers", target: "_top", class: "plain" %></p>
+  <div id="turbo-buttons"><%= button_to "Remove", "/products/1", method: :delete, form: { data: { turbo_confirm: "Remove it?" } }, class: "danger" %></div>
 </section>
 <section id="partials">
   <p id="badges"><%= render "shared/badge", label: "New", tone: "success" %> <%= render "shared/badge", label: "Plain" %></p>

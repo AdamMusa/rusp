@@ -88,4 +88,45 @@ class LauncherTest < Minitest::Test
     assert_equal "gem \"rusp_sqlite\", \"0.1.0.alpha2\"\n\ngroup :development do\n  gem \"web\"\nend\n",
                  gemfile_after(grouped, "0.1.0.alpha2")
   end
+
+  # `rusp upgrade` to a version whose new apps load Turbo adds the pin and
+  # the import to an app on the import map that names Turbo nowhere, and
+  # leaves alone one that chose (a comment, its own pin, turbo_include_tag).
+  def turbo_after(files, v = "0.1.0.alpha4")
+    files.each do |f, text|
+      FileUtils.mkdir_p(File.dirname(File.join(@dir, f)))
+      File.write(File.join(@dir, f), text)
+    end
+    script = <<~'RUBY'
+      launcher = ARGV[0]
+      src = File.read(launcher, encoding: "UTF-8").sub(/^RuspLauncher\.main\(ARGV\)\s*\z/, "")
+      eval(src, TOPLEVEL_BINDING, launcher)
+      RuspLauncher.turbo_edits(ARGV[1]).each { |f, _, text| print("== #{f}\n#{text}") }
+    RUBY
+    out, st = Open3.capture2e(RbConfig.ruby, "-e", script, File.join(ROOT, "exe/rusp"), v, chdir: @dir)
+    assert st.success?, out
+    out
+  end
+
+  APP_FILES = {
+    "config/importmap.rb" => "# modules\npin \"application\"\npin \"@hotwired/stimulus\", to: \"stimulus.min.js\"\n",
+    "app/javascript/application.js" => "// Loaded by every page.\nimport \"controllers\"\n",
+    "app/views/layouts/application.html.erb" => "<head><%= javascript_importmap_tags %></head>\n"
+  }.freeze
+
+  def test_e_upgrade_turns_turbo_on_where_the_app_did_not_choose
+    assert_equal "== config/importmap.rb\n# modules\npin \"application\"\n" \
+                 "pin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"          # Turbo 8, vendored with Rusp\n" \
+                 "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"\n" \
+                 "== app/javascript/application.js\n// Loaded by every page.\nimport \"@hotwired/turbo-rails\"\nimport \"controllers\"\n",
+                 turbo_after(APP_FILES)
+    assert_equal "", turbo_after(APP_FILES, "0.1.0.alpha3"), "before Turbo was the default"
+  end
+
+  def test_f_upgrade_leaves_an_app_that_chose
+    assert_equal "", turbo_after(APP_FILES.merge("config/importmap.rb" => "pin \"application\"\n# No Turbo or Stimulus (rusp new --skip-hotwire)\n"))
+    assert_equal "", turbo_after(APP_FILES.merge("config/importmap.rb" => "pin \"application\"\npin \"@hotwired/turbo\", to: \"turbo.min.js\"\n"))
+    assert_equal "", turbo_after(APP_FILES.merge("app/views/layouts/application.html.erb" => "<%= turbo_include_tag %><%= javascript_importmap_tags %>\n"))
+    assert_equal "", turbo_after(APP_FILES.merge("app/views/layouts/application.html.erb" => "<%= rusp_javascript_tag %>\n")), "no import map in a layout"
+  end
 end

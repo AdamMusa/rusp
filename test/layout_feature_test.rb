@@ -104,6 +104,9 @@ class LayoutTest < Minitest::Test
     end
     # the vendored Stimulus through the import map
     assert_match "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
+    # and Turbo (Drive, Frames, Streams, hover prefetch), imported by every page
+    assert_match "pin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
+    assert_match(/^import "@hotwired\/turbo-rails"$/, File.read(File.join(APP, "app/javascript/application.js")))
     # no start page of its own: development shows Rusp's welcome page until a root route
     refute_match(/^\s*root\b/, NEW_ROUTES)
     assert_match "# root \"posts#index\"", NEW_ROUTES
@@ -163,6 +166,10 @@ class LayoutTest < Minitest::Test
       assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css">}, home, "app/assets/stylesheets"
       assert_match %r{<img src="/assets/logo-\h{16}\.svg" alt="logo">}, home, "app/assets/images"
       assert_match %r{"@hotwired/stimulus":\s*"/stimulus\.min[\w-]*\.js"}, home, "the import map pins the vendored Stimulus"
+      assert_match %r{"@hotwired/turbo-rails":\s*"/turbo\.min-\h{16}\.js"}, home, "the import map pins the vendored Turbo"
+      turbo = get(home[%r{/turbo\.min-\h{16}\.js}])
+      assert_equal "200", turbo.code
+      assert_match "export{", turbo.body
       stim = get(home[%r{/stimulus\.min[\w-]*\.js}])
       assert_equal "200", stim.code
       assert_match "class", stim.body

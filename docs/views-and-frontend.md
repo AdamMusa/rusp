@@ -285,18 +285,88 @@ message path and has the measured results (echo, fan-out to 100 to
 10,000 subscribers, memory per socket), and [benchmarks.md](benchmarks.md)
 the method.
 
-## Turbo Streams and Frames
+## Turbo
 
-Turbo 8 is vendored (MIT, 37signals; `lib/rusp/assets/turbo.min.js`, license
-alongside) and embedded when a view calls `turbo_include_tag`. Without Turbo,
+Turbo 8 is vendored (MIT, 37signals; `lib/rusp/assets/turbo.min.js`, the
+turbo-rails build, license alongside). A new app loads it as a Rails 8 app
+does: `config/importmap.rb` pins `"@hotwired/turbo-rails"` to it and
+`app/javascript/application.js` imports it. `rusp new --skip-hotwire` leaves
+Turbo and Stimulus out; `--skip-javascript` leaves out the import map too.
+
+### Turbo Drive and hover prefetch
+
+With Turbo imported, clicking a link of the same site fetches the next page
+and swaps its `<body>` (and merges its `<head>`) without reloading the
+page: scripts and styles stay loaded, and the browser's back and forward
+buttons work. A form submits the same way. A page that takes longer than
+half a second shows Turbo's progress bar at the top.
+
+Turbo also prefetches: when the pointer rests on a link for a moment
+(touchstart on a phone), it fetches that page, so the click shows it at
+once. A prefetch request carries `X-Sec-Purpose: prefetch`, and
+`request.prefetch?` is true for it (also for a browser's own
+speculation-rules prefetch, `Sec-Purpose`). A GET action that changes
+something (marks a notification read, counts a view) should do that only
+when `!request.prefetch?`, or its links should not be prefetched:
+
+```erb
+<meta name="turbo-prefetch" content="false">         <%# no prefetch on this page %>
+<%= link_to "Report", report_path, data: { turbo_prefetch: false } %>
+<div data-turbo-prefetch="false"> ...links... </div>  <%# none of the links inside %>
+<%= link_to "Download", file_path, data: { turbo: false } %>   <%# a full page load %>
+```
+
+What the server does for Turbo Drive is what Rails does, and the
+generators write it:
+
+* A form that fails validation answers 422 with the form again
+  (`render :new, status: :unprocessable_entity`); Turbo shows it in place.
+  A 200 answer to a form submission is not shown.
+* After a successful POST, PATCH or DELETE, redirect: `redirect_to @post`
+  for a create, `status: :see_other` (303) after an update or a destroy, so
+  the browser follows with a GET.
+* `link_to "Delete", @post, data: { turbo_method: :delete, turbo_confirm: "Sure?" }`
+  sends a DELETE with the page's CSRF token (`csrf_meta_tags` in the
+  layout); `method: :delete` writes the same `data-turbo-method`.
+  `button_to "Delete", @post, method: :delete` is a form, which works with
+  and without Turbo; `confirm: "Sure?"` asks first,
+  `form: { data: { turbo_confirm: "Sure?" } }` asks through Turbo, and
+  `form_class:` and the button's own options (`class:`, `data:`) go where
+  their names say.
+* `"data-turbo-track": "reload"` on the stylesheet (the import map has it
+  already) reloads the page fully when a deploy changes it.
+
+### Streams, frames and broadcasts
+
+Without Turbo,
 `rusp_javascript_tag` (Rusp's own client) applies `<turbo-stream>` elements,
 subscribes `<turbo-cable-stream-source>`, and submits forms marked
-`data-rusp-stream` with `fetch`. Streams, frames and broadcasts work as with
-turbo-rails, with these differences:
+`data-rusp-stream` with `fetch`; `turbo_include_tag` loads the vendored
+Turbo on a page without the import map. Streams, frames and broadcasts work
+as with turbo-rails, with these differences:
 
-* Respond with `render_turbo_stream` (a list of `turbo_stream.*` actions, or
-  the action's `.turbo_stream.erb` template); `render turbo_stream:` is not
-  supported yet. `turbo_stream_request?` tests the Accept header.
+* Respond in `respond_to` with `format.turbo_stream` (the action's
+  `.turbo_stream.erb` template, or a block), with
+  `render turbo_stream: turbo_stream.replace(...)` (one action or a list),
+  or with `render_turbo_stream` (a list of `turbo_stream.*` actions, or the
+  template). A Turbo form submission asks for a stream first, so
+  `format.turbo_stream` wins over `format.html` for it, and
+  `request.format` is `:turbo_stream`; `turbo_stream_request?` tests the
+  Accept header.
+
+  ```ruby
+  def create
+    @message = Message.new(message_params)
+    respond_to do |format|
+      if @message.save
+        format.turbo_stream { render turbo_stream: turbo_stream.append("messages", @message) }
+        format.html { redirect_to messages_path, status: :see_other }
+      else
+        format.html { render :new, status: :unprocessable_entity }
+      end
+    end
+  end
+  ```
 * `turbo_stream.append/prepend/replace/update/before/after(target, content = nil, partial:, locals:, html:)`,
   `remove` and `refresh`; a record as target means its `dom_id`, a record as
   content renders its partial.
@@ -546,7 +616,7 @@ lives.
 ```ruby
 # config/importmap.rb
 pin "application"                                    # app/javascript/application.js
-pin "@hotwired/turbo", to: "turbo.min.js"            # vendor/javascript/, or Rusp's own Turbo 8
+pin "@hotwired/turbo-rails", to: "turbo.min.js"      # vendor/javascript/, or Rusp's own Turbo 8
 pin "chart", to: "https://cdn.jsdelivr.net/npm/chart.js@4/+esm", preload: false
 pin_all_from "app/javascript/controllers", under: "controllers"
 ```
@@ -558,7 +628,7 @@ pin_all_from "app/javascript/controllers", under: "controllers"
 
 ```js
 // app/javascript/application.js
-import "@hotwired/turbo"
+import "@hotwired/turbo-rails"                // Turbo Drive, Frames, Streams
 import { greet } from "controllers/hello"   // app/javascript/controllers/hello.js
 ```
 

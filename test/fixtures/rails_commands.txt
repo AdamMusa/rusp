@@ -22,8 +22,9 @@ new --skip-docker | implemented | no Dockerfile, .dockerignore
 new --skip-ci | implemented | no .github/
 new --skip-test | implemented | -T: no test/
 new --skip-javascript | implemented | -J: no app/javascript, config/importmap.rb, import map tag
+new --skip-hotwire | implemented | no Turbo or Stimulus: no pins, imports or app/javascript/controllers
 new --skip-active-record | implemented | -O: no models, database.yml or adapter gem
-new --skip-action-mailer | pointer | nothing to skip (also -M, --skip-action-mailbox, --skip-action-text, --skip-active-job, --skip-active-storage, -C, -A, --skip-hotwire, --skip-jbuilder, --skip-system-test, --skip-bootsnap, --skip-dev-gems, --skip-thruster, --skip-rubocop, --skip-brakeman, --skip-bundler-audit, --skip-kamal, --skip-solid, -B, --skip-keeps, --skip-decrypted-diffs, --minimal)
+new --skip-action-mailer | pointer | nothing to skip (also -M, --skip-action-mailbox, --skip-action-text, --skip-active-job, --skip-active-storage, -C, -A, --skip-jbuilder, --skip-system-test, --skip-bootsnap, --skip-dev-gems, --skip-thruster, --skip-rubocop, --skip-brakeman, --skip-bundler-audit, --skip-kamal, --skip-solid, -B, --skip-keeps, --skip-decrypted-diffs, --minimal)
 new --template | pointer | -m: a note (no eval in the compiled CLI)
 new --dev | pointer | --edge, --main: a note (bin/rusp runs the rusp that made the app)
 new --name | pointer | -n: a note (named after its folder)

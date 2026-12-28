@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0.alpha4 (unreleased)
+
+### Changed
+
+- **New apps load Turbo, as Rails 8 apps do.** `rusp new` pins `"@hotwired/turbo-rails"` (Rusp's vendored Turbo 8) in `config/importmap.rb` and imports it in `app/javascript/application.js`. Links and forms then load the next page without a full reload, a slow page shows Turbo's progress bar, and resting the pointer on a link fetches its page ahead of the click (Turbo's hover prefetch; `data-turbo-prefetch="false"` or `<meta name="turbo-prefetch" content="false">` turns it off). `rusp new --skip-hotwire` leaves Turbo and Stimulus out. `rusp upgrade` to this version adds the pin and the import to an app that loads the import map and names Turbo nowhere; an app that chose otherwise is left as it is. See docs/views-and-frontend.md#turbo.
+- `link_to` takes `data:` (`data: { turbo_method: :delete, turbo_confirm: "Sure?" }`) and writes `method: :delete` as `data-turbo-method`; `button_to` takes `form:`, `form_class:` and the button's own attributes. Before, a `data:` Hash given to `link_to` was written as one attribute.
+- Turbo Stream answers the Rails way: `format.turbo_stream` in `respond_to` (the action's `.turbo_stream.erb`, or a block) and `render turbo_stream: turbo_stream.replace(...)`. A Turbo form submission's Accept header now reads as `:turbo_stream` (`request.format`), so it gets the stream when an action offers one.
+- `request.prefetch?` tells a page fetched ahead of a click (`X-Sec-Purpose: prefetch` from Turbo, `Sec-Purpose` from a browser), for GET actions with side effects.
+- The new app's layout marks its stylesheet `"data-turbo-track": "reload"`, so a deploy that changes it reloads open pages fully.
+
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).
