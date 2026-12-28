@@ -193,6 +193,12 @@ module Rusp
     nil
   end
 
+  # Windows: the server as a supervised child process (rusp/server/windows,
+  # which a Windows build loads, redefines it); exits there when it is done.
+  def self.windows_supervise(cfg)
+    false
+  end
+
   # Worker processes when RUSP_WORKERS is not set: one per core
   # (rusp/record runs more for a PostgreSQL/MySQL app, whose workers
   # spend part of each request waiting on their database socket).
@@ -439,6 +445,7 @@ module Rusp
       end
       return
     end
+    windows_supervise(cfg) # (returns only on POSIX, or with RUSP_WORKERS=0)
     # Pending migrations (and the job tables, search indexes) are set up
     # once, before any worker forks -- in a short-lived child when there
     # will be workers, so the master itself never opens SQLite. On macOS,

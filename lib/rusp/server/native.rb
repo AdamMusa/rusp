@@ -778,7 +778,12 @@ module Rusp
         struct sigaction sa; memset(&sa, 0, sizeof sa); sigemptyset(&sa.sa_mask);
         sa.sa_handler = rusp_on_stop;
         sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
+      #ifdef _WIN32
+        /* Ctrl-Break (the supervisor's stop) and the console's close stop too: no reload on Windows */
+        sigaction(SIGBREAK, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
+      #else
         sa.sa_handler = rusp_on_reload; sigaction(SIGHUP, &sa, NULL);
+      #endif
         sa.sa_handler = SIG_IGN; sigaction(SIGPIPE, &sa, NULL);
         return 0;
       }
