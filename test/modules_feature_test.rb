@@ -133,6 +133,7 @@ end
 if SKIP_REASON.nil? && REUSE
   NEW_OUTPUT = ""
   NEW_ROUTES = ""
+  MIGRATE_OUTPUT = ""
   BIN = File.join(APP, "bin/shop")
   BIN_A = File.join(WORK, "shop-a")
 elsif SKIP_REASON.nil?
@@ -229,8 +230,8 @@ elsif SKIP_REASON.nil?
   FileUtils.cp(BIN, BIN_A)
   BUILD_A_SECONDS = (Time.now - t0).round
   FileUtils.mkdir_p(DATA)
-  out, st = Open3.capture2e({ "DATABASE_PATH" => File.join(DATA, "shop.sqlite3"), "SECRET_KEY_BASE" => "s" * 64 }, BIN_A, "db:migrate", chdir: APP)
-  raise "db:migrate failed:\n#{out}" unless st.success?
+  MIGRATE_OUTPUT, st = Open3.capture2e({ "DATABASE_PATH" => File.join(DATA, "shop.sqlite3"), "SECRET_KEY_BASE" => "s" * 64 }, BIN_A, "db:migrate", chdir: APP)
+  raise "db:migrate failed:\n#{MIGRATE_OUTPUT}" unless st.success?
 end
 
 class ModulesAppTest < Minitest::Test
@@ -254,6 +255,8 @@ class ModulesAppTest < Minitest::Test
     assert_match(/include Rusp::SecurePassword/, File.read(File.join(APP, "app/models/user.rb")))
     assert_includes NEW_OUTPUT, "bin/rusp admin:create"
     refute File.exist?(File.join(APP, "app/admin/session_admin.rb")), "sessions are not for browsing"
+    # the tools' migrations are announced by their class names
+    assert_match(/^== \d+ CreateRuspAdminAudit: migrated \(/, MIGRATE_OUTPUT)
   end
 
   def test_b_release_binary_has_admin_dashboard_jobs_but_no_inbox

@@ -1611,7 +1611,7 @@ module Rusp
       Rusp.log((up ? "migrated " : "rolled back ") + "#{m.version} #{m.name}")
       return
     end
-    title = m.name.split(" ").map(&:capitalize).join
+    title = m.name.tr("_", " ").split(" ").map(&:capitalize).join # "create rusp_admin_audit" -> CreateRuspAdminAudit
     migration_banner("#{m.version} #{title}: #{up ? "migrating" : "reverting"}")
     t0 = Time.now.to_f
     run_migration(m, up)
