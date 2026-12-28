@@ -1759,7 +1759,7 @@ module RuspCLI
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
     # (--verbose: Spinel's own output, where its refusal lines are, comes
     # back with the stages)
-    out = capture(self_command + ["build", app, "-o", out_c, "--verbose"])
+    out = with_spinner("Probing the gems with Spinel (a scratch app that requires each one)") { capture(self_command + ["build", app, "-o", out_c, "--verbose"]) }
     ENV.delete("RUSP_GEMS_PROBE")
     ENV.delete("RUSP_GEMS_PROBE_DIRS")
     ENV.delete("RUSP_GEMS_PROBE_STDLIB")
