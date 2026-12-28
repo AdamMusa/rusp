@@ -18,8 +18,11 @@ rusp convert PATH/TO/RAILS_APP PATH/TO/NEW_APP [--force] [--no-check]
 ```
 
 (`rusp migrate-from-rails` is the same command.) It writes a new Rusp app
-in `NEW_APP` and never changes `RAILS_APP`. `NEW_APP` must be missing or
-empty; `--force` writes over the files of a directory that has some.
+in `NEW_APP` and never changes `RAILS_APP`. A missing or empty `NEW_APP`
+becomes the app. An existing directory with files in it is where the app
+goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
+`~/code/<the app's name>` (`<name>-rusp` when that is the app itself).
+`--force` writes over the files of `NEW_APP` itself instead.
 
 1. **A fresh app.** `NEW_APP` starts as what `rusp new` writes (named
    after the directory), so `bin/rusp`, the credentials, the error pages

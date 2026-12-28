@@ -247,6 +247,15 @@ module RuspCLI
     src = File.expand_path(pos[0].to_s)
     dest = File.expand_path(pos[1].to_s)
     die("#{pos[0]}: no such directory") unless Dir.exist?(src)
+    # DEST that is an existing directory with files in it (and no --force)
+    # is where the new app goes, as with cp and mv: DEST/<the app's name>,
+    # or DEST/<name>-rusp when that is the app itself.
+    if Dir.exist?(dest) && !Dir.children(dest).empty? && !force
+      inside = File.join(dest, File.basename(src))
+      inside = File.join(dest, "#{File.basename(src)}-rusp") if inside == src
+      pos = [pos[0], File.join(pos[1].to_s, File.basename(inside))]
+      dest = inside
+    end
     unless File.exist?(File.join(src, "config/routes.rb")) && (File.exist?(File.join(src, "config/application.rb")) || File.exist?(File.join(src, "Gemfile")))
       die("#{pos[0]}: not an app in the conventional layout (no config/routes.rb and config/application.rb)")
     end
