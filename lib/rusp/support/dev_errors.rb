@@ -141,7 +141,7 @@ module Rusp
       title = p[1].to_s
       text = p[2].to_s
       if title.empty?
-        title = REASONS[code].to_s
+        title = Rusp.reason_phrase(code)
         title = "Error" if title.empty?
         text = message
       end

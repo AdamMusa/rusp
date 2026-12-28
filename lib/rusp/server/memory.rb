@@ -18,6 +18,15 @@
 #     the same CPU per request (the mark of a 1 MB heap is cheap). An app
 #     that keeps a large heap per worker (an in-memory cache of hundreds
 #     of MB) may want the adaptive cadence back: SPINEL_GC_FULL_INTERVAL=8.
+#
+#   SPINEL_GC_THRESHOLD_KB=2048   no collection before 2 MB is allocated.
+#     The runtime starts at 256 KB, which a program's own boot passes: every
+#     process collected once while it started (~1 M instructions of a hello
+#     server's first response, before it had served anything), and the
+#     mark wrote into pages of literals and bitmaps it then kept. After the
+#     first collection Rusp's own rule leaves at least 2 MB of room anyway
+#     (Native.rusp_gc_policy, RUSP_GC_HEADROOM_KB), so this changes only
+#     when the first one runs.
 $rusp_recycled = false # this worker is exiting to be replaced (Config#recycle_mb)
 $rusp_db_setup = 0 # worker 0 sets the database up before serving: 1 with migrations, 2 without (Rusp.run)
 $rusp_db_setup_failed = false
@@ -95,6 +104,7 @@ module Rusp
 
       __attribute__((constructor(102))) static void rusp_runtime_defaults(void) {
         setenv("SPINEL_GC_FULL_INTERVAL", "2", 0);
+        setenv("SPINEL_GC_THRESHOLD_KB", "2048", 0);
       #if defined(__APPLE__)
         rusp_tz_rule();
       #endif

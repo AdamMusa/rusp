@@ -29,13 +29,14 @@ class TypingTest < Minitest::Test
     skip "Spinel not found" unless File.executable?(spinel_path)
   end
 
-  # code_for's Symbol arms and KNOWN_CODES are STATUS_CODES, written out.
+  # KNOWN_CODES are Rusp.status_code's codes, and each has a reason phrase.
   def test_code_for_is_the_status_table
     src = File.read(File.join(ROOT, "lib/rusp/server/response.rb"))
-    table = src[/STATUS_CODES = \{(.*?)\n  \}/m, 1].scan(/(\w+): (\d+)/).map { |k, v| [k, v.to_i] }
-    arms = src.scan(/^      when :(\w+) then (\d+)$/).map { |k, v| [k, v.to_i] }
-    assert_equal table, arms
-    assert_equal table.map(&:last).uniq.sort, src[/KNOWN_CODES = \[([^\]]*)\]/, 1].split(", ").map(&:to_i)
+    arms = src[/def self.status_code\(sym\)(.*?)\n  end/m, 1].scan(/^    when :(\w+) then (\d+)$/).map { |k, v| [k, v.to_i] }
+    reasons = src[/def self.reason_phrase\(code\)(.*?)\n  end/m, 1].scan(/^    when (\d+) then "/).flatten.map(&:to_i)
+    known = src[/KNOWN_CODES = \[([^\]]*)\]/, 1].split(", ").map(&:to_i)
+    assert_equal arms.map(&:last).uniq.sort, known
+    assert_equal reasons, known
   end
 
   def test_an_untyped_to_i_elsewhere_leaves_rusps_integers_typed

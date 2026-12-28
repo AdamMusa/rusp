@@ -329,7 +329,7 @@ module Rusp
       return nil if e.quiet && st < 400
       if Logging.enabled?(Logging::INFO)
         e.add(Logging::INFO, "No route matches [#{req.request_method}] \"#{req.path}\"") if !e.routed && st == 404
-        reason = REASONS[st] || ""
+        reason = Rusp.reason_phrase(st)
         s = +"Completed #{st} #{reason} in #{(total + 500) / 1000}ms ("
         s << "Views: #{ms1(e.view_us)}ms | " if e.viewed
         if $rusp_rl_db

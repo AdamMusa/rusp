@@ -803,12 +803,17 @@ board to whoever ran it), and an app built without WebSockets publishes no
 presence records when a worker exits (each wrote a page of every live
 worker's ring into the master's footprint).
 
-`rusp build` compiles it into release builds of apps with the fixed tree
-and no database. Apps with their own children, a database or a job queue
-keep the master in Ruby for now: their master checkpoints SQLite and
-starts the job runner, which in the lean master would be roles of their
-own. So do development and test builds, and `RUSP_LEAN_MASTER=0`
-(docs/settings.md).
+`rusp build` compiles it into release builds of apps with the fixed tree.
+A database app's master work is done by processes the lean master starts:
+the database boot step before any worker, the job runner (at boot, or at
+the first enqueue), and the SQLite WAL's checkpoints, by a checkpointer
+that runs while the WAL grows and stops after 5 s without a change (the
+master in Ruby checkpoints in its own process; `RUSP_CHECKPOINTER=process`
+keeps one running). Apps with their own children keep the master in Ruby
+for now, as do development and test builds and `RUSP_LEAN_MASTER=0`
+(docs/settings.md). The measurements below are of hello, before the
+database support; page and CRUD under the lean master are not measured
+yet.
 
 **Measured with the scoreboard's method** (`bench/run.rb`: start, one
 request, footprint 0.5 s after it, idle CPU over 10 s, a 3 s load with 64
@@ -944,6 +949,170 @@ cost is the two processes themselves.
   hello 19 M to `main`). Forking the master before the program starts
   gives the same small master without the exec.
 * A template child kept booted for fast forks: a third process of 2.4 MB.
+
+### 16. The lean master for database apps; what runs before the first request
+
+On main f4d8e9c with the lean master, unlocked runs (footprint 0.5 s
+after one request; instructions for start, one request and SIGTERM to
+exit, `/usr/bin/time -l` over the process tree). "Ruby master" is the same
+binary with `RUSP_LEAN_MASTER=0`.
+
+**What runs before the first request**, in instructions, from marks that
+read the process's own count (`proc_pid_rusage`) at each point of a
+probe build of hello, before the changes below:
+
+| | master | first child (worker 0) |
+|---|--:|--:|
+| map the region, socket, fork | 0.6 + 2.2 M | |
+| the fork to `main` (the runtime's initialisers, copy-on-write faults) | | 2.3 M |
+| the program's top-level code | | 1.4 M |
+| `Rusp.run` to the hand-off (boot, the shared mappings, the socket) | | 1.3 M |
+| receive the hand-off, the tree | 1.1 M | |
+| the boot lines, the published state | 2.4 M | |
+| the event loop's start | | 1.1 M |
+| the request, the shutdown | 5.9 M | 0.7 M |
+
+Three of those were not the program's work and are gone:
+
+* **The state file** (`tmp/supervisor.txt`, for `bin/<app> supervisor`)
+  was written to a new file and renamed over the old one: 1.7 M
+  instructions a time on APFS, measured alone, and the master writes it
+  at each change, three or four times on a start and stop. It is now
+  written in place on a descriptor kept open (0.05 M), blank lines
+  padding a shorter text. This was the master's 2.4 M after the fork and
+  most of its 5.9 M over the request and the shutdown, in both masters.
+* **A 64 GB shared mapping doubled the cost of a fork** (2.0 M
+  instructions against 1.1 M, measured alone; 1 to 16 GB cost 1.1-1.3 M).
+  The region is now 4 GB, which holds the hub of 64 workers.
+* **A collection during the start.** The runtime starts its collector at
+  256 KB, which the boot passes: every process collected once before its
+  first response (1 M of the event loop's start). `SPINEL_GC_THRESHOLD_KB`
+  now defaults to 2048, Rusp's own room after a collection anyway.
+
+The descriptors of the hand-off also arrive under their own numbers now
+(both ends of its socket sit high), so the master no longer moves each one.
+
+| instructions, start + 1 request + stop | before (round 6 method) | now |
+|---|--:|--:|
+| hello, lean master | 31.5-32.7 M | 24.9-28.9 M |
+| hello, Ruby master | 33.9-36.1 M | 28.6-31.9 M |
+| notes (SQLite, a job runner), lean master | | 30.9-34.5 M |
+| notes, Ruby master | | 41.4-47.9 M |
+| Rust (hello) | 24.2-35.2 M | 23.4-25.3 M |
+
+**Idle footprint:**
+
+| | master | worker 0 | job runner | total |
+|---|--:|--:|--:|--:|
+| hello, lean master | 1,344-1,376 KB | 2,176-2,240 KB | | 3.52-3.62 MB |
+| hello, Ruby master | 1,968-1,984 KB | 2,112-2,192 KB | | 4.08-4.18 MB |
+| notes, lean master | 1,424 KB | 3,104-3,168 KB | 2,656-2,688 KB | 7.2 MB |
+| notes, Ruby master | 2,256-2,288 KB | 2,736-2,768 KB | 2,464-2,512 KB | 7.5 MB |
+
+A process the lean master starts boots the program itself, so it touches
+what the boot touches: notes' worker 0 and job runner are 0.3-0.4 MB
+larger each than forks of a booted master, which takes most of what the
+smaller master saves when a job runner runs too.
+
+**Measured with the scoreboard's method** at this head, two rounds under
+bench/lock.sh (load average 160-450):
+
+| | startup | idle | 15 s after the load |
+|---|--:|--:|--:|
+| Rusp, lean master | 11.2 / 14.6 ms | 3.5 / 3.5 MB | 1.3 / 1.4 MB |
+| Rusp, Ruby master | 72.1 / 32.3 ms | 4.2 / 4.0 MB | 2.4 / 2.2 MB |
+| Rust | 14.9 / 10.3 ms | 2.7 / 2.7 MB | 4.4 / 4.5 MB |
+| Go (fasthttp, net/http) | 17.6-37.0 ms | 3.7-4.0 MB | 11.3-12.5 MB |
+| C | 27.2 / 7.4 ms | 1.5 / 1.4 MB | 1.4 / 1.4 MB |
+
+Instructions under the lock (five runs; median): lean master 25.9-27.7 M
+(27.34), Ruby master 28.7-31.8 M (29.84), Rust 24.4-36.3 M (25.32), C
+15.4-17.4 M (16.35). The first request after 8 s of quiet: 3.4-22.9 ms
+(median 15.4) against 3.6-11.9 ms (6.35) for the Ruby master, the same
+work per spell (see above) at a load that moved every figure.
+
+**The database app under the lean master:** the database boot step, the
+job runner and the WAL checkpointer are processes it starts. The
+checkpointer runs while the WAL changes after the boot (not for what the
+migrations wrote) and stops after 5 s without a change.
+
+**Then, against Rust's startup** (marks that leave out their own cost,
+probe builds of hello):
+
+* **The time zone, twice.** The first `localtime_r` or `gmtime_r` of a
+  process loads a zone file: 0.85 M instructions, measured alone. Each
+  worker paid it on its first answer (`Time#httpdate` for the `Date`
+  header), and the master on its first log line. Both now take the
+  calendar fields by arithmetic (`rusp_gmtime`, checked against
+  `gmtime_r` over 1811-2223), and the master's local time from the TZ
+  rule the runtime sets (checked against `localtime_r` over three years
+  of seven rules).
+* **The environment.** The master takes the first child's environment;
+  comparing ~100 variables pairwise with ~100 cost 0.57 M. Hashed: 0.1 M.
+* **The state file** is first written a second after the start: creating
+  it costs 0.58 M on APFS and removing it at the stop 0.4 M, for a file
+  nothing reads in the first second. The shared mapping is current from
+  the start; a server stopped sooner neither creates nor removes it.
+
+What is left of the master's own work is mostly the fork (1.4 M, with
+the copy-on-write faults that follow it) and the wake-ups of its loop
+(0.1 M each). The first child: 2.3 M from the fork to `main`, 1.0 M of
+top-level code, 0.35 M for the application object and four routes,
+0.33 M for `App#boot!`, 0.5 M of setup before the hand-off, 0.6 M for
+the request and the exit. Routes compiled at build time would save
+little of their 0.35 M: Spinel has no static objects, so the `Route`
+objects and the trie would still be built at run time, and most of the
+cost is the first route's one-time work.
+
+Start, one request, stop, unlocked (eleven runs; median): 22.4-25.9 M
+(23.4) against 24.1-27.3 M (26.5) before these three; Rust 23.4-31.7 M
+(25.4) in the same minutes. Under bench/lock.sh (five runs, load average
+70-180): 23.2-24.9 M (24.01) against Rust's 23.5-39.0 M (23.82) and C's
+15.1-16.0 M; the Ruby master 30.5-32.5 M. The scoreboard's rows in the
+same run: startup 12.5 / 46.2 ms (Rust 8.0 / 11.2), idle 3.5 / 3.4 MB
+(Rust 2.8), 15 s after the load 1.3 / 1.3 MB (Rust 4.1 / 4.5). The first
+request after 8 s of quiet: median 4.5 ms (Ruby master 5.6 ms).
+
+The status-code tables are `case` expressions now (`Rusp.status_code`,
+`Rusp.reason_phrase`): two hashes of ~47 entries were built at each
+process's load.
+
+**The milliseconds before the first answer** (wall-clock marks in a
+probe build, under a load average of ~80): the first child handed off,
+then waited while the master read the hand-off, applied the environment,
+built the tree, launched worker 0 and logged: 10.5 and 18 ms of two traced
+starts. It waited only for a "go" the master sends once that is done;
+without a database step to run first nothing is decided there, so the
+first child now goes on as soon as it has handed off. The listener is
+open (and the kernel queues connections) from before the hand-off; what
+remains on the way to the first answer is the fork, then the boot in the
+first child. Where a start's milliseconds go now (eight starts of a
+probe build, from the spawn; typical): 3.3-6.8 ms before the master's
+constructor runs (dyld and the system's initialisers, as for any
+program), 1-2.7 ms for the fork and the first child's way to `main`
+(the runtime's initialisers, its first page faults), 1.3-1.6 ms from
+`main` to the event loop (top-level code, boot, setup, hand-off), 0.2-0.3
+ms to the answer. The fork is the part Rust does not have, and it is
+already the master's first act: before it the constructor only decides
+whether to run lean and maps what both sides share (the region, the
+socket pair, ~0.1 M instructions); everything the master does after it
+runs while the first child boots. What the fork adds is the kernel's
+work (0.5-3 ms from `fork()` to a running child on this machine under
+load, measured alone with no shared region, 1 GB or 4 GB, which made no
+difference that showed) and the child's own page faults: a child's page
+tables start empty, so it faults again on pages the master had already
+touched. A start with one request and a stop takes ~632 minor faults
+against Rust's ~478. The size the collector starts at does not move
+them (256 KB to 2 MB: 631-635), nor the instructions.
+
+Under bench/lock.sh at this head (load average 90-200): start, one
+request, stop 22.5-25.6 M instructions (median 23.12) against Rust's
+23.9-40.7 M (25.34), C 15.6-17.7 M, the Ruby master 28.3-31.7 M. Time to
+the first 200 (a C client spawning the binary and retrying at once; six
+rounds of four starts each, interleaved): Rusp median 11.2 ms (p25 9.5,
+min 8.0), Rust 7.8 ms (p25 6.1, min 5.0). The scoreboard's startup row:
+11.6 / 18.7 ms against Rust's 8.2 / 7.8; idle 3.3 / 3.4 MB (Rust 2.8);
+15 s after the load 1.3 / 1.3 MB (Rust 4.6 / 4.1).
 
 ### Spinel proposal: one body for an inherited class method that calls an override
 

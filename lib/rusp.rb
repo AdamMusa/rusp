@@ -280,6 +280,21 @@ module Rusp
     nil
   end
 
+  # The lazily started job runner's flags, for the lean master's hand-off
+  # (rusp/jobs redefines these).
+  def self.jobs_lazy?
+    false
+  end
+
+  #: (bool) -> void
+  def self.jobs_lazy!(on)
+    nil
+  end
+
+  def self.jobs_listening?
+    false
+  end
+
   # Called in the master before each fork (rusp/record closes its
   # database connection, which a child must not inherit).
   def self.before_fork
@@ -304,6 +319,17 @@ module Rusp
 
   def self.run_checkpointer
     nil
+  end
+
+  # What the lean master (lib/rusp/server/lean_master.rb) watches to know
+  # when the checkpointer has work: the WAL's path ("" none), and how often
+  # it looks (ms).
+  def self.checkpoint_wal
+    ""
+  end
+
+  def self.checkpoint_ms
+    0
   end
 
   # Around each controller action (Controller#rusp_process): rusp/record

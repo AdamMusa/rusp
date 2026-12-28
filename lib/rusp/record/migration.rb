@@ -2072,11 +2072,20 @@ module Rusp
 
   # RUSP_CHECKPOINTER=process: the checkpoints in a child of their own.
   def self.run_checkpointer
+    DB.checkpointer_forking # (a process of its own: whether this database is checkpointed)
     until Rusp.stopping?
       DB.master_checkpoint(Native.rusp_now_ms)
       Memory.rusp_fd_wait(-1, 50)
     end
     nil
+  end
+
+  def self.checkpoint_wal
+    DB.path + "-wal"
+  end
+
+  def self.checkpoint_ms
+    DB.checkpoint_interval_ms
   end
 
   def self.request_begin(get)

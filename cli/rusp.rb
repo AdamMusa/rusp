@@ -6031,9 +6031,11 @@ module RuspCLI
     argv << "-D" << "RUSP_SUPERVISION_TREE=false" unless tree
     # The master as a C process that never runs the program
     # (lib/rusp/server/lean_master.rb): release builds of an app with the
-    # fixed tree and no database (whose master checkpoints SQLite and
-    # starts the job runner); development and test builds keep it in Ruby.
-    argv << "-D" << "RUSP_LEAN_MASTER=false" if incremental || tree || windows_host? || File.read(src).include?("rusp/record/base\"") # (Windows: no fork)
+    # fixed tree and telemetry off (its master keeps a slot of the shared
+    # telemetry region and emits the tree's events); development and test
+    # builds keep it in Ruby.
+    tel = telemetry_config[0]["enabled"] == "true" || dashboard_compiled?("app", false)
+    argv << "-D" << "RUSP_LEAN_MASTER=false" if incremental || tree || tel || windows_host? # (Windows: no fork)
     layers = request_layers_used(src)
     argv << "-D" << "RUSP_TEMPLATES=false" unless layers.include?("templates")
     argv << "-D" << "RUSP_SESSIONS=false" unless layers.include?("sessions")

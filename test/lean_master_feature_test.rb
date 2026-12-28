@@ -6,7 +6,9 @@
 #   * a worker killed is replaced and the server keeps answering;
 #   * SIGHUP runs the new binary on the same socket and the master keeps
 #     its pid; SIGTERM stops everything and the master exits 0;
-#   * RUSP_LEAN_MASTER=0 gives the master in Ruby, a larger process.
+#   * RUSP_LEAN_MASTER=0 gives the master in Ruby, a larger process;
+#   * a database app (examples/notes, when built) runs its database boot
+#     step and serves under it, and stops cleanly.
 #   RUSP_TEST_PORT=8700 ruby test/lean_master_feature_test.rb [build/hello-lean]
 require "minitest/autorun"
 require "socket"
@@ -34,6 +36,7 @@ if hello_stale?
   abort "rusp build failed" unless system(rusp, "build", APP, "-o", BIN, out: File::NULL)
 end
 
+NOTES = File.join(ROOT, "examples/notes/bin/notes")
 BASE = (ENV["RUSP_TEST_PORT"] || (8700 + rand(40))).to_i
 DIR = Dir.mktmpdir("rusp-lean-master")
 
@@ -170,4 +173,58 @@ class LeanMasterTest < Minitest::Test
     end
     assert_operator lean + 300, :<, ruby, "the lean master (#{lean} KB) against the master in Ruby (#{ruby} KB)"
   end
+  def test_a_database_app_sets_its_database_up_in_a_process_of_its_own
+    return skip("examples/notes is not built") unless File.exist?(NOTES)
+    port = BASE + 6
+    log = File.join(DIR, "notes-#{port}.log")
+    env = { "PORT" => port.to_s, "DATABASE_PATH" => File.join(DIR, "notes.sqlite3"), "RUSP_ENV" => "production",
+            "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "2" }
+    pid = Process.spawn(env, [NOTES, NOTES], out: log, err: log, chdir: DIR)
+    begin
+      Timeout.timeout(60) do
+        begin
+          TCPSocket.new("127.0.0.1", port).close
+        rescue Errno::ECONNREFUSED
+          sleep 0.05
+          retry
+        end
+      end
+      assert_match(/\A[23]\d\d\z/, get(port)[0], "notes answers")
+      assert_match(/boot step database: done in \d+ ms/, File.read(log))
+      assert File.exist?(File.join(DIR, "notes.sqlite3")), "the step created the database"
+      fp = footprint_kb(pid)
+      wfp = kids(pid).map { |k| footprint_kb(k) }.compact.max
+      assert_operator fp, :<, wfp, "the master (#{fp} KB) against its largest child (#{wfp} KB)" if fp && wfp
+      Process.kill("TERM", pid)
+      _, st = Timeout.timeout(30) { Process.wait2(pid) }
+      assert st.success?, "the master exits 0"
+      assert_match(/shut down cleanly/, File.read(log))
+    ensure
+      Process.kill("KILL", pid) rescue nil
+    end
+  end
+
+  def test_a_stop_answers_a_request_sent_on_a_connection_accepted_before_it
+    port = BASE + 7
+    pid, _log = start(port)
+    begin
+      assert_equal "200", get(port)[0]
+      waiting = TCPSocket.new("127.0.0.1", port) # accepted; its request comes after the stop
+      sleep 0.2
+      Process.kill("TERM", pid)
+      sleep 0.3 # the worker is draining by now
+      waiting.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+      r = begin
+        waiting.read.to_s
+      rescue Errno::ECONNRESET
+        ""
+      end
+      assert r.start_with?("HTTP/1.1 200"), "the request was dropped: #{r.inspect}"
+      assert_match(/\r\nconnection: close\r\n/i, r, "and the connection closes after it")
+      Timeout.timeout(15) { Process.wait(pid) }
+    ensure
+      stop(pid) rescue nil
+    end
+  end
+
 end

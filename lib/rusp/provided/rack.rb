@@ -18,8 +18,39 @@ module Rack
   end
 
   module Utils
-    SYMBOL_TO_STATUS_CODE = Rusp::STATUS_CODES
-    HTTP_STATUS_CODES = Rusp::REASONS
+    SYMBOL_TO_STATUS_CODE = {
+      continue: 100, ok: 200, created: 201, accepted: 202, non_authoritative_information: 203,
+      no_content: 204, reset_content: 205, partial_content: 206,
+      multiple_choices: 300, moved_permanently: 301, found: 302, see_other: 303, not_modified: 304,
+      temporary_redirect: 307, permanent_redirect: 308,
+      bad_request: 400, unauthorized: 401, payment_required: 402, forbidden: 403,
+      not_found: 404, method_not_allowed: 405, not_acceptable: 406, request_timeout: 408, conflict: 409,
+      gone: 410, length_required: 411, precondition_failed: 412, payload_too_large: 413,
+      content_too_large: 413, uri_too_long: 414, unsupported_media_type: 415,
+      range_not_satisfiable: 416, expectation_failed: 417, misdirected_request: 421,
+      unprocessable_entity: 422, unprocessable_content: 422, locked: 423, precondition_required: 428,
+      too_many_requests: 429, request_header_fields_too_large: 431, unavailable_for_legal_reasons: 451,
+      internal_server_error: 500, not_implemented: 501, bad_gateway: 502,
+      service_unavailable: 503, gateway_timeout: 504, http_version_not_supported: 505
+    }
+
+    HTTP_STATUS_CODES = {
+      100 => "Continue", 200 => "OK", 201 => "Created", 202 => "Accepted",
+      203 => "Non-Authoritative Information", 204 => "No Content", 205 => "Reset Content",
+      206 => "Partial Content", 300 => "Multiple Choices",
+      301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
+      307 => "Temporary Redirect", 308 => "Permanent Redirect",
+      400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden",
+      404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable", 408 => "Request Timeout",
+      409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed",
+      413 => "Content Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type",
+      416 => "Range Not Satisfiable", 417 => "Expectation Failed", 421 => "Misdirected Request",
+      422 => "Unprocessable Content", 423 => "Locked", 428 => "Precondition Required",
+      429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
+      451 => "Unavailable For Legal Reasons",
+      500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway",
+      503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported"
+    }
 
     def self.status_code(status)
       return status.to_i if status.is_a?(String)

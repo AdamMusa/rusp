@@ -1240,7 +1240,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static _Thread_local uint64_t seen[TM_ROUTES * 4]; int nseen = 0;
+        static _Thread_local uint64_t *seen; if (!seen && !(seen = calloc(TM_ROUTES * 4, sizeof *seen))) return tm_out; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1289,7 +1289,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static _Thread_local uint64_t seen[TM_SQLS * 8]; int nseen = 0;
+        static _Thread_local uint64_t *seen; if (!seen && !(seen = calloc(TM_SQLS * 8, sizeof *seen))) return tm_out; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1323,7 +1323,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static _Thread_local uint64_t seen[TM_SERIES * 8]; int nseen = 0;
+        static _Thread_local uint64_t *seen; if (!seen && !(seen = calloc(TM_SERIES * 8, sizeof *seen))) return tm_out; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;
@@ -1543,7 +1543,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static _Thread_local uint64_t seen[TM_ERRS * 8]; int nseen = 0;
+        static _Thread_local uint64_t *seen; if (!seen && !(seen = calloc(TM_ERRS * 8, sizeof *seen))) return tm_out; int nseen = 0;
         static _Thread_local tm_err e, x;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
@@ -1580,7 +1580,7 @@ module Rusp
         tm_out_reset();
         if (!tm_base) return tm_out;
         tm_head *h = (tm_head *)tm_base;
-        static _Thread_local uint64_t seen[TM_STREAMS * 8]; int nseen = 0;
+        static _Thread_local uint64_t *seen; if (!seen && !(seen = calloc(TM_STREAMS * 8, sizeof *seen))) return tm_out; int nseen = 0;
         for (int64_t i = 0; i < h->nslots; i++) {
           tm_slot *s = tm_slot_at(i);
           if (!s->pid) continue;

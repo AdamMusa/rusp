@@ -8,9 +8,9 @@ require_relative "supervision"
 RUSP_WEBSOCKETS = true unless defined?(RUSP_WEBSOCKETS)
 
 # false (spinel -D RUSP_LEAN_MASTER=false: `rusp build` passes it for an
-# app with its own supervised children, a database or a job queue, and for
-# development and test builds) keeps the master in Ruby; otherwise a
-# compiled server's master is the C process of lean_master.rb.
+# app with its own supervised children or telemetry on, and for
+# development and test builds) keeps the master in Ruby; otherwise a compiled server's master is
+# the C process of lean_master.rb.
 RUSP_LEAN_MASTER = true unless defined?(RUSP_LEAN_MASTER)
 
 # Listening sockets besides the main one (RUSP_PORTS, see Rusp.extra_listeners).
@@ -201,6 +201,9 @@ module Rusp
     # that did not finish in one go).
     attr_accessor :sh_watch #: bool
     attr_accessor :born_ms #: Integer
+    # Nothing read from it yet: a client that has connected and is about
+    # to send its first request (a stop lets it, EventLoop#drain_keep?).
+    attr_accessor :fresh #: bool
 
     KIND_HTTP = 0
     KIND_HUB = 2
@@ -235,6 +238,7 @@ module Rusp
       @sh_paused = false
       @sh_watch = false
       @born_ms = now
+      @fresh = true
     end
   end
 
@@ -508,6 +512,7 @@ module Rusp
       @ping_sec = -1
       @accepting = true
       @drain_deadline = 0
+      @drain_began = 0
       # WebSockets: the sockets themselves, their subscriptions, streams and
       # output live on the C side (Rusp::WsNative), one context per loop;
       # here, by name, what the C side knows by number.
@@ -742,7 +747,7 @@ module Rusp
 
     #: () -> String
     def self.date_lines
-      "Server: Rusp\r\nDate: " + Time.now.httpdate + "\r\n"
+      "Server: Rusp\r\nDate: " + Native.rusp_http_date + "\r\n"
     end
 
     private
@@ -1059,6 +1064,7 @@ module Rusp
       # output (up to MAX_PENDING_OUT) alive forever.
       c.last_ms = now unless c.write_wait
       c.head_ms = now if c.inbuf.empty? # a new request starts (see tick)
+      c.fresh = false
       chunk = Native::INTERPRETED ? got : @rbuf.get_string(0, r)
       # A partial request grows in place (a non-empty inbuf is always this
       # connection's own String): `inbuf + chunk` copied the whole buffer on
@@ -1557,7 +1563,8 @@ module Rusp
     def error_to(out, code)
       r = Response.new
       r.status = code
-      r.body = (REASONS[code] || "Error") + "\n"
+      why = Rusp.reason_phrase(code)
+      r.body = (why.empty? ? "Error" : why) + "\n"
       r.write_to(out, @date, false, false)
     end
 
@@ -1724,12 +1731,13 @@ module Rusp
       end
       if @accepting && @drain_at > 0 && now >= @drain_at
         @accepting = false
+        @drain_began = now
         el_leave if @el
         watch_listeners(4)
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
         @conns.each_value do |c|
-          doomed << c if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty?
+          doomed << c if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && !drain_keep?(c, now)
         end
         doomed.each { |c| close(c) }
         # Tell cable clients to reconnect (to the next process).
@@ -1919,6 +1927,19 @@ module Rusp
       @ping_owed = WsNative.rusp_ws_ping_round(ws, owed, PING_MS, PING_BUDGET_MS)
     end
 
+    # While draining, an idle connection is closed unless its request is
+    # already on the way: bytes the kernel holds that the loop has not read
+    # yet, or a connection accepted but not yet written to (for the first
+    # DRAIN_FRESH_MS of the drain, or as long after its accept): closing
+    # either drops a request the client has sent (a SIGHUP reload, a stop).
+    DRAIN_FRESH_MS = 1000
+
+    #: (Rusp::Connection, Integer) -> bool
+    def drain_keep?(c, now)
+      return true if Native.rusp_pending(c.fd) > 0
+      c.fresh && (now - @drain_began < DRAIN_FRESH_MS || now - c.last_ms < DRAIN_FRESH_MS)
+    end
+
     # Should the sweep close `c`?
     #: (Rusp::Connection, Integer) -> bool
     def sweep_check(c, now)
@@ -1936,20 +1957,13 @@ module Rusp
       return idle > @cfg.write_timeout_ms if c.write_wait
       return false if c.parked # its request is waiting for the database, not for the client (park.rb)
       return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
-      return idle > @cfg.keepalive_timeout_ms || !@accepting if c.inbuf.empty?
-      # idle too long, or a request still incomplete long after it began:
-      # its head after RUSP_HEADER_TOTAL_MS, its body once it falls below
-      # RUSP_BODY_MIN_RATE on average
-      return true if idle > @cfg.header_timeout_ms
-      age = now - c.head_ms
-      return false if age <= @cfg.header_total_ms
-      return true if c.inbuf.byteindex("\r\n\r\n").nil?
-      rate = @cfg.body_min_rate
-      rate > 0 && age > @cfg.header_total_ms + c.inbuf.bytesize * 1000 / rate
+      return idle > @cfg.keepalive_timeout_ms || (!@accepting && !drain_keep?(c, now)) if c.inbuf.empty?
+      # idle too long, or a head still incomplete long after it began
+      idle > @cfg.header_timeout_ms ||
+        (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
     end
 
-    # More escaped exceptions than the budget in the window: retire and be
-    # replaced.
+    # More errors than the budget in the window: retire and be replaced.
     def budget_check(now)
       @err_until = now + @err_window if @err_until == 0
       n = $rusp_escapes - @err_base
@@ -1975,6 +1989,7 @@ module Rusp
       Rusp.log("worker #{$rusp_hub_slot} retiring: #{why}; a fresh worker replaces it")
       $rusp_exit_status = status
       @accepting = false
+      @drain_began = now
       el_leave if @el
       watch_listeners(4)
       @drain_deadline = now + @cfg.shutdown_grace_ms
@@ -1991,6 +2006,7 @@ module Rusp
       Rusp.log("worker #{$rusp_hub_slot} recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@base_kb / 1024} MB after its first requests; a fresh fork replaces it")
       $rusp_recycled = true
       @accepting = false
+      @drain_began = now
       el_leave if @el
       watch_listeners(4)
       @drain_deadline = now
@@ -2045,6 +2061,7 @@ module Rusp
       Rusp.log("on-demand: worker #{$rusp_hub_slot} idle for #{@quiet_secs}s; stopping") if @el_verbose
       $rusp_retired = true
       @accepting = false
+      @drain_began = now
       @drain_deadline = now
     end
 
