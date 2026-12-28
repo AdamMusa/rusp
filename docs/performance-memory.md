@@ -1035,6 +1035,48 @@ job runner and the WAL checkpointer are processes it starts. The
 checkpointer runs while the WAL changes after the boot (not for what the
 migrations wrote) and stops after 5 s without a change.
 
+**Then, against Rust's startup** (marks that leave out their own cost,
+probe builds of hello):
+
+* **The time zone, twice.** The first `localtime_r` or `gmtime_r` of a
+  process loads a zone file: 0.85 M instructions, measured alone. Each
+  worker paid it on its first answer (`Time#httpdate` for the `Date`
+  header), and the master on its first log line. Both now take the
+  calendar fields by arithmetic (`rusp_gmtime`, checked against
+  `gmtime_r` over 1811-2223), and the master's local time from the TZ
+  rule the runtime sets (checked against `localtime_r` over three years
+  of seven rules).
+* **The environment.** The master takes the first child's environment;
+  comparing ~100 variables pairwise with ~100 cost 0.57 M. Hashed: 0.1 M.
+* **The state file** is first written a second after the start: creating
+  it costs 0.58 M on APFS and removing it at the stop 0.4 M, for a file
+  nothing reads in the first second. The shared mapping is current from
+  the start; a server stopped sooner neither creates nor removes it.
+
+What is left of the master's own work is mostly the fork (1.4 M, with
+the copy-on-write faults that follow it) and the wake-ups of its loop
+(0.1 M each). The first child: 2.3 M from the fork to `main`, 1.0 M of
+top-level code, 0.35 M for the application object and four routes,
+0.33 M for `App#boot!`, 0.5 M of setup before the hand-off, 0.6 M for
+the request and the exit. Routes compiled at build time would save
+little of their 0.35 M: Spinel has no static objects, so the `Route`
+objects and the trie would still be built at run time, and most of the
+cost is the first route's one-time work.
+
+Start, one request, stop, unlocked (eleven runs; median): 22.4-25.9 M
+(23.4) against 24.1-27.3 M (26.5) before these three; Rust 23.4-31.7 M
+(25.4) in the same minutes. Under bench/lock.sh (five runs, load average
+70-180): 23.2-24.9 M (24.01) against Rust's 23.5-39.0 M (23.82) and C's
+15.1-16.0 M; the Ruby master 30.5-32.5 M. The scoreboard's rows in the
+same run: startup 12.5 / 46.2 ms (Rust 8.0 / 11.2), idle 3.5 / 3.4 MB
+(Rust 2.8), 15 s after the load 1.3 / 1.3 MB (Rust 4.1 / 4.5). The first
+request after 8 s of quiet: median 4.5 ms (Ruby master 5.6 ms).
+
+Next on the list, each 0.1-0.2 M of the first child's top-level code:
+the built-in English translations stored one by one into the I18n table
+(93 entries), and the status-code tables built as hashes at load
+(`STATUS_CODES`, `REASONS`), which `case` expressions would make free.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
