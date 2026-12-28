@@ -6,7 +6,8 @@
 # so the release can always be rebuilt from the same compiler.
 #
 # RUSP_RELEASE_UNCHECKED=1 skips the check (an offline dry run, the test
-# suites), with a warning; release CI never sets it.
+# suites, release CI's workflow_dispatch dry runs), with a warning; a
+# release from a tag push never sets it.
 module ReleaseChecks
   FORK = "https://github.com/AdamMusa/spinel"
 

@@ -292,7 +292,7 @@ module Rusp
               finish
             end
             @co = -1
-            Co.detach(@slot)
+            Co.release_slot(@slot)
           end
         elsif !f.nil?
           f.next

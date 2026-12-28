@@ -225,7 +225,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
 | `RUSP_OFFLINE` | `1`: compile the offline layer in ([offline.md](offline.md)) without `app/views/pwa` or a `Rusp.offline` call |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
-| `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: the framework, the command, SQLite (default `~/.cache/rusp/<version>`; [tooling.md](tooling.md#installing-the-cli)) |
+| `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: SQLite (default `~/.cache/rusp/<version>`; before 0.1.0.alpha4 also the framework and the compiled command; [tooling.md](tooling.md#installing-the-cli)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
 | `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
@@ -247,8 +247,10 @@ marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` o
 
 ## Installing and upgrading
 
-Read by `rusp check --fix`, `rusp upgrade`, `rusp spinel:install` and the
-gem's launcher ([tooling.md](tooling.md#installing-the-cli)):
+Read by every command that downloads (Spinel, SQLite and the adapter gems
+are downloaded the first time a command needs them), `rusp check --fix`,
+`rusp upgrade`, `rusp spinel:install` and the gem's launcher
+([tooling.md](tooling.md#installing-the-cli)):
 
 | Variable | Default | |
 |---|---|---|
@@ -257,6 +259,7 @@ gem's launcher ([tooling.md](tooling.md#installing-the-cli)):
 | `RUSP_DOWNLOAD_RATE` | | the most bytes a second a download takes (a shared link) |
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
+| `RUSP_NO_DOWNLOAD` | | `1`: download nothing; a command that needs Spinel, SQLite or an adapter gem it does not have stops and says which (install them first with `rusp check --fix`, or `--all`) |
 
 ## Editor support
 
@@ -277,7 +280,10 @@ across a reload), `RUSP_OLD_PIDS` (the workers a reload replaces),
 `RUSP_DEFAULT_SPINEL`, `RUSP_RUNTIME_CACHE`, `RUSP_CLI`, `RUSP_LAUNCHER` and
 `RUSP_GEM_PATH` (what the gem's launcher tells the `rusp` command: the
 framework, the Spinel to use, the cache, its own path, the launcher's and
-RubyGems' paths), `RUSP_CONSOLE_ARGV`
+RubyGems' paths, `File::PATH_SEPARATOR`-separated), `RUSP_NESTED` (a
+`rusp` command run by another, which says the time instead),
+`RUSP_STARTED_AT` (when the command started, for `rusp console`'s
+"ready in"), `RUSP_CONSOLE_ARGV`
 (`rusp console`'s arguments, for `reload!`), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
 `RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL` and `RUSP_LSP_TEST_CMD` are read by Rusp's own test suites.

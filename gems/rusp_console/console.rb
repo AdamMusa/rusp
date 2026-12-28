@@ -19,7 +19,19 @@ module Rusp
       env = ENV["RUSP_ENV"] || "development"
       puts "Loading #{env} environment (Rusp #{VERSION})"
       Console.sandbox! if sandbox
+      Console.say_ready
       nil
+    end
+
+    # "ready in 1.2s" on standard error: since `rusp console` started
+    # (RUSP_STARTED_AT, which the rusp command sets).
+    def self.say_ready
+      t = ENV["RUSP_STARTED_AT"].to_s
+      return if t.empty?
+      s = Time.now.to_f - t.to_f
+      text = s < 1 ? "ready in #{(s * 1000).round}ms" : "ready in #{s.round(1)}s"
+      color = $stderr.tty? && ENV["NO_COLOR"].to_s.empty? && ENV["RUSP_NO_COLOR"].to_s.empty?
+      $stderr.puts(color ? "\e[2m#{text}\e[0m" : text)
     end
 
     # IRB, before the app boots: the irb, reline, prism and rdoc that ship

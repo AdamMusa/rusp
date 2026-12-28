@@ -548,19 +548,16 @@ module RuspCLI
 
   # ---- where gems are --------------------------------------------------------------
 
-  # The RubyGems directories: RUSP_GEM_PATH (colon-separated; set it empty
-  # to use vendor/gems only), else `gem env gempath`, read once.
+  # The RubyGems directories: RUSP_GEM_PATH (File::PATH_SEPARATOR-separated:
+  # ":", ";" on Windows; set it empty to use vendor/gems only), else this
+  # Ruby's own Gem.path, read once.
   #: () -> Array[String]
   def self.gems_rubygems_dirs
     return $rusp_cli_gem_rubygems if $rusp_cli_gem_rubygems_read
     $rusp_cli_gem_rubygems_read = true
     env = ENV["RUSP_GEM_PATH"]
-    raw = env.nil? ? "" : env.to_s
-    if env.nil?
-      lines = capture(["sh", "-c", "gem env gempath 2>/dev/null"]).split("\n").map { |l| l.strip }.reject { |l| l.empty? }
-      raw = lines.last.to_s
-    end
-    raw.split(":").each do |d|
+    dirs = env.nil? ? Gem.path : env.to_s.split(File::PATH_SEPARATOR)
+    dirs.each do |d|
       $rusp_cli_gem_rubygems << d if !d.empty? && Dir.exist?(d) && !$rusp_cli_gem_rubygems.include?(d)
     end
     $rusp_cli_gem_rubygems
@@ -1762,7 +1759,7 @@ module RuspCLI
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
     # (--verbose: Spinel's own output, where its refusal lines are, comes
     # back with the stages)
-    out = capture([RUSP_CLI, "build", app, "-o", out_c, "--verbose"])
+    out = with_spinner("Probing the gems with Spinel (a scratch app that requires each one)") { capture(self_command + ["build", app, "-o", out_c, "--verbose"]) }
     ENV.delete("RUSP_GEMS_PROBE")
     ENV.delete("RUSP_GEMS_PROBE_DIRS")
     ENV.delete("RUSP_GEMS_PROBE_STDLIB")

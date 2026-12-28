@@ -102,19 +102,30 @@ module Rusp
       #else
       #define RUSP_CO_SYM "rusp_co_swap"
       #endif
+      /* The switch is assembled into .text and the section the compiler was
+         in is put back after it (ELF: .pushsection/.popsection): a top-level
+         asm that leaves the compiler in another section breaks the debug
+         line labels of what follows under -g (GNU as: "leb128 operand is an
+         undefined symbol: .LVU..."), as Fluxpinel compiles ffi_sources. */
       #ifdef __APPLE__
       #define RUSP_CO_HIDE ".private_extern " RUSP_CO_SYM "\\n"
       #define RUSP_CO_TYPE ""
+      #define RUSP_CO_TEXT ".text\\n"
+      #define RUSP_CO_END ""
       #elif defined(_WIN32)
       #define RUSP_CO_HIDE ""
       #define RUSP_CO_TYPE ".def " RUSP_CO_SYM "; .scl 2; .type 32; .endef\\n"
+      #define RUSP_CO_TEXT ".text\\n" /* (COFF: no section stack) */
+      #define RUSP_CO_END ""
       #else
       #define RUSP_CO_HIDE ".hidden " RUSP_CO_SYM "\\n"
       #define RUSP_CO_TYPE ".type " RUSP_CO_SYM ", @function\\n"
+      #define RUSP_CO_TEXT ".pushsection .text\\n"
+      #define RUSP_CO_END ".popsection\\n"
       #endif
       void rusp_co_swap(void **save, void *to);
       #if defined(__aarch64__)
-      __asm__(".text\\n.p2align 2\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
+      __asm__(RUSP_CO_TEXT ".p2align 2\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
               "  sub sp, sp, #160\\n"
               "  stp x19, x20, [sp, #0]\\n"
               "  stp x21, x22, [sp, #16]\\n"
@@ -140,7 +151,7 @@ module Rusp
               "  ldp d12, d13, [sp, #128]\\n"
               "  ldp d14, d15, [sp, #144]\\n"
               "  add sp, sp, #160\\n"
-              "  ret\\n");
+              "  ret\\n" RUSP_CO_END);
       #elif defined(_WIN32)
       /* Windows x64: save in (rcx), to in rdx; the callee-saved set is rbx,
          rbp, rdi, rsi, r12..r15 and xmm6..xmm15, and the running stack's
@@ -150,7 +161,7 @@ module Rusp
          is, to Windows, the thread's stack while it runs. The frame, from
          the saved sp up: DeallocationStack, StackLimit, StackBase, xmm6..15
          (160 bytes), r15 r14 r13 r12 rsi rdi rbx rbp, the return address. */
-      __asm__(".text\\n.p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
+      __asm__(RUSP_CO_TEXT ".p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
               "  pushq %rbp\\n  pushq %rbx\\n  pushq %rdi\\n  pushq %rsi\\n"
               "  pushq %r12\\n  pushq %r13\\n  pushq %r14\\n  pushq %r15\\n"
               "  subq $160, %rsp\\n"
@@ -171,9 +182,9 @@ module Rusp
               "  addq $160, %rsp\\n"
               "  popq %r15\\n  popq %r14\\n  popq %r13\\n  popq %r12\\n"
               "  popq %rsi\\n  popq %rdi\\n  popq %rbx\\n  popq %rbp\\n"
-              "  ret\\n");
+              "  ret\\n" RUSP_CO_END);
       #else
-      __asm__(".text\\n.p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
+      __asm__(RUSP_CO_TEXT ".p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
               "  pushq %rbp\\n"
               "  pushq %rbx\\n"
               "  pushq %r12\\n"
@@ -188,7 +199,7 @@ module Rusp
               "  popq %r12\\n"
               "  popq %rbx\\n"
               "  popq %rbp\\n"
-              "  ret\\n");
+              "  ret\\n" RUSP_CO_END);
       #endif
 
       enum { CO_FREE = 0, CO_FRESH = 1, CO_RUNNING = 2, CO_PARKED = 3, CO_DONE = 4, CO_FAILED = 5 };
@@ -490,6 +501,13 @@ module Rusp
       static void rusp_co_frames(rusp_co *c) { (void)c; }
       #else
       #include <dlfcn.h>
+      #if defined(__GLIBC__) && !defined(__USE_GNU)
+      /* glibc declares dladdr and Dl_info only under _GNU_SOURCE, which must
+         come before the program's first header: declared here as glibc
+         lays them out. */
+      typedef struct { const char *dli_fname; void *dli_fbase; const char *dli_sname; void *dli_saddr; } Dl_info;
+      extern int dladdr(const void *, Dl_info *);
+      #endif
       static void rusp_co_frames(rusp_co *c) {
         char *top = c->hi;
         void **fp = (void **)((char *)c->sp + 80); /* the switch saved x29 here (aarch64), rbp at +40 (x86_64) */
@@ -1166,7 +1184,7 @@ module Rusp
     end
 
     #: (Integer) -> void
-    def self.detach(slot)
+    def self.release_slot(slot) # (not `detach`: Spinel takes that name for Process.detach, whose helper thread links the threaded runtime)
       return if slot < 0 || CO_JOBS[slot].nil?
       CO_JOBS[slot] = nil
       CO_FREE_SLOTS << slot
@@ -1195,7 +1213,7 @@ module Rusp
       return 0 unless $rusp_co_state == 1
       n = Co.rusp_co_run(1 << 20)
       while (s = Co.rusp_co_failed_slot) >= 0
-        Co.detach(s)
+        Co.release_slot(s)
       end
       n
     end
@@ -1285,7 +1303,7 @@ module Rusp
     job = CO_JOBS[slot]
     return nil if job.nil?
     job.co_run
-    Co.detach(slot)
+    Co.release_slot(slot)
     nil
   end
   Rusp.co_entry(-1)
@@ -1347,7 +1365,7 @@ module Rusp
           Co.rusp_co_wake(h) # (queued: the loop's next pass starts it)
           return nil
         end
-        Co.detach(slot)
+        Co.release_slot(slot)
       end
       co_run
       nil
@@ -1447,7 +1465,7 @@ module Rusp
         Co.rusp_co_wake(h)
         return h
       end
-      Co.detach(slot)
+      Co.release_slot(slot)
     end
     Spawned.new(blk).co_run
     -1

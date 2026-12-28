@@ -32,7 +32,7 @@ that crashes, and the server keeps answering while you deploy.
 
 ## Getting Started
 
-Rusp 0.1.0.alpha3 is an alpha, for testing: please report what you find at
+Rusp 0.1.0.alpha4 is an alpha, for testing: please report what you find at
 [GitHub issues](https://github.com/AdamMusa/rusp/issues).
 
 You need macOS, Linux or Windows with WSL2 ([Windows](docs/installation.md#windows)),
@@ -41,10 +41,9 @@ macOS, `build-essential` on Debian and Ubuntu, and in WSL2's Ubuntu).
 
 ```sh
 gem install rusp --pre  # an alpha: --pre installs prereleases
-rusp check --fix        # downloads and verifies Spinel and Rusp's toolchain, once
-rusp new myapp
+rusp new myapp          # downloads the app's database adapter (SQLite by default), once
 cd myapp
-rusp server             # or: rusp s -- http://localhost:3000, reloads on save
+rusp server             # downloads Spinel the first time; or: rusp s -- http://localhost:3000, reloads on save
 ```
 
 When you're ready to deploy:

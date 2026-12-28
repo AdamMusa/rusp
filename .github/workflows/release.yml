@@ -1,6 +1,7 @@
-# A release, from a v* tag (v0.1.0.alpha1): the assets `rusp check --fix`
-# installs, built on each platform; the gems, with the merged toolchain.json
-# inside; an install test of the gem on each platform; and only when all of
+# A release, from a v* tag (v0.1.0.alpha1): the assets Rusp downloads when a
+# command first needs them (Spinel with Fluxpinel, SQLite), built on each
+# platform, and the SQLite source; the gems (rusp carries the rusp command
+# and the framework, in Ruby), with the merged toolchain.json inside; an install test of the gem on each platform; and only when all of
 # them pass, a *draft* GitHub release with everything attached. Then the
 # publish job publishes that release and pushes the gems to RubyGems through
 # rubygems.org's trusted publishing (no API key, no OTP). Until the trusted
@@ -30,6 +31,10 @@ permissions:
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # A dry run (workflow_dispatch: no draft, nothing published) may run before
+  # the fork tags the pin rusp-v<version>; a tag push always checks it
+  # (script/release_checks.rb).
+  RUSP_RELEASE_UNCHECKED: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
 jobs:
   assets:
@@ -64,7 +69,7 @@ jobs:
         with:
           path: tmp/release/static
           key: static-${{ matrix.platform }}-${{ hashFiles('script/release_static_deps.sh') }}
-      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION), the command and SQLite for ${{ matrix.platform }}; every binary checked to load on a stock system"
+      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION) and SQLite for ${{ matrix.platform }}; every binary checked to load on a stock system"
         if: runner.os != 'Windows'
         run: |
           if [ "${{ runner.os }}" = Linux ]; then
@@ -91,7 +96,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: framework, toolchain.json, gems
+    name: SQLite source, toolchain.json, gems
     needs: assets
     runs-on: ubuntu-latest
     steps:
@@ -104,10 +109,9 @@ jobs:
           pattern: assets-*
           path: pkg
           merge-multiple: true
-      - name: The framework (the same on every platform)
+      - name: The SQLite source (the same on every platform; compiled only where no prebuilt SQLite fits)
         run: |
-          ruby script/release_toolchain.rb --no-cli --no-spinel --no-sqlite \
-            --out pkg --toolchain pkg/toolchain-framework.json
+          ruby script/release_toolchain.rb --sqlite-source --out pkg --toolchain pkg/toolchain-source.json
       - name: One toolchain.json (release URLs, every platform's sha256; signed for `rusp upgrade` when the key is set)
         env:
           RUSP_RELEASE_SIGNING_KEY: ${{ secrets.RUSP_RELEASE_SIGNING_KEY }}
@@ -117,7 +121,7 @@ jobs:
             printf '%s\n' "$RUSP_RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/signing.pem"
             sign="--sign $RUNNER_TEMP/signing.pem"
           fi
-          ruby script/merge_toolchain.rb $sign pkg/toolchain.json pkg/toolchain-darwin-*.json pkg/toolchain-linux-*.json pkg/toolchain-windows-*.json pkg/toolchain-framework.json
+          ruby script/merge_toolchain.rb $sign pkg/toolchain.json pkg/toolchain-darwin-*.json pkg/toolchain-linux-*.json pkg/toolchain-windows-*.json pkg/toolchain-source.json
           rm -f "$RUNNER_TEMP/signing.pem"
           cat pkg/toolchain.json
       - name: "The gems: rusp, the launcher with that toolchain.json, and the rusp_* gems"
@@ -160,7 +164,7 @@ jobs:
         with:
           name: release
           path: release
-      - name: "gem install, rusp check --fix, new, scaffold, db:migrate, rusp console (1 expression, 1 query), rusp server (serves, reloads an edited view), build, serve"
+      - name: "gem install; rusp new with postgresql, mysql and sqlite, each downloading only its own pieces; scaffold, db:migrate (downloads Spinel), rusp console (1 expression, 1 query, bcrypt), rusp server (serves, reloads an edited view), build, serve; the PostgreSQL app built without SQLite"
         run: |
           v="${TAG#v}"
           sh script/install_test.sh "release/rusp-$v.gem" release 3999
@@ -279,7 +283,7 @@ jobs:
       - name: "gem push: rusp first (the rusp_* gems require it), then the rest; a version already on RubyGems is skipped"
         run: |
           v="${TAG#v}"
-          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp; do
+          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp rusp_linter rusp_console; do
             f="release/$g-$v.gem"
             [ -f "$f" ] || { echo "missing $f"; exit 1; }
             if gem list --remote --exact --all --prerelease "$g" | grep -q "[( ,]$v[,)]"; then

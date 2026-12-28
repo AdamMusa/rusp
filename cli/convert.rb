@@ -1490,7 +1490,7 @@ module RuspCLI
   def self.convert_check(dest)
     status("check", "rusp build (the compile step reports what Rusp cannot compile yet)")
     Dir.chdir(dest)
-    out = capture([RUSP_CLI, "build"])
+    out = with_spinner("Building the converted app (rusp build: Spinel compiles the whole program)") { capture(self_command + ["build"]) }
     File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))
     $cv_built = out.include?("       built  ") ? "yes" : "no"
     if $cv_built == "yes"

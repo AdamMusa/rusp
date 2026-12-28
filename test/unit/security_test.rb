@@ -307,9 +307,7 @@ class SecurityTest < Rusp::TestCase
   end
 
   def test_multipart_temp_files_are_private_and_removed_on_errors
-    base = ENV["TMPDIR"].to_s
-    base = ENV["TEMP"].to_s if base.empty? # (Windows)
-    base = "/tmp" if base.empty?
+    base = RUBY_PLATFORM.include?("mingw") ? ENV["TEMP"].to_s.tr("\\", "/") : "/tmp" # (/private/tmp is macOS only)
     dir = base.chomp("/") + "/rusp-unit-uploads-" + SecureRandom.hex(4)
     Dir.mkdir(dir)
     old = ENV["TMPDIR"]

@@ -85,3 +85,10 @@ jobs:
           ruby test/unit_framework_test.rb
           ruby test/spinel_fork_feature_test.rb
           ruby test/spinel_lock_feature_test.rb -n '/test_a_|test_b_|test_e_/'
+          ruby test/launcher_feature_test.rb
+          ruby test/installer_feature_test.rb
+          ruby test/cli_feature_test.rb
+      - name: Fluxpinel's compile logs (when a test failed)
+        if: failure()
+        run: |
+          for f in build/fluxpinel/*/*.log; do [ -f "$f" ] && { echo "== $f"; tail -60 "$f"; }; done || true

@@ -72,7 +72,7 @@ $rusp_hub_fd = -1
 $rusp_loop = nil
 
 module Rusp
-  VERSION = "0.1.0.alpha2"
+  VERSION = "0.1.0.alpha4"
   # Exit status of a boot refused for its configuration (a setting that
   # does not parse; rusp/server/tls_server: a certificate or OpenSSL that
   # cannot be loaded):

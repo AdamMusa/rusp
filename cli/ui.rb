@@ -32,7 +32,7 @@ module RuspCLI
                 "note" => "cyan", "warn" => "yellow", "warning" => "yellow", "port" => "yellow",
                 "failed" => "red", "fail" => "red", "error" => "red", "refused" => "red", "truncate" => "yellow",
                 "stopping" => "yellow", "server" => "yellow", "change" => "cyan", "watching" => "cyan",
-                "reloaded" => "green", "probing" => "cyan", "check" => "cyan" }
+                "reloaded" => "green", "probing" => "cyan", "check" => "cyan", "stopped" => "red", "starting" => "cyan" }
 
   #: (bool) -> bool
   def self.ui_color?(err)
@@ -148,6 +148,7 @@ module RuspCLI
   # The end of `rusp new`: what was made, then what to run next.
   #: (String, String, Array[String]) -> void
   def self.new_summary(name, mode, steps)
+    toolchain_new_app # the database adapter, the first time (cli/toolchain.rb)
     lock = File.exist?("rusp.lock") ? File.read("rusp.lock")[/^spinel (\S+)/, 1].to_s : ""
     say ""
     say "  #{result_mark(true)}Created #{paint(name, "bold")}, a Rusp #{RUSP_VERSION} #{mode}app" +
@@ -202,6 +203,78 @@ module RuspCLI
     return "#{s.round(1)}s" if s < 60
     "#{(s / 60).floor}m #{(s % 60).round}s"
   end
+
+  # A duration: "412ms" under a second, "1.8s", "2m 14s".
+  #: (Float) -> String
+  def self.duration_text(s)
+    return "#{(s * 1000).round}ms" if s < 1
+    return "#{s.round(1)}s" if s < 60
+    "#{(s / 60).floor}m #{(s % 60).round}s"
+  end
+
+  # Seconds since this command started (the launcher's first line, or this
+  # file's when no launcher ran it).
+  #: () -> Float
+  def self.since_start
+    Process.clock_gettime(Process::CLOCK_MONOTONIC) - $rusp_t0
+  end
+
+  # Every command's last line, on standard error (piped and --json output
+  # stay as they are): "done in 1.8s", or "failed after 3.2s". A command
+  # this one runs (rusp server rebuilding, rusp check's build) says nothing:
+  # RUSP_NESTED. `rusp server` and `rusp console` say "ready in" instead.
+  #: (bool) -> void
+  def self.say_time(ok)
+    return if $rusp_time_said || $rusp_nested
+    $rusp_time_said = true
+    t = duration_text(since_start)
+    $stderr.puts(ok ? paint_err("done in #{t}", "dim") : paint_err("failed after #{t}", "red"))
+  end
+
+  # "ready in 412ms": a long-running command, once it serves.
+  #: () -> void
+  def self.say_ready
+    return if $rusp_nested
+    $rusp_time_said = true
+    $stderr.puts paint_err("ready in #{duration_text(since_start)}", "dim")
+  end
+  $rusp_time_said = false
+
+  # A step that takes a while and prints nothing itself: on a terminal a
+  # spinner with the step and its elapsed time, "⠹ Checking the build
+  # steps  3.2s", cleared when it ends (the caller then prints its result
+  # line); elsewhere (a pipe, a log, --json) nothing. Answers the block's value.
+  def self.with_spinner(label)
+    return yield unless $stdout.tty? && !$rusp_spinner_off
+    frames = ui_utf8? ? %w[⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏] : ["|", "/", "-", "\\"]
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    stop = false
+    th = Thread.new do
+      i = 0
+      until stop
+        t = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+        $rusp_out_lock.synchronize do
+          $stdout.print "\r\e[2K  #{paint(frames[i % frames.size], "cyan")} #{label}  #{dim(duration_text(t))}"
+          $stdout.flush
+        end
+        i += 1
+        sleep 0.1
+      end
+    end
+    $rusp_spinner_on = true
+    begin
+      yield
+    ensure
+      $rusp_spinner_on = false
+      stop = true
+      th.join
+      $stdout.print "\r\e[2K"
+      $stdout.flush
+    end
+  end
+  $rusp_spinner_off = false
+  $rusp_spinner_on = false
+  $rusp_out_lock = Mutex.new # (the spinner's redraws and the command's own lines, one at a time)
 
   # A path as the user sees it: relative to here when it is below here.
   #: (String) -> String

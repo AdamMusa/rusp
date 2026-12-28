@@ -1,22 +1,25 @@
 # `rusp upgrade`, offline, between two locally built versions: this
-# checkout's (signed with a scratch Ed25519 key, which the installed gem's
-# toolchain.json then trusts) and a next patch version made from it (its
-# framework with the version and a CHANGELOG entry changed; the same
-# command and Spinel), published side by side as release directories that
-# RUSP_TOOLCHAIN_URL=file://.../{version} points at. Then:
+# checkout's gem (its toolchain.json signed with a scratch Ed25519 key, which
+# the installed gem then trusts) and a next patch version made from it (its
+# lib/rusp.rb VERSION and a CHANGELOG entry changed; the same Spinel and
+# SQLite), each published as a release directory (its gem, assets and signed
+# toolchain-<version>.json) that RUSP_TOOLCHAIN_URL=file://.../{version}
+# points at. From 0.1.0.alpha4 on a version's command and framework are its
+# gem, which `rusp upgrade` installs. Then:
 #
-#   - --dry-run says what would change and changes nothing;
+#   - --dry-run says what would change (installing the next gem among it)
+#     and changes nothing;
 #   - a toolchain-<version>.json that does not match its signature is refused;
-#   - an asset that does not match the signed toolchain is refused;
-#   - the upgrade installs the next version, moves rusp.lock and the
+#   - the upgrade installs the next version's gem, moves rusp.lock and the
 #     Gemfile's rusp line, shows the CHANGELOG with its breaking change,
-#     and runs rusp check;
-#   - `rusp upgrade` back is a rollback with no download at all.
+#     and runs rusp check --fix on it;
+#   - `rusp upgrade` back is a rollback with no download or install at all.
 #
 #   ruby test/upgrade_feature_test.rb
 #   RUSP_TEST_ASSETS=DIR ...   assets of this version built already (unsigned is fine: they are re-signed)
 #
-# Needs the local Spinel checkout built with Fluxpinel; skips without it.
+# Needs the local Spinel checkout built with Fluxpinel at the pin (to build
+# the assets) unless RUSP_TEST_ASSETS is given; skips without either.
 require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
@@ -51,7 +54,7 @@ module Up
     ruby_dir = File.exist?(stub) && File.open(stub, &:gets).to_s.include?("env") ? ":#{RbConfig::CONFIG["bindir"]}" : ""
     { "HOME" => HOME, "GEM_HOME" => GEM_HOME, "GEM_PATH" => GEM_HOME, "PATH" => "#{GEM_HOME}/bin:/usr/bin:/bin:/usr/sbin:/sbin#{ruby_dir}",
       "SPINEL" => nil, "RUSP_TOOLCHAIN_URL" => "file://#{url}/{version}", "RUSP_CACHE_DIR" => nil, "RUSP_SPINEL_CACHE" => nil,
-      "XDG_CACHE_HOME" => nil, "RUBYOPT" => nil, "RUBYLIB" => nil }
+      "XDG_CACHE_HOME" => nil, "RUBYOPT" => nil, "RUBYLIB" => nil, "RUSP_GEM_PATH" => nil, "RUSP_NESTED" => nil }
   end
 
   def self.rusp(*args, dir: APP, url: REL)
@@ -73,33 +76,22 @@ module Up
     File.write(File.join(dir, "toolchain-#{tc["version"]}.json.sig"), [KEY.sign(nil, json)].pack("m0"))
   end
 
-  # The next version's framework: this one's, with lib/rusp.rb's VERSION and
-  # a CHANGELOG entry changed.
-  def self.next_framework(src, out)
-    entries = []
-    Zlib::GzipReader.open(src) do |gz|
-      Gem::Package::TarReader.new(gz).each do |e|
-        data = e.file? ? e.read.to_s : nil
-        if e.full_name == "lib/rusp.rb"
-          data = data.sub(/^(\s*VERSION = ")[^"]+"/) { "#{Regexp.last_match(1)}#{V2}\"" }
-        elsif e.full_name == "CHANGELOG.md"
-          data = data.sub("# Changelog\n", "# Changelog\n\n## #{V2}\n\n- Breaking: `Rusp.example` is renamed `Rusp.sample`.\n- Faster builds.\n")
-        end
-        entries << [e.full_name, e.header.mode, data, e.symlink? ? e.header.linkname : nil]
+  # The gem of version v built from this checkout (a copy, with lib/rusp.rb's
+  # VERSION and the CHANGELOG changed for the next version).
+  def self.build_gem(v, out, tc = nil)
+    Dir.mktmpdir("rusp-next") do |d|
+      src = File.join(d, "src")
+      FileUtils.cp_r(ROOT, src, preserve: true) unless v == V1
+      root = v == V1 ? ROOT : src
+      if v != V1
+        rb = File.join(root, "lib/rusp.rb")
+        File.write(rb, File.read(rb).sub(/^(\s*VERSION = ")[^"]+"/) { "#{Regexp.last_match(1)}#{v}\"" })
+        log = File.join(root, "CHANGELOG.md")
+        File.write(log, File.read(log).sub("# Changelog\n", "# Changelog\n\n## #{v}\n\n- Breaking: `Rusp.example` is renamed `Rusp.sample`.\n- Faster builds.\n"))
       end
-    end
-    File.open(out, "wb") do |f|
-      gz = Zlib::GzipWriter.new(f)
-      Gem::Package::TarWriter.new(gz) do |tar|
-        entries.each do |name, mode, data, link|
-          if link
-            tar.add_symlink(name, link, 0o777)
-          elsif data
-            tar.add_file_simple(name, mode & 0o755, data.bytesize) { |io| io.write(data) }
-          end
-        end
-      end
-      gz.close
+      File.write(File.join(root, "installer/toolchain.json"), JSON.pretty_generate(tc)) if tc # (as script/release_gem.rb ships it)
+      o, st = Open3.capture2e("gem", "build", "rusp.gemspec", "--output", out, chdir: root)
+      raise "gem build #{v} failed:\n#{o}" unless st.success?
     end
   end
 
@@ -109,37 +101,32 @@ module Up
     FileUtils.mkdir_p([v1, v2, HOME])
     built = ENV["RUSP_TEST_ASSETS"].to_s.empty? ? File.join(WORK, "built") : File.expand_path(ENV["RUSP_TEST_ASSETS"])
     unless File.exist?(File.join(built, "toolchain.json"))
-      out, st = Open3.capture2e({ "RUSP_RELEASE_UNCHECKED" => "1" }, "ruby", File.join(ROOT, "script/release_toolchain.rb"), "--spinel", REPO, "--out", built,
-                                "--toolchain", File.join(built, "toolchain.json"), chdir: ROOT)
-      raise "release_toolchain failed:\n#{out}" unless st.success?
+      [["--spinel", REPO], ["--sqlite-source"]].each do |extra|
+        out, st = Open3.capture2e({ "RUSP_RELEASE_UNCHECKED" => "1" }, "ruby", File.join(ROOT, "script/release_toolchain.rb"), *extra, "--out", built,
+                                  "--toolchain", File.join(built, "toolchain.json"), chdir: ROOT)
+        raise "release_toolchain failed:\n#{out}" unless st.success?
+      end
     end
     tc1 = JSON.parse(File.read(File.join(built, "toolchain.json")))
-    Dir.glob(File.join(built, "*.tar.gz")).each { |f| FileUtils.cp(f, v1) }
+    tc1["version"] = V1
+    Dir.glob(File.join(built, "*.tar.gz")).each { |f| [v1, v2].each { |d| FileUtils.cp(f, d) } }
     publish(v1, tc1)
-    # the next version: a new framework, the same command (renamed) and Spinel
-    next_framework(File.join(v1, "rusp-framework-#{V1}.tar.gz"), File.join(v2, "rusp-framework-#{V2}.tar.gz"))
     tc2 = JSON.parse(JSON.generate(tc1))
     tc2["version"] = V2
     tc2["changelog"] = "## #{V2}\n\n- Breaking: `Rusp.example` is renamed `Rusp.sample`.\n- Faster builds."
-    tc2["assets"]["framework"] = record(File.join(v2, "rusp-framework-#{V2}.tar.gz"), V2)
-    tc2["assets"]["cli"].each do |plat, rec|
-      name = rec["name"].sub(V1, V2)
-      FileUtils.cp(File.join(v1, rec["name"]), File.join(v2, name))
-      tc2["assets"]["cli"][plat] = record(File.join(v2, name), V2)
-    end
-    Dir.glob(File.join(v1, "{spinel,sqlite}-*.tar.gz")).each { |f| FileUtils.cp(f, v2) } # (same vendor/sqlite: same key)
     publish(v2, tc2)
-    gem = File.join(WORK, "rusp.gem")
-    out, st = Open3.capture2e("gem", "build", "rusp.gemspec", "--output", gem, chdir: ROOT)
-    raise "gem build failed:\n#{out}" unless st.success?
+    gem1 = File.join(v1, "rusp-#{V1}.gem")
+    build_gem(V1, gem1)
+    build_gem(V2, File.join(v2, "rusp-#{V2}.gem"), JSON.parse(File.read(File.join(v2, "toolchain.json"))))
     out, st = Open3.capture2e({ "GEM_HOME" => GEM_HOME, "GEM_PATH" => GEM_HOME },
-                              "gem", "install", "--local", "--no-document", "--install-dir", GEM_HOME, gem)
+                              "gem", "install", "--local", "--no-document", "--install-dir", GEM_HOME, gem1)
     raise "gem install failed:\n#{out}" unless st.success?
     FileUtils.cp(File.join(v1, "toolchain.json"), File.join(gem_dir, "installer/toolchain.json")) # released with these keys
   end
 end
 
-READY = LOCAL_SPINEL && (File.executable?(File.join(REPO, "bin/fluxpinel")) || File.executable?(File.join(REPO, "fluxpinel/build/fluxpinel"))) && system("gem", "--version", out: File::NULL, err: File::NULL)
+READY = (!ENV["RUSP_TEST_ASSETS"].to_s.empty? || (LOCAL_SPINEL && (File.executable?(File.join(REPO, "bin/fluxpinel")) || File.executable?(File.join(REPO, "fluxpinel/build/fluxpinel"))))) &&
+        system("gem", "--version", out: File::NULL, err: File::NULL)
 if READY
   Up.setup
   Minitest.after_run { FileUtils.rm_rf(Up::WORK) }
@@ -166,14 +153,14 @@ class UpgradeTest < Minitest::Test
     assert st.success?, out
     assert_match "Rusp #{V1} -> #{V2} (dry run: nothing is changed)", out
     assert_match "signed release file, verified", out
-    assert_match "would download  rusp-framework-#{V2}.tar.gz", out
+    assert_match "would install   the rusp #{V2} gem", out
     assert_match "would change  rusp.lock", out
     assert_match "- rusp #{V1}", out
     assert_match "+ rusp #{V2}", out
     assert_match "+ gem \"rusp\", \"#{V2}\"", out
     assert_match "Breaking: `Rusp.example` is renamed", out
     assert_equal before, lock
-    refute File.exist?(Up.cache(V2))
+    refute File.exist?(File.join(Up::GEM_HOME, "gems", "rusp-#{V2}")), "nothing installed"
   end
 
   def test_b_a_tampered_toolchain_is_refused
@@ -181,32 +168,16 @@ class UpgradeTest < Minitest::Test
     FileUtils.cp_r(Up::REL, bad)
     f = File.join(bad, V2, "toolchain-#{V2}.json")
     File.write(f, File.read(f).sub(/"sha256": "\h/, "\"sha256\": \"0"))
-    out, st = Up.rusp("upgrade", V2, url: bad)
+    out, st = Up.rusp("upgrade", V2, "--dry-run", url: bad)
     refute st.success?
     assert_match "its signature does not verify with the keys this Rusp trusts; refusing it", out
-    refute File.exist?(Up.cache(V2))
-  end
-
-  def test_c_a_tampered_asset_is_refused
-    bad = File.join(Up::WORK, "bad-asset")
-    FileUtils.cp_r(Up::REL, bad)
-    fw = File.join(bad, V2, "rusp-framework-#{V2}.tar.gz")
-    bytes = File.binread(fw)
-    bytes.setbyte(100, bytes.getbyte(100) ^ 1)
-    File.binwrite(fw, bytes)
-    before = lock
-    out, st = Up.rusp("upgrade", V2, url: bad)
-    refute st.success?
-    assert_match(/rusp-framework-#{Regexp.escape(V2)}\.tar\.gz: sha256 \h+ does not match/, out)
-    assert_equal before, lock
-    refute File.exist?(File.join(Up.cache(V2), "framework"))
   end
 
   def test_d_the_upgrade
     out, st = Up.rusp("upgrade", V2)
     assert st.success?, out
-    assert_match "framework #{V2}: downloaded, sha256 verified", out
-    assert_match "rusp command #{V2}: downloaded, sha256 verified", out
+    assert_match(/Installing rusp #{Regexp.escape(V2)} from .*rusp-#{Regexp.escape(V2)}\.gem: rusp upgrade #{Regexp.escape(V2)}/, out)
+    assert File.directory?(File.join(Up::GEM_HOME, "gems", "rusp-#{V2}"))
     assert_match(/^rusp #{Regexp.escape(V2)}$/, lock)
     assert_match "gem \"rusp\", \"#{V2}\"", File.read(File.join(Up::APP, "Gemfile"))
     assert_match "Breaking changes:", out
@@ -221,9 +192,7 @@ class UpgradeTest < Minitest::Test
     FileUtils.mkdir_p(empty)
     out, st = Up.rusp("upgrade", V1, url: empty)
     assert st.success?, out
-    assert_match "framework #{V1}: installed already", out
-    assert_match "rusp command #{V1}: installed already", out
-    refute_match "downloaded", out
+    refute_match(/Downloading|Installing/, out)
     assert_match(/^rusp #{Regexp.escape(V1)}$/, lock)
     assert_match "Going back to #{V1} undoes:", out
   end

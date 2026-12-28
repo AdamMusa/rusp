@@ -161,7 +161,7 @@ module RuspCLI
     e = ENV["RUSP_SPINEL_CACHE"].to_s
     return File.expand_path(e) unless e.empty?
     x = ENV["XDG_CACHE_HOME"].to_s
-    base = x.empty? ? File.join(ENV["HOME"].to_s, ".cache") : x
+    base = x.empty? ? File.join(Dir.home, ".cache") : x
     File.join(base, "rusp", "spinel")
   end
 
@@ -247,6 +247,7 @@ module RuspCLI
 
   #: () -> void
   def self.check_spinel_lock
+    need_spinel(cli_command_name) unless $rusp_cli_check # the first time a command needs it (cli/toolchain.rb)
     problem = spinel_lock_problem(!$rusp_cli_check) # `rusp check` writes nothing
     die(problem) unless problem.empty?
     want = lock_spinel(".")
@@ -358,8 +359,8 @@ module RuspCLI
     lock_write(".", full, pinned_spinel_repo)
     status("update", "rusp.lock: Spinel #{old.empty? ? "(none)" : old[0, 12]} -> #{full[0, 12]} (#{pinned_spinel_repo})")
     ENV["SPINEL"] = bin # the build and the tests below run with the new Spinel
-    ok = system(RUSP_CLI, "build")
-    ok = system(RUSP_CLI, "test") if ok && !test_files.empty?
+    ok = system(*self_command, "build")
+    ok = system(*self_command, "test") if ok && !test_files.empty?
     ENV["SPINEL"] = env
     unless ok
       if old_text.empty?

@@ -1,6 +1,7 @@
 # The `rusp` command: project generator, code generators and build tool.
-# It is itself a Spinel program (see cli/build.sh), so it ships as one
-# native binary too.
+# It is plain Ruby, run by the machine's own Ruby (the gem's launcher,
+# exe/rusp, or bin/rusp in a clone); only the apps it builds are compiled,
+# by Spinel.
 #
 #   rusp new blog
 #   rusp generate scaffold Post title:string body:text published:boolean
@@ -11,18 +12,25 @@
 #   rusp test             # compile and run test/**/*_test.rb
 #   rusp routes | rusp db:migrate | rusp db:rollback | rusp doctor
 #   rusp help COMMAND     # every command
-# RUSP_HOME, SPINEL, RUSP_VERSION, RUSP_CACHE_DIR and RUSP_CLI: cli/config.rb
-# from cli/build.sh in a clone; `-D` definitions when compiled with them; or,
-# for the relocatable command of a release (-D RUSP_PORTABLE=true), read
-# from the environment the launcher sets (cli/portable_config.rb).
-if defined?(RUSP_PORTABLE)
-  require_relative "portable_config"
-else
+# RUSP_HOME, SPINEL, RUSP_VERSION, RUSP_CACHE_DIR and RUSP_CLI: read from
+# the environment the launcher sets (cli/portable_config.rb), or cli/config.rb
+# from cli/build.sh in a clone.
+if ENV["RUSP_HOME"].to_s.empty?
   require_relative "config" unless defined?(RUSP_HOME)
+else
+  require_relative "portable_config"
 end
-require "yaml" # config/locales/*.yml at build time (the CLI's one package; apps never load it)
-require_relative "../lib/rusp/crypto/digest"
-require_relative "../lib/rusp/server/native"
+# Every file the command reads (the app's sources, templates, config) is
+# UTF-8, whatever the locale says: under LANG=C (CI, a bare shell, cron) Ruby
+# would read them as US-ASCII, and a non-ASCII character would stop a regexp.
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = nil
+$rusp_t0 ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) # (the launcher sets it at its first line)
+$rusp_nested = !ENV["RUSP_NESTED"].to_s.empty? # run by another rusp command (self_command), which says the time
+# when this command started, for the programs it runs (rusp console's "ready in")
+ENV["RUSP_STARTED_AT"] = (Time.now.to_f - (Process.clock_gettime(Process::CLOCK_MONOTONIC) - $rusp_t0)).to_s unless $rusp_nested
+autoload :YAML, "yaml" # config/*.yml at build time, loaded by the commands that read one
+require_relative "host" # Rusp::Digest, Base64, SecureRandom, Crypto on Ruby's standard library
 require_relative "../lib/rusp/crypto/credentials"
 require_relative "../lib/rusp/telemetry/events"
 require_relative "ui" # how every command prints: status lines, colour, errors
@@ -40,8 +48,11 @@ module RuspCLI
   }
 
   def self.say(msg)
-    puts msg
-    $stdout.flush
+    $rusp_out_lock.synchronize do
+      $stdout.print "\r\e[2K" if $rusp_spinner_on # (a spinner's line is cleared first: it redraws below)
+      puts msg
+      $stdout.flush
+    end
   end
 
   def self.die(msg)
@@ -1442,14 +1453,21 @@ module RuspCLI
   # the reader of embedded asset blobs: RuspAssetBlobs.rusp_asset_blob(i).
   def self.asset_blobs_code(paths)
     c = +"module RuspAssetBlobs\n  ffi_source <<~'C'\n"
-    c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_SYM(n) \"_\" n\n    #define RUSP_BLOB_SECTION \".const\\n\"\n"
-    c << "    #else\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".section .rodata\\n\"\n    #endif\n"
+    # (ELF: .pushsection/.popsection put the compiler's own section back
+    # after the blobs; left in .rodata, GNU as stops on the debug line
+    # labels of the C that follows under -g, as Fluxpinel compiles it).
+    # COFF (Windows) has no section stack: the blobs go to .rdata and .text
+    # follows, where the compiler was (left in .rdata, the functions after
+    # them would be data).
+    c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_SYM(n) \"_\" n\n    #define RUSP_BLOB_SECTION \".const\\n\"\n    #define RUSP_BLOB_END \"\"\n"
+    c << "    #elif defined(_WIN32)\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".section .rdata,\\\"dr\\\"\\n\"\n    #define RUSP_BLOB_END \".text\\n\"\n"
+    c << "    #else\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".pushsection .rodata\\n\"\n    #define RUSP_BLOB_END \".popsection\\n\"\n    #endif\n"
     c << "    __asm__(RUSP_BLOB_SECTION\n"
     paths.each_with_index do |p, i|
       q = p.gsub("\\", "\\\\\\\\").gsub("\"", "\\\\\\\"")
       c << "      \".p2align 4\\n.globl \" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \"\\n\" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \":\\n.incbin \\\"#{q}\\\"\\n\"\n"
     end
-    c << "    );\n"
+    c << "    RUSP_BLOB_END);\n"
     paths.each_index { |i| c << "    extern const char rusp_blob_#{i}[];\n" }
     c << "    static const char *const rusp_blob_ptrs[] = {" << paths.each_index.map { |i| "rusp_blob_#{i}" }.join(", ") << "};\n"
     c << "    static const intptr_t rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
@@ -4483,6 +4501,7 @@ module RuspCLI
   # true) or "test" (build/test_main.rb + the app's tests, see build_tests).
   def self.build(mode = "app", dev = false, compile = true)
     die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_adapter_gems(app_db_families) unless $rusp_cli_check # (`rusp check` downloads nothing: it reports)
     check_spinel_lock # rusp.lock (cli/spinel_lock.rb)
     t_all = Time.now.to_f
     mkdir_p("build")
@@ -6172,18 +6191,30 @@ module RuspCLI
   end
 
   # vendor/sqlite/build.sh into sqlite_dir: "" for the static archive,
-  # "shared" for the shared library.
+  # "shared" for the shared library, "nofts"; "stub" and "stub shared" for
+  # Rusp's stand-in (vendor/sqlite/stub.c). The real SQLite is downloaded
+  # first when the gem has a prebuilt one for this machine (cli/toolchain.rb).
   def self.build_sqlite(arg)
     ENV["RUSP_SQLITE_DIR"] = sqlite_dir
     script = File.join(RUSP_HOME, "vendor/sqlite/build.sh")
+    unless arg.start_with?("stub")
+      return false unless need_sqlite("the app's database is SQLite")
+    end
     return system("sh", script) ? true : false if arg.empty?
-    system("sh", script, arg) ? true : false
+    system("sh", script, *arg.split(" ")) ? true : false
   end
 
   # librusp_sqlite3.a in sqlite_dir, compiled from the vendored
   # amalgamation the first time (vendor/sqlite/build.sh; ~15 s); without
   # FTS5 (sqlite_dir/nofts, ~195 KB less code) when the app does not use it.
+  # An app whose databases are all PostgreSQL or MySQL links Rusp's
+  # stand-in instead (sqlite_dir/stub): no SQLite compiled or downloaded.
   def self.sqlite_archive(fts = true)
+    unless app_uses_sqlite?
+      return File.join(sqlite_dir, "stub/librusp_sqlite3.a") if build_sqlite("stub")
+      error_msg "could not compile vendor/sqlite/stub.c (see the error above)"
+      return ""
+    end
     unless build_sqlite(fts ? "" : "nofts")
       error_msg "could not compile vendor/sqlite (see the error above)"
       return ""
@@ -6798,15 +6829,54 @@ module RuspCLI
     check_item("warn", "#{label}: #{detail}", "", "")
   end
 
-  # Whether a server could listen on `port` at HOST (default 127.0.0.1):
-  # rusp_listen also refuses a port another program (another Rusp server
-  # among them) already listens on, wildcard or loopback.
-  def self.port_free?(port)
+  # Whether a server could listen on `port` at HOST (default 127.0.0.1),
+  # as the server's own listen decides (rusp_listen in
+  # lib/rusp/server/native.rb): a port another program (another Rusp server
+  # among them) already listens on, wildcard or loopback, is taken -- a
+  # connection to it is accepted or refused at once, no answer within 200 ms
+  # counts as free -- and otherwise the port must bind (SO_REUSEADDR).
+  # Does something accept connections on `port` at HOST (default 127.0.0.1)?
+  def self.port_answers?(port)
+    require "socket"
     host = ENV["HOST"].to_s
-    fd = Rusp::Native.rusp_listen(host.empty? ? "127.0.0.1" : host, port, 1)
-    return false if fd < 0
-    Rusp::Native.rusp_close(fd)
+    host = "127.0.0.1" if host.empty? || host == "0.0.0.0"
+    Socket.tcp(host, port, connect_timeout: 0.05).close
     true
+  rescue SystemCallError, SocketError, IOError
+    false
+  end
+
+  def self.port_free?(port)
+    require "socket"
+    host = ENV["HOST"].to_s
+    host = "127.0.0.1" if host.empty?
+    probe = host == "0.0.0.0" ? "127.0.0.1" : host
+    begin
+      s = Socket.new(:INET, :STREAM)
+      begin
+        s.connect_nonblock(Socket.sockaddr_in(port, probe))
+        return false
+      rescue IO::WaitWritable
+        # done within 200 ms: accepted (SO_ERROR 0) means taken, refused means free
+        return false if IO.select(nil, [s], nil, 0.2) && s.getsockopt(Socket::SOL_SOCKET, Socket::SO_ERROR).int.zero?
+      rescue SystemCallError
+        nil
+      ensure
+        s.setsockopt(Socket::SOL_SOCKET, Socket::SO_LINGER, [1, 0].pack("ii")) rescue nil
+        s.close
+      end
+      l = Socket.new(:INET, :STREAM)
+      begin
+        l.setsockopt(Socket::SOL_SOCKET, Socket::SO_REUSEADDR, true)
+        l.bind(Socket.sockaddr_in(port, host))
+        l.listen(1)
+        true
+      ensure
+        l.close
+      end
+    rescue SystemCallError, SocketError
+      false
+    end
   end
 
   # What `rusp doctor` says about telemetry, the dashboard and exporters.
@@ -7013,7 +7083,7 @@ module RuspCLI
     check_spinel_lock # rusp.lock (cli/spinel_lock.rb)
     server_banner # => Booting Rusp ... (cli/ui.rb)
     dev_port!
-    cli = RUSP_CLI
+    cli = self_command
     dev_frontend_start # cli/frontend.rb: Vite's dev server beside the app
     return dev_server_compiled if dev_compiled? # Windows without Fluxpinel
     dev_server_interpreted(cli, dev_runner) # Fluxpinel: only `rusp build` compiles
@@ -7032,16 +7102,21 @@ module RuspCLI
     main = File.join(Dir.pwd, "build/main.rb")
     stamp = dev_stamp
     pid = 0
-    pid = Process.spawn(interp, main) if system(cli, "build", "--sources")
+    pid = Process.spawn(interp, main) if system(*cli, "build", "--sources")
     status("watching", "app/ config/ db/ lib/ public/ -- interpreted, reloads on save (Ctrl-C to stop)")
+    ready = false
     while true
       sleep 0.1
+      unless ready || pid.zero? # once the app first answers on its port: the time it took (cli/ui.rb)
+        ready = port_answers?(ENV["PORT"].to_s.empty? ? 3000 : ENV["PORT"].to_i)
+        say_ready if ready
+      end
       dev_stop_if_asked(pid)
       dev_frontend_supervise
       if pid > 0
         done = Process.wait(pid, Process::WNOHANG)
         unless done.nil?
-          status("server", "stopped; it starts again after the next change")
+          dev_server_stopped(interp, $?)
           pid = 0
         end
       end
@@ -7050,7 +7125,7 @@ module RuspCLI
       sleep 0.05 # an editor saving several files at once: one reload
       stamp = dev_stamp
       t0 = Time.now
-      unless system(cli, "build", "--sources")
+      unless system(*cli, "build", "--sources")
         status("failed", "still serving the previous version; fix the error above and save")
         next
       end
@@ -7064,6 +7139,7 @@ module RuspCLI
         status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms)")
       else
         pid = Process.spawn(interp, main)
+        status("starting", "the app again (sources in #{((Time.now - t0) * 1000).round} ms)")
       end
     end
   end
@@ -7096,7 +7172,7 @@ module RuspCLI
       sleep 0.05 # an editor saving several files at once: one rebuild
       stamp = dev_stamp
       t0 = Time.now
-      unless system(RUSP_CLI, "build", "--dev")
+      unless system(*self_command, "build", "--dev")
         status("failed", "still serving the previous version; fix the error above and save")
         next
       end
@@ -7104,6 +7180,19 @@ module RuspCLI
       pid = Process.spawn(bin)
       status("reloaded", "(rebuilt in #{elapsed(t0.to_f)})")
     end
+  end
+
+  # The app's process ended. Its own error is above (stderr); when it is
+  # Fluxpinel that cannot start here (a shared library the loader does not
+  # find), no change to the app helps: say what is missing and stop.
+  def self.dev_server_stopped(interp, st)
+    why = RuspLoad.problem(interp)
+    unless why.empty?
+      die("Fluxpinel (#{interp}) does not start on this machine, so the app cannot run:\n  " + why.gsub("\n", "\n  ") +
+          "\n  then run `rusp check --fix` and `rusp server` again")
+    end
+    how = st && st.signaled? ? "killed by signal #{st.termsig}" : "exit status #{st ? st.exitstatus : "?"}"
+    status("stopped", "the app exited (#{how}); its error is above. Fix it and save: it starts again on the next change")
   end
 
   # `rusp console [ENV] [--sandbox]`: the app's Ruby (`build --sources`)
@@ -7145,7 +7234,7 @@ module RuspCLI
     m << "Rusp::Console.start(#{sandbox})\n"
     path = File.join(Dir.pwd, "build/console.rb")
     File.write(path, m)
-    ENV["RUSP_CONSOLE_ARGV"] = ([RUSP_CLI, "console"] + args).join("\u0001")
+    ENV["RUSP_CONSOLE_ARGV"] = (self_command + ["console"] + args).join("\u0001")
     exec(interp, "-r", path, "--irb", "--noverbose") # (no "Switch to inspect mode." when stdin is not a terminal)
   end
 
@@ -7155,7 +7244,9 @@ module RuspCLI
   def self.run_lint(args)
     gem_dir = gems_dev_tool("rusp_linter")
     die("rusp lint is the rusp_linter gem's: #{gems_dev_hint("rusp_linter")}") if gem_dir.empty?
-    exec("ruby", File.join(gem_dir, "lint.rb"), *args)
+    # (this Ruby, waited for: the command's time is said when it ends)
+    system(RbConfig.ruby, File.join(gem_dir, "lint.rb"), *args)
+    exit($?.exitstatus || 1)
   end
 
   # ---- rusp lsp: the language server (the rusp_lsp development gem) ---------------
@@ -7305,6 +7396,7 @@ module RuspCLI
   # they stop with how to install it.
   #: () -> String
   def self.dev_runner
+    need_spinel(cli_command_name) # Spinel ships Fluxpinel (cli/toolchain.rb)
     interp = dev_interpreter
     why = interp.empty? ? "" : RuspLoad.problem(interp) # run once: does it load here?
     die("Fluxpinel (#{interp}) does not start on this machine:\n  " + why.gsub("\n", "\n  ")) unless why.empty?
@@ -7324,8 +7416,14 @@ module RuspCLI
   # different one. A FLUXPINEL_CACHE already set is left as it is.
   #: (String) -> void
   def self.interpreter_env(interp)
-    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
     sq = sqlite_dir
+    if app_uses_sqlite?
+      die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
+    else
+      # PostgreSQL or MySQL only: the stand-in answers the binding's calls
+      die("could not compile vendor/sqlite/stub.c (see above)") unless build_sqlite("stub shared")
+      sq = File.join(sq, "stub")
+    end
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
     ENV["PATH"] = sq + ";" + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
@@ -7333,6 +7431,8 @@ module RuspCLI
     if ENV["FLUXPINEL_CACHE"].to_s.empty?
       key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
       ENV["FLUXPINEL_CACHE"] = File.join(RUSP_CACHE_DIR, "fluxpinel", key) # (Fluxpinel makes it, 0700)
+      # (the first run compiles the framework's C for this interpreter: say so, it takes a while)
+      status("fluxpinel", "compiling Rusp's C for this interpreter, once per Rusp and Spinel version (a minute or more)") unless Dir.exist?(ENV["FLUXPINEL_CACHE"]) || $rusp_nested
     end
   end
 
@@ -7352,13 +7452,21 @@ module RuspCLI
     return [build(mode, true)] if mode == "app" && dev_compiled? # (Windows without Fluxpinel)
     interp = dev_runner
     interpreter_env(interp)
-    script = build(mode, mode == "app", false)
+    script = with_spinner("Writing the app's Ruby for Fluxpinel (views, routes, models)") { build(mode, mode == "app", false) }
     [interp, File.join(Dir.pwd, script)]
   end
 
+  # The app's command on the interpreter, waited for (not exec'd: the
+  # command's time is said when it ends, cli/ui.rb), exiting with its
+  # status. Ctrl-C reaches the interpreter (the terminal's process group);
+  # this process waits for it to finish.
   #: (Array[String], Array[String]) -> void
   def self.dev_exec(prog, args)
-    exec([prog[0], prog[0]], *(prog[1..].to_a + args))
+    pid = Process.spawn([prog[0], prog[0]], *(prog[1..].to_a + args))
+    trap("INT") { nil }
+    trap("TERM") { Process.kill("TERM", pid) rescue nil }
+    _, st = Process.wait2(pid)
+    exit(st.exitstatus || 128 + st.termsig.to_i)
   end
 
   # argv without --verbose, which the rusp command itself reads (Spinel's
@@ -7429,8 +7537,29 @@ module RuspCLI
     say "Field types: string text integer float boolean datetime references"
   end
 
+  # "rusp server", "rusp build"...: the command running (what a download is for).
+  $rusp_cli_cmd = ""
+
+  def self.cli_command_name
+    { "s" => "server", "c" => "console", "t" => "test", "r" => "runner", "g" => "generate", "d" => "destroy" }.each do |k, v|
+      return "rusp #{v}" if $rusp_cli_cmd == k
+    end
+    $rusp_cli_cmd.empty? ? "rusp" : "rusp #{$rusp_cli_cmd}"
+  end
+
+  # How this command runs itself again (rusp server, rusp check, rusp
+  # convert, the gem probe): this Ruby and the launcher, so no shebang or
+  # executable bit is needed.
+  #: () -> Array[String]
+  def self.self_command
+    ENV["RUSP_NESTED"] = "1" # (the command run says nothing of its time: this one does)
+    [RbConfig.ruby, RUSP_CLI]
+  end
+
   def self.main(argv)
     die("this rusp command runs through the rusp launcher (it sets RUSP_HOME); run `rusp`") if RUSP_HOME.empty?
+    $rusp_cli_cmd = argv[0].to_s
+    at_exit { say_time($!.nil? || ($!.is_a?(SystemExit) && $!.success?)) } # how long it took (cli/ui.rb)
     $rusp_cli_export = false # `rusp export`: the exporter is compiled in (services_used)
     argv = take_cli_flags(argv.map(&:to_s)) # --verbose
     cmd = argv[0].to_s
@@ -7450,6 +7579,7 @@ module RuspCLI
       end
       new_finish
     when "convert", "migrate-from-rails"
+      require_relative "convert" # (loaded by this command only)
       convert_command(argv[1..].to_a.map(&:to_s)) # cli/convert.rb
     when "generate", "g"
       kind = argv[1].to_s
@@ -7587,9 +7717,9 @@ require_relative "load_problem"
 require_relative "compat"
 require_relative "integrations"
 require_relative "commands"
-require_relative "convert"
 require_relative "offline"
 require_relative "credentials"
 require_relative "modules"
+require_relative "toolchain"
 
 RuspCLI.main(ARGV)

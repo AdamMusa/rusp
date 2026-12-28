@@ -3,24 +3,29 @@
 
 # The `rusp` executable.
 #
-# Installed as a gem, this launcher is nearly all there is: the gem holds
-# it, installer/rusp_installer.rb and installer/toolchain.json. `rusp check
-# --fix` installs the rest for the gem's version into the per-user cache,
-# each piece checked against toolchain.json:
+# The rusp command is plain Ruby: this launcher loads the CLI's sources
+# (cli/rusp.rb) beside it, with this Ruby, in this process. The gem holds
+# them, the framework (lib/), the installer and its toolchain.json; what is
+# compiled for a platform, or large, is downloaded the first time a command
+# needs it, each piece checked against toolchain.json (cli/toolchain.rb):
 #
-#   ~/.cache/rusp/<version>/framework/   lib/, cli/, vendor/sqlite, gems/ (RUSP_HOME)
-#   ~/.cache/rusp/<version>/cli/rusp     the rusp command, prebuilt for this platform
-#   ~/.cache/rusp/spinel/<rev>/          Spinel and Fluxpinel
+#   ~/.cache/rusp/spinel/<rev>/     Spinel and Fluxpinel (rusp build, server, console, test, routes, db:...)
+#   ~/.cache/rusp/<version>/sqlite  SQLite, for an app whose database is SQLite
+#   rusp_pg, rusp_mysql             the adapter gem of an app on PostgreSQL or MySQL, from RubyGems
 #
 # ($RUSP_CACHE_DIR replaces ~/.cache/rusp/<version>, $RUSP_SPINEL_CACHE
-# ~/.cache/rusp/spinel, $XDG_CACHE_HOME ~/.cache.) With no prebuilt command
-# for the platform, the command is compiled from the framework's sources
-# with the installed Spinel; with no Spinel asset, Spinel is built from
-# source (cli/spinel_install.sh). Until then every command but --version,
-# help and check says to run `rusp check --fix`.
+# ~/.cache/rusp/spinel, $XDG_CACHE_HOME ~/.cache.) `rusp new`, `generate`,
+# `--version` and `help` download nothing but the new app's database
+# adapter; `rusp check --fix` installs everything an app needs up front.
 #
-# Run from a git checkout (exe/rusp beside cli/ and lib/), it uses the
-# checkout's own sources and downloads nothing, as bin/rusp does.
+# An app pinned to another Rusp version (rusp.lock) runs on that version
+# when it is installed: its gem (`gem install rusp -v X`), or, for a version
+# before 0.1.0.alpha4, its framework and compiled command in the cache.
+# `rusp upgrade` moves an app between versions.
+#
+# Run from a git checkout (exe/rusp beside rusp.gemspec), it uses the
+# checkout's own sources and toolchain.json, which lists no assets: it
+# downloads nothing, as bin/rusp does.
 #
 # The Spinel: SPINEL when set; else the revision the app's rusp.lock pins
 # (outside an app, the one this Rusp is verified with) installed in
@@ -28,22 +33,21 @@
 # with RUSP_HOME, RUSP_DEFAULT_SPINEL, RUSP_RUNTIME_CACHE and RUSP_CLI set
 # (cli/portable_config.rb).
 
-require "digest"
-require "fileutils"
-require "json"
-require "rbconfig"
-require "open3"
+$rusp_t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC) # every command says how long it took (cli/ui.rb)
+Encoding.default_external = Encoding::UTF_8 # (the files Rusp reads are UTF-8, whatever the locale)
 
 module RuspLauncher
   ROOT = File.realpath(File.expand_path("..", __dir__))
-  CHECKOUT = File.exist?(File.join(ROOT, "cli/rusp.rb")) && File.exist?(File.join(ROOT, "lib/rusp.rb"))
+  # a clone: the gem carries no gemspec
+  CHECKOUT = File.exist?(File.join(ROOT, "rusp.gemspec"))
+  VERSION_LINE = /^\s*VERSION = "([^"]+)"/
+  GEM_VERSION = File.read(File.join(ROOT, "lib/rusp.rb"))[VERSION_LINE, 1].to_s
   TOOLCHAIN_JSON = File.join(ROOT, "installer/toolchain.json")
-  GEM_TOOLCHAIN = !CHECKOUT && File.exist?(TOOLCHAIN_JSON) ? JSON.parse(File.read(TOOLCHAIN_JSON)) : {}
-  GEM_VERSION = if CHECKOUT
-                  File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1].to_s
-                else
-                  (GEM_TOOLCHAIN["version"] || Gem.loaded_specs["rusp"]&.version).to_s
-                end
+  # The first version whose command is plain Ruby inside its gem (before
+  # it: a framework asset and a compiled command, installed in the cache).
+  RUBY_CLI_SINCE = "0.1.0.alpha4"
+  # A pin that names no repository: Rusp's fork of Spinel
+  DEFAULT_SPINEL_REPO = "https://github.com/AdamMusa/spinel"
 
   # The `rusp X` line of the app's rusp.lock ("" outside an app).
   def self.app_version
@@ -51,83 +55,61 @@ module RuspLauncher
     File.read("rusp.lock")[/^rusp\s+(\S+)\s*$/, 1].to_s
   end
 
-  def self.version_dir(v)
-    File.join(cache_base, "rusp", v)
-  end
-
-  # The Rusp version in use here: the app's (rusp.lock), when that version
-  # is installed (`rusp upgrade` puts it there); else the gem's.
-  def self.version
-    v = app_version
-    return v if !CHECKOUT && !v.empty? && v != GEM_VERSION && File.exist?(File.join(version_dir(v), "framework/lib/rusp.rb"))
-    GEM_VERSION
-  end
-
-  # Its toolchain.json: the gem's, or the one verified when it was installed.
-  def self.toolchain_file(v = version)
-    v == GEM_VERSION ? TOOLCHAIN_JSON : File.join(version_dir(v), "toolchain.json")
-  end
-
-  # The Spinel revision this Rusp version is verified with, and the
-  # repository it is taken from (SPINEL_VERSION's two lines in a checkout).
-  def self.pinned
-    return pin_file_line(0) if CHECKOUT
-    f = toolchain_file
-    File.exist?(f) ? JSON.parse(File.read(f))["spinel"].to_s : ""
-  end
-
-  # A pin that names no repository: Rusp's fork of Spinel
-  DEFAULT_SPINEL_REPO = "https://github.com/AdamMusa/spinel"
-
-  def self.pinned_repo
-    r = if CHECKOUT
-          pin_file_line(1)
-        else
-          f = toolchain_file
-          File.exist?(f) ? JSON.parse(File.read(f))["spinel_repo"].to_s : ""
-        end
-    r.empty? ? DEFAULT_SPINEL_REPO : r
-  end
-
-  def self.pin_file_line(n)
-    f = File.join(ROOT, "SPINEL_VERSION")
-    File.exist?(f) ? File.read(f).lines[n].to_s.strip : ""
-  end
-
-  def self.cache_dir(v = version)
-    dir = ENV["RUSP_CACHE_DIR"].to_s
-    return File.expand_path(dir) unless dir.empty?
-    version_dir(v)
-  end
-
   def self.cache_base
     base = ENV["XDG_CACHE_HOME"].to_s
     base.empty? ? File.join(Dir.home, ".cache") : base
   end
 
-  # The framework: the checkout itself, or the installed release.
-  def self.home
-    CHECKOUT ? ROOT : File.join(cache_dir, "framework")
+  def self.version_dir(v)
+    File.join(cache_base, "rusp", v)
   end
 
-  def self.prebuilt_cli
-    File.join(cache_dir, "cli", "rusp")
+  def self.cache_dir(v = GEM_VERSION)
+    dir = ENV["RUSP_CACHE_DIR"].to_s
+    return File.expand_path(dir) unless dir.empty?
+    version_dir(v)
+  end
+
+  # The directory the per-version caches live in.
+  def self.cache_root
+    File.dirname(cache_dir)
+  end
+
+  # The Spinel revision this Rusp is verified with, and its repository
+  # (SPINEL_VERSION's two lines; the gem ships the file).
+  def self.pin_file_line(n)
+    f = File.join(ROOT, "SPINEL_VERSION")
+    File.exist?(f) ? File.read(f).lines[n].to_s.strip : ""
+  end
+
+  def self.pinned
+    pin_file_line(0)
+  end
+
+  def self.pinned_repo
+    r = pin_file_line(1)
+    r.empty? ? DEFAULT_SPINEL_REPO : r
   end
 
   def self.executable?(path)
     File.file?(path) && File.executable?(path)
   end
 
-  # The cache holds programs this launcher runs: a directory (or file)
-  # another user owns or can write to would let them plant one, for
-  # instance with RUSP_CACHE_DIR or XDG_CACHE_HOME under /tmp. Directories
-  # are made 0700; anything not ours, or writable by group or others, is
-  # refused (ours is tightened).
+  def self.windows?
+    Gem.win_platform?
+  end
+
+  # The cache holds programs Rusp runs: a directory (or file) another user
+  # owns or can write to would let them plant one, for instance with
+  # RUSP_CACHE_DIR or XDG_CACHE_HOME under /tmp. Directories are made 0700;
+  # anything not ours, or writable by group or others, is refused (ours is
+  # tightened).
   def self.private!(path, dir)
+    return if windows? # (no POSIX owners and modes: the profile directory is the user's)
     st = File.lstat(path)
     if st.symlink? || !st.owned?
       error "#{path} is #{st.symlink? ? "a symbolic link" : "owned by another user"}; refusing to use it " \
-           "(set RUSP_CACHE_DIR to a directory of your own)"
+            "(set RUSP_CACHE_DIR to a directory of your own)"
       exit(1)
     end
     return unless (st.mode & 0o022) != 0
@@ -137,21 +119,26 @@ module RuspLauncher
   def self.private_dir(dir)
     unless File.directory?(dir)
       parent = File.dirname(dir)
-      private_dir(parent) if parent != dir && !File.directory?(parent) && parent.start_with?(cache_root)
-      FileUtils.mkdir_p(dir, mode: 0o700)
+      if parent != dir && !File.directory?(parent)
+        if parent.start_with?(cache_root)
+          private_dir(parent)
+        else
+          require "fileutils"
+          FileUtils.mkdir_p(parent) # (~/.cache and the like: not the cache's own)
+        end
+      end
+      Dir.mkdir(dir, 0o700)
     end
     private!(dir, true)
   end
 
-  # The directory the per-version caches live in (made private too).
-  def self.cache_root
-    File.dirname(cache_dir)
-  end
-
   def self.on_path(name)
+    exts = windows? ? ENV["PATHEXT"].to_s.split(";") + [""] : [""]
     ENV["PATH"].to_s.split(File::PATH_SEPARATOR).each do |dir|
-      f = File.join(dir, name)
-      return f if executable?(f)
+      exts.each do |x|
+        f = File.join(dir, name + x)
+        return f if executable?(f)
+      end
     end
     nil
   end
@@ -175,183 +162,24 @@ module RuspLauncher
     rev.empty? ? pinned : rev
   end
 
-  # The repository the pin names: rusp.lock's spinel_repo, else this Rusp's.
-  def self.wanted_repo
-    return pinned_repo if locked_revision.empty?
-    r = File.read("rusp.lock")[/^spinel_repo\s+(\S+)\s*$/, 1].to_s
-    r.empty? ? DEFAULT_SPINEL_REPO : r
-  end
-
   # The installed Spinel of a revision, nil if none.
   def self.installed(rev)
     return nil if rev.empty?
     Dir.glob(File.join(spinel_root, "#{rev}*", "spinel")).sort.each do |f|
       next unless executable?(f)
-      private!(File.dirname(f), true) # it is a program this launcher runs
+      private!(File.dirname(f), true) # it is a program Rusp runs
       return f
     end
     nil
   end
 
-  # [path, problem]: the Spinel to use, or nil and why there is none.
-  def self.spinel
+  # The Spinel to use when neither SPINEL nor the app's lock picks one that
+  # is installed: the wanted revision's, else `spinel` on PATH, else ""
+  # (the command downloads it when it needs it: cli/toolchain.rb).
+  def self.default_spinel
     s = ENV["SPINEL"].to_s
-    unless s.empty?
-      f = File.expand_path(s)
-      return [f, nil] if executable?(f)
-      return [nil, "SPINEL=#{s} is not an executable file"]
-    end
-    f = installed(wanted_revision) || on_path("spinel")
-    f ? [f, nil] : [nil, "not found (SPINEL is not set, no spinel on PATH, none installed by `rusp check --fix`)"]
-  end
-
-  # Where Spinel is cloned from: RUSP_SPINEL_REPO (a mirror, a local copy),
-  # else the pinned repository.
-  def self.repo
-    r = ENV["RUSP_SPINEL_REPO"].to_s
-    r.empty? ? wanted_repo : r
-  end
-
-  # Builds a Spinel revision (and Fluxpinel) from source into spinel_root.
-  def self.build_spinel(rev)
-    script = File.join(home, "cli/spinel_install.sh")
-    unless File.exist?(script)
-      error "could not build Spinel #{rev[0, 12]}: #{script} is missing"
-      exit(1)
-    end
-    build_spinel_staged(rev, script)
-    installed(rev)
-  end
-
-  SOURCE_BUILD = "~10 min, needs gcc, make, libffi-dev, pkg-config"
-
-  # The Spinel download failed after its retries. On a terminal: retry it
-  # (returns, the caller downloads again), build from source (returns with
-  # @build_spinel set) or quit; else both commands, and exit.
-  def self.download_failed(what, why)
-    error "could not download #{what}: #{why}\n#{paint(fix_hint(why), "dim", $stderr)}"
-    if $stdin.tty? && $stdout.tty?
-      print "#{paint("[r]", "bold")}etry download / #{paint("[b]", "bold")}uild Spinel from source (#{SOURCE_BUILD}) / #{paint("[q]", "bold")}uit [R/b/q] "
-      $stdout.flush
-      a = $stdin.gets.to_s.strip.downcase
-      return if a.empty? || a.start_with?("r")
-      if a.start_with?("b")
-        @build_spinel = true
-        return
-      end
-      exit(1)
-    end
-    say "\nRetry the download:\n\n  rusp check --fix\n\nor build Spinel from source (#{SOURCE_BUILD}):\n\n  rusp check --fix --build-spinel"
-    exit(1)
-  end
-
-  # The build tools a source build of Spinel needs, and the command that
-  # installs the missing ones ("" when nothing is missing).
-  def self.build_tools_missing
-    missing = %w[git make].reject { |t| on_path(t) }
-    missing << "a C compiler" unless cc
-    linux = RUBY_PLATFORM.include?("linux")
-    if linux
-      missing << "pkg-config" unless on_path("pkg-config")
-      missing << "libffi" if on_path("pkg-config") && !system("pkg-config", "--exists", "libffi", out: File::NULL, err: File::NULL)
-    end
-    return ["", ""] if missing.empty?
-    cmd = if RUBY_PLATFORM.include?("darwin") then "xcode-select --install"
-          elsif on_path("apt-get") then "sudo apt install git make gcc pkg-config libffi-dev"
-          elsif on_path("dnf") then "sudo dnf install git make gcc pkgconf-pkg-config libffi-devel"
-          elsif on_path("pacman") then "sudo pacman -S --needed git make gcc pkgconf libffi"
-          elsif on_path("apk") then "sudo apk add git make gcc musl-dev pkgconf libffi-dev"
-          elsif on_path("brew") then "brew install git make gcc pkg-config libffi"
-          else "install git, make, a C compiler, pkg-config and libffi's development files"
-          end
-    [missing.join(", "), cmd]
-  end
-
-  STAGES = { "clone" => "Cloning %s", "deps" => "Building the runtime (make deps)", "spinel" => "Building Spinel (make)",
-             "fluxpinel" => "Building Fluxpinel (make fluxpinel)", "build" => "Building Spinel" }.freeze
-
-  # Builds Spinel `rev` from source with cli/spinel_install.sh, one line per
-  # stage with its elapsed time (git's own progress while cloning); the
-  # compiler output goes to a log, shown when a stage fails.
-  def self.build_spinel_staged(rev, script)
-    gone, cmd = build_tools_missing
-    unless gone.empty?
-      error "building Spinel from source needs #{gone}\n#{paint("Install them: #{cmd}  (then run the command again)", "dim", $stderr)}"
-      exit(1)
-    end
-    root = spinel_root
-    FileUtils.mkdir_p(root, mode: 0o700) unless File.directory?(root)
-    private!(root, true)
-    log = File.join(root, "build-#{rev[0, 12]}.log")
-    say "#{paint("Building Spinel #{rev[0, 12]} from source", "bold")} #{paint("(the log: #{log})", "dim")}"
-    tty = $stdout.tty?
-    stage = ""
-    t0 = now
-    t_all = now
-    extra = ""
-    finish = lambda do |ok|
-      next if stage.empty?
-      $stdout.print "\r\e[2K" if tty
-      mark = utf8? ? (ok ? paint("✓", "green") : paint("✗", "red")) : (ok ? "ok  " : "FAIL")
-      say "  #{mark} #{label_for(stage)} #{paint("(#{(now - t0).round}s)", "dim")}"
-    end
-    ok = false
-    File.open(log, "w") do |lf|
-      Open3.popen2e({ "RUSP_STAGES" => "1" }, "sh", script, rev, root, repo, "fluxpinel", wanted_repo) do |_in, io, th|
-        buf = +""
-        loop do
-          ready = IO.select([io], nil, nil, 0.5)
-          if ready
-            chunk = begin
-              io.readpartial(4096)
-            rescue EOFError
-              break
-            end
-            lf.write(chunk)
-            buf << chunk
-            while (i = buf.index(/[\r\n]/))
-              line = buf.slice!(0, i + 1).strip
-              if (m = line.match(/\A::rusp-stage (\w+)\z/))
-                finish.call(true)
-                stage = m[1]
-                t0 = now
-                extra = ""
-                say "  #{paint("-", "dim")} #{label_for(stage)}" unless tty
-              elsif stage == "clone" && line.match?(/\A(Receiving|Resolving|remote:|Counting|Compressing)/)
-                extra = line.sub(/\Aremote: /, "")
-              end
-            end
-          end
-          $stdout.print "\r\e[2K  #{paint(utf8? ? "…" : "...", "cyan")} #{label_for(stage.empty? ? "build" : stage)}  #{(now - t0).round}s  #{paint(extra[0, 60], "dim")}" if tty
-          $stdout.flush
-        end
-        ok = th.value.success?
-      end
-    end
-    finish.call(ok)
-    unless ok
-      tail = File.readlines(log).last(15).join
-      $stderr.puts tail
-      error "the build of Spinel #{rev[0, 12]} failed (its log: #{log})\n#{paint("Fix what the log names, then run `rusp check --fix --build-spinel` again.", "dim", $stderr)}"
-      exit(1)
-    end
-    say "  Spinel built in #{((now - t_all) / 60).floor}m #{((now - t_all) % 60).round}s"
-  end
-
-  def self.label_for(stage)
-    format(STAGES[stage] || stage, repo.sub(%r{\Ahttps://github\.com/}, "").sub(/\.git\z/, ""))
-  end
-
-  # `rusp spinel:install [REV]`: REV, else the app's lock, else the pinned one.
-  def self.spinel_install(argv)
-    rev = argv[1].to_s
-    rev = wanted_revision if rev.empty?
-    unless rev.match?(/\A[0-9a-f]{7,40}\z/)
-      warn "usage: rusp spinel:install [REVISION]  (a commit hash, 7 to 40 hex digits)"
-      exit(1)
-    end
-    puts build_spinel(rev)
-    exit(0)
+    return File.expand_path(s) unless s.empty?
+    installed(wanted_revision) || on_path("spinel") || ""
   end
 
   def self.say(msg)
@@ -359,28 +187,14 @@ module RuspLauncher
     $stdout.flush
   end
 
-  # Colour only on a terminal, never with NO_COLOR or RUSP_NO_COLOR (the
-  # rusp command's own output follows the same rule: cli/ui.rb).
   CODES = { "bold" => "1", "dim" => "2", "red" => "31", "green" => "32", "yellow" => "33", "cyan" => "36" }.freeze
 
+  # Colour only on a terminal, never with NO_COLOR or RUSP_NO_COLOR (the
+  # rusp command's own output follows the same rule: cli/ui.rb).
   def self.paint(text, style, io = $stdout)
     off = !ENV["NO_COLOR"].to_s.empty? || !ENV["RUSP_NO_COLOR"].to_s.empty? || ENV["TERM"] == "dumb"
     return text if off || text.empty? || !io.tty?
     "\e[#{style.split.map { |w| CODES[w] }.compact.join(";")}m#{text}\e[0m"
-  end
-
-  # The marks need a UTF-8 locale; under any other they are ASCII.
-  def self.utf8?
-    loc = [ENV["LC_ALL"], ENV["LC_CTYPE"], ENV["LANG"]].map(&:to_s).find { |l| !l.empty? }.to_s.downcase
-    loc.include?("utf-8") || loc.include?("utf8")
-  end
-
-  # A checklist row: ✓ ok, ✗ fail, i note; the fix under it, dimmed.
-  def self.item(state, text, fix = "")
-    marks = utf8? ? { "ok" => "✓", "fail" => "✗", "note" => "i" } : { "ok" => "ok  ", "fail" => "FAIL", "note" => "note" }
-    mark = paint(marks[state], { "ok" => "green", "fail" => "red", "note" => "cyan" }[state])
-    say "  #{mark} #{text}"
-    say "#{utf8? ? "    " : "       "}#{paint("fix: #{fix}", "dim")}" unless fix.empty?
   end
 
   # An error: "rusp:" and the first line in red, the rest as it is.
@@ -389,247 +203,202 @@ module RuspLauncher
     $stderr.puts "#{paint("rusp:", "bold red", $stderr)} #{paint(first.to_s, "red", $stderr)}#{rest ? "\n" + rest : ""}"
   end
 
-  # ---- installing a release (gem mode) -------------------------------------------
-
   def self.installer
     require File.join(ROOT, "installer/rusp_installer")
     RuspInstaller
   end
 
-  def self.installed_release?
-    CHECKOUT || File.exist?(File.join(home, "lib/rusp.rb"))
+  # ---- other versions ---------------------------------------------------------------
+
+  def self.ruby_cli?(v)
+    Gem::Version.new(v) >= Gem::Version.new(RUBY_CLI_SINCE)
+  rescue ArgumentError
+    false
   end
 
-  # `rusp check --fix` before the command runs: the framework, Spinel and
-  # the prebuilt command for this version, each verified against the gem's
-  # toolchain.json; a missing or refused Spinel or command falls back to a
-  # build from source. In a checkout: only Spinel, built from source.
-  def self.fix_toolchain(from)
-    unless CHECKOUT
-      install_release(version, toolchain_file, wanted_revision, from, false)
-      return
-    end
-    spin, = spinel
-    return if spin
-    rev = wanted_revision
-    say "rusp check --fix: no Spinel yet; building #{rev[0, 12]} from source into #{spinel_root}"
-    build_spinel(rev)
+  # The directory of the installed rusp gem of version v (0.1.0.alpha4 and
+  # later), nil if it is not installed.
+  def self.gem_dir(v)
+    return ROOT if v == GEM_VERSION
+    spec = Gem::Specification.find_all_by_name("rusp", v).first
+    spec && File.exist?(File.join(spec.gem_dir, "cli/rusp.rb")) ? spec.gem_dir : nil
+  rescue Gem::LoadError
+    nil
   end
 
-  # Installs Rusp version v (its framework, Spinel `rev`, its command) as
-  # its toolchain.json (tc_path, trusted) describes, each asset checked; with
-  # dry, only says what it would fetch. Keeps a copy of the toolchain.json
-  # with the version, for a later `rusp upgrade v` back to it.
-  def self.install_release(v, tc_path, rev, from, dry)
-    inst = installer
-    tc = inst::Toolchain.new(tc_path)
-    plat = inst.platform
+  # A version before 0.1.0.alpha4 installed in the cache: [framework, its
+  # compiled command], nil if it is not.
+  def self.legacy(v)
     dir = cache_dir(v)
     fw = File.join(dir, "framework")
-    cli = File.join(dir, "cli")
-    mb = ->(a) { a ? " (#{(a["size"].to_i / 1048576.0).round(1)} MB)" : "" }
-    private_dir(dir) unless dry
-    @fetched_bytes = 0
-    @setup_t0 = now
-    unless dry
-      bytes = setup_bytes
-      say "#{paint("Downloading", "bold")} #{installer.size_text(bytes)} into #{dir} and #{spinel_root}" if bytes > 0
-    end
-    notes = []
-    if File.exist?(fw)
-      item "ok", "framework #{v}: installed already (#{fw})"
-    elsif dry
-      say "  would download  #{tc.framework ? tc.framework["name"] : "(no framework asset!)"}#{mb.call(tc.framework)}"
-    elsif tc.framework && inst.get(tc.framework, from, fw, notes, v, "framework #{v}")
-      item "ok", "framework #{v}: downloaded, sha256 verified, installed in #{fw}#{took}"
-    else
-      why = notes.last || "toolchain.json lists no framework asset"
-      error "could not install the Rusp #{v} framework: #{why}\n#{paint(fix_hint(why), "dim", $stderr)}"
-      exit(1)
-    end
-    if !ENV["SPINEL"].to_s.empty?
-      item "ok", "Spinel: SPINEL=#{ENV["SPINEL"]} is set, and wins (nothing installed)"
-    elsif installed(rev) && File.exist?(File.join(File.dirname(installed(rev)), "bin/fluxpinel"))
-      item "ok", "Spinel #{rev[0, 12]}: installed already"
-    else
-      full, asset = tc.spinel_asset(rev, plat)
-      notes.clear
-      if dry
-        say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would build     Spinel #{rev[0, 12]} from source (no asset for #{plat})")
-      else
-        got = false
-        while asset && !@build_spinel && !got
-          notes.clear
-          got = inst.get(asset, from, File.join(spinel_root, full), notes, v, "Spinel #{full[0, 12]}")
-          download_failed("Spinel #{full[0, 12]}", notes.last.to_s) unless got # retry (loops) or build, or exits
-        end
-        if got
-          mark = File.join(spinel_root, full, ".rusp-repository")
-          File.write(mark, "#{tc.data["spinel_repo"] || pinned_repo}\n") unless File.exist?(mark) # (an asset from before the pin named its repository)
-          item "ok", "Spinel #{full[0, 12]} with Fluxpinel: downloaded, sha256 verified, installed in #{File.join(spinel_root, full)}#{took}"
-        else
-          item "note", "no Spinel #{rev[0, 12]} asset for #{plat.empty? ? RUBY_PLATFORM : plat}: building it from source" unless asset
-          script_home = File.exist?(File.join(fw, "cli/spinel_install.sh")) ? fw : home
-          build_spinel_staged(rev, File.join(script_home, "cli/spinel_install.sh"))
-          item "ok", "Spinel #{rev[0, 12]} with Fluxpinel: built from source in #{spinel_root}"
-        end
-      end
-    end
-    if !dry && ENV["SPINEL"].to_s.empty? && installed(rev) # each program run once: does it load here?
-      spin_dir = File.dirname(installed(rev).to_s)
-      why = load_problem(File.join(spin_dir, "bin/spinel"), fw)
+    cli = File.join(dir, "cli", "rusp")
+    File.exist?(File.join(fw, "lib/rusp.rb")) && executable?(cli) ? [fw, cli] : nil
+  end
+
+  # The command of an app pinned to another installed version runs on it:
+  # its gem's launcher, or its compiled command. Returns when it is not
+  # installed (the command runs on this version, and says the app wants
+  # another: rusp upgrade).
+  def self.run_other_version(v, argv)
+    if (dir = gem_dir(v))
+      exec(RbConfig.ruby, File.join(dir, "exe/rusp"), *argv)
+    elsif (fw, cli = legacy(v))
+      why = legacy_problem(cli)
       unless why.empty?
-        error "Spinel #{rev[0, 12]} does not start on this machine:\n  #{why.gsub("\n", "\n  ")}"
+        return move_app_to_gem_version(v, why) if %w[check doctor].include?(argv[0].to_s) && argv.include?("--fix")
+        error "this app is on Rusp #{v} (rusp.lock), whose toolchain does not start on this machine:\n  #{why}\n\n" \
+              "`rusp check --fix` moves it to Rusp #{GEM_VERSION}, whose toolchain needs nothing but the C library."
         exit(1)
       end
-      why = load_problem(File.join(spin_dir, "bin/fluxpinel"), fw)
-      item "fail", "Fluxpinel does not start on this machine (rusp server and rusp console need it): #{why.lines.first.to_s.strip}",
-           why.lines.last.to_s.strip unless why.empty?
-    end
-    sq = File.join(dir, "sqlite")
-    if File.exist?(sq)
-      item "ok", "SQLite: there already (#{sq})"
-    else
-      key, asset = tc.sqlite(plat)
-      notes.clear
-      have = File.exist?(fw) ? inst.sqlite_key(fw) : ""
-      if asset && key != have && !have.empty?
-        item "note", "the prebuilt SQLite was compiled from another vendor/sqlite (#{key}, this Rusp has #{have}): it is compiled here instead"
-      elsif dry
-        say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would compile   SQLite (no asset for #{plat})")
-      elsif asset && inst.get(asset, from, sq, notes, v, "SQLite")
-        item "ok", "SQLite: downloaded, sha256 verified (no compile)#{took}"
-      else
-        item "note", "#{asset ? notes.last : "no prebuilt SQLite for #{plat.empty? ? RUBY_PLATFORM : plat}"}: compiled from source once (a few minutes)"
-      end
-    end
-    if executable?(File.join(cli, "rusp"))
-      item "ok", "rusp command #{v}: installed already"
-    else
-      asset = tc.cli(plat)
-      notes.clear
-      if dry
-        say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would compile   the rusp command (no asset for #{plat})")
-      elsif asset && inst.get(asset, from, cli, notes, v, "rusp command #{v}")
-        item "ok", "rusp command #{v}: downloaded, sha256 verified (no compile)#{took}"
-      else
-        why = asset ? notes.last : "no prebuilt rusp command for #{plat.empty? ? RUBY_PLATFORM : plat}"
-        item "note", "#{why}: compiling it from the framework with Spinel (about a minute, once)"
-      end
-    end
-    why = dry || !executable?(File.join(cli, "rusp")) ? "" : load_problem(File.join(cli, "rusp"), fw)
-    unless why.empty?
-      error "the rusp command #{v} does not start on this machine:\n  #{why.gsub("\n", "\n  ")}"
-      exit(1)
-    end
-    keep = File.join(dir, "toolchain.json")
-    FileUtils.cp(tc_path, keep) if !dry && File.expand_path(tc_path) != keep && !File.exist?(keep)
-    return if dry || @fetched_bytes.zero?
-    say "\n#{utf8? ? paint("✓", "green") + " " : ""}Rusp #{v} is set up: #{inst.size_text(@fetched_bytes)} downloaded and verified in #{(now - @setup_t0).round(1)}s"
-  end
-
-  def self.now
-    Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  end
-
-  # " (12.3 MB in 2.1s)" for the download just made; counts it in the total.
-  def self.took
-    bytes, secs = installer.last_fetch
-    @fetched_bytes += bytes
-    " (#{installer.size_text(bytes)} in #{secs.round(1)}s)"
-  end
-
-  # What to do about a failed download, in one line.
-  def self.fix_hint(why)
-    if why.match?(/No space left|ENOSPC|Disk quota/i)
-      "Free some disk space in #{cache_base} (the toolchain takes about #{installer.size_text(setup_bytes)}), then run `rusp check --fix` again."
-    elsif why.match?(/sha256|bytes, but/)
-      "The file is not the one this gem expects (a cut download or a wrong mirror): run `rusp check --fix` again; " \
-        "if it keeps failing, report it."
-    elsif why.match?(/HTTP|getaddrinfo|resolve|Timeout|timed out|SSL|refused|unreachable|reset|EOF|connect/i)
-      "Check the network connection (or HTTPS_PROXY), then run `rusp check --fix` again: what is installed stays."
-    else
-      "Run `rusp check --fix` again: it resumes where it stopped."
+      private_dir(cache_dir(v))
+      private!(cli, false)
+      env = { "RUSP_HOME" => fw, "RUSP_DEFAULT_SPINEL" => default_spinel, "RUSP_RUNTIME_CACHE" => cache_dir(v), "RUSP_CLI" => cli,
+              "RUSP_LAUNCHER" => File.expand_path($PROGRAM_NAME), "RUSP_GEM_PATH" => Gem.path.join(File::PATH_SEPARATOR) }
+      exec(env, cli, *argv)
     end
   end
 
-  # The bytes `rusp check --fix` would download now (the gem's toolchain.json).
-  def self.setup_bytes
-    inst = installer
-    tc = inst::Toolchain.new(toolchain_file)
-    plat = inst.platform
-    total = 0
-    total += tc.framework["size"].to_i if tc.framework && !File.exist?(File.join(cache_dir, "framework"))
-    _full, sp = tc.spinel_asset(wanted_revision, plat)
-    total += sp["size"].to_i if sp && ENV["SPINEL"].to_s.empty? && installed(wanted_revision).nil?
-    _key, sq = tc.sqlite(plat)
-    total += sq["size"].to_i if sq && !File.exist?(File.join(cache_dir, "sqlite"))
-    c = tc.cli(plat)
-    total += c["size"].to_i if c && !executable?(prebuilt_cli)
-    total
-  rescue StandardError
-    0
-  end
-
-  # Rusp is not set up: what it needs and how big. On a terminal, offers to
-  # download it now and returns once it is (the command then runs); else
-  # says how to set it up and exits.
-  def self.offer_setup
-    where = cache_base.sub(/\A#{Regexp.escape(Dir.home)}/, "~") + "/rusp"
-    need = "Rusp #{version} needs its toolchain (Spinel compiler, framework, rusp command, SQLite: " \
-           "#{installer.size_text(setup_bytes)}, downloaded once into #{where})."
-    if $stdin.tty? && $stdout.tty?
-      say need
-      print "Download now? [Y/n] "
-      $stdout.flush
-      answer = $stdin.gets.to_s.strip.downcase
-      if answer.empty? || answer.start_with?("y")
-        if cc.nil?
-          error "no C compiler (#{ENV["CC"].to_s.empty? ? "cc" : ENV["CC"]} is not on PATH)\n#{paint("Install one (#{cc_command}), then run the command again.", "dim", $stderr)}"
-          exit(1)
-        end
-        say ""
-        fix_toolchain("")
-        say ""
-        return
-      end
+  # Why an older version's compiled command, or the Fluxpinel of the Spinel
+  # its app pins, does not start here ("" when both do): a Linux toolchain
+  # from before 0.1.0.alpha3 needs libcrypt.so.1, libffi and OpenSSL as the
+  # system's shared libraries, which many distributions no longer ship.
+  def self.legacy_problem(cli)
+    return "" unless ENV["SPINEL"].to_s.empty?
+    require File.join(ROOT, "cli/load_problem")
+    spin = installed(wanted_revision)
+    [spin ? File.join(File.dirname(spin), "bin/fluxpinel") : "", cli].each do |bin|
+      next unless executable?(bin)
+      why = RuspLoad.problem(bin)
+      return why.lines.first.to_s.strip unless why.empty?
     end
-    error "#{need}\nSet it up with:\n\n  rusp check --fix\n\nIt downloads the framework, the rusp command and Spinel for this version " \
-          "(checked against the gem's toolchain.json), then every command works."
-    exit(1)
+    ""
   end
 
-  # Why a prebuilt program does not start here ("" when it does): the
-  # framework's cli/load_problem.rb runs it once and reads the loader's
-  # message as the missing library and the package that provides it.
-  def self.load_problem(bin, framework = home)
-    file = File.join(framework, "cli/load_problem.rb")
-    return "" unless executable?(bin) && File.exist?(file)
-    require file
-    RuspLoad.problem(bin)
+  # `rusp check --fix` in an app whose pinned older version does not start
+  # here: the app moves to this gem's version, as `rusp upgrade` moves it,
+  # says what changed, and the check goes on on this version (which
+  # downloads what the app needs).
+  def self.move_app_to_gem_version(old, why)
+    require "json"
+    tc = JSON.parse(File.read(TOOLCHAIN_JSON)) rescue {}
+    rev = tc["spinel"].to_s.empty? ? pinned : tc["spinel"].to_s
+    mark = ->(m, c) { paint(m, c) }
+    say "  #{mark.call(UTF8 ? "✗" : "FAIL", "red")} Rusp #{old}, which rusp.lock pins, does not start on this machine (#{why})"
+    say "  moving the app to Rusp #{GEM_VERSION}, whose toolchain needs nothing but the C library:"
+    upgrade_edits(GEM_VERSION, rev, (tc["spinel_repo"] || pinned_repo).to_s).each do |file, o, n|
+      say "  change  #{file}"
+      diff_lines(o, n).each { |l| say l }
+      File.write(file, n)
+    end
+    say "  #{mark.call(UTF8 ? "i" : "note", "cyan")} commit rusp.lock and the Gemfile (`rusp upgrade #{old}` goes back)"
   end
 
-  # ---- rusp upgrade ------------------------------------------------------------------
+  UTF8 = [ENV["LC_ALL"], ENV["LC_CTYPE"], ENV["LANG"]].map(&:to_s).find { |l| !l.empty? }.to_s.downcase.match?(/utf-?8/)
+
+  # ---- rusp upgrade -------------------------------------------------------------------
 
   # [path, how] of version v's toolchain.json, from a source this Rusp trusts
   # (installer/rusp_installer.rb says which and why); exits when none.
-  def self.trusted_toolchain(v, keys)
+  def self.trusted_toolchain(v, keys, dry = false)
+    require "json"
+    return [TOOLCHAIN_JSON, "the installed gem's toolchain.json"] if v == GEM_VERSION
     cached = File.join(version_dir(v), "toolchain.json")
     return [cached, "its toolchain.json was verified when it was installed"] if File.exist?(cached)
-    return [TOOLCHAIN_JSON, "the installed gem's toolchain.json"] if v == GEM_VERSION
-    spec = Gem::Specification.find_all_by_name("rusp", v).first
-    if spec && File.exist?(File.join(spec.gem_dir, "installer/toolchain.json"))
-      return [File.join(spec.gem_dir, "installer/toolchain.json"), "the toolchain.json of the installed rusp #{v} gem"]
+    dir = gem_dir(v) || (Gem::Specification.find_all_by_name("rusp", v).first&.gem_dir rescue nil)
+    if dir && File.exist?(File.join(dir, "installer/toolchain.json"))
+      return [File.join(dir, "installer/toolchain.json"), "the toolchain.json of the installed rusp #{v} gem"]
     end
+    if ruby_cli?(v) && !dry
+      install_gem("rusp", v, "rusp upgrade #{v}: its command and framework come with its gem")
+      dir = gem_dir(v)
+      return [File.join(dir, "installer/toolchain.json"), "the toolchain.json of the rusp #{v} gem, installed by RubyGems"] if dir
+    end
+    require "tmpdir"
     text, how = installer.fetch_toolchain(v, keys)
-    dir = Dir.mktmpdir("rusp-upgrade")
-    at_exit { FileUtils.rm_rf(dir) } # (install_release keeps its own copy)
-    tmp = File.join(dir, "toolchain.json")
+    tmpdir = Dir.mktmpdir("rusp-upgrade")
+    at_exit { FileUtils.rm_rf(tmpdir) } # (install_legacy keeps its own copy)
+    tmp = File.join(tmpdir, "toolchain.json")
     File.write(tmp, text)
     [tmp, how]
   rescue RuspInstaller::Error => e
     error "#{e.message}\n      Install that version's gem instead (`gem install rusp -v #{v}`), then `rusp upgrade #{v}`."
     exit(1)
+  end
+
+  # `gem install NAME -v V` through this Ruby's RubyGems (into the user's gem
+  # directory when the default one is not writable); exits when it fails.
+  # (A RUSP_TOOLCHAIN_URL=file:///dir that holds NAME-V.gem is used instead
+  # of RubyGems: offline installs, and Rusp's own tests.)
+  def self.install_gem(name, v, why)
+    url = ENV["RUSP_TOOLCHAIN_URL"].to_s
+    local = url.start_with?("file://") ? File.join(url.delete_prefix("file://").gsub("{version}", v), "#{name}-#{v}.gem") : ""
+    local = "" unless File.file?(local)
+    say "#{paint("Installing", "bold")} #{name} #{v} from #{local.empty? ? "RubyGems" : local}: #{why}"
+    require "rubygems/dependency_installer"
+    inst = Gem::DependencyInstaller.new(user_install: !File.writable?(File.exist?(Gem.dir) ? Gem.dir : File.dirname(Gem.dir)), document: [],
+                                        prerelease: Gem::Version.new(v).prerelease?, domain: local.empty? ? :both : :local)
+    inst.install(local.empty? ? name : local, Gem::Requirement.new("= #{v}"))
+    Gem::Specification.reset
+  rescue Gem::Exception, SystemCallError, SocketError => e
+    error "could not install #{name} #{v}: #{e.message.lines.first.to_s.strip}\n      Install it yourself (gem install #{name} -v #{v}), then run the command again."
+    exit(1)
+  end
+
+  # Installs Rusp version v from before 0.1.0.alpha4 (its framework, Spinel
+  # `rev`, SQLite, its compiled command) as its toolchain.json (tc_path,
+  # trusted) describes, each asset checked; with dry, only says what it
+  # would fetch. Keeps a copy of the toolchain.json with the version.
+  def self.install_legacy(v, tc_path, rev, dry)
+    inst = installer
+    setup = inst::Setup
+    tc = inst::Toolchain.new(tc_path)
+    plat = inst.platform
+    dir = cache_dir(v)
+    fw = File.join(dir, "framework")
+    mb = ->(a) { a ? " (#{inst.size_text(a["size"].to_i)})" : "" }
+    private_dir(dir) unless dry
+    notes = []
+    pieces = [["framework #{v}", fw, tc.data.dig("assets", "framework")], ["rusp command #{v}", File.join(dir, "cli"), tc.cli(plat)]]
+    pieces.each do |label, dest, asset|
+      if File.exist?(dest)
+        setup.item "ok", "#{label}: installed already (#{dest})"
+      elsif dry
+        say "  would download  #{asset ? asset["name"] : "(no #{label} for #{plat})"}#{mb.call(asset)}"
+      elsif asset && (setup.announce(label, asset, "Rusp #{v}") || true) && inst.get(asset, "", dest, notes, v, label)
+        setup.item "ok", "#{label}: downloaded, sha256 verified, installed in #{dest}#{setup.took}"
+      else
+        error "could not install #{label}: #{notes.last || "its toolchain.json lists none for #{plat.empty? ? RUBY_PLATFORM : plat}"}"
+        exit(1)
+      end
+    end
+    unless ENV["SPINEL"].to_s.empty? || installed(rev)
+      _full, asset = tc.spinel_asset(rev, plat)
+      if dry
+        say(asset ? "  would download  #{asset["name"]}#{mb.call(asset)}" : "  would build     Spinel #{rev[0, 12]} from source (no asset for #{plat})")
+      else
+        begin
+          bin = setup.spinel!(tc, rev, spinel_root, "Rusp #{v} is verified with it", v, repo: pinned_repo)
+          setup.build_spinel_staged(rev, File.join(fw, "cli/spinel_install.sh"), spinel_root, pinned_repo, pinned_repo) unless bin
+        rescue RuspInstaller::Error => e
+          error "could not download Spinel #{rev[0, 12]}: #{e.message}"
+          exit(1)
+        end
+      end
+    end
+    keep = File.join(dir, "toolchain.json")
+    FileUtils.cp(tc_path, keep) if !dry && File.expand_path(tc_path) != keep && !File.exist?(keep)
+  end
+
+  # What a version from 0.1.0.alpha4 on downloads for this app (dry run).
+  def self.describe_ruby_cli(v, tc_path, rev)
+    inst = installer
+    tc = inst::Toolchain.new(tc_path)
+    plat = inst.platform
+    say(gem_dir(v) ? "  have            rusp #{v} gem (#{gem_dir(v)})" : "  would install   the rusp #{v} gem (gem install rusp -v #{v})")
+    if ENV["SPINEL"].to_s.empty? && !installed(rev)
+      _full, asset = tc.spinel_asset(rev, plat)
+      say(asset ? "  would download  #{asset["name"]} (#{inst.size_text(asset["size"].to_i)})" : "  would build     Spinel #{rev[0, 12]} from source (no asset for #{plat})")
+    end
   end
 
   # rusp.lock and the Gemfile's rusp lines for version v, Spinel rev:
@@ -679,8 +448,26 @@ module RuspLauncher
     (old.lines - new.lines).map { |l| "      - #{l.chomp}" } + (new.lines - old.lines).map { |l| "      + #{l.chomp}" }
   end
 
+  # The CHANGELOG.md of an installed version (its gem, or its framework).
+  def self.changelog_file(v)
+    dir = gem_dir(v)
+    return File.join(dir, "CHANGELOG.md") if dir
+    File.join(version_dir(v), "framework/CHANGELOG.md")
+  end
+
+  # The last line of a command the launcher runs itself (cli/ui.rb's
+  # say_time: the same words).
+  def self.say_time(ok)
+    return unless ENV["RUSP_NESTED"].to_s.empty?
+    s = Process.clock_gettime(Process::CLOCK_MONOTONIC) - $rusp_t0
+    t = s < 1 ? "#{(s * 1000).round}ms" : (s < 60 ? "#{s.round(1)}s" : "#{(s / 60).floor}m #{(s % 60).round}s")
+    $stderr.puts(ok ? paint("done in #{t}", "dim", $stderr) : paint("failed after #{t}", "red", $stderr))
+  end
+
   # `rusp upgrade [VERSION] [--dry-run]` (also `rusp update`).
   def self.upgrade(argv)
+    require "json"
+    require "fileutils"
     dry = !argv.delete("--dry-run").nil?
     target = argv[1].to_s
     if CHECKOUT
@@ -688,16 +475,12 @@ module RuspLauncher
       exit(1)
     end
     inst = installer
-    current = version
-    keys = (JSON.parse(File.read(toolchain_file(current)))["signing_keys"] || [] rescue [])
+    current = app_version.empty? ? GEM_VERSION : app_version
+    keys = (JSON.parse(File.read(TOOLCHAIN_JSON))["signing_keys"] || [] rescue [])
     if target.empty?
       pre = Gem::Version.new(current).prerelease? # an alpha moves to the next alpha or release
-      found = [inst.latest_version(pre)] + Gem::Specification.find_all_by_name("rusp").map { |sp| sp.version.to_s }
+      found = [inst.latest_version(pre), GEM_VERSION] + Gem::Specification.find_all_by_name("rusp").map { |sp| sp.version.to_s }
       target = found.reject(&:empty?).max_by { |x| Gem::Version.new(x) }.to_s
-      if target.empty?
-        error "cannot tell the latest Rusp version (offline?); name one: rusp upgrade VERSION"
-        exit(1)
-      end
       if Gem::Version.new(target) <= Gem::Version.new(current)
         say "Rusp #{current} is the newest version found; nothing to do."
         return
@@ -707,23 +490,26 @@ module RuspLauncher
       warn "usage: rusp upgrade [VERSION] [--dry-run]"
       exit(1)
     end
-    tc_path, how = trusted_toolchain(target, keys)
+    say "rusp upgrade: Rusp #{current} -> #{target}#{dry ? " (dry run: nothing is changed)" : ""}"
+    tc_path, how = trusted_toolchain(target, keys, dry)
     tc = JSON.parse(File.read(tc_path))
     rev = tc["spinel"].to_s
     in_app = File.exist?("config/routes.rb")
-    say "rusp upgrade: Rusp #{current} -> #{target}#{dry ? " (dry run: nothing is changed)" : ""}"
     say "  trust  #{how}"
-    say "  Spinel #{(in_app ? locked_revision : pinned)[0, 12]} -> #{rev[0, 12]}"
-    install_release(target, tc_path, rev, "", dry)
+    say "  Spinel #{(in_app && !locked_revision.empty? ? locked_revision : pinned)[0, 12]} -> #{rev[0, 12]}"
+    if ruby_cli?(target)
+      describe_ruby_cli(target, tc_path, rev) if dry
+    else
+      install_legacy(target, tc_path, rev, dry)
+    end
     edits = in_app ? upgrade_edits(target, rev, tc["spinel_repo"].to_s) : []
     edits.each do |file, old, new|
       say "  #{dry ? "would change" : "change"}  #{file}"
       diff_lines(old, new).each { |l| say l }
       File.write(file, new) unless dry
     end
-    item "note", "not in an app: only installed; apps move with `rusp upgrade #{target}` in their folder" unless in_app
-    fw = File.join(version_dir(Gem::Version.new(target) > Gem::Version.new(current) ? target : current), "framework/CHANGELOG.md")
-    log = inst.changelog(fw, current, target)
+    say "  #{paint("i", "cyan")} not in an app: only installed; apps move with `rusp upgrade #{target}` in their folder" unless in_app
+    log = inst.changelog(changelog_file(Gem::Version.new(target) > Gem::Version.new(current) ? target : current), current, target)
     log = [[target, tc["changelog"].to_s.strip]] if log.empty? && !tc["changelog"].to_s.strip.empty? # (not installed yet: the signed toolchain's entry)
     unless log.empty?
       breaking = log.flat_map { |_, text| text.lines.grep(/breaking/i).map(&:strip) }
@@ -739,127 +525,20 @@ module RuspLauncher
     say ""
     say "The previous version stays installed: `rusp upgrade #{current}` goes back to it at once."
     return unless in_app
-    # check --fix: also what each version keeps for itself (its compiled SQLite);
-    # it changes no app code
-    ok = system(File.expand_path($PROGRAM_NAME), "check", "--fix")
+    # check --fix on the new version: what the app needs (Spinel, its
+    # database's pieces); it changes no app code
+    ok = system(RbConfig.ruby, File.expand_path(__FILE__), "check", "--fix")
     say(ok ? "Commit rusp.lock and the Gemfile." : "rusp check found problems (above); the app's code is unchanged. Fix them, or `rusp upgrade #{current}`.")
     exit(ok ? 0 : 1)
   end
 
-  # ---- messages ------------------------------------------------------------------
-
-  def self.cc
-    name = ENV["CC"].to_s.split(" ").first
-    on_path(name.nil? || name.empty? ? "cc" : name)
-  end
-
-  def self.cc_command
-    return "xcode-select --install" if RUBY_PLATFORM.include?("darwin")
-    return "sudo dnf install gcc make" if File.exist?("/etc/redhat-release") || File.exist?("/etc/fedora-release")
-    "sudo apt install build-essential"
-  end
-
-  def self.spinel_steps
-    rev = pinned.empty? ? "master" : pinned[0, 12]
-    <<~TXT
-      Rusp compiles apps (and this command) with Spinel, the ahead-of-time Ruby
-      compiler. Install it at the revision Rusp #{version} is verified with (needs git,
-      make and a C compiler):
-
-        git clone #{pinned_repo} ~/spinel
-        cd ~/spinel && git checkout #{rev} && make deps && make && make fluxpinel
-
-      then point Rusp to it (add this line to your shell profile):
-
-        export SPINEL=~/spinel/spinel
-
-    TXT
-  end
-
-  # `rusp check` (and `rusp doctor`) when the command cannot run yet.
-  def self.report(spinel, problem, compiler)
-    say paint("Rusp #{version}", "bold") + paint(" at #{home}", "dim")
-    item "ok", "ruby: #{RUBY_VERSION} (runs this launcher; apps do not need it)"
-    if installed_release?
-      item "ok", "framework: #{home}"
-    else
-      item "fail", "framework: Rusp #{version} is not installed yet", "rusp check --fix (downloads it, checked against the gem's toolchain.json)"
-    end
-    if spinel
-      item "ok", "spinel: #{spinel}"
-    else
-      item "fail", "spinel: #{problem}", "rusp check --fix (installs Spinel #{wanted_revision[0, 12]} with Fluxpinel into #{spinel_root}; " \
-                                       "found there afterwards, no SPINEL needed)"
-    end
-    if compiler
-      version = IO.popen([compiler, "--version"], err: [:child, :out], &:read).to_s.lines.first.to_s.strip
-      item "ok", "C compiler: #{version.empty? ? compiler : version}"
-    else
-      item "fail", "C compiler: #{(ENV["CC"].to_s.empty? ? "cc" : ENV["CC"])} not found", "#{cc_command} (then `rusp check --fix`; Rusp never runs sudo)"
-    end
-    say "\n#{utf8? ? paint("✗", "red") + " " : ""}Some checks failed.#{compiler ? " `rusp check --fix` sets up the rest." : ""}"
-    exit(1)
-  end
-
-  def self.usage
-    say <<~TXT
-      Rusp #{version} -- full-stack web apps compiled to one native binary by Spinel.
-
-        rusp check --fix     set up everything Rusp needs (start here)
-        rusp check           check the setup, and in an app that it builds
-        rusp new NAME        create an app
-        rusp upgrade [VER]   move an app to another Rusp version (--dry-run first)
-        rusp --version
-
-      `rusp help` lists every command once `rusp check --fix` has run.
-    TXT
-  end
-
   # ---- the command -----------------------------------------------------------------
-
-  # The compiled rusp command: the prebuilt one, or one compiled from the
-  # framework's sources with this Spinel (cached per Spinel build).
-  def self.native(spinel)
-    return prebuilt_cli if !CHECKOUT && executable?(prebuilt_cli) && (private!(prebuilt_cli, false) || true)
-    real = File.realpath(spinel)
-    st = File.stat(real)
-    # The sources too, for a checkout (an installed release never changes).
-    sources = Dir.glob(File.join(home, "{cli,lib}/**/*.rb")).sort.map { |f| "#{f} #{File.size(f)} #{File.mtime(f).to_i}" }
-    key = Digest::SHA256.hexdigest(([home, real, st.size, st.mtime.to_i, version, "portable"] + sources).join("\0"))[0, 12]
-    dir = File.join(cache_dir, "cli-#{key}")
-    bin = File.join(dir, "rusp")
-    private_dir(cache_dir)
-    private_dir(dir)
-    if executable?(bin)
-      private!(bin, false)
-      return bin
-    end
-    File.open(File.join(dir, "lock"), File::RDWR | File::CREAT | File::NOFOLLOW, 0o600) do |lock|
-      lock.flock(File::LOCK_EX) # two first runs at once: one compiles, the other waits
-      if executable?(bin)
-        private!(bin, false)
-        return bin
-      end
-      warn "rusp: compiling the rusp command with Spinel (once per Spinel build, about a minute)"
-      warn "      #{spinel} -> #{bin}"
-      tmp = "#{bin}.tmp.#{Process.pid}"
-      argv = [spinel, File.join(home, "cli/rusp.rb"), "-o", tmp, "-D", "RUSP_PORTABLE=true"]
-      unless system(*argv, out: :err) && executable?(tmp)
-        File.delete(tmp) if File.exist?(tmp)
-        error "Spinel could not compile the rusp command (see above)."
-        warn "      Rusp #{version} is verified with Spinel #{pinned[0, 12]}; `#{spinel} -v` shows yours."
-        exit(1)
-      end
-      File.rename(tmp, bin) # a new file: macOS can kill a binary rewritten in place
-    end
-    bin
-  end
 
   # Cygwin's Ruby: Rusp on Windows is Spinel's MinGW-w64 port, with a
   # Windows Ruby (RubyInstaller with its Devkit, MSYS2's UCRT64), or the
   # Linux toolchain under WSL2 (docs/windows.md).
   def self.cygwin!
-    warn "rusp: Rusp #{version} does not run on Cygwin's Ruby. On Windows, use RubyInstaller (with its Devkit) " \
+    warn "rusp: Rusp #{GEM_VERSION} does not run on Cygwin's Ruby. On Windows, use RubyInstaller (with its Devkit) " \
          "or MSYS2's UCRT64 Ruby, or WSL2.\n\n" \
          "See https://github.com/AdamMusa/rusp/blob/main/docs/windows.md"
     exit(1)
@@ -867,55 +546,29 @@ module RuspLauncher
 
   def self.main(argv)
     cmd = argv[0].to_s
+    if %w[upgrade update].include?(cmd)
+      at_exit { say_time($!.nil? || ($!.is_a?(SystemExit) && $!.success?)) }
+      return upgrade(argv)
+    end
+    v = app_version
+    run_other_version(v, argv) if !CHECKOUT && !v.empty? && v != GEM_VERSION
     if ["--version", "-v", "version"].include?(cmd)
-      say "Rusp #{version} (verified with Spinel #{pinned[0, 12]})"
+      say "Rusp #{GEM_VERSION} (verified with Spinel #{pinned[0, 12]})"
+      say_time(true)
       return
     end
     cygwin! if RUBY_PLATFORM.include?("cygwin")
-    spinel_install(argv) if cmd == "spinel:install" && installed_release?
-    return upgrade(argv) if %w[upgrade update].include?(cmd)
-    fix = %w[check doctor].include?(cmd) && argv.include?("--fix")
-    if fix
-      if cc.nil?
-        say "rusp check --fix: no C compiler. Install one, then run `rusp check --fix` again:\n\n  #{cc_command}"
-        exit(1)
-      end
-      from = ""
-      @build_spinel = !argv.delete("--build-spinel").nil?
-      if (i = argv.index("--from"))
-        from = File.expand_path(argv[i + 1].to_s)
-        argv = argv[0...i] + argv[(i + 2)..].to_a
-      end
-      say paint("rusp check --fix", "bold") unless CHECKOUT
-      fix_toolchain(from)
-    end
-    unless installed_release?
-      return usage if cmd.empty? || cmd == "help" || argv.include?("--help")
-      spin, problem = spinel
-      report(spin, problem, cc) if %w[check doctor].include?(cmd)
-      offer_setup # (returns once it is set up)
-    end
-    spin, problem = spinel
-    compiler = cc
-    report(spin, problem, compiler) if %w[doctor check].include?(cmd) && (spin.nil? || compiler.nil?)
-    if spin.nil?
-      error "Spinel #{problem}.\n\nSet everything up with:\n\n  rusp check --fix\n\nor by hand:\n\n#{spinel_steps}"
-      exit(1)
-    end
-    if compiler.nil?
-      error "no C compiler (#{ENV["CC"].to_s.empty? ? "cc" : ENV["CC"]} is not on PATH). Install one: #{cc_command}"
-      exit(1)
-    end
-    bin = native(spin)
-    if %w[check doctor].include?(cmd) && !(why = load_problem(bin)).empty?
-      error "the rusp command (#{bin}) does not start on this machine:\n  #{why.gsub("\n", "\n  ")}"
-      exit(1)
-    end
-    env = { "RUSP_HOME" => home, "RUSP_DEFAULT_SPINEL" => spin, "RUSP_RUNTIME_CACHE" => cache_dir, "RUSP_CLI" => bin,
-            "RUSP_LAUNCHER" => File.expand_path($PROGRAM_NAME),
-            "RUSP_GEM_PATH" => Gem.path.join(":") } # where an installed rusp_lsp is (rusp lsp)
-    exec(env, bin, *argv)
+    cache = cache_dir
+    private_dir(cache) unless cmd.empty? || cmd == "help" || argv.include?("--help") || argv.include?("-h")
+    ENV["RUSP_HOME"] = ROOT
+    ENV["RUSP_DEFAULT_SPINEL"] = default_spinel
+    ENV["RUSP_RUNTIME_CACHE"] = cache
+    ENV["RUSP_CLI"] = File.expand_path(__FILE__)
+    ENV["RUSP_LAUNCHER"] = File.expand_path($PROGRAM_NAME)
+    ENV["RUSP_GEM_PATH"] ||= Gem.path.join(File::PATH_SEPARATOR) # where an installed rusp_pg, rusp_lsp... is
+    ARGV.replace(argv)
+    load File.join(ROOT, "cli/rusp.rb")
   end
 end
 
-RuspLauncher.main(ARGV)
+RuspLauncher.main(ARGV.dup)

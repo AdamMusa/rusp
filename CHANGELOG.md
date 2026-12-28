@@ -1,5 +1,38 @@
 # Changelog
 
+## 0.1.0.alpha4 (unreleased)
+
+Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby and downloads only what a command needs, the first time it needs it. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+
+### The `rusp` command is Ruby
+
+- **Nothing to compile or download for the command itself.** `gem install rusp` now installs the `rusp` command's Ruby and the framework (about 1.1 MB), and the command runs on your Ruby, in the launcher's own process. Before, `rusp check --fix` downloaded the framework (3.6 MB) and a compiled `rusp` command for your platform (about 3 MB), and a platform without one compiled it with Spinel. The command was compiled because it began as a Spinel program like the apps it builds; nothing in it needs Spinel (its few native calls now use Ruby's standard library), and under Ruby it starts as fast: `rusp --version` answers without loading the CLI. Its output is unchanged, line for line, colours included.
+- **Every command says how long it took**, as its last line on standard error (`done in 1.8s`, `failed after 3.2s`, from the moment the command started); `rusp server` and `rusp console` say `ready in 412ms` once the app answers or the prompt is up. Piped and `--json` output are unchanged.
+
+### Downloads: only what a command needs, when it needs it
+
+- **`rusp new demo --database postgresql` (or `mysql`) installs that adapter and nothing else**: the `rusp_pg` or `rusp_mysql` gem, from RubyGems, the first time. It no longer downloads SQLite, and an app whose databases are all PostgreSQL or MySQL now links a small stand-in for SQLite (compiled in a second) instead of SQLite itself. `rusp new demo` (SQLite, the default) downloads the prebuilt SQLite (2 MB) and nothing else.
+- **Spinel and Fluxpinel (22-26 MB) are downloaded by the first command that compiles or runs the app** (`rusp server`, `build`, `console`, `test`, `routes`, `db:migrate`...), not by `rusp new`, `generate` or `--version`. An existing app gets the adapters its Gemfile and `config/database.yml` name, on its first build.
+- **Each download is one line saying what it is, its size and why** (`Downloading Spinel 5ce2007b398a with Fluxpinel (24.6 MB): rusp server needs it (once per Spinel revision)`), then its progress bar and the line saying it was verified. In 0.1.0.alpha3 the setup prompt listed every piece before one total ("Spinel compiler, framework, rusp command, SQLite: 34.5 MB"), which read as if SQLite alone were 34.5 MB, and it downloaded SQLite for apps that never use it. Checksums are still checked against the gem's toolchain.json.
+- `rusp check --fix` still installs everything the app in the current directory needs, up front (outside an app: Spinel), and **`rusp check --fix --all`** every piece and adapter gem, for CI images and offline use. `RUSP_NO_DOWNLOAD=1` refuses every download.
+- `rusp_linter` and `rusp_console`, which every new app's Gemfile names, are now published to RubyGems with the other gems (they ship inside the `rusp` gem too).
+
+### Fixed
+
+- **An app pinned to an older Rusp whose toolchain does not start here** (a Linux toolchain from before 0.1.0.alpha3 needs libcrypt.so.1, libffi and OpenSSL as shared libraries) now stops with one message saying so, and `rusp check --fix` moves it to this version, as `rusp upgrade` does.
+- `rusp server` says why the app stopped (its exit status; when Fluxpinel itself cannot start, the missing library and the package that provides it) and that it starts again on the next save.
+- `rusp console` says in one line when IRB does not load on Fluxpinel. Spinel is pinned at 799b7fce2d35, whose Fluxpinel finds its IRB libraries in the tree it was unpacked in; `cli/spinel_install.sh` fetches only the commit it builds.
+
+### Install or upgrade
+
+```sh
+gem install rusp --pre   # 0.1.0.alpha4
+rusp new myapp           # downloads the app's database adapter
+cd myapp && rusp server  # downloads Spinel the first time
+```
+
+In an app made with 0.1.0.alpha3, run `rusp upgrade` once the 0.1.0.alpha4 gem is installed: it moves `rusp.lock` and the Gemfile and runs `rusp check --fix`. (0.1.0.alpha3's own `rusp upgrade` cannot install 0.1.0.alpha4, which has no framework or command asset to download: install the gem first.) An app not moved yet keeps running on 0.1.0.alpha3.
+
 ## 0.1.0.alpha3 (2026-12-27)
 
 Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and on older Macs, runs every development command on Spinel's interpreter (only `rusp build` compiles), and gives the `rusp` command one output style with download progress and retries. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.

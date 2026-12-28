@@ -386,18 +386,53 @@ conventional layout and what `rusp new` does with it.
 
 ## Installing the CLI
 
-`gem install rusp` installs the launcher, and only the launcher: the gem
-holds `exe/rusp`, `installer/rusp_installer.rb` (a downloader and
-verifier) and `installer/toolchain.json`, a few tens of kilobytes.
-`rusp check --fix` installs everything else for the gem's version from
-the GitHub release `v<version>` of AdamMusa/rusp:
+`gem install rusp` installs the `rusp` command and the framework, in Ruby:
+the gem holds the launcher (`exe/rusp`), the CLI's sources (`cli/`), the
+framework (`lib/`), the first-party gems a new app's Gemfile names
+(`rusp_sqlite`, `rusp_linter`, `rusp_console`, `rusp_lsp`), the installer
+(`installer/rusp_installer.rb`, a downloader and verifier) and
+`installer/toolchain.json`, about 1.1 MB. The command is plain Ruby, run
+by your own Ruby (3.1 or newer); only the apps it builds are compiled.
 
-| Asset | What | Installed in |
+What is compiled for a platform, or large, is a release asset of the GitHub
+release `v<version>` of AdamMusa/rusp, downloaded the first time a command
+needs it, and only then:
+
+| Asset | What | Downloaded by | Installed in |
+|---|---|---|---|
+| `spinel-<rev>-<platform>.tar.gz` | Spinel, Fluxpinel and the runtime they compile with (`lib/`, `include/`, `builtins/`, `packages/`), with Spinel's MIT license | the first command that compiles or runs the app: `build`, `server`, `console`, `test`, `runner`, `routes`, `db:*`... | `~/.cache/rusp/spinel/<rev>/` |
+| `sqlite-<key>-<platform>.tar.gz` | the vendored SQLite compiled exactly as `vendor/sqlite/build.sh` does: the archive with FTS5, the one without, and the shared library `rusp server` loads, with the script's stamps | `rusp new` (SQLite, the default), or the first build of an app whose `config/database.yml` names a SQLite database | `~/.cache/rusp/<version>/sqlite/` |
+| `sqlite-<key>-source.tar.gz` | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, which the gem leaves out | only where no prebuilt SQLite fits (another platform, musl) | the gem's `vendor/sqlite/` |
+
+and from RubyGems, `rusp_pg` or `rusp_mysql`, the adapter of an app whose
+database is PostgreSQL or MySQL: `rusp new demo --database postgresql`
+installs `rusp_pg` (and downloads no SQLite), as does the first build of an
+existing app whose Gemfile or `config/database.yml` names it. An app whose
+databases are all PostgreSQL or MySQL links Rusp's stand-in for SQLite
+(`vendor/sqlite/stub.c`, compiled in a second): the SQLite binding's calls
+resolve, and opening a SQLite database fails with a message saying why.
+
+| `rusp new demo ...` | Downloads at `rusp new` | Then, at the first `rusp server`, `build`... |
 |---|---|---|
-| `rusp-framework-<version>.tar.gz` | `lib/`, `cli/` (the command's sources and the app templates), `vendor/sqlite`, `gems/`, `SPINEL_VERSION`; the same on every platform | `~/.cache/rusp/<version>/framework/` |
-| `rusp-cli-<version>-<platform>.tar.gz` | the `rusp` command, compiled (relocatable: the launcher tells it where the framework is) | `~/.cache/rusp/<version>/cli/` |
-| `spinel-<rev>-<platform>.tar.gz` | Spinel, Fluxpinel and the runtime they compile with (`lib/`, `include/`, `builtins/`, `packages/`), with Spinel's MIT license | `~/.cache/rusp/spinel/<rev>/` |
-| `sqlite-<key>-<platform>.tar.gz` | the vendored SQLite compiled exactly as `vendor/sqlite/build.sh` does: the archive with FTS5, the one without, and the shared library `rusp server` loads, with the script's stamps | `~/.cache/rusp/<version>/sqlite/` |
+| (`--database sqlite3`, the default) | SQLite for the platform, 2 MB | Spinel with Fluxpinel, 22-26 MB |
+| `--database postgresql` | the `rusp_pg` gem, 17 KB | Spinel with Fluxpinel |
+| `--database mysql` | the `rusp_mysql` gem, 24 KB | Spinel with Fluxpinel |
+
+`rusp --version`, `help`, `new`, `generate` and `destroy` download nothing
+else. Each download is one line saying what it is, its size and why,
+then its progress and the line saying it was verified:
+
+```
+Downloading Spinel 5ce2007b398a with Fluxpinel (24.6 MB): rusp server needs it (once per Spinel revision)
+  ✓ Spinel 5ce2007b398a with Fluxpinel: downloaded, sha256 verified, installed in ~/.cache/rusp/spinel/5ce2007b... (24.6 MB in 3.2s)
+```
+
+**Everything up front.** `rusp check --fix` installs what the app in the
+current directory needs (Spinel, and SQLite or the adapter gem its
+database names), then runs the checks; outside an app, Spinel.
+`rusp check --fix --all` installs every piece and adapter gem, for CI
+images and offline use. `RUSP_NO_DOWNLOAD=1` refuses every download (a command
+that needs one stops and says what is missing).
 
 Platforms: `darwin-arm64`, `darwin-x86_64`, `linux-x86_64`,
 `linux-arm64`. The Spinel revision is the app's `rusp.lock` (outside an
@@ -416,61 +451,60 @@ and a second `--fix` finds what is there and skips it. A size or checksum
 that does not match is refused and named.
 
 **What a download shows.** Each asset has its progress line: on a terminal
-one line redrawn with the name, size, a bar, the percentage and the speed;
-in a log a line when it starts. Then the asset's line says it was verified
-and installed, with its size and time, and the last line the total. A
-dropped connection, a timeout, a failed TLS handshake or a 5xx answer is
-tried again, three attempts per asset, resuming from the bytes already
-received (GitHub's release assets take Range requests), and says
+one line redrawn with the name, size, a bar, the percentage and the speed.
+Then the asset's line says it was verified and installed, with its size
+and time. A dropped connection, a timeout, a failed TLS handshake or a 5xx
+answer is tried again, three attempts per asset, resuming from the bytes
+already received (GitHub's release assets take Range requests), and says
 `retrying (2/3)...`. A failure says what failed and what to do, in one
 line. (`RUSP_DOWNLOAD_RATE` caps the speed, in bytes a second.)
 
 The SQLite asset's key is a hash of `vendor/sqlite` (the source and
-`build.sh`, whose flags decide the library): `--fix` installs it only when
-the framework's `vendor/sqlite` hashes to the same key, and `build.sh`
-still compares its stamp (compiler, flags, source checksum) before using a
-library, so a Rusp with other SQLite settings never reuses one. With it,
+`build.sh`, whose flags decide the library). The gem ships `build.sh` but
+not the amalgamation, so it uses the prebuilt libraries of its own release
+as they are; a clone, which has the source, still compares `build.sh`'s
+stamp (compiler, flags, source checksum) before using a library. With it,
 the first `rusp server` and `rusp build` compile no SQLite.
 
-**When there is no asset, or it is refused.** No `rusp-cli` for the
-platform, or one that fails: the command is compiled from the framework's
-sources with the installed Spinel (about a minute, once). No `spinel` for
-the platform or revision: Spinel is cloned and built from source with
-Fluxpinel (`cli/spinel_install.sh`, about ten minutes, once), each stage on
-its own line with its time (the clone with git's progress, the runtime,
-Spinel, Fluxpinel), the build tools checked first (git, make, a C compiler,
-and on Linux pkg-config and libffi; a missing one is named with the
-command that installs it: apt, dnf, pacman, apk or brew). A Spinel download
-that still fails after its retries is never followed by a build unasked: on
-a terminal `--fix` offers `[r]etry download / [b]uild Spinel from source /
-[q]uit`; elsewhere it prints both commands, `rusp check --fix` and `rusp
-check --fix --build-spinel`, and stops. No SQLite asset, or one for another key: it is compiled from source
-once, by `--fix` itself. The framework has no fallback: without it `--fix` stops and says
-why. `SPINEL`, when set, wins: nothing is installed for Spinel.
+**When there is no asset, or it is refused.** No `spinel` for the
+platform or revision: Spinel is cloned and built from source with
+Fluxpinel (`cli/spinel_install.sh`, about ten minutes, once; on a terminal
+the command asks first, elsewhere it says to run `rusp check --fix`), each
+stage on its own line with its time (the clone with git's progress, the
+runtime, Spinel, Fluxpinel), the build tools checked first (git, make, a C
+compiler, and on Linux pkg-config and libffi; a missing one is named with
+the command that installs it: apt, dnf, pacman, apk or brew). A Spinel
+download that still fails after its retries is never followed by a build
+unasked: on a terminal it offers `[r]etry download / [b]uild Spinel from
+source / [q]uit`; elsewhere it prints both commands, `rusp check --fix`
+and `rusp check --fix --build-spinel`, and stops. No SQLite asset for the
+platform: the SQLite source is downloaded and compiled once. `SPINEL`, when
+set, wins: nothing is installed for Spinel.
 
 **Mirrors and offline installs.** `RUSP_TOOLCHAIN_URL` replaces the base of
 every asset URL (an https mirror, or `file:///dir` for tests); `rusp
 check --fix --from DIR` installs from a directory of downloaded assets. The
 checksums still come from the gem.
 
-**Before `--fix`.** `rusp --version`, `rusp help` and `rusp check` (a
-report of what is missing) work. Every other command says what Rusp needs
-and how big it is ("Rusp 0.1.0 needs its toolchain (Spinel compiler,
-framework, rusp command, SQLite: 55 MB, downloaded once into
-~/.cache/rusp)"); on a terminal it asks `Download now? [Y/n]`, sets Rusp
-up as `rusp check --fix` does, then runs the command (`rusp new demo`
-goes on to make the app). Without a terminal it says to run `rusp check
---fix` and stops.
+**From a checkout.** `exe/rusp` run from a git clone (beside
+`rusp.gemspec`) uses the clone's own `lib/` and `cli/` and its
+`installer/toolchain.json`, which lists no assets: it downloads nothing,
+and `rusp check --fix` there builds Spinel from source when none is found.
 
-**From a checkout.** `exe/rusp` run from a git clone uses the clone's own
-`lib/` and `cli/`, compiles the command from them with Spinel (cached per
-Spinel build in `~/.cache/rusp/<version>/cli-<key>/`), and downloads
-nothing; `rusp check --fix` there builds Spinel from source when none is
-found.
+The command runs in the launcher's own process (`load cli/rusp.rb`), with
+`RUSP_HOME` (the framework: the gem's directory), `RUSP_DEFAULT_SPINEL`,
+`RUSP_RUNTIME_CACHE` and `RUSP_CLI` (the launcher, which it runs again
+with the same Ruby when it needs to) set (`cli/portable_config.rb`); a new
+app's `bin/rusp` calls the launcher. An app whose `rusp.lock` names
+another installed version runs on it: that version's gem, or, before
+0.1.0.alpha4, its framework and compiled command in `~/.cache/rusp/<version>/`.
 
-The command runs with `RUSP_HOME` (the framework), `RUSP_DEFAULT_SPINEL`,
-`RUSP_RUNTIME_CACHE` and `RUSP_CLI` set by the launcher
-(`cli/portable_config.rb`); a new app's `bin/rusp` calls the launcher.
+**Every command says how long it took**, as its last line on standard
+error (piped and `--json` output are unchanged): `done in 1.8s`, `failed
+after 3.2s`, from the moment the launcher started. `rusp server` and
+`rusp console` say `ready in 412ms` once the app answers (the server) or
+the console's prompt comes up instead. A command another `rusp` runs (the
+server's rebuilds, `rusp check`'s build) says nothing (`RUSP_NESTED`).
 
 **Installing Spinel by hand** (the manual route; `rusp check --fix` does
 the same into `~/.cache/rusp/spinel`):
@@ -481,20 +515,24 @@ git clone https://github.com/AdamMusa/spinel ~/spinel
 export SPINEL=~/spinel/spinel    # SPINEL always wins over the cache
 ```
 
-Nothing is ever written inside the installed gem: apps and their builds
-stay in the app's folder, and Rusp's compiled SQLite goes to
-`<cache>/sqlite`. Delete the cache directory to start over.
+Nothing is written inside the installed gem but the SQLite source, on a
+machine with no prebuilt SQLite: apps and their builds stay in the app's
+folder, and Rusp's SQLite goes to `<cache>/sqlite`. Delete the cache
+directory to start over.
 
 ### `rusp upgrade`
 
 `rusp upgrade [VERSION] [--dry-run]` (also `rusp update`) moves an app to
-another Rusp version, the newest by default, with the Spinel and command
-that version is released with:
+another Rusp version, the newest by default, with the Spinel that version
+is released with:
 
 1. It finds that version's `toolchain.json` and checks it can be trusted
-   (below), then downloads and verifies its framework, its command and its
-   Spinel with Fluxpinel, as `rusp check --fix` does, into
-   `~/.cache/rusp/<version>/` and `~/.cache/rusp/spinel/<rev>/`.
+   (below). From 0.1.0.alpha4 on, a version's command and framework are its
+   gem: `rusp upgrade` installs it (`gem install rusp -v VERSION`, through
+   RubyGems) when it is not installed. Going back before 0.1.0.alpha4, it
+   downloads and verifies that version's framework, its compiled command
+   and its Spinel into `~/.cache/rusp/<version>/` and
+   `~/.cache/rusp/spinel/<rev>/`, as that version did.
 2. In the app it moves `rusp.lock` (`spinel` and `rusp`) and the Gemfile's
    `gem "rusp"` and `gem "rusp_*"` lines to that version. Moving to
    0.1.0.alpha3 or later, it adds `gem "rusp_linter"` and
@@ -503,15 +541,34 @@ that version is released with:
    framework), and moving back before that version takes them out. It
    never touches the app's code.
 3. It shows the CHANGELOG entries between the two versions, breaking
-   changes first, and runs `rusp check --fix` (which also compiles the new
-   version's SQLite; it changes no app code), listing what it finds.
+   changes first, and runs `rusp check --fix` on the new version, which
+   downloads what the app needs (Spinel, SQLite or the adapter gem; it
+   changes no app code), listing what it finds.
+
+**From 0.1.0.alpha3 to 0.1.0.alpha4**: `gem install rusp --pre` (the
+`rusp` command is then 0.1.0.alpha4's), then `rusp upgrade` in each app.
+(0.1.0.alpha3's own `rusp upgrade` cannot install 0.1.0.alpha4, which has
+no framework or command asset: it says to install the gem.) An app not
+moved yet keeps running on 0.1.0.alpha3, whose files stay in
+`~/.cache/rusp/0.1.0.alpha3/`.
+
+An app pinned to a version before 0.1.0.alpha4 whose toolchain does not
+start on this machine (its compiled command or Fluxpinel misses a shared
+library) stops with one message saying so; `rusp check --fix` there moves
+it to the gem's version, as `rusp upgrade` does, and goes on.
+
+An app locked to a Spinel this gem has no prebuilt build of (made with an
+older Rusp that is not installed here) is not built from source unasked:
+`rusp check --fix` moves it to the gem's version as `rusp upgrade` does,
+another command asks on a terminal (`[m]ove the app / [b]uild Spinel from
+source / [q]uit`) and elsewhere says which command to run.
 
 The version in use in an app is the one its `rusp.lock` names, when that
-version is installed; elsewhere, the gem's. Older versions stay in
-`~/.cache/rusp`, so `rusp upgrade 0.1.0` back is immediate and downloads
-nothing. `--dry-run` shows the downloads (with sizes), the edits as a
-diff and the CHANGELOG entry, and changes nothing. A gem `rusp "X"` line
-is Rusp itself to `rusp gems:check`: it must name the version in use.
+version is installed; elsewhere, the gem's. Older versions stay installed,
+so `rusp upgrade 0.1.0.alpha3` back is immediate. `--dry-run` shows the
+downloads (with sizes), the edits as a diff and the CHANGELOG entry, and
+changes nothing. A gem `rusp "X"` line is Rusp itself to
+`rusp gems:check`: it must name the version in use.
 
 **How trust is carried forward.** A version's `toolchain.json` (and with it
 every checksum of its assets) is trusted when it arrived inside that
@@ -537,9 +594,9 @@ SPINEL=/path/to/spinel test/run_all.sh
 ```
 
 `cli/build.sh` writes `cli/config.rb` (the checkout's path, the Spinel,
-`build/` for SQLite) and compiles `bin/rusp`; the launcher's command is
-compiled with `-D RUSP_PORTABLE=true` instead and reads them from the
-environment.
+`build/` for SQLite) and `bin/rusp`, a Ruby script that loads
+`cli/rusp.rb`; nothing is compiled for the command. The launcher reads
+the same settings from the environment instead.
 
 ### Releasing
 
@@ -554,28 +611,30 @@ A release is built by CI from a tag, `.github/workflows/release.yml`:
    (`SPINEL_VERSION`: revision, then repository), builds it and Fluxpinel
    with libffi, OpenSSL and libxcrypt linked in as static archives
    (`script/release_static_deps.sh`, pinned and checksummed sources), and
-   runs `script/release_toolchain.rb --no-framework` for its prebuilt
-   command, Spinel and SQLite. Linux builds run in the manylinux_2_28
+   runs `script/release_toolchain.rb` for its prebuilt Spinel and SQLite. Linux builds run in the manylinux_2_28
    container (`script/release_linux.sh`: glibc 2.28), macOS builds target
    macOS 12. `script/release_audit.rb` then fails the job if any program or
    shared library needs more than glibc's own libraries and GLIBC_2.28, or
    on macOS anything outside `/usr/lib` and `/System` or a newer macOS.
-3. **The gems.** One job builds the framework tarball, merges the four
+3. **The gems.** One job builds the SQLite source asset
+   (`release_toolchain.rb --sqlite-source`), merges the four
    platforms' toolchain.json files into one with the release URLs
    (`script/merge_toolchain.rb`; signed for `rusp upgrade` when the
    `RUSP_RELEASE_SIGNING_KEY` secret holds an Ed25519 key) and builds the
    gems with it inside: `script/release_gem.rb --toolchain pkg/toolchain.json`
-   (the launcher gem, a few tens of kilobytes, and the `rusp_*` gems of
-   `gems/`).
+   (the rusp gem, about 1.1 MB, and the `rusp_*` gems of `gems/`).
 4. **Install tests, on the four runners** and, for the linux-x86_64 assets,
    in containers of Fedora, Arch, Debian stable, openSUSE Tumbleweed and
    AlmaLinux 8 with only Ruby and a C compiler added
    (`script/install_test_distro.sh`): `script/install_test.sh` installs
-   the gem in a clean HOME and runs `rusp check --fix --from` the built
-   assets, `rusp new demo`, a scaffold, `rusp db:migrate`, `rusp server`
-   (a page fetched, a view edited and the edit served), `rusp build`
-   (which must compile no SQLite), and fetches `/` and `/posts` from the
-   binary.
+   the gem in a clean HOME, checks that `rusp --version` and `rusp new`
+   with each database download only what that database needs (SQLite, or
+   the `rusp_pg` / `rusp_mysql` gem, and never Spinel), then runs
+   `rusp new demo`, a scaffold, `rusp db:migrate` (which downloads Spinel),
+   `rusp server` (a page fetched, a view edited and the edit served),
+   `rusp build` (which must compile no SQLite), and fetches `/` and
+   `/posts` from the binary, and builds the PostgreSQL app, which must
+   link no SQLite.
 5. **A draft release** with every asset, gem and toolchain file is created
    only when all nine install tests pass. Then, by hand: check the draft,
    `gem push pkg/rusp-0.1.1.gem` (and each `rusp_*` gem) with your own
@@ -591,17 +650,18 @@ sh script/install_test.sh pkg/rusp-0.1.1.gem pkg
 ```
 
 `release_gem.rb` needs a clean working tree and a CHANGELOG entry for the
-version, refuses a toolchain.json that is not this version's or lacks the
-framework, a command, a Spinel or SQLite, and prints the `gem push`
+version, refuses a toolchain.json that is not this version's or lacks a
+Spinel, SQLite or the SQLite source, and prints the `gem push`
 commands; nothing here publishes. `.github/workflows/ci.yml` runs the
 source rules, the unit tests and a fast subset of the feature tests on
 every push. `test/gem_install_feature_test.rb` checks the whole path
 offline: every asset for this machine built into a scratch directory, the
 gem with that toolchain.json installed in a scratch `GEM_HOME` and HOME
-with no Spinel, `rusp check --fix` with `RUSP_TOOLCHAIN_URL=file://...`,
-then `rusp new`, a scaffold, `rusp build`, the binary serving `/` and
-`/posts`, and `rusp server`; a tampered asset is refused, a platform with
-no assets falls back to building, and the gem must stay under 100 KB.
+with no Spinel and `RUSP_TOOLCHAIN_URL=file://...`: `rusp new` with each
+database downloading only its pieces, then a scaffold, `rusp build`
+(downloading Spinel), the binary serving `/` and `/posts`, and
+`rusp server`; a tampered asset is refused, and the gem must stay under
+its size limit.
 
 ## The CLI
 
@@ -818,6 +878,12 @@ gem install rusp --pre   # (a prerelease while Rusp is an alpha)
 rusp check --fix
 rusp build        # in an app
 ```
+
+Each step shows what it is doing while it runs: on a terminal a spinner
+with the step and its elapsed time ("Checking the build steps (routes,
+controllers, migrations, environments, views)  3.2s"), replaced by its
+result line; a download shows its progress bar. Piped or `--json`, only the
+results are printed.
 
 **`rusp check --fix`** does, idempotently, and says what it did:
 
