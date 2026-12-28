@@ -82,15 +82,10 @@ reference for Rusp's own APIs and settings.
 
 ## Sponsor
 
-Rusp is free and open source, and it moves fast: native Windows, a full LSP,
-Rusp Live, Spinel work upstream, and benchmarks against C, Rust, Go, Bun and
-Elixir, all in a few weeks. Much of that work is done with AI coding tools
-(Claude), and those cost real money every day.
-
-If Rusp saves you time, or your company runs on it, please
-[sponsor its development on GitHub](https://github.com/sponsors/AdamMusa).
-Sponsorships pay for the AI tooling and compute that build Rusp, and keep it
-free for everyone.
+Rusp is free and open source. If it saves you time, or your company runs on it,
+please consider [sponsoring its development on GitHub](https://github.com/sponsors/AdamMusa).
+Sponsorships fund the work on performance, Windows support, real-gem
+compatibility and Spinel itself.
 
 ## Contributing
 
