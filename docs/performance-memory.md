@@ -1085,9 +1085,22 @@ without a database step to run first nothing is decided there, so the
 first child now goes on as soon as it has handed off. The listener is
 open (and the kernel queues connections) from before the hand-off; what
 remains on the way to the first answer is the fork, then the boot in the
-first child. Time to the first 200 (a C client spawning the binary and
-retrying at once; 32 starts each, interleaved, load average ~190): Rusp
-median 12.7 ms (p25 9.4), Rust 9.2 ms (p25 6.9).
+first child. Where a start's milliseconds go now (eight starts of a
+probe build, from the spawn; typical): 3.3-6.8 ms before the master's
+constructor runs (dyld and the system's initialisers, as for any
+program), 1-2.7 ms for the fork and the first child's way to `main`
+(the runtime's initialisers, its first page faults), 1.3-1.6 ms from
+`main` to the event loop (top-level code, boot, setup, hand-off), 0.2-0.3
+ms to the answer. The fork is the part Rust does not have.
+
+Under bench/lock.sh at this head (load average 90-200): start, one
+request, stop 22.5-25.6 M instructions (median 23.12) against Rust's
+23.9-40.7 M (25.34), C 15.6-17.7 M, the Ruby master 28.3-31.7 M. Time to
+the first 200 (a C client spawning the binary and retrying at once; six
+rounds of four starts each, interleaved): Rusp median 11.2 ms (p25 9.5,
+min 8.0), Rust 7.8 ms (p25 6.1, min 5.0). The scoreboard's startup row:
+11.6 / 18.7 ms against Rust's 8.2 / 7.8; idle 3.3 / 3.4 MB (Rust 2.8);
+15 s after the load 1.3 / 1.3 MB (Rust 4.6 / 4.1).
 
 ### Spinel proposal: one body for an inherited class method that calls an override
 
