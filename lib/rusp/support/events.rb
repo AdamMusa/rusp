@@ -20,7 +20,8 @@
 # (process_action.action_controller, sql.active_record, ...).
 # Rusp::LogSubscriber.attach logs them a line each; in development SQL is
 # logged in the request log by default (RUSP_LOG_SQL=0 turns it off,
-# RUSP_LOG_SQL=1 on anywhere).
+# RUSP_LOG_SQL=1 on anywhere: where requests are not logged in text, a
+# line per statement from the log subscriber).
 #
 # Sync listeners and subscribers run inside `emit` (their errors
 # propagate). Queued listeners get the payload through JSON,
@@ -268,6 +269,12 @@ module Rusp
     #: (String) -> bool
     def self.bus_listening?(name)
       EVENTS.listening?(name)
+    end
+
+    #: () -> void
+    def self.sql_lines_alone
+      LogSubscriber.attach(sql: true)
+      nil
     end
 
     #: (String, Hash[String, untyped], Integer) -> void

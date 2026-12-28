@@ -136,6 +136,7 @@ module Rusp
       $rusp_rl_raw = dev
       sql = ENV["RUSP_LOG_SQL"].to_s
       $rusp_rl_sql = sql == "1" || (dev && sql != "0" && Logging.enabled?(Logging::DEBUG))
+      RequestLog.sql_lines_alone if sql == "1" && !$rusp_rlog
       nc = ENV["NO_COLOR"].to_s.empty?
       col = ENV["RUSP_LOG_COLOR"].to_s
       $rusp_rl_color = nc && !$rusp_log_json && (col == "1" || (col != "0" && Native.rusp_isatty(2) == 1))
@@ -969,6 +970,14 @@ module Rusp
 
     #: (String, Hash[String, untyped], Integer) -> void
     def self.notifications_publish(name, payload, d)
+      nil
+    end
+
+    # RUSP_LOG_SQL=1 where requests are not logged in text (production
+    # without RUSP_LOG=1, JSON logs): a line per statement, by
+    # rusp/support/events' log subscriber (it redefines this).
+    #: () -> void
+    def self.sql_lines_alone
       nil
     end
   end
