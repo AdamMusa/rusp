@@ -272,6 +272,8 @@ module Rusp
     lo = $rusp_locale
     db = $rusp_defer_broadcasts
     tm = $rusp_telemetry ? Rusp.park_telemetry_save : nil
+    rl = $rusp_rl # (the request log's: other requests log their own meanwhile)
+    $rusp_rl = nil
     $rusp_park_cur = nil
     $rusp_defer_broadcasts = false
     if pr.co >= 0
@@ -284,6 +286,7 @@ module Rusp
       pr.yielder << 0 # (back to EventLoop#park_resume's `next`)
     end
     Rusp.park_telemetry_restore(tm) unless tm.nil?
+    $rusp_rl = rl
     $rusp_park_cur = pr
     $rusp_defer_broadcasts = db
     $rusp_block_locale = bl

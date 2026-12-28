@@ -123,7 +123,6 @@ module RuspCLI
   # Initializers that configure parts Rusp does not have, by name.
   CONVERT_SKIP_INITIALIZERS = {
     "assets.rb" => "asset versions and paths: Rusp fingerprints each file by its content",
-    "filter_parameter_logging.rb" => "no parameter filter setting",
     "inflections.rb" => "no inflection rules setting",
     "permissions_policy.rb" => "no Permissions-Policy setting",
     "cors.rb" => "CORS is Rusp.cors (docs/app-services.md)",

@@ -413,6 +413,10 @@ module Rusp
           merged.delete(:cached)
           return rusp_render_cached_collection(out, coll, pname, merged, as, lay, yields, spacer) if on
         end
+        rl = $rusp_rl
+        ct0 = rl.nil? ? 0 : Native.rusp_now_us
+        cg0 = rl.nil? ? 0 : Native.rusp_gc_us
+        last = ""
         i = 0
         coll.each do |item|
           rusp_render_into(out, spacer.to_s, nil, nil, nil, nil, nil, nil, nil, rest, nil) if i > 0 && spacer
@@ -423,9 +427,14 @@ module Rusp
           h[lk] = item unless lk.nil?
           ck = rusp_local_key(lname + "_counter")
           h[ck] = i unless ck.nil?
+          unless rl.nil?
+            rl.skip_partial = true # (the collection has one line for its items)
+            last = n
+          end
           rusp_render_partial_once(out, n, item, h, lay, yields)
           i += 1
         end
+        RequestLog.collection_done(rl, rusp_partial_path(last), i, -1, ct0, cg0) unless rl.nil? || i == 0
         return out
       end
       n = pname || Rusp.partial_for(obj)
@@ -457,6 +466,8 @@ module Rusp
     end
 
     def rusp_call_partial(out, full, obj, locals, yields)
+      rl = $rusp_rl
+      return rusp_call_partial_logged(rl, out, full, obj, locals, yields) unless rl.nil?
       st = (@rusp_yields ||= [])
       st << (yields || NO_YIELDS)
       begin
@@ -464,6 +475,23 @@ module Rusp
       ensure
         st.pop
       end
+    end
+
+    # The same, timed for the request log (rusp/support/request_log).
+    def rusp_call_partial_logged(rl, out, full, obj, locals, yields)
+      skip = rl.skip_partial
+      rl.skip_partial = false
+      prev = RequestLog.partial_begin(rl, full)
+      t0 = Native.rusp_now_us
+      g0 = Native.rusp_gc_us
+      st = (@rusp_yields ||= [])
+      st << (yields || NO_YIELDS)
+      begin
+        rusp_partial(full, out, obj, locals)
+      ensure
+        st.pop
+      end
+      RequestLog.partial_done(rl, full, t0, g0, prev, skip)
     end
 
     # "form" -> "posts/form" (the current controller's), falling back to
@@ -583,7 +611,10 @@ module Rusp
       k = "views/" + $rusp_views_digest + "/" + site + "/" + Rusp.cache_key_for(key) + "/" + locale.to_s
       ver = Rusp.cache_version_for(key)
       c = Rusp.cache
+      rl = $rusp_rl
+      ft = rl.nil? ? 0 : Native.rusp_now_us
       hit = c.read(k, version: ver)
+      RequestLog.fragment("Read", k, ft) unless rl.nil?
       if hit.is_a?(String)
         __o << rusp_fragment_fill(hit)
         return ""
@@ -592,7 +623,9 @@ module Rusp
       start = __o.bytesize
       yield
       kept = rusp_fragment_cut(__o.byteslice(start, __o.bytesize - start).to_s)
+      ft = rl.nil? ? 0 : Native.rusp_now_us
       c.fill(k, kept, mark, expires_in: expires_in, version: ver) unless kept.nil?
+      RequestLog.fragment("Write", k, ft) unless rl.nil? || kept.nil?
       ""
     end
 
@@ -636,6 +669,10 @@ module Rusp
         versions << Rusp.cache_version_for(item)
       end
       c = Rusp.cache
+      rl = $rusp_rl
+      ct0 = rl.nil? ? 0 : Native.rusp_now_us
+      cg0 = rl.nil? ? 0 : Native.rusp_gc_us
+      nhit = 0
       hits = c.read_multi_versioned(keys, versions)
       i = 0
       while i < items.size
@@ -644,6 +681,7 @@ module Rusp
         hit = hits[k]
         if hit.is_a?(String)
           out << rusp_fragment_fill(hit)
+          nhit += 1
         else
           item = items[i]
           n = pname || Rusp.partial_for(item)
@@ -655,12 +693,16 @@ module Rusp
           h[ck] = i unless ck.nil?
           mark = c.fill_mark(k)
           buf = +""
+          rl.skip_partial = true unless rl.nil?
           rusp_render_partial_once(buf, n, item, h, lay, yields)
           out << buf
           kept = rusp_fragment_cut(buf)
           c.fill(k, kept, mark, version: versions[i]) unless kept.nil?
         end
         i += 1
+      end
+      unless rl.nil? || items.empty?
+        RequestLog.collection_done(rl, rusp_partial_path(pname || Rusp.partial_for(items[0])), items.size, nhit, ct0, cg0)
       end
       out
     end

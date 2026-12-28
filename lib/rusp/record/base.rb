@@ -166,14 +166,17 @@ module Rusp
       DB.disconnect_remote
     end
 
+    $rusp_rl_db = true # (request logs: the Completed line names the database's time)
+
     # Rows as Hashes keyed by column name (migrations, framework tables,
     # raw SQL). Models load through `query`, straight off the statement.
     #: (String, ?Array[untyped]) -> Array[Hash[String, untyped]]
     def self.execute(sql, binds = [])
-      return execute_unwatched(sql, binds) unless $rusp_sql_events || $rusp_telemetry
+      return execute_unwatched(sql, binds) unless $rusp_sql_watched
       t0 = Native.rusp_now_us
       rows = execute_unwatched(sql, binds)
       sql_ran(sql, t0, rows.size)
+      RequestLog.sql(sql, binds, t0) if $rusp_rl_sqlon
       rows
     end
 
@@ -504,7 +507,10 @@ module Rusp
           c.trim_cache(STATEMENT_CACHE_LIMIT)
         end
       end
-      DB.sql_done(sql, t0) if $rusp_sql_watched
+      if $rusp_sql_watched
+        DB.sql_done(sql, t0)
+        RequestLog.sql(sql, binds, t0) if $rusp_rl_sqlon
+      end
       nil
     end
 
@@ -587,7 +593,10 @@ module Rusp
       t0 = $rusp_sql_watched ? Native.rusp_now_us : 0
       DB.turn_note(sql) if DB.kind > 0
       v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
-      DB.sql_done(sql, t0) if $rusp_sql_watched
+      if $rusp_sql_watched
+        DB.sql_done(sql, t0)
+        RequestLog.sql(sql, binds, t0) if $rusp_rl_sqlon
+      end
       v
     end
 
@@ -2067,9 +2076,11 @@ module Rusp
         hit = DB.qc_get(qkey)
         unless hit.nil?
           Record.rusp_read_rows(klass, info, hit, out, 0)
+          RequestLog.sql_cached(klass.name.to_s, sql, binds) if $rusp_rl_sqlon
           return out
         end
       end
+      $rusp_rl_load = klass.name.to_s if $rusp_rl_sqlon # (the request log names the query by its model)
       DB.query(sql, binds) do |st|
         keep = 0
         unless qkey.empty?

@@ -348,6 +348,7 @@ module Rusp
       DB.execute("UPDATE rusp_job_locks SET job_id = ? WHERE key = ?", [id, key]) if key
       JobsNative.rusp_jobs_wake if $rusp_jobs_lazy # a lazily started runner: ask the master for it
       Telemetry.job_enqueued(class_name, queue.to_s) if $rusp_telemetry # telemetry hook
+      RequestLog.enqueued(class_name, id, queue.to_s, json) if $rusp_rl_on
       id
     end
 
@@ -372,6 +373,26 @@ module Rusp
 
     # Runs `job.perform(args)` between its callbacks.
     def self.execute(job, args, id, queue, executions)
+      return execute_logged(job, args, id, queue, executions) if $rusp_rl_on
+      execute_unlogged(job, args, id, queue, executions)
+    end
+
+    # The same, with the request log's Performing / Performed lines (and
+    # the perform.active_job event).
+    def self.execute_logged(job, args, id, queue, executions)
+      cname = job.rusp_lineage[0].to_s
+      t0 = RequestLog.performing(cname, id, queue, args)
+      begin
+        result = execute_unlogged(job, args, id, queue, executions)
+      rescue => e
+        RequestLog.performed(cname, id, queue, t0, "#{e.class.name} (#{e.message})")
+        raise e
+      end
+      RequestLog.performed(cname, id, queue, t0, "")
+      result
+    end
+
+    def self.execute_unlogged(job, args, id, queue, executions)
       job.arguments = args
       job.job_id = id
       job.queue_name = queue
