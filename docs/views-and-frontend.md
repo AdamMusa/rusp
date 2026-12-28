@@ -350,17 +350,18 @@ as with turbo-rails, with these differences:
   `render turbo_stream: turbo_stream.replace(...)` (one action or a list),
   or with `render_turbo_stream` (a list of `turbo_stream.*` actions, or the
   template). A Turbo form submission asks for a stream first, so
-  `format.turbo_stream` wins over `format.html` for it, and
-  `request.format` is `:turbo_stream`; `turbo_stream_request?` tests the
-  Accept header.
+  `format.turbo_stream` wins over `format.html` for it wherever it is
+  declared, and `request.format` is `:turbo_stream`; a client that accepts
+  anything (`*/*`) gets the first format declared, so declare
+  `format.html` first. `turbo_stream_request?` tests the Accept header.
 
   ```ruby
   def create
     @message = Message.new(message_params)
     respond_to do |format|
       if @message.save
-        format.turbo_stream { render turbo_stream: turbo_stream.append("messages", @message) }
         format.html { redirect_to messages_path, status: :see_other }
+        format.turbo_stream { render turbo_stream: turbo_stream.append("messages", @message) }
       else
         format.html { render :new, status: :unprocessable_entity }
       end

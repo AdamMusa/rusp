@@ -12,11 +12,11 @@ class MessagesController < ApplicationController
     @message.room = "lobby"
     respond_to do |format|
       if @message.save
+        format.html { redirect_to "/messages" }
         format.turbo_stream do
           render turbo_stream: [turbo_stream.update("message_count", html: Message.count.to_s),
                                 turbo_stream.replace("message_form", partial: "messages/form", locals: { message: Message.new })]
         end
-        format.html { redirect_to "/messages" }
       else
         format.turbo_stream do
           render turbo_stream: turbo_stream.replace("message_form", partial: "messages/form", locals: { message: @message }),
@@ -31,8 +31,8 @@ class MessagesController < ApplicationController
     @message = Message.find(params[:id])
     @message.destroy
     respond_to do |format|
-      format.turbo_stream
       format.html { redirect_to "/messages", status: :see_other }
+      format.turbo_stream
     end
   end
 end
