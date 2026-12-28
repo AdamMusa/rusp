@@ -4707,7 +4707,9 @@ module Rusp
       # (RUSP_INTERPRETER): check and re-run "interpreter script" instead.
       interp = Native::INTERPRETED ? ENV["RUSP_INTERPRETER"].to_s : ""
       what = interp.empty? ? "SIGHUP" : "reload"
-      if SupervisionNative.rusp_sv_reexec_check(interp, bin) != 1
+      ok = SupervisionNative.rusp_sv_reexec_check(interp, bin) == 1
+      Rusp.dev_reload_checked(ok) unless interp.empty? # (development: rusp/server/dev_loop)
+      unless ok
         Rusp.log(interp.empty? ? "SIGHUP: #{bin} --check failed; not reloading (still serving the running version)" :
                                  "reload: the new code does not boot (see above); still serving the running version")
         return

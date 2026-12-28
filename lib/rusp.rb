@@ -164,6 +164,13 @@ module Rusp
     Native.rusp_sig_reload_clear
   end
 
+  # After the boot check of an interpreted reload: a no-op here; development
+  # builds redefine it (rusp/server/dev_loop: the error page shows a failure).
+  #: (bool) -> void
+  def self.dev_reload_checked(ok)
+    nil
+  end
+
   def self.threaded?
     false
   end

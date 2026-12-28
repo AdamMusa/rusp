@@ -58,6 +58,13 @@ module RuspLsp
       path
     end
 
+    # Turned off or on by the editor's settings (rusp.spinelAnalysis).
+    #: (bool) -> void
+    def enabled=(v)
+      @enabled = v
+      cancel unless v
+    end
+
     #: () -> bool
     def running?
       @pid > 0

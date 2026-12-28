@@ -4,8 +4,12 @@
 # stdin/stdout.
 #
 #   rusp-lsp [--cli RUSP] [--spinel SPINEL] [--home RUSP_HOME] [--version V]
-#   rusp-lsp --check DIR [--time]   every file's diagnostics, as rusp lsp
+#   rusp-lsp --check DIR [--time] [--errors | --warnings]
+#                                   every file's diagnostics, as rusp lsp
 #                                   sends them, one per line; exit 1 on errors
+#                                   (--errors: the errors only; --warnings: errors
+#                                   and warnings, as `rusp server` shows them at
+#                                   boot and on each reload)
 # (Rusp's lib/ is on the require path: `spinel lsp.rb -I <rusp>/lib`.)
 unless defined?(RUSP_LSP_INTERPRETED)
   require "rusp/server/native"
@@ -19,9 +23,11 @@ require_relative "lsp/locales"
 require_relative "lsp/index"
 require_relative "lsp/spans"
 require_relative "lsp/checks"
+require_relative "lsp/calls"
 require_relative "lsp/complete"
 require_relative "lsp/navigate"
 require_relative "lsp/analysis"
+require_relative "lsp/features"
 require_relative "lsp/server"
 
 module RuspLsp
@@ -33,8 +39,8 @@ module RuspLsp
   end
 
   # `--check DIR`: the pure checks over every file of the app at DIR.
-  #: (String, String, bool) -> Integer
-  def self.check_command(dir, home, time)
+  #: (String, String, bool, Integer) -> Integer
+  def self.check_command(dir, home, time, worst)
     root = Server.app_root(File.expand_path(dir))
     if root.empty?
       STDERR.puts "rusp lsp --check: no Rusp app at #{dir} (no config/routes.rb or app.rb)"
@@ -66,9 +72,10 @@ module RuspLsp
         slow_file = f
       end
       list.each do |d|
+        next if d.severity > worst
         count += 1
         errors += 1 if d.severity == Diag::ERROR
-        sev = d.severity == Diag::ERROR ? "error" : "warning"
+        sev = d.severity == Diag::ERROR ? "error" : (d.severity == Diag::WARNING ? "warning" : (d.severity == Diag::INFO ? "info" : "hint"))
         puts "#{f}:#{d.line + 1}:#{d.col + 1}: #{sev}: #{d.message} [#{d.code}]"
       end
     end
@@ -90,6 +97,7 @@ module RuspLsp
     home = File.expand_path("../..", __dir__)
     check = ""
     time = false
+    worst = Diag::HINT
     i = 0
     while i < argv.length
       a = argv[i].to_s
@@ -100,10 +108,12 @@ module RuspLsp
       when "--version" then VERSION_BOX[0] = argv[i += 1].to_s
       when "--check" then check = argv[i += 1].to_s
       when "--time" then time = true
+      when "--errors" then worst = Diag::ERROR
+      when "--warnings" then worst = Diag::WARNING
       end
       i += 1
     end
-    exit(check_command(check, home, time)) unless check.empty?
+    exit(check_command(check, home, time, worst)) unless check.empty?
     STDOUT.sync = true
     Server.new(cli, spinel, home).run
   end
