@@ -77,8 +77,8 @@ module Rusp
         *o++ = '"';
         rusp_al_len = o - rusp_al_buf;
       }
-      long rusp_access_flush(void) {
-        long off = 0;
+      intptr_t rusp_access_flush(void) {
+        intptr_t off = 0;
         while (off < rusp_al_len) {
           ssize_t w = write(2, rusp_al_buf + off, (size_t)(rusp_al_len - off));
           if (w < 0 && errno == EINTR) continue;
@@ -89,8 +89,8 @@ module Rusp
         return off;
       }
       static void rusp_al_atexit(void) { rusp_access_flush(); }
-      long rusp_access_log(const char *method, long mlen, const char *path, long plen, long status, long ms,
-                           const char *rid, long rlen, const char *query, long qlen, const char *ua, long ulen) {
+      intptr_t rusp_access_log(const char *method, intptr_t mlen, const char *path, intptr_t plen, intptr_t status, intptr_t ms,
+                           const char *rid, intptr_t rlen, const char *query, intptr_t qlen, const char *ua, intptr_t ulen) {
         if (rusp_al_batch < 0) {
           /* Buffered when each process runs one event loop (RUSP_THREADS
              unset or 1): the loop's tick writes the lines, and so does any
@@ -106,13 +106,13 @@ module Rusp
           strftime(rusp_al_ts, sizeof rusp_al_ts, "%Y-%m-%dT%H:%M:%S.", &tm);
           rusp_al_sec = ts.tv_sec;
         }
-        long msec = ts.tv_nsec / 1000000;
+        intptr_t msec = ts.tv_nsec / 1000000;
         char frac[5] = { (char)('0' + msec / 100), (char)('0' + msec / 10 % 10), (char)('0' + msec % 10), 'Z', 0 };
         RUSP_AL_LIT("{\\"time\\":\\"");
-        rusp_al_raw(rusp_al_ts, (long)strlen(rusp_al_ts));
+        rusp_al_raw(rusp_al_ts, (intptr_t)strlen(rusp_al_ts));
         rusp_al_raw(frac, 4);
         RUSP_AL_LIT("\\",\\"level\\":\\"info\\",\\"pid\\":");
-        rusp_al_num((long)getpid());
+        rusp_al_num((intptr_t)getpid());
         RUSP_AL_LIT(",\\"request_id\\":");
         rusp_al_str(rid, rlen);
         RUSP_AL_LIT(",\\"method\\":");
