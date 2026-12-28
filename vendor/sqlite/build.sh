@@ -49,9 +49,14 @@ if [ "$1" = "shared" ]; then
   fi
   mkdir -p "$OUT"
   echo "rusp: compiling SQLite as a shared library (once, for rusp server) -> $SO" >&2
+  # (linked under its own name in a directory of its own, then moved: a
+  # Windows DLL keeps the name it was linked as, and a DLL linked against
+  # it imports from that name)
+  rm -rf "$OUT/so.$$" && mkdir -p "$OUT/so.$$"
   # shellcheck disable=SC2086
-  $CC $FLAGS $SOFLAGS "$SRC" -o "$SO.tmp.$$"
-  mv -f "$SO.tmp.$$" "$SO"
+  $CC $FLAGS $SOFLAGS "$SRC" -o "$OUT/so.$$/${SO##*/}"
+  mv -f "$OUT/so.$$/${SO##*/}" "$SO"
+  rmdir "$OUT/so.$$"
   printf '%s' "$STAMP" > "$OUT/stamp.shared"
   exit 0
 fi
