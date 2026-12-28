@@ -562,7 +562,7 @@ module RuspCLI
     mkdir_p("log")
     mkdir_p(File.dirname(pidfile))
     out = File.open(log, "a")
-    pid = Process.spawn(RUSP_CLI, "server", *child, in: File::NULL, out: out, err: out, pgroup: true)
+    pid = Process.spawn(*self_command, "server", *child, in: File::NULL, out: out, err: out, pgroup: true)
     out.close
     File.write(pidfile, "#{pid}\n")
     status("server", "running in the background (pid #{pid}); output in #{log}; stop it with kill #{pid}")

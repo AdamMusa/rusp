@@ -1,0 +1,258 @@
+# What the rusp command downloads, and when: only what a command needs,
+# the first time it needs it, each piece checked against the toolchain.json
+# of the installed gem (installer/toolchain.json; a clone's lists no assets,
+# so a clone downloads nothing and uses the Spinel cli/build.sh found).
+#
+#   Spinel with Fluxpinel   commands that compile or run the app: build,
+#                           server, console, test, runner, routes, db:...,
+#                           (not new, generate, destroy, help, --version)
+#   SQLite (prebuilt)       an app whose config/database.yml names a SQLite
+#                           database (the default); never for an app on
+#                           PostgreSQL or MySQL only, which links Rusp's
+#                           stand-in instead (vendor/sqlite/stub.c)
+#   the SQLite source       only where no prebuilt SQLite fits this machine
+#   rusp_pg / rusp_mysql    the adapter gem the app's database needs, from
+#                           RubyGems, when it is not installed yet
+#
+# `rusp check --fix` installs, up front, everything the app in the current
+# directory needs (outside an app: Spinel); `rusp check --fix --all` every
+# piece and adapter gem (CI images, offline use).
+module RuspCLI
+  # The installer (installer/rusp_installer.rb beside the framework).
+  #: () -> untyped
+  def self.toolchain_installer
+    require File.join(RUSP_HOME, "installer/rusp_installer")
+    RuspInstaller
+  end
+
+  # The gem's record of its release assets, nil when it lists none (a clone).
+  def self.toolchain
+    return $rusp_toolchain unless $rusp_toolchain.nil?
+    path = File.join(RUSP_HOME, "installer/toolchain.json")
+    $rusp_toolchain = false
+    if File.exist?(path)
+      tc = toolchain_installer::Toolchain.new(path)
+      $rusp_toolchain = tc unless (tc.data["assets"] || {}).empty?
+    end
+    $rusp_toolchain
+  end
+  $rusp_toolchain = nil
+
+  # --from DIR of `rusp check --fix` (the assets read from a directory).
+  $rusp_toolchain_from = ""
+
+  # Whether a download may happen here: RUSP_OFFLINE=1 refuses every one.
+  def self.toolchain_offline?
+    ENV["RUSP_OFFLINE"].to_s == "1"
+  end
+
+  # Spinel and Fluxpinel for `why` (the command that needs them): the
+  # revision the app's rusp.lock pins (outside an app, the one this Rusp is
+  # verified with), downloaded into ~/.cache/rusp/spinel/<rev>/ when it is
+  # not there. SPINEL, when set, wins and nothing is downloaded. A platform
+  # with no Spinel asset builds it from source (asked first on a terminal).
+  #: (String) -> void
+  def self.need_spinel(why)
+    return unless ENV["SPINEL"].to_s.empty?
+    rev = lock_spinel(".")
+    rev = pinned_spinel if rev.empty?
+    return if rev.empty?
+    have = spinel_cached(rev)
+    return if !have.empty? && File.exist?(File.join(File.dirname(have), "bin/fluxpinel"))
+    tc = toolchain
+    return unless tc # a clone: the Spinel cli/build.sh found
+    setup = toolchain_installer::Setup
+    full, asset = tc.spinel_asset(rev, toolchain_installer.platform)
+    if asset && have.empty?
+      die("Spinel #{rev[0, 12]} is not installed, and RUSP_OFFLINE=1 refuses the download (#{why} needs it)") if toolchain_offline?
+      loop do
+        begin
+          setup.spinel!(tc, rev, spinel_cache_root, "#{why} needs it (once per Spinel revision)", RUSP_VERSION,
+                        from: $rusp_toolchain_from, repo: pinned_spinel_repo)
+          break
+        rescue RuspInstaller::Error => e
+          next if setup.download_failed("Spinel #{full[0, 12]}", e.message) == :retry
+          toolchain_build_spinel(rev)
+          break
+        end
+      end
+      toolchain_spinel_loads(rev)
+    elsif have.empty?
+      unless $stdin.tty? && $stdout.tty?
+        die("Spinel #{rev[0, 12]} is not installed, and there is no prebuilt one for this machine " \
+            "(#{toolchain_installer.platform.empty? ? RUBY_PLATFORM : toolchain_installer.platform}).\n" \
+            "  `rusp check --fix` builds it from source (#{setup::SOURCE_BUILD}); #{why} needs it.")
+      end
+      print "#{why} needs Spinel #{rev[0, 12]}, which has no prebuilt build for this machine. " \
+            "Build it from source now (#{setup::SOURCE_BUILD})? [Y/n] "
+      $stdout.flush
+      a = $stdin.gets.to_s.strip.downcase
+      exit(1) unless a.empty? || a.start_with?("y")
+      toolchain_build_spinel(rev)
+    end
+    $rusp_spinel = "" # chosen again: the one just installed
+  end
+
+  # Spinel `rev` built from source into the cache, with the staged progress.
+  #: (String) -> void
+  def self.toolchain_build_spinel(rev)
+    toolchain_installer::Setup.build_spinel_staged(rev, File.join(RUSP_HOME, "cli/spinel_install.sh"), spinel_cache_root,
+                                                   spinel_repo, wanted_spinel_repo)
+  end
+
+  # Each program of a downloaded Spinel run once: does it load here? (A
+  # missing system library is named with the package that provides it.)
+  #: (String) -> void
+  def self.toolchain_spinel_loads(rev)
+    bin = spinel_cached(rev)
+    return if bin.empty?
+    dir = File.dirname(bin)
+    why = RuspLoad.problem(File.join(dir, "bin/spinel"))
+    die("Spinel #{rev[0, 12]} does not start on this machine:\n  " + why.gsub("\n", "\n  ")) unless why.empty?
+    why = RuspLoad.problem(File.join(dir, "bin/fluxpinel"))
+    check_item("fail", "Fluxpinel does not start on this machine (rusp server and rusp console need it): #{why.lines.first.to_s.strip}",
+               "", why.lines.last.to_s.strip) unless why.empty?
+  end
+
+  # Does the app here use SQLite? Its config/database.yml names a SQLite
+  # database (or it has models and no such file), or RUSP_DB_ADAPTERS does.
+  #: () -> bool
+  def self.app_uses_sqlite?
+    return true if ENV["RUSP_DB_ADAPTERS"].to_s.split(",").any? { |a| db_adapter_family(a.strip) == "sqlite3" && !a.strip.empty? }
+    fams = gems_adapter_families(Dir.pwd)
+    fams.empty? || fams.include?("sqlite3")
+  end
+
+  # SQLite's libraries in sqlite_dir for `why`: the prebuilt release asset
+  # when the gem lists one for this machine (no compile); else compiled
+  # from vendor/sqlite (its source downloaded first when the gem has none).
+  # Answers false when it cannot be had (said why).
+  #: (String) -> bool
+  def self.need_sqlite(why)
+    src = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
+    tc = toolchain
+    return true unless tc
+    return true if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a"))
+    setup = toolchain_installer::Setup
+    begin
+      key, asset = tc.sqlite(toolchain_installer.platform)
+      if asset && !toolchain_offline? && (!File.exist?(src) || toolchain_installer.sqlite_key(RUSP_HOME) == key)
+        return true if setup.sqlite!(tc, sqlite_dir, why, RUSP_VERSION, from: $rusp_toolchain_from)
+      end
+      return true if File.exist?(src)
+      if toolchain_offline?
+        error_msg "SQLite is not installed, and RUSP_OFFLINE=1 refuses the download (#{why})"
+        return false
+      end
+      return true if setup.sqlite_source!(tc, File.dirname(src), "no prebuilt SQLite fits this machine; it is compiled once (#{why})",
+                                          RUSP_VERSION, from: $rusp_toolchain_from)
+      error_msg "no prebuilt SQLite for this machine, and the gem lists no SQLite source to compile"
+      false
+    rescue RuspInstaller::Error, SystemCallError => e
+      error_msg "could not download SQLite: #{e.message}\n#{setup.fix_hint(e.message)}"
+      false
+    end
+  end
+
+  # The adapter gems a family needs (config/database.yml's adapter).
+  ADAPTER_GEM_FOR = [["postgresql", "rusp_pg", "PostgreSQL"], ["mysql2", "rusp_mysql", "MySQL"]]
+
+  # Is first-party gem `name` at Rusp's version where the build finds it
+  # (RUSP_HOME/gems, the app's vendor/gems, RubyGems)?
+  #: (String) -> bool
+  def self.first_party_gem_present?(name)
+    return true if File.exist?(File.join(RUSP_HOME, "gems", name, "integration.rusp"))
+    return true if File.exist?(File.join(Dir.pwd, "vendor/gems", name, "integration.rusp"))
+    gems_rubygems_dirs.any? { |d| File.exist?(File.join(d, "gems", "#{name}-#{RUSP_VERSION}", "integration.rusp")) }
+  end
+
+  # The adapter gem of each database family the app uses (or `families`),
+  # installed from RubyGems at Rusp's version when it is not there yet:
+  # one line each, what and why. Answers false when an install failed.
+  #: (Array[String]) -> bool
+  def self.need_adapter_gems(families)
+    ok = true
+    ADAPTER_GEM_FOR.each do |fam, gem, label|
+      next unless families.include?(fam)
+      next if first_party_gem_present?(gem)
+      ok = false unless install_first_party_gem(gem, "the app's database is #{label}")
+    end
+    ok
+  end
+
+  # `gem install NAME -v RUSP_VERSION`, through this Ruby's RubyGems (into
+  # the user's gem directory when the default one is not writable).
+  #: (String, String) -> bool
+  def self.install_first_party_gem(name, why)
+    if toolchain_offline?
+      error_msg "#{name} #{RUSP_VERSION} is not installed, and RUSP_OFFLINE=1 refuses the download (#{why}): gem install #{name} -v #{RUSP_VERSION}"
+      return false
+    end
+    setup = toolchain_installer::Setup
+    t0 = setup.now
+    say "#{paint("Installing", "bold")} #{name} #{RUSP_VERSION} from RubyGems: #{why}"
+    begin
+      require "rubygems/dependency_installer"
+      user = !File.writable?(Gem.dir)
+      inst = Gem::DependencyInstaller.new(user_install: user, document: [], prerelease: Gem::Version.new(RUSP_VERSION).prerelease?)
+      inst.install(name, Gem::Requirement.new("= #{RUSP_VERSION}"))
+      spec = inst.installed_gems.find { |s| s.name == name }
+      Gem::Specification.reset
+      $rusp_cli_gem_rubygems_read = false # read again: the new gem's directory
+      $rusp_cli_gem_rubygems = [""].first(0)
+      size = spec && File.exist?(spec.cache_file) ? "#{toolchain_installer.size_text(File.size(spec.cache_file))} in " : ""
+      check_item("ok", "#{name} #{RUSP_VERSION}: installed#{user ? " in #{Gem.user_dir}" : ""} (#{size}#{(setup.now - t0).round(1)}s)", "", "")
+      true
+    rescue Gem::Exception, SystemCallError, SocketError => e
+      error_msg "could not install #{name} #{RUSP_VERSION}: #{e.message.lines.first.to_s.strip}\n" \
+                "Install it yourself (gem install #{name} -v #{RUSP_VERSION}), then run the command again."
+      false
+    end
+  end
+
+  # The database families the app here uses: config/database.yml's (or
+  # SQLite for an app with models and no such file) and its Gemfile's
+  # adapter gems (rusp_sqlite, rusp_pg, rusp_mysql).
+  #: () -> Array[String]
+  def self.app_db_families
+    fams = gems_adapter_families(Dir.pwd)
+    names = gems_gemfile_names(Dir.pwd)
+    [["rusp_sqlite", "sqlite3"], ["rusp_pg", "postgresql"], ["rusp_mysql", "mysql2"]].each do |g, f|
+      fams << f if names.include?(g) && !fams.include?(f)
+    end
+    fams
+  end
+
+  # What a database family downloads the first time: SQLite's libraries,
+  # or the adapter gem.
+  #: (Array[String], String) -> bool
+  def self.need_database(fams, why)
+    ok = true
+    ok = need_sqlite(why) && ok if fams.include?("sqlite3")
+    need_adapter_gems(fams) && ok
+  end
+
+  # `rusp new`: the new app's database adapter, once per Rusp version --
+  # SQLite's libraries for SQLite (the default), the rusp_pg or
+  # rusp_mysql gem for PostgreSQL or MySQL. Spinel waits for the first
+  # command that compiles or runs the app.
+  #: () -> void
+  def self.toolchain_new_app
+    return unless toolchain || !first_party_gem_present?("rusp_pg") || !first_party_gem_present?("rusp_mysql")
+    fam = db_adapter_family($rusp_cli_new_database.to_s.empty? ? "sqlite3" : $rusp_cli_new_database.to_s)
+    label = { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[fam]
+    need_database([fam], "the new app's database is #{label}")
+  end
+
+  # `rusp check --fix [--all]`'s downloads, before its checks: in an app,
+  # what the app needs (Spinel, then SQLite or its adapter gems); outside
+  # one, Spinel; with all, every piece and adapter gem.
+  #: (bool) -> void
+  def self.toolchain_fix(all)
+    in_app = File.exist?("config/routes.rb")
+    need_spinel(all ? "rusp check --fix --all" : "rusp check --fix")
+    fams = all ? ["sqlite3", "postgresql", "mysql2"] : (in_app ? app_db_families : [""].first(0))
+    why = all ? "rusp check --fix --all" : "the app's database is #{fams.map { |f| { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[f] }.join(" and ")}"
+    die("could not install what the app's database needs (see above)") unless need_database(fams, why)
+  end
+end

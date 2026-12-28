@@ -12,9 +12,9 @@
 # version fetches) are written beside OUT.
 #
 # They must agree on the version, the Spinel revision and repository, and
-# the SQLite key; each platform's command, Spinel and SQLite entries are
-# taken from the file that has them, the framework from any (it is the same
-# tarball everywhere).
+# the SQLite key; each platform's Spinel and SQLite entries, and the SQLite
+# source, are taken from the file that has them. (Since 0.1.0.alpha4 the gem
+# carries the framework and the rusp command: no framework or command asset.)
 require "json"
 
 args = ARGV.dup
@@ -40,13 +40,7 @@ inputs.each do |path|
   merged["changelog"] ||= tc["changelog"] unless tc["changelog"].to_s.empty?
   merged["signing_keys"] = ((merged["signing_keys"] || []) + (tc["signing_keys"] || [])).uniq if tc["signing_keys"]
   a = tc["assets"] || {}
-  if a["framework"]
-    if merged["assets"]["framework"] && merged["assets"]["framework"]["sha256"] != a["framework"]["sha256"]
-      abort "merge_toolchain: #{path}: another framework tarball (#{a["framework"]["sha256"]})"
-    end
-    merged["assets"]["framework"] = a["framework"]
-  end
-  (a["cli"] || {}).each { |plat, rec| (merged["assets"]["cli"] ||= {})[plat] = rec }
+  abort "merge_toolchain: #{path}: a framework or rusp command asset (the gem carries both since 0.1.0.alpha4)" if a["framework"] || a["cli"]
   (a["spinel"] || {}).each do |rev, by_plat|
     by_plat.each { |plat, rec| ((merged["assets"]["spinel"] ||= {})[rev] ||= {})[plat] = rec }
   end
@@ -56,7 +50,7 @@ inputs.each do |path|
   abort "merge_toolchain: #{path}: SQLite key #{s["key"]}, another file has #{m["key"]}" if m["key"] && m["key"] != s["key"]
   m.merge!(s)
 end
-abort "merge_toolchain: no framework asset in #{inputs.join(", ")}" unless merged["assets"]["framework"]
+abort "merge_toolchain: no SQLite source asset in #{inputs.join(", ")} (release_toolchain.rb --sqlite-source)" unless merged.dig("assets", "sqlite", "source")
 merged["signing_keys"] = ((merged["signing_keys"] || []) + [key.public_to_pem]).uniq if key
 json = JSON.pretty_generate(merged) + "\n"
 File.write(out, json)
@@ -66,6 +60,6 @@ if key
   File.write("#{named}.sig", [key.sign(nil, json)].pack("m0") + "\n")
   puts "signed     #{named}"
 end
-plats = (merged["assets"]["cli"] || {}).keys.sort
+plats = (merged.dig("assets", "spinel", merged["spinel"].to_s) || {}).keys.sort
 puts "merged     #{out}: Rusp #{merged["version"]}, Spinel #{merged["spinel"].to_s[0, 12]} (#{merged["spinel_repo"]}), " \
-     "command, Spinel and SQLite for #{plats.join(", ")}"
+     "Spinel and SQLite for #{plats.join(", ")}, the SQLite source"

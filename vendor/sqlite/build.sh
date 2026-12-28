@@ -15,6 +15,38 @@ SRC="$ROOT/vendor/sqlite/sqlite3.c"
 OUT="${RUSP_SQLITE_DIR:-$ROOT/build/sqlite}"
 LIB="$OUT/librusp_sqlite3.a"
 FTS="-DSQLITE_ENABLE_FTS5"
+# `build.sh stub [shared]`: vendor/sqlite/stub.c instead, for a database
+# app whose config/database.yml names no SQLite database (PostgreSQL or
+# MySQL only): the SQLite binding's calls resolve, and fail, with no
+# SQLite compiled or downloaded. Into $OUT/stub, under the same file names.
+if [ "$1" = "stub" ]; then
+  OUT="$OUT/stub"
+  CC="${CC:-cc}"
+  STUB="$ROOT/vendor/sqlite/stub.c"
+  STAMP="$CC $(cksum < "$STUB")"
+  mkdir -p "$OUT"
+  if [ "$2" = "shared" ]; then
+    case "$(uname -s)" in
+      Darwin) SO="$OUT/librusp_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/librusp_sqlite3.dylib" ;;
+      *) SO="$OUT/librusp_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
+    esac
+    [ -f "$SO" ] && [ "$(cat "$OUT/stamp.shared" 2>/dev/null)" = "$STAMP" ] && exit 0
+    # shellcheck disable=SC2086
+    $CC -O2 $SOFLAGS "$STUB" -o "$SO.tmp.$$"
+    mv -f "$SO.tmp.$$" "$SO"
+    printf '%s' "$STAMP" > "$OUT/stamp.shared"
+    exit 0
+  fi
+  LIB="$OUT/librusp_sqlite3.a"
+  [ -f "$LIB" ] && [ "$(cat "$LIB.stamp" 2>/dev/null)" = "$STAMP" ] && exit 0
+  $CC -O2 -ffunction-sections -fdata-sections -c "$STUB" -o "$OUT/stub.$$.o"
+  rm -f "$OUT/tmp.$$.a"
+  ar rcs "$OUT/tmp.$$.a" "$OUT/stub.$$.o"
+  rm -f "$OUT/stub.$$.o"
+  mv -f "$OUT/tmp.$$.a" "$LIB"
+  printf '%s' "$STAMP" > "$LIB.stamp"
+  exit 0
+fi
 # `build.sh nofts`: the same without FTS5 (~195 KB less code), for an app
 # that declares no `searchable` model and names no fts5 table (rusp build).
 # Same file name, its own directory: Spinel takes a --link lib<name>.a as
@@ -24,6 +56,18 @@ if [ "$1" = "nofts" ]; then
   LIB="$OUT/librusp_sqlite3.a"
   FTS="-DSQLITE_OMIT_INCRBLOB" # (FTS5 reads and writes its pages with the blob API)
   shift
+fi
+# The rusp gem leaves the amalgamation out: the prebuilt SQLite release
+# asset is installed into $OUT instead (its libraries are taken as they
+# are), or, where none fits, the source is downloaded beside this script
+# first (cli/toolchain.rb).
+if [ ! -f "$SRC" ]; then
+  case "$1" in
+    shared) for so in "$OUT/librusp_sqlite3.dylib" "$OUT/librusp_sqlite3.so"; do [ -f "$so" ] && exit 0; done ;;
+    *) [ -f "$LIB" ] && exit 0 ;;
+  esac
+  echo "rusp: $SRC is missing (the rusp gem downloads SQLite when an app needs it)" >&2
+  exit 1
 fi
 CC="${CC:-cc}"
 FLAGS="-O2 -ffunction-sections -fdata-sections \

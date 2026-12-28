@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds this machine's release assets into OUT (default pkg/): Spinel and
-# Fluxpinel at the pin, the rusp command and SQLite, with
+# Fluxpinel at the pin, and SQLite, with
 # toolchain-<platform>.json; then checks that every binary in them loads
 # on a stock system (script/release_audit.rb). Release CI runs it on macOS
 # directly and on Linux inside the manylinux_2_28 container
@@ -68,7 +68,7 @@ if ! (cd "$SP" && make fluxpinel LINK_STATIC="$STATIC/lib" $MAKEVARS && ./spinel
   exit 1
 fi
 
-ruby "$ROOT/script/release_toolchain.rb" --spinel "$SP" --no-framework \
+ruby "$ROOT/script/release_toolchain.rb" --spinel "$SP" \
   --out "$OUT" --toolchain "$OUT/toolchain-$PLATFORM.json"
 if [ "$(uname -s)" = Linux ]; then
   ruby "$ROOT/script/release_audit.rb" --max-glibc 2.28 "$OUT"/*-"$PLATFORM".tar.gz

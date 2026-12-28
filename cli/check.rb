@@ -537,6 +537,18 @@ module RuspCLI
     spinel_bin.start_with?(spinel_cache_root + "/")
   end
 
+  # How --fix gets Spinel `want` here: "downloads" (with its size) when the
+  # gem has it prebuilt for this machine, else "clones and builds".
+  #: (String) -> String
+  def self.check_spinel_fix_how(want)
+    tc = toolchain
+    _full, asset = tc ? tc.spinel_asset(want, toolchain_installer.platform) : nil
+    asset ? "downloads (#{toolchain_installer.size_text(asset["size"].to_i)} with Fluxpinel)" : "clones and builds"
+  end
+
+  # --all and --from DIR of `rusp check --fix`.
+  $rusp_check_all = false
+
   # `rusp check --fix`: sets up everything it can, then the checks run.
   # Idempotent; says what it did. Never runs sudo, installs no system
   # package, edits no app code: a missing C compiler is reported with the
@@ -549,6 +561,8 @@ module RuspCLI
       say "  #{cc_install_command}"
       exit(1)
     end
+    require "fileutils"
+    toolchain_fix($rusp_check_all) # downloads: Spinel, the app's database pieces (cli/toolchain.rb)
     want = check_wanted_spinel
     env = ENV["SPINEL"].to_s
     have = spinel_revision
@@ -568,7 +582,7 @@ module RuspCLI
         stale = spinel_cached(want)
         from = stale.empty? ? "" : spinel_origin(stale)
         if !from.empty? && !same_repo?(from, wanted_spinel_repo)
-          system("rm", "-rf", File.dirname(stale)) # the same revision, from another repository: taken again from the pinned one
+          FileUtils.rm_rf(File.dirname(stale)) # the same revision, from another repository: taken again from the pinned one
           done << "Spinel #{want[0, 12]}: the copy from #{from} is replaced by one from #{wanted_spinel_repo}"
         end
         before = spinel_cached(want)
@@ -596,6 +610,8 @@ module RuspCLI
     end
     if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) && File.exist?(sqlite_shared_path)
       done << "SQLite: built (#{sqlite_dir})"
+    elsif !$rusp_check_all && (!File.exist?("config/routes.rb") || !app_uses_sqlite?)
+      nil # (installed the first time an app on SQLite needs it)
     else
       die("could not compile the vendored SQLite (see above)") if sqlite_archive(true).empty? || !build_sqlite("shared")
       done << "SQLite: compiled into #{sqlite_dir}"
@@ -706,7 +722,7 @@ module RuspCLI
       check_add(probs, "spinel", "", "", "", "Spinel (#{bin}) does not start: #{why.lines.first.to_s.strip}", why.lines.last.to_s.strip)
       steps << ["spinel", "FAIL", "does not start: #{why.lines.first.to_s.strip}"]
     elsif have.empty?
-      check_add(probs, "spinel", "", "", "", "no working Spinel (#{bin})", "rusp check --fix (clones and builds Spinel #{want[0, 12]} into #{spinel_cache_root})")
+      check_add(probs, "spinel", "", "", "", "no working Spinel (#{bin})", "rusp check --fix (#{check_spinel_fix_how(want)} Spinel #{want[0, 12]} into #{spinel_cache_root})")
       steps << ["spinel", "FAIL", "not found"]
     elsif !spinel_matches?(have, want) && !(in_app && ENV["RUSP_SPINEL_UNLOCKED"] == "1")
       usable = false
@@ -749,8 +765,11 @@ module RuspCLI
     arch = File.join(sqlite_dir, "librusp_sqlite3.a")
     if File.exist?(arch) && File.exist?(sqlite_shared_path)
       steps << ["sqlite", "ok", sqlite_dir]
+    elsif !in_app || !app_uses_sqlite?
+      # (installed the first time an app on SQLite needs it: cli/toolchain.rb)
+      steps << ["sqlite", "skip", in_app ? "not used: the app's databases are not SQLite" : "installed when an app on SQLite needs it"]
     else
-      check_add(probs, "sqlite", "", "", "", "the vendored SQLite is not compiled yet (#{sqlite_dir})", "rusp check --fix")
+      check_add(probs, "sqlite", "", "", "", "SQLite, the app's database, is not #{toolchain ? "installed" : "compiled"} yet (#{sqlite_dir})", "rusp check --fix")
       steps << ["sqlite", "FAIL", "not built"]
     end
     usable
@@ -758,6 +777,9 @@ module RuspCLI
 
   #: (Array[String]) -> void
   def self.check_command(args)
+    $rusp_check_all = args.include?("--all")
+    i = args.index("--from")
+    $rusp_toolchain_from = File.expand_path(args[i + 1].to_s) if i && !args[i + 1].to_s.empty?
     json = args.include?("--json")
     deep = args.include?("--deep") # Spinel's analysis and the gem probes (slow: rusp build runs them anyway)
     in_app = File.exist?("config/routes.rb")
@@ -796,7 +818,7 @@ module RuspCLI
       else
         File.delete(CHECK_FILE) if File.exist?(CHECK_FILE)
         ENV["SPINEL"] = spinel_bin
-        out = IO.popen([RUSP_CLI, "build", "--check"] + (deep ? ["--deep"] : [""].first(0)), err: [:child, :out]) { |io| io.read }.to_s
+        out = IO.popen(self_command + ["build", "--check"] + (deep ? ["--deep"] : [""].first(0)), err: [:child, :out]) { |io| io.read }.to_s
         rows = File.exist?(CHECK_FILE) ? File.read(CHECK_FILE).lines.map { |l| l.chomp.split("\t", -1) } : [[""]].first(0)
         rows.each do |r|
           next if gem_trouble && r[4].to_s.start_with?("gems refused")
