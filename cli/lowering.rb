@@ -297,6 +297,7 @@ module RuspCLI
         blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
         blocks = lower_mattr(blocks) if blocks.match?(/^\s*(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_openssl(blocks) if ossl
+        blocks = lower_class_settings(blocks)
         next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || src.include?("initializer") || blocks != src
         if defined.empty?
           files.each { |x| lower_constants(File.read(x).lines).each { |c| defined << c[0].to_s } }
@@ -418,6 +419,56 @@ module RuspCLI
   # instance: ActiveSupport::CurrentAttributes.instance). Adds the class to
   # `classes`.
   #: (String, Array[String]) -> String
+  # ---- a superclass named by a module setting --------------------------------
+  #
+  # `class BaseController < MyGem.parent_controller.constantize`: Spinel
+  # needs a superclass it can name. A module setting with a literal class
+  # name (`mattr_accessor :parent_controller` with `@@parent_controller =
+  # "ApplicationController"`, or `default: "..."`), which the app's
+  # initializers may set to another literal (`config.parent_controller =
+  # "X"`), names it at build time.
+
+  $rusp_cli_class_settings = [["", ""]].first(0) # ["MyGem.parent_controller", "ApplicationController"]
+
+  #: (Array[String], Array[String]) -> void
+  def self.lower_class_settings_read(gem_files, app_files)
+    out = [["", ""]].first(0)
+    gem_files.each do |f|
+      next unless File.file?(f)
+      mod = ""
+      File.read(f).each_line do |l|
+        code = gen_strip_comment(l.chomp)
+        if (m = code.match(/\A(module|class)\s+([A-Z]\w*)\b/))
+          mod = m[2].to_s if mod.empty?
+        end
+        next if mod.empty?
+        v = code.match(/\A\s*@@(\w+)\s*=\s*["']([A-Z][\w:]*)["']\s*\z/) || code.match(/\A\s*mattr_\w+\s+:(\w+),\s*default:\s*["']([A-Z][\w:]*)["']/)
+        out << ["#{mod}.#{v[1]}", v[2].to_s] unless v.nil?
+      end
+    end
+    app_files.each do |f|
+      next unless File.file?(f)
+      File.read(f).each_line do |l|
+        m = gen_strip_comment(l.chomp).match(/\A\s*\w+\.(\w+)\s*=\s*["']([A-Z][\w:]*)["']\s*\z/)
+        next if m.nil?
+        out.each { |e| e[1] = m[2].to_s if e[0].end_with?(".#{m[1]}") }
+      end
+    end
+    $rusp_cli_class_settings = out
+  end
+
+  # The superclass of each `class X < Mod.setting.constantize` line, named.
+  #: (String) -> String
+  def self.lower_class_settings(src)
+    return src if $rusp_cli_class_settings.empty? || !src.include?("constantize")
+    src.lines.map do |l|
+      m = l.match(/\A(\s*class\s+[\w:]+\s*<\s*)([A-Z][\w:]*\.\w+)\.(?:rusp_)?constantize\b(.*)\z/m)
+      next l if m.nil?
+      e = $rusp_cli_class_settings.find { |x| x[0] == m[2].to_s }
+      e.nil? ? l : "#{m[1]}#{e[1]}#{m[3]}"
+    end.join
+  end
+
   # `mattr_accessor :a, :b` (and mattr_reader / mattr_writer, cattr_*, with
   # `default:`) in a module or class body: on the same line, the class
   # variables and their readers and writers -- on the module and, unless

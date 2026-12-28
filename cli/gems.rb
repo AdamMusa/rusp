@@ -1995,6 +1995,12 @@ module RuspCLI
     $rusp_cli_cext_links = [""].first(0)
     found.each { |g| g.cext_links.each { |a| $rusp_cli_cext_links << a } }
     gems_scan(found, gems_app_sources(root))
+    gem_files = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      g.require_paths.each { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")).each { |f| gem_files << f } }
+    end
+    lower_class_settings_read(gem_files, Dir.glob(File.join(root, "config/initializers/*.rb")).sort)
     lower_gems(found) # hook mixins and Zeitwerk loaders resolved at build time (cli/lowering.rb)
     gems_engine_roots(found)
     $rusp_cli_ctrl_roots = lower_controller_roots(gems_app_sources(root))

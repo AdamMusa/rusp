@@ -3825,7 +3825,7 @@ module RuspCLI
       heredoc = ""
       # (callbacks, handlers and etags given as blocks read as the methods
       # the build makes of them: cli/lowering.rb)
-      lower_controller_blocks(File.read(f), cb_key(f)).each_line do |raw|
+      lower_controller_blocks(lower_class_settings(File.read(f)), cb_key(f)).each_line do |raw|
         line = raw.chomp
         unless heredoc.empty?
           heredoc = "" if line.strip == heredoc
@@ -4531,7 +4531,7 @@ module RuspCLI
         # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
         # (a controller's below, with its blocks lowered)
         src = File.read(f)
-        out = rt_rewrite(src, f)
+        out = rt_rewrite(lower_class_settings(src), f) # (a superclass named by a module setting: cli/lowering.rb)
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))
@@ -4543,7 +4543,7 @@ module RuspCLI
         # relation chains on a model class: built once per worker (gen_class_sites);
         # plain `render json: x` calls without render's keyword handling (gen_render_json)
         src = File.read(f)
-        low = lower_controller_blocks(src, cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
+        low = lower_controller_blocks(lower_class_settings(src), cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
         out = uses_db ? gen_class_sites(rt_rewrite(low, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(low, f)
         out = gen_render_json(out)
         if out != src
