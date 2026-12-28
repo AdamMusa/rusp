@@ -123,7 +123,7 @@ module Rusp
       Record.ensure_search_indexes!
       file = RuspSeeds.run
       blocks = Rusp.seed!
-      puts file || blocks > 0 ? "seeded" : "no db/seeds.rb"
+      puts file || blocks > 0 ? "seeded" : "nothing to seed: write db/seeds.rb (e.g. Post.create!(title: \"Hello\")), then run rusp db:seed again"
       puts "#{blocks} seed block(s) run" if blocks > 0
     end
 

@@ -30,7 +30,8 @@ Minitest.after_run { FileUtils.rm_rf(WORK) }
 
 def rusp(*args, env: {}, dir: APP)
   out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_ENV" => nil }.merge(env), RUSP, *args, chdir: dir)
-  [out.lines.reject { |l| l.include?("define_method") }.join, st]
+  # (without the time every command ends with on standard error)
+  [out.lines.reject { |l| l.include?("define_method") || l.match?(/\A(done in|failed after) \d[\dms. ]*\n\z/) }.join, st]
 end
 
 def rusp!(*args, env: {}, dir: APP)
@@ -376,10 +377,17 @@ class RailsCommandsTest < Minitest::Test
   def test_j_db_tasks_on_sqlite
     env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3"), "RUSP_SKIP_SPINEL_CHECK" => "1" }
     bin = ->(*a) { rusp(*a, env: env)[0] }
+    # rusp new writes no db/seeds.rb: db:seed says what to write, and succeeds
+    refute File.exist?(File.join(APP, "db/seeds.rb"))
+    assert_match "nothing to seed: write db/seeds.rb", rusp!("db:seed", env: env)
     File.write(File.join(APP, "db/seeds.rb"), "Post.create!(title: \"Seeded\", body: \"b\")\nputs \"seeded \#{Post.count}\"\n")
     out = rusp!("db:migrate:reset", env: env)
     assert_match "dropped", out
     assert_match(/^== \d+ CreatePosts: migrated \(\d+\.\d{4}s\) =+$/, out)
+    # the banner, then the operation, then its statements' log lines
+    sql = out.index("CREATE TABLE IF NOT EXISTS \"posts\"")
+    assert_operator out.index("CreatePosts: migrating"), :<, sql if sql
+    assert_operator out.index("-- create_table(:posts)"), :<, sql if sql
     refute_match(/^seeded/, out) # (a Spinel warning of the build may say "seeded signature")
     assert_match(/up\s+\d+\s+create posts/, bin.call("db:migrate:status"))
     assert_match(/^== \d+ CreatePosts: reverting =+\n-- drop_table\(:posts\)\n   -> /, bin.call("db:rollback"))
