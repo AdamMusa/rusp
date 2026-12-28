@@ -287,7 +287,12 @@ module RuspCLI
     decl_sources = [""].first(0)
     found.each do |g|
       next if g.bundled || g.dir.empty?
-      g.require_paths.each { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")).each { |f| decl_sources << f } }
+      # (the files the program loads: a generator's `module X` is not the program's)
+      if g.paths.empty?
+        g.require_paths.each { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")).each { |f| decl_sources << f unless f.include?("/generators/") } }
+      else
+        g.paths.each { |f| decl_sources << f }
+      end
     end
     Dir.glob("{app,lib,config}/**/*.rb").each { |f| decl_sources << f }
     Dir.glob(File.join(RUSP_HOME, "lib", "**/*.rb")).each { |f| decl_sources << f } # (Rusp's own, the API names it declares)
