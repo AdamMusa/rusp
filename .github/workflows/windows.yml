@@ -26,6 +26,10 @@ on:
         description: "only Spinel and Fluxpinel (with spinel_ref: work on Spinel's Windows port)"
         type: boolean
         default: false
+      bench:
+        description: "hello's requests a second, here and on a Linux runner (for information)"
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -308,6 +312,43 @@ jobs:
             taskkill //F //IM hello-debug.exe > /dev/null 2>&1 || true
           fi
           [ -n "$ok" ]
+      - name: "hello's requests a second (one event loop, then the default), for information"
+        if: inputs.bench && steps.hello.outcome == 'success'
+        continue-on-error: true
+        run: |
+          cat > "$W/load.rb" <<'EOF'
+          # N GET / over C keep-alive HTTP/1.1 connections: requests a second
+          require "socket"
+          port, n, conns = ARGV[0].to_i, ARGV[1].to_i, (ARGV[2] || 16).to_i
+          req = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+          t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          conns.times.map do
+            Thread.new do
+              s = TCPSocket.new("127.0.0.1", port)
+              (n / conns).times do
+                s.write(req)
+                head = +""
+                head << s.readpartial(4096) until head.include?("\r\n\r\n")
+                h, body = head.split("\r\n\r\n", 2)
+                len = h[/content-length:\s*(\d+)/i, 1].to_i
+                body << s.readpartial(4096) while body.bytesize < len
+              end
+              s.close
+            end
+          end.each(&:join)
+          puts (n / (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)).round
+          EOF
+          cd "$W"
+          for mode in one default; do
+            if [ "$mode" = one ]; then env="RUSP_WORKERS=0 RUSP_THREADS=1"; else env=""; fi
+            env $env PORT=3990 SECRET_KEY_BASE="$(printf '%064d' 0)" ./hello.exe > "logs/bench-$mode.log" 2>&1 &
+            pid=$!
+            sleep 3
+            ruby load.rb 3990 5000 16 > /dev/null
+            echo "windows hello, $mode: $(ruby load.rb 3990 50000 16) req/s" | tee -a logs/bench.txt
+            kill "$pid" 2>/dev/null || true
+            sleep 2
+          done
       - name: "rusp new, scaffold, db:migrate, build, serve (/, /up, /posts)"
         if: ${{ !inputs.spinel_only }}
         id: app
@@ -400,3 +441,58 @@ jobs:
             _windows/logs
             pkg/*.json
           if-no-files-found: ignore
+
+  # The same measurement on a Linux runner (for information): hello built
+  # by the rusp command at the pin, one event loop, then the default.
+  bench-linux:
+    name: hello's requests a second on Linux (for comparison)
+    if: inputs.bench
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+      - name: Linux packages
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y build-essential libffi-dev libssl-dev zlib1g-dev pkg-config
+      - name: Spinel at the pin, the rusp command, hello
+        run: |
+          git clone -q "$(sed -n 2p SPINEL_VERSION)" "$RUNNER_TEMP/spinel"
+          (cd "$RUNNER_TEMP/spinel" && git -c advice.detachedHead=false checkout -q "$(sed -n 1p SPINEL_VERSION)" && make deps > /dev/null && make -j"$(nproc)" > /dev/null)
+          SPINEL="$RUNNER_TEMP/spinel/spinel" sh cli/build.sh > /dev/null
+          SPINEL="$RUNNER_TEMP/spinel/spinel" bin/rusp build examples/hello/app.rb -o "$RUNNER_TEMP/hello" > /dev/null
+      - name: "hello's requests a second (one event loop, then the default)"
+        run: |
+          cat > "$RUNNER_TEMP/load.rb" <<'EOF'
+          require "socket"
+          port, n, conns = ARGV[0].to_i, ARGV[1].to_i, (ARGV[2] || 16).to_i
+          req = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+          t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+          conns.times.map do
+            Thread.new do
+              s = TCPSocket.new("127.0.0.1", port)
+              (n / conns).times do
+                s.write(req)
+                head = +""
+                head << s.readpartial(4096) until head.include?("\r\n\r\n")
+                h, body = head.split("\r\n\r\n", 2)
+                len = h[/content-length:\s*(\d+)/i, 1].to_i
+                body << s.readpartial(4096) while body.bytesize < len
+              end
+              s.close
+            end
+          end.each(&:join)
+          puts (n / (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)).round
+          EOF
+          for mode in one default; do
+            if [ "$mode" = one ]; then env="RUSP_WORKERS=0 RUSP_THREADS=1"; else env=""; fi
+            env $env PORT=3990 SECRET_KEY_BASE="$(printf '%064d' 0)" "$RUNNER_TEMP/hello" > /dev/null 2>&1 &
+            pid=$!
+            sleep 3
+            ruby "$RUNNER_TEMP/load.rb" 3990 5000 16 > /dev/null
+            echo "linux hello, $mode: $(ruby "$RUNNER_TEMP/load.rb" 3990 50000 16) req/s"
+            kill "$pid"; sleep 2
+          done
