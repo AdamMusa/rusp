@@ -304,7 +304,7 @@ class SecurityTest < Rusp::TestCase
     m = Rusp::Multipart.parse(ok, "B")
     files = Dir.children(dir)
     assert_equal 1, files.size
-    assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8)
+    assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8) unless RUBY_PLATFORM.include?("mingw") # (Windows: no POSIX modes)
     m.cleanup
     bad = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n#{big}\r\n--B\r\nX: y\r\n\r\nno name\r\n--B--\r\n"
     assert_raises(Rusp::BadRequest) { Rusp::Multipart.parse(bad, "B") }

@@ -2,9 +2,12 @@
    rusp_watch, rusp_wait in lib/rusp/server/native.rb) over poll(), which
    Spinel's Windows layer answers for its socket descriptors with WSAPoll.
    Level-triggered, as the loop uses epoll; EPOLLEXCLUSIVE is accepted and
-   means nothing (one process: no herd to keep apart). Each wait walks
+   means nothing (one process: no herd to keep apart). As epoll forgets a
+   descriptor once it is closed, a set drops one that poll() reports
+   invalid (POLLNVAL), and an add of a number it still holds (closed and
+   handed out again) replaces it. Each wait walks
    every watched descriptor: right for development and a small site
-   (docs/windows-native.md, step 3, for thousands of connections).
+   (docs/windows.md: wepoll, for thousands of connections).
 
    Only a Windows build reaches this file: `rusp build` there puts
    lib/rusp/win32 first on the include path. */
@@ -80,8 +83,8 @@ static inline int epoll_ctl(int epfd, int op, int fd, struct epoll_event *ev) {
   if (!s) return -1;
   int i = 0;
   while (i < s->n && s->pfd[i].fd != fd) i++;
+  if (op == EPOLL_CTL_ADD && i < s->n) op = EPOLL_CTL_MOD; /* the number of a closed descriptor, handed out again */
   if (op == EPOLL_CTL_ADD) {
-    if (i < s->n) { errno = EEXIST; return -1; }
     if (s->n == s->cap) {
       int cap = s->cap ? s->cap * 2 : 64;
       struct pollfd *p = (struct pollfd *)realloc(s->pfd, sizeof *p * (size_t)cap);
@@ -126,6 +129,14 @@ static inline int epoll_wait(int epfd, struct epoll_event *out, int max, int tim
   }
   int r = poll(s->pfd, (nfds_t)s->n, timeout_ms);
   if (r <= 0) return r;
+  /* closed descriptors leave the set (epoll forgets them at their close) */
+  for (int i = s->n - 1; i >= 0; i--) {
+    if (!(s->pfd[i].revents & POLLNVAL)) continue;
+    s->n--;
+    s->pfd[i] = s->pfd[s->n];
+    s->data[i] = s->data[s->n];
+  }
+  if (s->n == 0) return 0;
   int got = 0, n = s->n, start = s->next % n;
   for (int k = 0; k < n && got < max; k++) {
     int i = (start + k) % n;

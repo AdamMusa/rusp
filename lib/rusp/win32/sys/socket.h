@@ -3,7 +3,7 @@
    that lib/rusp/server/elastic.rb compiles. Windows sends no descriptor
    that way: Spinel's sendmsg sends the data and drops the control part,
    and a Windows build serves in one process, where elastic workers never
-   hand a connection over (docs/windows-native.md, step 4, for
+   hand a connection over (docs/windows.md, worker processes, for
    WSADuplicateSocket). Only a Windows build reaches this file
    (lib/rusp/win32 on its include path). */
 #include_next <sys/socket.h>
