@@ -1626,6 +1626,8 @@ module Rusp
          something changed (and once a second while children report
          heartbeats): 1 published, 0 nothing to do, -1 the file could not
          be written. */
+      /* The next rusp_sv_pub_tree publishes even if nothing changed. */
+      long rusp_sv_touch(void) { sv_dirty = 1; return 0; }
       long rusp_sv_pub_tree(long port, const char *path) {
         int64_t now = sv_now_ms();
         if (!sv_dirty && !(sv_hb && now - sv_pub_ms >= 1000)) return 0;

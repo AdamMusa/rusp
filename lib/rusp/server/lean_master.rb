@@ -111,6 +111,7 @@ module Rusp
       long rusp_sv_wbeat(long base, long slot, long now);
       long rusp_sv_task_release_pid(long base, long pid);
       long rusp_sv_pub_tree(long lm_port, const char *path);
+      long rusp_sv_touch(void);
       long rusp_sv_reexec_check(const char *interp, const char *bin);
       long rusp_sv_reexec(const char *interp, const char *bin, long lm_lfd, const char *pids, const char *args);
       /* elastic.rb */
@@ -356,6 +357,12 @@ module Rusp
       static pid_t lm_c0_pid;
       static int lm_c0_waiting;
       static char lm_status_path[1024];
+      /* The state file is first written a second after the start: creating
+         it and removing it at the stop cost ~1 M instructions, a fifth of
+         the master's start, for a file nothing reads in the first second
+         (the shared mapping is current from the start). */
+      #define LM_FILE_AFTER_MS 1000
+      static long lm_file_at, lm_file_on;
 
       static void lm_kid_add(pid_t p, long idx) { if (lm_nkids < LM_MAX_WORKERS * 2) { lm_kid_pid[lm_nkids] = p; lm_kid_idx[lm_nkids++] = idx; } }
       static long lm_kid_take(pid_t p) {
@@ -572,8 +579,13 @@ module Rusp
       static long lm_quiet_sleep_ms(void) {
         if (lm_web_failed()) return 50;
         for (long j = 0; j < lm_n_workers; j++) if (lm_slot_pid[j] == 0 && !lm_slot_free(j)) return 50;
-        if (lm_jobs_started || lm_nkids > lm_live_workers()) return 1000;
-        return lm_ckpt == 1 ? 5000 : -1; /* (the checkpointer's look at the WAL) */
+        long ms = lm_jobs_started || lm_nkids > lm_live_workers() ? 1000 : lm_ckpt == 1 ? 5000 : -1; /* (the checkpointer's look at the WAL) */
+        if (!lm_file_on && lm_status_path[0]) { /* (awake for the state file's first write) */
+          long left = lm_file_at - rusp_now_ms();
+          if (left < 1) left = 1;
+          if (ms < 0 || ms > left) ms = left;
+        }
+        return ms;
       }
       static void lm_od_wait(void) {
         if (lm_live_workers() > 0 || lm_web_failed() || !lm_slot_free(0)) {
@@ -612,7 +624,7 @@ module Rusp
         lm_log(1, m);
         if (lm_c0_waiting) { char x = 'X'; ssize_t w = write(lm_ctl, &x, 1); (void)w; }
         while (waitpid(lm_c0_pid, &st, 0) < 0 && errno == EINTR) {}
-        if (lm_status_path[0]) unlink(lm_status_path);
+        if (lm_status_path[0] && lm_file_on) unlink(lm_status_path);
         _exit(1);
       }
 
@@ -650,7 +662,12 @@ module Rusp
       }
 
       static void lm_publish(void) {
-        if (rusp_sv_pub_tree(lm_port, lm_status_path) >= 0 || lm_status_failed) return;
+        const char *path = lm_status_path;
+        if (!lm_file_on && path[0]) {
+          if (lm_stopping || rusp_now_ms() < lm_file_at) path = ""; /* (the mapping only) */
+          else { lm_file_on = 1; rusp_sv_touch(); }
+        }
+        if (rusp_sv_pub_tree(lm_port, path) >= 0 || lm_status_failed) return;
         char m[1200]; snprintf(m, sizeof m, "supervision: cannot write %s; `supervisor` will not see this server", lm_status_path);
         lm_log(1, m);
         lm_status_failed = 1;
@@ -781,6 +798,7 @@ module Rusp
         snprintf(lm_wal, sizeof lm_wal, "%s", rusp_lm_sv(LS_WAL));
         if (lm_spread_at < 1) lm_spread_at = 1;
         snprintf(lm_status_path, sizeof lm_status_path, "%s", rusp_lm_sv(LS_STATUS));
+        lm_file_at = rusp_now_ms() + LM_FILE_AFTER_MS;
         lm_eager_boot = lm_eager;
         rusp_sv_sigchld(lm_wake_w); /* (a child's death wakes the loop) */
         rusp_sv_init(lm_svb, rusp_lm_iv(LK_STALL_MS), 0, rusp_lm_iv(LK_CRASH), rusp_lm_iv(LK_DBST), rusp_lm_iv(LK_RETIRE),
@@ -859,7 +877,7 @@ module Rusp
         }
         if (lm_shutdown_on) rusp_sv_shutdown_step();
         lm_publish();
-        if (lm_status_path[0]) unlink(lm_status_path);
+        if (lm_status_path[0] && lm_file_on) unlink(lm_status_path);
         lm_log(1, "all workers stopped");
         if (lm_db_failed) { lm_log(1, "database setup failed; not starting"); _exit(1); }
         lm_log(1, "shut down cleanly");

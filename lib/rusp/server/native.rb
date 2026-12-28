@@ -612,37 +612,69 @@ module Rusp
         h->env_len = (int64_t)k;
         return (long)k;
       }
+      /* Names hashed into a table of entry numbers + 1 (0: empty): the
+         master compares ~100 variables against ~100 once, and pairwise
+         that was ~0.5 M instructions of every start. */
+      #define RUSP_ENV_SLOTS 1024
+      static uint64_t rusp_env_hash(const char *s, size_t n) {
+        uint64_t h = 1469598103934665603ULL;
+        for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+        return h;
+      }
+      static size_t rusp_env_name_len(const char *e) { const char *eq = strchr(e, '='); return eq ? (size_t)(eq - e) : strlen(e); }
+      /* the entry of `tab` (entries ents) named name[0, n), or -1 */
+      static long rusp_env_find(const int *tab, const char *const *ents, const char *name, size_t n) {
+        for (uint64_t i = rusp_env_hash(name, n) & (RUSP_ENV_SLOTS - 1); tab[i]; i = (i + 1) & (RUSP_ENV_SLOTS - 1)) {
+          const char *e = ents[tab[i] - 1];
+          if (strncmp(e, name, n) == 0 && e[n] == '=') return tab[i] - 1;
+        }
+        return -1;
+      }
+      static void rusp_env_add(int *tab, const char *const *ents, long k) {
+        uint64_t i = rusp_env_hash(ents[k], rusp_env_name_len(ents[k])) & (RUSP_ENV_SLOTS - 1);
+        while (tab[i]) i = (i + 1) & (RUSP_ENV_SLOTS - 1);
+        tab[i] = (int)k + 1;
+      }
       long rusp_lm_env_apply(void) {
         if (!rusp_lm_arena) return 0;
         rusp_shm_handoff *h = rusp_shm_ho();
         if (h->env_len <= 0) return 0;
-        /* names not in the saved block are removed (RUSP_LISTEN_FD, ...) */
-        for (;;) {
-          int gone = 0;
-          for (char **e = environ; *e; e++) {
-            const char *eq = strchr(*e, '=');
-            size_t nl = eq ? (size_t)(eq - *e) : strlen(*e);
-            int found = 0;
-            for (int64_t k = 0; k < h->env_len; k += (int64_t)strlen(h->env + k) + 1)
-              if (strncmp(h->env + k, *e, nl) == 0 && h->env[k + (int64_t)nl] == '=') { found = 1; break; }
-            if (!found) {
-              char name[256];
-              if (nl >= sizeof name) continue;
-              memcpy(name, *e, nl); name[nl] = 0;
-              unsetenv(name);
-              gone = 1;
-              break;
-            }
-          }
-          if (!gone) break;
+        static const char *saved[RUSP_ENV_SLOTS / 2], *mine[RUSP_ENV_SLOTS / 2];
+        static int stab[RUSP_ENV_SLOTS], mtab[RUSP_ENV_SLOTS];
+        long ns = 0, nm = 0;
+        for (int64_t k = 0; k < h->env_len && ns < RUSP_ENV_SLOTS / 2; k += (int64_t)strlen(h->env + k) + 1) saved[ns++] = h->env + k;
+        for (char **e = environ; *e && nm < RUSP_ENV_SLOTS / 2; e++) mine[nm++] = *e;
+        memset(stab, 0, sizeof stab); memset(mtab, 0, sizeof mtab);
+        for (long k = 0; k < ns; k++) rusp_env_add(stab, saved, k);
+        for (long k = 0; k < nm; k++) rusp_env_add(mtab, mine, k);
+        /* names not in the saved block are removed (RUSP_LISTEN_FD, ...);
+           collected first, as unsetenv moves environ's entries */
+        static long gone[RUSP_ENV_SLOTS / 2];
+        long ng = 0;
+        for (long k = 0; k < nm; k++) {
+          size_t n = rusp_env_name_len(mine[k]);
+          if (n < 256 && rusp_env_find(stab, saved, mine[k], n) < 0) gone[ng++] = k;
         }
-        for (int64_t k = 0; k < h->env_len; k += (int64_t)strlen(h->env + k) + 1) {
-          const char *v = h->env + k, *eq = strchr(v, '=');
-          if (!eq || (size_t)(eq - v) >= 256) continue;
+        /* new or changed values: setenv (it may replace entries of mine, so after the comparisons) */
+        static long chg[RUSP_ENV_SLOTS / 2];
+        long nc = 0;
+        for (long k = 0; k < ns; k++) {
+          const char *eq = strchr(saved[k], '=');
+          if (!eq || (size_t)(eq - saved[k]) >= 256) continue;
+          long m = rusp_env_find(mtab, mine, saved[k], (size_t)(eq - saved[k]));
+          if (m < 0 || strcmp(mine[m] + (eq - saved[k]) + 1, eq + 1) != 0) chg[nc++] = k;
+        }
+        for (long i = 0; i < ng; i++) { /* (unsetenv frees only the entry it removes) */
+          char name[256];
+          size_t n = rusp_env_name_len(mine[gone[i]]);
+          memcpy(name, mine[gone[i]], n); name[n] = 0;
+          unsetenv(name);
+        }
+        for (long i = 0; i < nc; i++) {
+          const char *v = saved[chg[i]], *eq = strchr(v, '=');
           char name[256];
           memcpy(name, v, (size_t)(eq - v)); name[eq - v] = 0;
-          const char *cur = getenv(name);
-          if (!cur || strcmp(cur, eq + 1) != 0) setenv(name, eq + 1, 1);
+          setenv(name, eq + 1, 1);
         }
         return 1;
       }

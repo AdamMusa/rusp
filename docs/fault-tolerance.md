@@ -340,7 +340,8 @@ are rolled back by the database.
 `bin/<app> supervisor` (or `rusp supervisor` in development) prints the
 running server's tree, from the state file the master keeps
 (`tmp/supervisor.txt` in its working directory, `RUSP_SUPERVISOR_FILE` to
-move it, `""` for none):
+move it, `""` for none; a master in C writes it from a second after the
+start):
 
 ```
 Supervision tree: master pid 4242, port 3000, up 2h 05m
