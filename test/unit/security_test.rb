@@ -291,7 +291,10 @@ class SecurityTest < Rusp::TestCase
   end
 
   def test_multipart_temp_files_are_private_and_removed_on_errors
-    dir = "/private/tmp/rusp-unit-uploads-" + SecureRandom.hex(4)
+    base = ENV["TMPDIR"].to_s
+    base = ENV["TEMP"].to_s if base.empty? # (Windows)
+    base = "/tmp" if base.empty?
+    dir = base.chomp("/") + "/rusp-unit-uploads-" + SecureRandom.hex(4)
     Dir.mkdir(dir)
     old = ENV["TMPDIR"]
     ENV["TMPDIR"] = dir
