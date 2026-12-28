@@ -20,6 +20,11 @@
 # `rusp build` compiles this in for development builds, or when
 # config/telemetry.rb says `dashboard true`.
 require_relative "report"
+require_relative "os_data"
+require_relative "../server/peer"
+require_relative "../routing/mounts"
+
+$rusp_dashboard_mounted = false # config/routes.rb mounts Rusp::Dashboard (`rusp build` sets it before config/app.rb runs)
 
 module Rusp
   DASHBOARD_AUTH = []
@@ -48,7 +53,7 @@ module Rusp
   module Dashboard
     PAGES = [["home", "Home"], ["metrics", "Metrics"], ["requests", "Requests"], ["traces", "Traces"],
              ["database", "Database"], ["websockets", "WebSockets"], ["cache", "Cache"], ["logs", "Logs"],
-             ["errors", "Errors"], ["jobs", "Jobs"], ["supervision", "Supervision"]]
+             ["errors", "Errors"], ["jobs", "Jobs"], ["supervision", "Supervision"], ["os", "OS data"]]
     # The mount path, without a trailing slash.
     def self.base
       if DASHBOARD_STATE[0] == 0
@@ -108,7 +113,7 @@ module Rusp
     # Draws the routes (once) when the dashboard is on for this process:
     # development, or access configured. Called after config/app.rb.
     def self.mount!
-      return if DASHBOARD_STATE[0] == 1
+      return if DASHBOARD_STATE[0] == 1 || $rusp_dashboard_mounted
       return unless ENV["RUSP_DASHBOARD"] != "0" && configured?
       b = Dashboard.base # (reads RUSP_DASHBOARD_PATH while not yet mounted)
       DASHBOARD_STATE[0] = 1
@@ -141,7 +146,15 @@ module Rusp
         c.head(:not_found)
         return false
       end
-      return true if development? && ENV["RUSP_DASHBOARD"] != "0"
+      if development? && ENV["RUSP_DASHBOARD"] != "0"
+        # open in development to clients on this machine (Rusp::Peer); others
+        # need the rules production needs, and without any get 404
+        return true if Rusp.dev_client?(c.request)
+        if DASHBOARD_AUTH.empty? && basic_credentials[1].to_s.empty?
+          c.head(:not_found)
+          return false
+        end
+      end
       cred = basic_credentials
       unless cred[1].to_s.empty?
         given = c.http_basic_credentials
@@ -169,6 +182,52 @@ module Rusp
     # rusp/dashboard_db mounts /rusp/jobs with the dashboard.
     def self.mount_jobs_api
       nil
+    end
+
+    # ---- mounted from config/routes.rb ----------------------------------------------------
+
+    # Rules from Rusp::Dashboard.authenticate_with (the mounted dashboard).
+    HOOKS = []
+
+    # `mount Rusp::Dashboard => "/dashboard"` (RUSP_DASHBOARD_PATH moves it,
+    # RUSP_DASHBOARD=0 turns it off). Access: RuspDashboardController's
+    # before_action (signed-in admins, the app's authenticate_with rules,
+    # or everyone with config.dashboard.public).
+    #: (Rusp::Router, String) -> void
+    def self.rusp_mount(r, at)
+      env = ENV["RUSP_DASHBOARD_PATH"].to_s
+      b = Rusp.tool_path(env.empty? ? at : env, "/dashboard")
+      DASHBOARD_PATH[0] = b
+      return if ENV["RUSP_DASHBOARD"] == "0"
+      DASHBOARD_STATE[0] = 1
+      Telemetry.enable!
+      Rusp.tool_warn_public("the dashboard", b, "config.dashboard.public") if Dashboard.public?
+      r.cable b + "/cable"
+      r.get b, to: "rusp_dashboard#index"
+      r.get b + "/data/:page", to: "rusp_dashboard#data"
+      r.get b + "/traces/:id", to: "rusp_dashboard#trace"
+      r.get b + "/jobs/:id", to: "rusp_dashboard#job"
+      r.post b + "/jobs/retry_all", to: "rusp_dashboard#retry_all"
+      r.post b + "/jobs/discard_all", to: "rusp_dashboard#discard_all"
+      r.post b + "/jobs/:id/retry", to: "rusp_dashboard#retry_job"
+      r.post b + "/jobs/:id/discard", to: "rusp_dashboard#discard_job"
+      r.post b + "/queues/:queue/pause", to: "rusp_dashboard#pause_queue"
+      r.post b + "/queues/:queue/resume", to: "rusp_dashboard#resume_queue"
+      r.get b + "/:page", to: "rusp_dashboard#show_page"
+      nil
+    end
+
+    # Rusp::Dashboard.authenticate_with { |controller| ... }: who may see
+    # the mounted dashboard, instead of the default (a signed-in admin).
+    # Several rules must all pass.
+    def self.authenticate_with(&block)
+      HOOKS << block
+      nil
+    end
+
+    # config.dashboard.public = true (RUSP_DASHBOARD_PUBLIC=1).
+    def self.public?
+      ENV["RUSP_DASHBOARD_PUBLIC"] == "1"
     end
 
     # ---- formatting ---------------------------------------------------------------------
@@ -395,9 +454,81 @@ module Rusp
              when "errors" then page_errors(o)
              when "jobs" then o["job"].to_s.empty? ? Dashboard.page_jobs(o) : Dashboard.page_job(o)
              when "supervision" then page_supervision(o)
+             when "os" then page_os(o)
              else page_home(o)
              end
       "<span class=\"clock\">#{h(Time.now.strftime("%H:%M:%S"))}</span>" + body
+    end
+
+    # The machine: CPUs, load, memory, swap, the disk the app runs from,
+    # and every server process with its memory, CPU and open sockets.
+    def self.page_os(o)
+      hp = procs_and_head
+      head = hp[0]
+      procs = hp[1]
+      mem = OSData.memory_kb
+      disk = OSData.disk_kb(".")
+      swap = OSData.swap_used_kb
+      out = +"<h1>OS data</h1><div class=\"cards\">"
+      out << card("OS", "#{TelemetryReport.str(head, 4)} #{TelemetryReport.str(head, 5)}")
+      out << card("Arch / CPUs", "#{TelemetryReport.str(head, 6)} / #{TelemetryReport.str(head, 10)}")
+      out << card("Load (1, 5, 15 min)", "#{TelemetryReport.str(head, 7)} #{TelemetryReport.str(head, 8)} #{TelemetryReport.str(head, 9)}")
+      out << card("Memory", mem[0] > 0 ? bytes(mem[0] * 1024) : "?")
+      out << card("Memory available", mem[1] >= 0 ? bytes(mem[1] * 1024) : "?")
+      out << card("Memory used", mem[0] > 0 && mem[1] >= 0 ? "#{((mem[0] - mem[1]) * 100.0 / mem[0]).round(1)}%" : "?")
+      out << card("Swap used", swap >= 0 ? bytes(swap * 1024) : "?")
+      out << card("Disk", disk[0] > 0 ? bytes(disk[0] * 1024) : "?")
+      out << card("Disk free", disk[1] >= 0 ? bytes(disk[1] * 1024) : "?")
+      out << card("Server memory", bytes(TelemetryReport.total(procs, TelemetryReport::P_RSS)))
+      out << "</div><h2>Processes</h2><table><tr><th>Process</th><th class=\"n\">PID</th><th class=\"n\">RSS</th>" \
+             "<th class=\"n\">CPU time</th><th class=\"n\">Open sockets</th><th class=\"n\">WebSockets</th><th class=\"n\">Requests</th></tr>"
+      procs.each do |p|
+        next unless TelemetryReport.int(p, TelemetryReport::P_ALIVE) == 1
+        pid = TelemetryReport.int(p, TelemetryReport::P_PID)
+        socks = OSData.sockets(pid)
+        cpu = TelemetryReport.int(p, TelemetryReport::P_CPU_USER) + TelemetryReport.int(p, TelemetryReport::P_CPU_SYS)
+        out << "<tr><td>#{h(TelemetryReport.process_name(p))}</td><td class=\"n\">#{pid}</td>" \
+               "<td class=\"n\">#{bytes(TelemetryReport.int(p, TelemetryReport::P_RSS))}</td><td class=\"n\">#{cpu > 0 ? dur(cpu.to_f) : "-"}</td>" \
+               "<td class=\"n\">#{socks >= 0 ? socks.to_s : "-"}</td><td class=\"n\">#{TelemetryReport.int(p, TelemetryReport::P_WS_OPEN)}</td>" \
+               "<td class=\"n\">#{num(TelemetryReport.int(p, TelemetryReport::P_REQ))}</td></tr>"
+      end
+      out << "</table><p class=\"muted\">Open sockets count each process's TCP connections (HTTP keep-alive and WebSockets), " \
+             "its listening socket and its channel to the supervisor.</p>"
+      out
+    end
+
+    # GET <path>/data/<page>: the numbers of a page as JSON.
+    #: (String) -> Hash[String, untyped]
+    def self.data_json(page)
+      hp = procs_and_head
+      head = hp[0]
+      procs = hp[1]
+      list = procs.map do |p|
+        pid = TelemetryReport.int(p, TelemetryReport::P_PID)
+        alive = TelemetryReport.int(p, TelemetryReport::P_ALIVE) == 1
+        { "name" => TelemetryReport.process_name(p), "pid" => pid, "alive" => alive,
+          "rss" => TelemetryReport.int(p, TelemetryReport::P_RSS),
+          "cpu_us" => TelemetryReport.int(p, TelemetryReport::P_CPU_USER) + TelemetryReport.int(p, TelemetryReport::P_CPU_SYS),
+          "requests" => TelemetryReport.int(p, TelemetryReport::P_REQ), "errors_5xx" => TelemetryReport.int(p, TelemetryReport::P_ERR5),
+          "websockets" => TelemetryReport.int(p, TelemetryReport::P_WS_OPEN), "restarts" => TelemetryReport.int(p, TelemetryReport::P_RESTARTS),
+          "sockets" => alive ? OSData.sockets(pid) : -1 }
+      end
+      series = TelemetryReport.series(1, 60).map do |r|
+        { "t" => TelemetryReport.int(r, TelemetryReport::S_T), "requests" => TelemetryReport.int(r, TelemetryReport::S_REQ),
+          "p50_us" => TelemetryReport.int(r, TelemetryReport::S_P50), "p99_us" => TelemetryReport.int(r, TelemetryReport::S_P99) }
+      end
+      mem = OSData.memory_kb
+      disk = OSData.disk_kb(".")
+      os = { "cpus" => TelemetryReport.str(head, 10), "load" => [TelemetryReport.str(head, 7), TelemetryReport.str(head, 8), TelemetryReport.str(head, 9)],
+             "memory_kb" => mem[0], "memory_available_kb" => mem[1], "swap_used_kb" => OSData.swap_used_kb,
+             "disk_kb" => disk[0], "disk_free_kb" => disk[1] }
+      { "page" => page, "rusp" => Rusp::VERSION, "environment" => ENV["RUSP_ENV"].to_s.empty? ? "production" : ENV["RUSP_ENV"].to_s,
+        "uptime_s" => (TelemetryReport.int(head, 11) - TelemetryReport.int(head, 2)) / 1_000_000,
+        "processes" => list, "requests" => TelemetryReport.total(procs, TelemetryReport::P_REQ),
+        "sql" => TelemetryReport.total(procs, TelemetryReport::P_DB),
+        "cache_hits" => TelemetryReport.total(procs, TelemetryReport::P_HIT), "cache_misses" => TelemetryReport.total(procs, TelemetryReport::P_MISS),
+        "jobs_done" => TelemetryReport.total(procs, TelemetryReport::P_JOBS_OK), "jobs_failed" => TelemetryReport.total(procs, TelemetryReport::P_JOBS_FAIL),
+        "websockets" => TelemetryReport.total(procs, TelemetryReport::P_WS_OPEN), "os" => os, "per_second" => series }
     end
 
     def self.procs_and_head
@@ -961,7 +1092,99 @@ module Rusp
     end
   end
 
+  module Dashboard
+    # The pages and actions, shared by the built-in controller at
+    # /rusp/dashboard and the mounted one (RuspDashboardController,
+    # `mount Rusp::Dashboard => "/dashboard"`).
+    module Actions
+      def dash_index
+        rusp_dashboard_page("home")
+      end
+
+      def dash_show_page
+        name = "#{params[:page]}"
+        return head(:not_found) unless Dashboard::PAGES.any? { |p| p[0] == name }
+        rusp_dashboard_page(name)
+      end
+
+      def dash_trace
+        rusp_dashboard_page("traces", "trace", "#{params[:id]}")
+      end
+
+      def dash_job
+        rusp_dashboard_page("jobs", "job", "#{params[:id]}")
+      end
+
+      def dash_retry_job
+        ok = Dashboard.job_action("retry", "#{params[:id]}")
+        redirect_to Dashboard.base + "/jobs?state=failed", notice: ok ? "Job #{params[:id]} queued again." : "Job #{params[:id]} is not a failed job."
+      end
+
+      def dash_discard_job
+        ok = Dashboard.job_action("discard", "#{params[:id]}")
+        redirect_to Dashboard.base + "/jobs?state=" + "#{params[:state]}", notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
+      end
+
+      def dash_retry_all
+        n = Dashboard.bulk_action("retry", "#{params[:queue]}")
+        redirect_to Dashboard.base + "/jobs?state=ready", notice: "#{n} failed job(s) queued again."
+      end
+
+      def dash_discard_all
+        n = Dashboard.bulk_action("discard", "#{params[:queue]}")
+        redirect_to Dashboard.base + "/jobs?state=failed", notice: "#{n} failed job(s) discarded."
+      end
+
+      def dash_pause_queue
+        Dashboard.queue_action("pause", "#{params[:queue]}")
+        redirect_to Dashboard.base + "/jobs", notice: "Paused queue #{params[:queue]}."
+      end
+
+      def dash_resume_queue
+        Dashboard.queue_action("resume", "#{params[:queue]}")
+        redirect_to Dashboard.base + "/jobs", notice: "Resumed queue #{params[:queue]}."
+      end
+
+      # The numbers behind the pages, as JSON: GET <path>/data/<page>
+      # (home, os, processes, metrics, database, websockets, cache, jobs).
+      def dash_data
+        Telemetry.ignore_request
+        $rusp_tm_quiet = true
+        body = Dashboard.data_json("#{params[:page]}")
+        $rusp_tm_quiet = false
+        response.headers["Cache-Control"] = "no-store"
+        render json: body
+      end
+
+      def rusp_dashboard_page(name, key = "", value = "")
+        $rusp_tm_quiet = true
+        o = Params.table
+        Dashboard::OPTION_KEYS.each do |k|
+          v = "#{params[k]}"
+          o[k] = v unless v.empty?
+        end
+        o[key] = value unless key.empty?
+        csrf = "#{form_authenticity_token}"
+        o["csrf"] = csrf
+        response.headers["Cache-Control"] = "no-store"
+        if "#{params[:fragment]}" == "1"
+          html = Dashboard.render_page(name, o)
+          $rusp_tm_quiet = false
+          render html: html
+          return
+        end
+        lp = { "page" => name, "csrf" => csrf, "ts" => Time.now.to_i.to_s }
+        o.each { |k, v| lp[k] = v unless k == "csrf" }
+        live = live_render(DashboardLive, id: "rusp-dash", params: lp)
+        notice = "#{flash.notice}"
+        $rusp_tm_quiet = false
+        render html: Dashboard.layout(name, live.to_s, csrf, notice)
+      end
+    end
+  end
+
   class DashboardController < Controller
+    include Dashboard::Actions
     protect_from_forgery
 
     # Hand-written dispatch (the framework's controllers are not scanned by
@@ -977,67 +1200,19 @@ module Rusp
       rusp_dashboard_guard
       return nil if performed?
       case id
-      when 0 then index
-      when 1 then show_page
-      when 2 then trace
-      when 3 then job
-      when 4 then retry_job
-      when 5 then discard_job
-      when 6 then retry_all
-      when 7 then discard_all
-      when 8 then pause_queue
-      when 9 then resume_queue
+      when 0 then dash_index
+      when 1 then dash_show_page
+      when 2 then dash_trace
+      when 3 then dash_job
+      when 4 then dash_retry_job
+      when 5 then dash_discard_job
+      when 6 then dash_retry_all
+      when 7 then dash_discard_all
+      when 8 then dash_pause_queue
+      when 9 then dash_resume_queue
       else rusp_no_action(id)
       end
       nil
-    end
-
-    def index
-      rusp_dashboard_page("home")
-    end
-
-    def show_page
-      name = "#{params[:page]}"
-      return head(:not_found) unless Dashboard::PAGES.any? { |p| p[0] == name }
-      rusp_dashboard_page(name)
-    end
-
-    def trace
-      rusp_dashboard_page("traces", "trace", "#{params[:id]}")
-    end
-
-    def job
-      rusp_dashboard_page("jobs", "job", "#{params[:id]}")
-    end
-
-    def retry_job
-      ok = Dashboard.job_action("retry", "#{params[:id]}")
-      redirect_to Dashboard.base + "/jobs?state=failed", notice: ok ? "Job #{params[:id]} queued again." : "Job #{params[:id]} is not a failed job."
-    end
-
-    def discard_job
-      ok = Dashboard.job_action("discard", "#{params[:id]}")
-      redirect_to Dashboard.base + "/jobs?state=" + "#{params[:state]}", notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
-    end
-
-    def retry_all
-      n = Dashboard.bulk_action("retry", "#{params[:queue]}")
-      redirect_to Dashboard.base + "/jobs?state=ready", notice: "#{n} failed job(s) queued again."
-    end
-
-    def discard_all
-      n = Dashboard.bulk_action("discard", "#{params[:queue]}")
-      redirect_to Dashboard.base + "/jobs?state=failed", notice: "#{n} failed job(s) discarded."
-    end
-
-    def pause_queue
-      Dashboard.queue_action("pause", "#{params[:queue]}")
-      redirect_to Dashboard.base + "/jobs", notice: "Paused queue #{params[:queue]}."
-    end
-
-    def resume_queue
-      Dashboard.queue_action("resume", "#{params[:queue]}")
-      redirect_to Dashboard.base + "/jobs", notice: "Resumed queue #{params[:queue]}."
     end
 
     private
@@ -1045,31 +1220,6 @@ module Rusp
     def rusp_dashboard_guard
       Telemetry.ignore_request
       Dashboard.allow?(self)
-    end
-
-    def rusp_dashboard_page(name, key = "", value = "")
-      $rusp_tm_quiet = true
-      o = Params.table
-      Dashboard::OPTION_KEYS.each do |k|
-        v = "#{params[k]}"
-        o[k] = v unless v.empty?
-      end
-      o[key] = value unless key.empty?
-      csrf = "#{form_authenticity_token}"
-      o["csrf"] = csrf
-      response.headers["Cache-Control"] = "no-store"
-      if "#{params[:fragment]}" == "1"
-        html = Dashboard.render_page(name, o)
-        $rusp_tm_quiet = false
-        render html: html
-        return
-      end
-      lp = { "page" => name, "csrf" => csrf, "ts" => Time.now.to_i.to_s }
-      o.each { |k, v| lp[k] = v unless k == "csrf" }
-      live = live_render(DashboardLive, id: "rusp-dash", params: lp)
-      notice = "#{flash.notice}"
-      $rusp_tm_quiet = false
-      render html: Dashboard.layout(name, live.to_s, csrf, notice)
     end
   end
 

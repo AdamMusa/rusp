@@ -254,7 +254,7 @@ module Rusp
       /* The WebSocket handshake's Sec-WebSocket-Accept for a key (RFC 6455
          4.2.2): base64 of SHA-1(key + the protocol's GUID), 28 bytes. One
          String for the caller instead of four. */
-      static char rusp_ws_acc[32];
+      static _Thread_local char rusp_ws_acc[32]; /* per thread: concurrent handshakes */
       const char *rusp_ws_accept_bin(const char *key, intptr_t klen) {
         static const char g[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
         static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

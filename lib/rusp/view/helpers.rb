@@ -377,9 +377,11 @@ module Rusp
         rusp_render_component(out, target, yields)
         return out
       end
-      merged = rest
+      # (a fresh Hash, never rest's own object: storing into rest, or a dup
+      # of it, joins every caller's **rest to these keys' type and widens it)
+      merged = {}
+      rest.each { |k, v| merged[k] = v }
       if locals
-        merged = rest.dup
         locals.each do |k, v|
           key = k.is_a?(Symbol) ? k : rusp_local_key(k.to_s)
           merged[key] = v unless key.nil?

@@ -21,6 +21,8 @@ module Rusp
       #include <poll.h>
       #include <string.h>
       #include <stdio.h>
+      #include <ifaddrs.h>
+      #include <arpa/inet.h>
 
       static void rusp_dbn_opts(int fd) {
         int one = 1;
@@ -41,6 +43,39 @@ module Rusp
           if (r < 0) return -1;
           return r > 0 ? 1 : 0;
         }
+      }
+
+      /* Is host this machine? 1 for "", localhost, a loopback address or
+         one of this machine's interfaces (by getaddrinfo, compared with
+         getifaddrs), else 0 (a name that does not resolve counts as
+         another machine). */
+      intptr_t rusp_dbn_host_local(const char *host) {
+        if (!host || !*host || strcmp(host, "localhost") == 0) return 1;
+        struct addrinfo hints, *res = NULL, *ai;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(host, NULL, &hints, &res) != 0 || !res) return 0;
+        struct ifaddrs *ifs = NULL;
+        getifaddrs(&ifs);
+        intptr_t local = 0;
+        for (ai = res; ai && !local; ai = ai->ai_next) {
+          if (ai->ai_family == AF_INET) {
+            struct in_addr a = ((struct sockaddr_in *)ai->ai_addr)->sin_addr;
+            if ((ntohl(a.s_addr) >> 24) == 127) local = 1;
+            for (struct ifaddrs *f = ifs; f && !local; f = f->ifa_next)
+              if (f->ifa_addr && f->ifa_addr->sa_family == AF_INET &&
+                  ((struct sockaddr_in *)f->ifa_addr)->sin_addr.s_addr == a.s_addr) local = 1;
+          } else if (ai->ai_family == AF_INET6) {
+            struct in6_addr a = ((struct sockaddr_in6 *)ai->ai_addr)->sin6_addr;
+            if (IN6_IS_ADDR_LOOPBACK(&a)) local = 1;
+            for (struct ifaddrs *f = ifs; f && !local; f = f->ifa_next)
+              if (f->ifa_addr && f->ifa_addr->sa_family == AF_INET6 &&
+                  memcmp(&((struct sockaddr_in6 *)f->ifa_addr)->sin6_addr, &a, sizeof a) == 0) local = 1;
+          }
+        }
+        if (ifs) freeifaddrs(ifs);
+        freeaddrinfo(res);
+        return local;
       }
 
       /* A connected TCP socket to host:port (any address family getaddrinfo
@@ -193,6 +228,7 @@ module Rusp
     ffi_func :rusp_dbn_write, [:long, :str, :long, :long, :long], :long, blocking: true
     ffi_func :rusp_dbn_alive, [:long], :long
     ffi_func :rusp_dbn_close, [:long], :long
+    ffi_func :rusp_dbn_host_local, [:str], :long, blocking: true
     ffi_func :rusp_dbn_int_bytes, [:long, :long, :long], :binstr
   end
 
@@ -246,6 +282,12 @@ module Rusp
     #: () -> bool
     def open?
       @fd >= 0
+    end
+
+    # Encrypted (Rusp::TLSDBSocket, rusp/db_tls)?
+    #: () -> bool
+    def tls?
+      false
     end
 
     # The server has not hung up (checked before reusing an idle connection).
@@ -489,5 +531,24 @@ module Rusp
     def self.hex(s)
       s.unpack1("H*").to_s
     end
+  end
+
+  # TLS to the database (sslmode): rusp/db_tls replaces this in builds
+  # that carry it.
+  #: (Rusp::DBSocket, String, String, String, Integer) -> Rusp::DBSocket
+  def self.db_tls_start(sock, host, mode, rootcert, timeout_ms)
+    sock.shut
+    raise ConnectionNotEstablished, "sslmode=#{mode}: this build has no TLS client for the database"
+  end
+
+  #: (Rusp::DBSocket, String, Integer, String, Integer, String) -> Rusp::DBSocket
+  def self.db_tls_wrap(sock, host, verify, rootcert, timeout_ms, alpn)
+    sock.shut
+    raise ConnectionNotEstablished, "this build has no TLS client for the database"
+  end
+
+  #: (String, String) -> Integer
+  def self.db_tls_verify(mode, rootcert)
+    raise ConnectionNotEstablished, "ssl_mode=#{mode}: this build has no TLS client for the database"
   end
 end

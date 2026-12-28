@@ -83,9 +83,9 @@ SEEDS = [
   "OPTIONS /api/messages HTTP/1.1\r\nHost: x\r\nOrigin: http://localhost:5173\r\nAccess-Control-Request-Method: POST\r\n\r\n",
   "DELETE /api/logout HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer 1|abc\r\n\r\n",
   "GET /api/me HTTP/1.0\r\n\r\n",
-  "GET /up HTTP/1.1\r\nConnection: close\r\n\r\n",
-  "GET / HTTP/1.1\r\n\r\nGET /api/messages HTTP/1.1\r\n\r\nGET /up HTTP/1.1\r\n\r\n",
-  "PATCH /api/messages/1 HTTP/1.1\r\nContent-Length: 0\r\n\r\n",
+  "GET /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+  "GET / HTTP/1.1\r\nHost: x\r\n\r\nGET /api/messages HTTP/1.1\r\nHost: x\r\n\r\nGET /up HTTP/1.1\r\nHost: x\r\n\r\n",
+  "PATCH /api/messages/1 HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n",
   "GET /cable HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
 ].map(&:b)
 

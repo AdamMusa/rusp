@@ -93,7 +93,7 @@ module Rusp
       }
       #endif
 
-      __attribute__((constructor(101))) static void rusp_runtime_defaults(void) {
+      __attribute__((constructor(102))) static void rusp_runtime_defaults(void) {
         setenv("SPINEL_GC_FULL_INTERVAL", "2", 0);
       #if defined(__APPLE__)
         rusp_tz_rule();

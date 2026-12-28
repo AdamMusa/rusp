@@ -192,17 +192,47 @@ or MySQL app links the same single-threaded runtime as a SQLite one.
   has arrived, and each request is woken as its answer completes, in the
   order sent. A transaction first waits (parked) for the pipeline to
   empty and then runs alone; preparing a statement, `exec`, DDL and the
-  catalog queries drain it first. Parking is on by default with
-  PostgreSQL (`RUSP_DB_PARK=0` turns it off) and opt-in with MySQL
-  (`RUSP_DB_PARK=1`: with many workers its parked path cost more CPU than
-  it saved, docs/performance-data.md; `RUSP_DB_POOL=n` gives a worker n
+  catalog queries drain it first. Parking is on by default when the
+  database is on another machine (one connection overlaps the round trips
+  of many requests) and off when it is on this one (its backends need the
+  cores, and a blocking query had a quarter of parking's p99 at the same
+  rate, performance-http.md Part 9); `RUSP_DB_PARK=1`/`0` decides instead
+  (MySQL: with many workers its parked path cost more CPU than it saved,
+  docs/performance-data.md; `RUSP_DB_POOL=n` gives a worker n
   connections for parked reads),
   `RUSP_PG_PIPELINE` / `RUSP_MYSQL_PIPELINE` cap the queries in flight
   (32 / 8). A query that is slow on the server still holds up the queries
   queued behind it on the same connection (the server runs them in
-  order), but no longer the worker's requests that do not wait on it. TLS
-  to the database is not implemented (use a Unix socket, a private network
-  or a tunnel); `sslmode=require` is refused rather than silently ignored.
+  order), but no longer the worker's requests that do not wait on it.
+
+**TLS to PostgreSQL** follows libpq's `sslmode`, from `config/database.yml`
+or the URL (`DATABASE_URL=postgres://u:p@db.example.com/app?sslmode=verify-full`):
+
+| `sslmode` | |
+|---|---|
+| unset, `disable`, `allow` | plain TCP |
+| `prefer` | TLS when the server offers it, else plain TCP |
+| `require` | TLS without checking the certificate (libpq's meaning; with `sslrootcert`, as `verify-ca`) |
+| `verify-ca` | TLS, the certificate chain checked against the roots |
+| `verify-full` | TLS, the chain and the host name checked: use this one |
+
+`sslrootcert` names a PEM file of roots, such as a cloud provider's CA
+bundle (Amazon RDS's `global-bundle.pem`, for instance); without it the
+system's trust store is used (`SSL_CERT_FILE`). Unix sockets never use
+TLS. The handshake is Rusp's own TLS client (TLS 1.3, or 1.2 with ECDHE
+and AES-GCM), compiled into every PostgreSQL app. A TLS connection runs
+each query directly, without the pipeline above: the event loop wakes on
+a readable socket, and records the client has already read past would
+never wake it. `test/database_adapters_test.rb` runs the modes against a
+server with a certificate from a throwaway CA.
+
+**TLS to MySQL** works the same way with MySQL's names: `ssl_mode`
+`DISABLED` (or unset), `PREFERRED`, `REQUIRED`, `VERIFY_CA`,
+`VERIFY_IDENTITY`, and `sslca` for the roots
+(`mysql2://u:p@db.example.com/app?ssl_mode=VERIFY_IDENTITY&sslca=/etc/ssl/rds.pem`).
+Over TLS, caching_sha2_password's full authentication sends the password
+inside the encrypted connection, so no RSA key exchange (and no
+`get_server_public_key`) is needed.
 
 ### What differs per database
 
@@ -321,6 +351,26 @@ against N+1.
 
 Rusp's additions to querying (the rest is the
 [Rails Query Interface guide](https://guides.rubyonrails.org/active_record_querying.html)):
+
+### Sanitizing SQL fragments
+
+`Model.sanitize_sql_like(text, escape_character = "\\")` puts the escape
+character in front of itself, `%` and `_`, so a user's search text is
+matched literally: `where("title LIKE ? ESCAPE '\\'", "%" +
+Post.sanitize_sql_like(params[:q]) + "%")` (SQLite takes no escape
+character unless `ESCAPE` names one; PostgreSQL and MySQL take a
+backslash). `sanitize_sql_array(["views > ? AND id IN (?)", 3, ids])` and
+`(["views > :min", { min: 3 }])` quote the binds (an Array as a comma
+list); `sanitize_sql_for_conditions` (and `sanitize_sql`) sanitize an
+Array, keep a String and answer nil for nil or `""`.
+
+### Read-only blocks
+
+`ActiveRecord::Base.while_preventing_writes { ... }` (or a model's):
+inside the block a write (a save, `insert_all`, a raw `INSERT`/`UPDATE`/
+`DELETE`/DDL through `execute`) raises `ActiveRecord::ReadOnlyError`;
+reads run. `preventing_writes?` answers whether one is in force. The check
+is compiled into the write path only for an app (or a gem) that calls it.
 
 ### JSON
 
@@ -574,7 +624,13 @@ one `create_table` block per table) is written in development after
 and by `db:schema:dump`. `rusp generate migration` writes the class form. Changes SQLite cannot make with `ALTER TABLE` (defaults,
 NULL, type, foreign keys, dropping a referenced column) rebuild the table,
 keeping its rows, indexes and triggers. Each migration runs in its own
-transaction, with foreign keys checked before the commit.
+transaction, with foreign keys checked before the commit. A class that
+calls `disable_ddl_transaction!` in its body runs without one, for
+`add_index ..., algorithm: :concurrently` (PostgreSQL's `CREATE INDEX
+CONCURRENTLY`, refused inside a transaction with a message saying so).
+On MySQL, `add_index` and `remove_index` take `algorithm:` (`:inplace`,
+`:instant`, `:copy`) and `lock:` (`:none`, `:shared`, `:exclusive`).
+SQLite ignores those options (docs/deploy.md#migrations-beside-live-traffic).
 
 Rusp also has a block form, compiled the same way:
 
@@ -652,21 +708,37 @@ letting it fail at run time.
 
 Not possible (the build fails with `file:line`):
 
-* **Methods made or looked up at run time**: `send`/`public_send`/`__send__`
-  with a computed name (`Model.send(params[:x])`), `method_missing`,
-  `respond_to_missing?`, `define_method`, `instance_variable_get/set`,
-  `const_get`, `constantize`, `eval`, `class_eval`/`module_eval`,
-  `instance_eval` with a string, `class << obj`. Spinel compiles every
-  method call ahead of time; a computed name, a method that does not exist
-  in the source, or code in a string has nothing to compile to. A
-  computed `send` (or `to_sym`, below) would also switch the whole program
-  to dynamic dispatch. The model DSL's uses of these (attribute methods,
-  dynamic finders, association methods, callbacks by name, scopes) are
-  generated as plain Ruby by `rusp build` instead.
-* **`String#to_sym`/`intern` on run-time strings**: every String literal
-  would become a possible method name (and Spinel links its slower
-  threaded runtime). Rusp keys errors, attributes and callbacks by
-  String; Symbols given in model code are kept as given.
+* **Methods made at run time**: `method_missing`, `respond_to_missing?`,
+  `define_method`, `instance_variable_get/set`, `eval`,
+  `class_eval`/`module_eval`, `instance_eval` with a string,
+  `class << obj`. Spinel compiles every method ahead of time; a method that
+  does not exist in the source, or code in a string, has nothing to
+  compile to. The model DSL's uses of these (attribute methods, dynamic
+  finders, association methods, callbacks by name, scopes) are generated
+  as plain Ruby by `rusp build` instead.
+
+Compiled as tables of the program's names (in `app/`; `lib/` is required
+as written, where they stay refused):
+
+* **`constantize`, `safe_constantize`, `Object.const_get(string)`**: a
+  `case` over the app's classes and modules (build/runtime_names.rb); an
+  unknown name raises NameError (`safe_constantize`: nil).
+* **`send`/`public_send`/`__send__` with a computed name**: each call
+  site gets its own `case` over the methods its receiver's class has
+  (with no receiver or `self`: the enclosing class's; a constant: its class
+  methods; `Model.new(...)`, `Mailer.with(...)`: the instance methods; a
+  class the run names, as `x.constantize.public_send(m)`: each class's own
+  class methods; anything else: every method the app defines). A model
+  also answers its attributes by name and `<column>_before_type_cast`. A
+  name outside the set raises NoMethodError. No call site makes the rest
+  of the program dispatch by name.
+* **`String#to_sym`/`intern` on run-time strings**: a `case` over the
+  Symbols the program spells (literals, `%i[]` words, keyword names, the
+  columns); any other String raises ArgumentError.
+
+The app file is compiled from a line-for-line rewrite (only the method
+name changes: `.rusp_constantize`, `.rusp_dyn_3(...)`, `.rusp_to_sym`), so
+line numbers in errors are the file's own.
 * **Relation and association extensions**: `relation.extending(Module)`,
   `extending do ... end`, `has_many :x do ... end`, `has_many :x,
   extend: M` add methods to one object at run time. Write a scope or a

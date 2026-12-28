@@ -280,13 +280,23 @@ module RuspCLI
     RUBY
   end
 
+  # The page a generated request test starts from: / once the routes have
+  # a root, else the health check (a new app's / is the development-only
+  # welcome page, so tests answer 404 there).
+  #: () -> String
+  def self.gen_test_start_path
+    routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
+    routes.match?(/^\s*(root\b|get\s+["']\/["'])/) ? "/" : "/up"
+  end
+
   def self.gen_integration_test(name)
     base = underscore(name).delete_suffix("_test")
     cls = camelize(base) + "Test"
+    path = gen_test_start_path
     write("test/integration/#{base}_test.rb", <<~RUBY)
       class #{cls} < Rusp::IntegrationTest
-        def test_home
-          get "/"
+        def test_#{path == "/" ? "home" : "health_check"}
+          get "#{path}"
           assert_response :success
         end
       end
@@ -296,11 +306,12 @@ module RuspCLI
   def self.gen_system_test(name)
     base = underscore(name).delete_suffix("_test")
     cls = camelize(base) + "Test"
+    path = gen_test_start_path
     write("test/system/#{base}_test.rb", <<~RUBY)
       class #{cls} < Rusp::SystemTest
-        def test_visiting_the_home_page
-          visit "/"
-          assert_current_path "/"
+        def test_visiting_the_#{path == "/" ? "home_page" : "health_check"}
+          visit "#{path}"
+          assert_current_path "#{path}"
         end
       end
     RUBY

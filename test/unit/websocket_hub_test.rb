@@ -158,8 +158,38 @@ class CableScannerTest < Rusp::TestCase
     ok, sc, b = scan(envelope(data))
     assert ok
     assert_equal "echo", sc.action
-    assert_equal JSON.parse(data), sc.data
+    assert_equal JSON.parse(data), sc.table(b)
     assert_equal "{\\\"channel\\\":\\\"C\\\"}", b.get_string(sc.id_off, sc.id_len)
+  end
+
+  # The view an action gets reads as the Hash does, and writes it as
+  # JSON.generate does (keys once, the last value of a repeated one, the
+  # HTML-safe escapes).
+  def test_the_data_view
+    data = "{\"action\":\"echo\",\"body\":\"<b>&amp;</b>\",\"id\":-0,\"n\":9223372036854775807,\"ok\":true,\"id\":7,\"z\":null}"
+    # (the envelope as a browser's JSON.stringify writes it: < > & raw;
+    # JSON.generate would escape them, a shape the scanner leaves to JSON)
+    text = "{\"command\":\"message\",\"identifier\":\"x\",\"data\":\"" + data.gsub("\"", "\\\"") + "\"}"
+    ok, sc, b = scan(text)
+    assert ok
+    v = Rusp::CableData.new
+    v.rusp_view(b, sc.tok, Rusp::WsNative.rusp_ws_loop(-1, 1 << 20))
+    h = JSON.parse(data)
+    assert_equal h, v.rusp_hash
+    assert_equal 7, v["id"]
+    assert_equal "<b>&amp;</b>", v["body"]
+    assert_equal true, v["ok"]
+    assert_nil v["z"]
+    assert_nil v["missing"]
+    assert_nil v[:body]
+    assert v.key?("z")
+    refute v.key?("missing")
+    assert_equal JSON.generate(h), v.rusp_json
+    v.rusp_end
+    assert_raises(Rusp::Error) { v["id"] }
+    w = Rusp::CableData.wrap(h)
+    assert_equal 7, w["id"]
+    assert_equal JSON.generate(h), w.rusp_json
   end
 
   def test_keys_in_any_order_and_spaces
@@ -167,7 +197,7 @@ class CableScannerTest < Rusp::TestCase
     ok, sc, _b = scan(text)
     assert ok
     assert_equal "speak", sc.action
-    assert_equal 1, sc.data["n"]
+    assert_equal 1, sc.table(_b)["n"]
   end
 
   def test_shapes_left_to_json
@@ -189,20 +219,21 @@ class CableScannerTest < Rusp::TestCase
   end
 
   def test_integer_edges
-    ok, sc, _b = scan(envelope("{\"n\":9223372036854775807,\"m\":-9223372036854775807,\"z\":-0}"))
+    ok, sc, b = scan(envelope("{\"n\":9223372036854775807,\"m\":-9223372036854775807,\"z\":-0}"))
     assert ok
-    assert_equal 9_223_372_036_854_775_807, sc.data["n"]
-    assert_equal(-9_223_372_036_854_775_807, sc.data["m"])
-    assert_equal 0, sc.data["z"]
+    t = sc.table(b)
+    assert_equal 9_223_372_036_854_775_807, t["n"]
+    assert_equal(-9_223_372_036_854_775_807, t["m"])
+    assert_equal 0, t["z"]
     ok, _sc, _b = scan(envelope("{\"n\":9223372036854775808}"))
     refute ok
   end
 
   def test_empty_data_object
-    ok, sc, _b = scan(envelope("{}"))
+    ok, sc, b = scan(envelope("{}"))
     assert ok
     assert_equal "", sc.action
-    assert_empty sc.data
+    assert_empty sc.table(b)
   end
 end
 
@@ -224,6 +255,32 @@ class HubRingTest < Rusp::TestCase
     assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
   end
 
+  # Broadcasts went to the workers in a 64-bit mask of consumer slots, so
+  # a worker past the 62nd never heard one. Each slot is asked on its own.
+  def test_every_consumer_slot_is_a_target_past_the_62nd
+    base = Rusp::CableNative.rusp_hub_create(2, 70, 4096)
+    refute_equal 0, base
+    bit = Rusp::CableNative.rusp_hub_bit("room:1")
+    [5, 62, 63, 69].each do |j|
+      Rusp::CableNative.rusp_hub_set_alive(base, j, 1)
+      Rusp::CableNative.rusp_hub_sub_begin
+      Rusp::CableNative.rusp_hub_sub_stage(bit)
+      Rusp::CableNative.rusp_hub_sub_commit(base, j)
+    end
+    Rusp::CableNative.rusp_hub_set_alive(base, 64, 1) # live, not subscribed
+    assert_equal 4, Rusp::CableNative.rusp_hub_targets(base, 0, bit)
+    assert_equal 1, Rusp::CableNative.rusp_hub_wants(base, 0, 69, bit)
+    assert_equal 1, Rusp::CableNative.rusp_hub_wants(base, 0, 63, bit)
+    assert_equal 0, Rusp::CableNative.rusp_hub_wants(base, 0, 64, bit)
+    assert_equal 1, Rusp::CableNative.rusp_hub_wants(base, 0, 64, -1) # a framework record: every live one
+    assert_equal 0, Rusp::CableNative.rusp_hub_wants(base, 69, 69, bit) # never itself
+    assert_equal 0, Rusp::CableNative.rusp_hub_wants(base, 0, 70, bit) # no such slot
+    assert_equal 3, Rusp::CableNative.rusp_hub_targets(base, 62, bit)
+    assert_equal 0, Rusp::CableNative.rusp_hub_backlogged(base, 0, bit)
+    Rusp::CableNative.rusp_hub_set_backlog(base, 69, 1)
+    assert_equal 1, Rusp::CableNative.rusp_hub_backlogged(base, 0, bit)
+  end
+
   def test_a_full_ring_takes_what_fits
     base = Rusp::CableNative.rusp_hub_create(2, 2, 4096)
     big = "y" * 5000
@@ -232,6 +289,45 @@ class HubRingTest < Rusp::TestCase
     buf = IO::Buffer.new(8192)
     assert_equal 4096, Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192)
     assert_equal 904, Rusp::CableNative.rusp_hub_put(base, 0, 1, big, 4096, 904)
+  end
+
+  # A record left half written (its producer died, or gave up waiting for
+  # room) used to run into the next one: the next record's stream and
+  # payload were read as the rest of the first -- one stream's data
+  # delivered to another's subscribers. A producer that starts afresh
+  # resyncs; the consumer reads nothing new until it has dropped the half.
+  def test_a_producer_that_starts_afresh_voids_its_half_record
+    base = Rusp::CableNative.rusp_hub_create(2, 2, 4096)
+    buf = IO::Buffer.new(8192)
+    a = Rusp::Hub.record("public_room", "a" * 5000)
+    assert_equal 4096, Rusp::CableNative.rusp_hub_put(base, 0, 1, a, 0, a.bytesize)
+    assert_equal 4096, Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192) # (the consumer holds the half)
+    Rusp::CableNative.rusp_hub_resync(base, 0, -1)
+    b = Rusp::Hub.record("user_42", "{\"secret\":\"s3cr3t\"}")
+    assert_equal b.bytesize, Rusp::CableNative.rusp_hub_put(base, 0, 1, b, 0, b.bytesize)
+    assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192), "nothing past an unseen epoch"
+    assert_equal 1, Rusp::CableNative.rusp_hub_restarted(base, 1, 0)
+    assert_equal 0, Rusp::CableNative.rusp_hub_restarted(base, 1, 0)
+    n = Rusp::CableNative.rusp_hub_get(base, 1, 0, buf, 8192)
+    assert_equal b, buf.get_string(0, n)
+  end
+
+  def test_unread_bytes_before_a_resync_are_skipped
+    base = Rusp::CableNative.rusp_hub_create(3, 2, 4096)
+    buf = IO::Buffer.new(8192)
+    whole = Rusp::Hub.record("s", "x" * 3000)
+    assert_equal whole.bytesize, Rusp::CableNative.rusp_hub_put(base, 2, 1, whole, 0, whole.bytesize)
+    half = Rusp::Hub.record("t", "y" * 3000)
+    took = Rusp::CableNative.rusp_hub_put(base, 2, 1, half, 0, half.bytesize)
+    assert took > 0 && took < half.bytesize, "half of it fits"
+    Rusp::CableNative.rusp_hub_resync(base, 2, 1)
+    assert_equal 1, Rusp::CableNative.rusp_hub_restarted(base, 1, 2)
+    assert_equal 0, Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
+    c = Rusp::Hub.record("u", "z")
+    Rusp::CableNative.rusp_hub_put(base, 2, 1, c, 0, c.bytesize)
+    n = Rusp::CableNative.rusp_hub_get(base, 1, 2, buf, 8192)
+    assert_equal c, buf.get_string(0, n)
+    assert_equal 3, Rusp::CableNative.rusp_hub_nprod(base)
   end
 
   def test_reset_drops_what_a_dead_receiver_left

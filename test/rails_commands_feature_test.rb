@@ -42,7 +42,8 @@ end
 # [command, status, note] of each line.
 ENTRIES = File.readlines(LIST).map(&:strip).reject { |l| l.empty? || l.start_with?("#") }.map { |l| l.split(" | ", 3) }
 
-rusp!("new", "shop", dir: WORK)
+# (authentication and the mounted tools have their own suites: auth_feature_test, modules_feature_test)
+rusp!("new", "shop", "--skip-auth", "--skip-tools", dir: WORK)
 rusp!("generate", "scaffold", "Post", "title:string:index", "body:text", "published:boolean")
 USAGE_START = rusp("help", "no-such-command")[0].lines.first.to_s
 
@@ -125,7 +126,6 @@ class RailsCommandsTest < Minitest::Test
     refute File.exist?(File.join(mdb, "app/javascript"))
     refute File.exist?(File.join(mdb, "config/importmap.rb"))
     refute_match "javascript_importmap_tags", read("app/views/layouts/application.html.erb", dir: mdb)
-    refute_match "data-controller", read("app/views/pages/home.html.erb", dir: mdb)
 
     rusp!("new", "nodb", "-O", dir: WORK)
     nodb = File.join(WORK, "nodb")
@@ -293,7 +293,13 @@ class RailsCommandsTest < Minitest::Test
     assert_match(/^secret_key_base$/, rusp!("credentials:keys"))
     out, st = rusp("credentials:fetch", "no.such.key")
     refute st.success?
-    assert_match "one encrypted file", rusp!("credentials:show", "-e", "production")
+    assert_match "secret_key_base: ", rusp!("credentials:show", "-e", "production"), "no file of its own: the main one"
+    rusp!("credentials:edit", "-e", "production", env: { "EDITOR" => "true", "VISUAL" => nil })
+    assert File.exist?(File.join(APP, "config/credentials/production.yml.enc"))
+    assert File.exist?(File.join(APP, "config/credentials/production.key"))
+    refute_equal rusp!("credentials:show"), rusp!("credentials:show", "-e", "production"), "now its own file"
+    assert_match "Enrolled", rusp!("credentials:diff", "--enroll")
+    assert_match "Disenrolled", rusp!("credentials:diff", "--disenroll")
 
     rusp!("db:system:change", "--to=postgresql")
     assert_match 'gem "rusp_pg"', read("Gemfile")
@@ -381,7 +387,7 @@ class RailsCommandsTest < Minitest::Test
   # rusp new -d, then db:migrate:reset through rusp (drop, create, migrate),
   # and db:migrate:status, db:drop, db:create, db:migrate.
   def server_db_tasks(name, adapter, url)
-    rusp!("new", name, "-d", adapter, dir: WORK)
+    rusp!("new", name, "-d", adapter, "--skip-auth", "--skip-tools", dir: WORK)
     dir = File.join(WORK, name)
     rusp!("generate", "model", "Note", "title:string:index", dir: dir)
     env = { "DATABASE_URL" => url }

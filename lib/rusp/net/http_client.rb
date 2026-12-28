@@ -18,7 +18,10 @@
 # POST) become a GET without a body, 307/308 keep method and body, and an
 # Authorization header is not carried to another host. `timeout:` (seconds,
 # default 10) bounds connecting and each wait for data. Failures raise
-# Rusp::HTTP::Error (Rusp::HTTP::TimeoutError for timeouts).
+# Rusp::HTTP::Error (Rusp::HTTP::TimeoutError for timeouts,
+# Rusp::HTTP::ConnectionError for a refused or broken connection).
+# `retries: 3` tries an idempotent request again after a timeout, a broken
+# connection, a 429, 502, 503 or 504, with backoff (perform_retrying).
 #
 # Calls block the calling process, so from a web worker they hold up its
 # event loop: call slow services from a background job. The client (and its
@@ -75,6 +78,9 @@ module Rusp
   module HTTP
     class Error < Rusp::Error; end
     class TimeoutError < Error; end
+    # The connection failed or broke (refused, reset, unreachable): the
+    # request may be retried (retries:).
+    class ConnectionError < Error; end
 
     def self.public_only=(v)
       $rusp_http_public_only = v == true
@@ -86,31 +92,31 @@ module Rusp
       HTTPNative.rusp_peer_public(fd) == 1
     end
 
-    def self.get(url, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("GET", url, headers: headers, timeout: timeout, redirects: redirects)
+    def self.get(url, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("GET", url, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.head(url, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("HEAD", url, headers: headers, timeout: timeout, redirects: redirects)
+    def self.head(url, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("HEAD", url, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.post(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("POST", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects)
+    def self.post(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("POST", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.put(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("PUT", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects)
+    def self.put(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("PUT", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.patch(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("PATCH", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects)
+    def self.patch(url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("PATCH", url, json: json, form: form, body: body, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.delete(url, json: nil, headers: nil, timeout: 10, redirects: 5)
-      HTTP.request("DELETE", url, json: json, headers: headers, timeout: timeout, redirects: redirects)
+    def self.delete(url, json: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
+      HTTP.request("DELETE", url, json: json, headers: headers, timeout: timeout, redirects: redirects, retries: retries)
     end
 
-    def self.request(verb, url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5)
+    def self.request(verb, url, json: nil, form: nil, body: nil, headers: nil, timeout: 10, redirects: 5, retries: 0)
       hdrs = Params.table
       headers.each { |k, v| hdrs[k.to_s] = v.to_s } if headers
       payload = ""
@@ -124,7 +130,50 @@ module Rusp
       elsif !body.nil?
         payload = body.to_s
       end
-      HTTP.perform(verb, url.to_s, hdrs, payload, timeout.to_f, redirects.to_i)
+      HTTP.perform_retrying(verb, url.to_s, hdrs, payload, timeout.to_f, redirects.to_i, retries.to_i)
+    end
+
+    # retries: n tries a failed request again up to n times, after 0.25,
+    # 0.5, 1 ... s (with jitter, at most 30 s; a 429's or 503's Retry-After
+    # in seconds when it gives one, up to the same cap). Retried: a timeout,
+    # a connection refused or broken, and the answers 429, 502, 503 and 504
+    # -- for GET, HEAD, PUT, DELETE and OPTIONS, and for any request that
+    # carries an Idempotency-Key header (a POST without one could act twice).
+    #: (String, String, Hash[String, String], String, Float, Integer, Integer) -> Rusp::HTTPResponse
+    def self.perform_retrying(verb, url, hdrs, payload, timeout, redirects, retries)
+      return HTTP.perform(verb, url, hdrs, payload, timeout, redirects) if retries <= 0 || !HTTP.idempotent?(verb, hdrs)
+      attempt = 0
+      while true
+        wait = 0.0
+        begin
+          res = HTTP.perform(verb, url, hdrs.dup, payload, timeout, redirects) # (a redirect edits its headers)
+          code = res.status
+          return res unless attempt < retries && (code == 429 || code == 502 || code == 503 || code == 504)
+          wait = HTTP.retry_wait(attempt, res["retry-after"].to_s)
+        rescue TimeoutError, ConnectionError => e
+          raise e unless attempt < retries
+          wait = HTTP.retry_wait(attempt, "")
+        end
+        attempt += 1
+        Kernel.sleep(wait)
+      end
+    end
+
+    #: (String, Hash[String, String]) -> bool
+    def self.idempotent?(verb, hdrs)
+      %w[GET HEAD PUT DELETE OPTIONS].include?(verb) || HTTP.header?(hdrs, "idempotency-key")
+    end
+
+    # Seconds before try attempt + 1.
+    #: (Integer, String) -> Float
+    def self.retry_wait(attempt, retry_after)
+      if retry_after.match?(/\A\d+\z/)
+        s = retry_after.to_f
+        return s > 30.0 ? 30.0 : s
+      end
+      base = 0.25 * (2**attempt)
+      base = 30.0 if base > 30.0
+      base / 2 + rand * base / 2
     end
 
     #: (Hash[String, String], String) -> bool
@@ -216,7 +265,7 @@ module Rusp
       rescue Net::TimeoutError => e
         raise TimeoutError, e.message
       rescue Net::Error => e
-        raise Error, e.message
+        raise ConnectionError, e.message
       end
       begin
         if $rusp_http_public_only && !HTTP.public_peer?(sock.fd)
@@ -248,7 +297,7 @@ module Rusp
       rescue Net::TimeoutError
         raise TimeoutError, "timed out waiting for the response"
       rescue Net::Error => e
-        raise Error, "#{host}: #{e.message}"
+        raise ConnectionError, "#{host}: #{e.message}"
       rescue TLS::Error => e
         raise Error, "TLS error from #{host}: #{e.message}"
       ensure
@@ -421,9 +470,35 @@ module Rusp
       #include <stdint.h>
 
       static int rusp_v4_private(uint32_t a) {
-        uint8_t b0 = (uint8_t)(a >> 24), b1 = (uint8_t)(a >> 16);
+        uint8_t b0 = (uint8_t)(a >> 24), b1 = (uint8_t)(a >> 16), b2 = (uint8_t)(a >> 8);
         return b0 == 0 || b0 == 10 || b0 == 127 || (b0 == 169 && b1 == 254) || (b0 == 172 && (b1 & 0xf0) == 16) ||
-               (b0 == 192 && b1 == 168) || (b0 == 100 && (b1 & 0xc0) == 64) || b0 >= 224;
+               (b0 == 192 && b1 == 168) || (b0 == 100 && (b1 & 0xc0) == 64) || b0 >= 224 ||
+               (b0 == 192 && b1 == 0 && (b2 == 0 || b2 == 2)) ||   /* IETF protocol assignments, TEST-NET-1 */
+               (b0 == 198 && (b1 & 0xfe) == 18) ||                 /* benchmarking 198.18.0.0/15 */
+               (b0 == 198 && b1 == 51 && b2 == 100) || (b0 == 203 && b1 == 0 && b2 == 113); /* TEST-NET-2, -3 */
+      }
+      static uint32_t rusp_v4_at(const uint8_t *b) {
+        return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
+      }
+
+      /* 1 when the IPv6 address b[16] is public. Forms that carry an IPv4
+         address are judged by it: a NAT64 or 6to4 gateway, or a stack that
+         routes ::a.b.c.d, delivers to that address (64:ff9b::10.0.0.1 is
+         10.0.0.1 behind DNS64). */
+      static int rusp_v6_public(const uint8_t *b) {
+        static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
+        static const uint8_t nat64[12] = {0,0x64,0xff,0x9b,0,0,0,0,0,0,0,0};
+        static const uint8_t zero[12] = {0};
+        if (memcmp(b, mapped, 12) == 0 || memcmp(b, nat64, 12) == 0 || memcmp(b, zero, 12) == 0)
+          return !rusp_v4_private(rusp_v4_at(b + 12));   /* ::ffff:a.b.c.d, 64:ff9b::/96, ::a.b.c.d (:: and ::1 too) */
+        if (b[0] == 0x20 && b[1] == 0x02) return !rusp_v4_private(rusp_v4_at(b + 2)); /* 2002::/16 6to4 */
+        if (b[0] == 0 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b && b[4] == 0 && b[5] == 1) return 0; /* 64:ff9b:1::/48 local NAT64 */
+        if (b[0] == 0x20 && b[1] == 0x01 && ((b[2] == 0 && b[3] == 0) || (b[2] == 0x0d && b[3] == 0xb8))) return 0; /* Teredo, documentation */
+        if (b[0] == 0x01 && b[1] == 0 && b[2] == 0 && b[3] == 0 && b[4] == 0 && b[5] == 0 && b[6] == 0 && b[7] == 0) return 0; /* 100::/64 discard */
+        if ((b[0] & 0xfe) == 0xfc) return 0;        /* fc00::/7 unique local */
+        if (b[0] == 0xfe && (b[1] & 0x80) == 0x80) return 0; /* fe80::/10 link local, fec0::/10 site local */
+        if (b[0] == 0xff) return 0;                 /* multicast */
+        return 1;
       }
 
       /* 1 when fd's peer is a public address, 0 otherwise (or unknown). */
@@ -435,23 +510,19 @@ module Rusp
           struct sockaddr_in *a = (struct sockaddr_in *)&ss;
           return !rusp_v4_private(ntohl(a->sin_addr.s_addr));
         }
-        if (ss.ss_family == AF_INET6) {
-          const uint8_t *b = ((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr;
-          static const uint8_t mapped[12] = {0,0,0,0,0,0,0,0,0,0,0xff,0xff};
-          if (memcmp(b, mapped, 12) == 0)
-            return !rusp_v4_private(((uint32_t)b[12] << 24) | ((uint32_t)b[13] << 16) | ((uint32_t)b[14] << 8) | b[15]);
-          int zero = 1;
-          for (int i = 0; i < 15; i++) if (b[i]) zero = 0;
-          if (zero) return 0;                         /* :: and ::1 */
-          if ((b[0] & 0xfe) == 0xfc) return 0;        /* fc00::/7 unique local */
-          if (b[0] == 0xfe && (b[1] & 0xc0) == 0x80) return 0; /* fe80::/10 link local */
-          if (b[0] == 0xff) return 0;                 /* multicast */
-          return 1;
-        }
+        if (ss.ss_family == AF_INET6) return rusp_v6_public(((struct sockaddr_in6 *)&ss)->sin6_addr.s6_addr);
+        return 0;
+      }
+
+      /* The same judgment of a raw address, 4 or 16 bytes (tests). */
+      intptr_t rusp_ip_public(const char *a, intptr_t n) {
+        if (n == 4) return !rusp_v4_private(rusp_v4_at((const uint8_t *)a));
+        if (n == 16) return rusp_v6_public((const uint8_t *)a);
         return 0;
       }
     C
 
     ffi_func :rusp_peer_public, [:long], :long
+    ffi_func :rusp_ip_public, [:str, :long], :long
   end
 end

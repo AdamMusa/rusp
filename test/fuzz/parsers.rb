@@ -280,6 +280,7 @@ driver = <<~RUBY
   end
 
   def fz_http(data)
+    $rusp_require_host = false # (inputs without a Host field still reach the deeper paths)
     pr = Rusp::Parser.new(8192, 65_536)
     off = 0
     n = 0
@@ -490,7 +491,7 @@ driver = <<~RUBY
   end
 
   def fz_cookies(data)
-    head = ("GET / HTTP/1.1\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
+    head = ("GET / HTTP/1.1\\r\\nHost: t\\r\\nCookie: ".b + data.gsub("\\r", "").gsub("\\n", "") + "\\r\\n\\r\\n".b)
     r = Rusp::Parser.new(70_000, 1024).parse(head, 0)
     return if r.nil?
     c = Rusp::Cookies.new(r, Rusp::Response.new)
@@ -503,6 +504,8 @@ driver = <<~RUBY
 
   $fz_cable_c = Rusp::CableScanner.new
   $fz_cable_rb = Rusp::CableScanner.new
+  $fz_cable_view = Rusp::CableData.new
+  $fz_cable_ws = Rusp::WsNative.rusp_ws_loop(-1, 1 << 20)
 
   def fz_cable(data)
     b = IO::Buffer.new(data.bytesize + 8)
@@ -515,8 +518,18 @@ driver = <<~RUBY
     cr = $fz_cable_rb
     r1 = ca.message(b, 0, data.bytesize)
     r2 = cr.message_rb(b, 0, data.bytesize)
-    if r1 != r2 || (r1 && (ca.data != cr.data || ca.action != cr.action || ca.id_off != cr.id_off || ca.id_len != cr.id_len))
-      raise "cable scanners disagree: C " + r1.to_s + " " + ca.data.inspect + " / Ruby " + r2.to_s + " " + cr.data.inspect
+    ct = r1 ? ca.table(b) : Rusp::CableScanner.table
+    if r1 != r2 || (r1 && (ct != cr.data || ca.action != cr.action || ca.id_off != cr.id_off || ca.id_len != cr.id_len))
+      raise "cable scanners disagree: C " + r1.to_s + " " + ct.inspect + " / Ruby " + r2.to_s + " " + cr.data.inspect
+    end
+    if r1
+      # The view an action gets: the same Hash, and the JSON of it.
+      v = $fz_cable_view
+      v.rusp_view(b, ca.tok, $fz_cable_ws)
+      raise "cable view disagrees: " + v.rusp_hash.inspect + " / " + ct.inspect if v.rusp_hash != ct
+      raise "cable view JSON disagrees: " + v.rusp_json + " / " + JSON.generate(ct) if v.rusp_json != JSON.generate(ct)
+      ct.each { |k, x| raise "cable view [] disagrees on " + k if v[k] != x }
+      v.rusp_end
     end
     if data.bytesize >= 4
       Rusp::WS.unmask(b, 0, 4, data.bytesize - 4)

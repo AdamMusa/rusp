@@ -107,6 +107,25 @@ file acme.rb                                     # this directory's files, in or
 file extra.rb when /Rusp\.acme_extra\b/         # ... only when the app's code matches
 ```
 
+Three more directives:
+
+```
+rewrite /\bfetch_page\(/ rusp_fetch_page(       # the build rewrites the app's controller code, line by
+                                                  # line: each match becomes the replacement (\1..\9: groups)
+provides some_gem                                 # Rusp's implementation of that gem's API: `gem "some_gem"`
+                                                  # in a Gemfile resolves here ("provided by Rusp") and turns
+                                                  # the integration on; nothing of the gem is compiled
+replaces some_gem                                 # this first-party gem stands in for some_gem with its API:
+                                                  # `rusp convert` puts gem "rusp_NAME" in its place
+```
+
+`rewrite` lets an integration give the app a call shape Spinel compiles
+(a typed method instead of a keyword of `render`, say) without the core
+knowing about it; `gems/inertia_rails` uses it for `render inertia:`.
+An integration that `provides` a gem is loaded only when the Gemfile
+names that gem (it needs no `use` line), so apps without it are built
+exactly as before.
+
 A database adapter's manifest adds `adapter postgresql` (the
 `config/database.yml` family it serves, as in `gems/rusp_pg`): its
 `needs` and `file` lines are loaded with the database setup, before the

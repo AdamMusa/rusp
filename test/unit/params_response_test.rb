@@ -1,6 +1,7 @@
 # Rusp::Params and Rusp::Response serialization.
 class ParamsTest < Rusp::TestCase
   def request(raw)
+    raw = raw.b.sub(" HTTP/1.1\r\n".b, " HTTP/1.1\r\nHost: t\r\n".b) unless raw.b.downcase.include?("\r\nhost:")
     Rusp::Parser.new(65536, 65536).parse(raw.b, 0)
   end
 
@@ -54,7 +55,7 @@ class ParamsTest < Rusp::TestCase
   end
 
   # The C decoder (ParamsNative) answers single reads; the Ruby table
-  # (to_h) must agree with every one of them.
+  # (to_unsafe_h) must agree with every one of them.
   def test_c_decoded_reads_match_the_ruby_table
     body = "{\"article\":{\"title\":\"T \\u00e9\",\"n\":-0,\"f\":1.50,\"big\":12345678901234567890123,\"ok\":false,\"tags\":[1, \"a\"],\"none\":null},\"article[title]\":\"later\",\"d\":1,\"d\":2} // c"
     p = Rusp::Params.new(json_request(body, "/x?page=3&d=q"), nil)
@@ -77,9 +78,9 @@ class ParamsTest < Rusp::TestCase
     assert_nil allowed[:none]
     # the same, from the Ruby table
     q = Rusp::Params.new(json_request(body, "/x?page=3&d=q"), nil)
-    t = q.to_h
+    t = q.to_unsafe_h
     assert_equal t["article[title]"], p[:"article[title]"]
-    assert_equal q.require(:article).to_h, a.to_h
+    assert_equal q.require(:article).to_unsafe_h, a.to_unsafe_h
     assert_equal t.size, p.size
   end
 
@@ -89,7 +90,7 @@ class ParamsTest < Rusp::TestCase
     sub = p.require(:p)
     assert_equal "3", sub[:t]
     assert_equal "2", sub["x]"]
-    assert_equal({ "t" => "3", "x]" => "2" }, sub.to_h)
+    assert_equal({ "t" => "3", "x]" => "2" }, sub.to_unsafe_h)
     assert_raises(Rusp::ParameterMissing) { p.require(:t) }
     assert_raises(Rusp::ParameterMissing) { Rusp::Params.new(json_request("{\"p\":\"scalar\"}"), nil).require(:p) }
   end
@@ -138,6 +139,26 @@ class ParamsTest < Rusp::TestCase
     assert_nil post[:admin]
     assert_raises(Rusp::ParameterMissing) { p.expect(:missing) }
     assert_raises(Rusp::ParameterMissing) { p.expect(other: [:x]) }
+  end
+
+  # Mass assignment checks Params only: a Hash of unpermitted params went
+  # straight through (Model.new(params.require(:user).to_h) took admin=1).
+  def test_to_h_needs_permitted_params
+    p = Rusp::Params.wrap(Rusp::Params.parse_query("user%5Bname%5D=a&user%5Badmin%5D=1", Rusp::Params.table))
+    u = p.require(:user)
+    assert_raises(Rusp::ForbiddenAttributesError) { u.to_h }
+    assert_equal "1", u.to_unsafe_h["admin"]
+    h = u.permit(:name).to_h
+    assert_equal "a", h["name"]
+    assert_nil h["admin"]
+  end
+
+  # A path segment decodes like a query value: never the JSON-null marker,
+  # and invalid UTF-8 is a 400.
+  def test_path_segment_values
+    assert_equal Rusp::Params::NULL_TEXT, Rusp::Router.segment_value("%00null")
+    assert_equal "a b", Rusp::Router.segment_value("a%20b")
+    assert_raises(Rusp::BadRequest) { Rusp::Router.segment_value("%FF") }
   end
 end
 

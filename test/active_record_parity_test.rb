@@ -146,6 +146,19 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal [25, 5, 15], r["in_order_of"]
     assert_equal 'SELECT * FROM "posts" WHERE "posts"."views" = 3 ORDER BY "posts"."id" ASC LIMIT 2', r["to_sql"]
     assert r["annotate"]
+    assert_equal [[5, 15], [15, 25]], r["limit_string"], "limit/offset take a String as an Integer"
+    # sanitize_sql_like: the escape character, % and _ escaped (a backslash unless given)
+    assert_equal "100\\%\\_off\\\\", r["sanitize_like"]
+    assert_equal "a!!b!%c", r["sanitize_like_escape"]
+    assert_equal 1, r["sanitize_like_found"]
+    assert_equal "title = 'it''s' AND views IN (1,2)", r["sanitize_array"]
+    assert_equal "views > 3", r["sanitize_named"]
+    assert_equal ["views = 5", "views = 1", nil], r["sanitize_conditions"]
+    # while_preventing_writes: a write inside raises ReadOnlyError, reads run, the flag is off after
+    assert_equal "refused", r["preventing_writes"]
+    assert r["preventing_reads"]
+    assert_equal false, r["preventing_after"]
+    assert_equal [%w[a b], { "y" => "1" }], r["compact_blank"]
   end
 
   def test_finders
@@ -624,10 +637,11 @@ class ActiveRecordParityTest < Minitest::Test
     FileUtils.mkdir_p(File.join(dir, "config"))
     File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\nend\n")
     File.write(File.join(dir, "app/models/application_record.rb"), "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
-    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def run(name)\n    send(name)\n  end\nend\n")
+    # (a computed send compiles as a table of the program's names: test/runtime_names_feature_test.rb)
+    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def run(name)\n    instance_variable_get(name)\n  end\nend\n")
     out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?
-    assert_match(%r{app/models/post\.rb:3: send/public_send with a computed method name is runtime metaprogramming}, out)
+    assert_match(%r{app/models/post\.rb:3: instance_variable_get/set is runtime metaprogramming}, out)
     File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  has_many :comments do\n    def x; end\n  end\nend\n")
     out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?

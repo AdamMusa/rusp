@@ -6,6 +6,8 @@ Rusp.routes do
   get "/stall", to: "pages#stall"
   get "/hash", to: "pages#pwhash"
   get "/boom", to: "pages#boom"
+  get "/escape", to: "pages#escape"
+  get "/nofile", to: "pages#nofile"
   get "/hog", to: "pages#hog"
   get "/rooms/start", to: "pages#room_start"
   get "/rooms/stop", to: "pages#room_stop"

@@ -195,7 +195,10 @@ class GemInstallTest < Minitest::Test
         sleep 0.2
         retry
       end
-      assert_equal "200", Net::HTTP.get_response("127.0.0.1", "/", port).code, File.read(log)
+      # no root route: a plain 404 in production (the welcome page is development's)
+      root = Net::HTTP.get_response("127.0.0.1", "/", port)
+      assert_equal "404", root.code, File.read(log)
+      refute_match "rusp-welcome", root.body
       posts = Net::HTTP.get_response("127.0.0.1", "/posts", port)
       assert_equal "200", posts.code, File.read(log)
       assert_match(/Posts/, posts.body)
@@ -219,6 +222,7 @@ class GemInstallTest < Minitest::Test
         end
       end
       assert_equal "200", code, File.read(log)
+      assert_match "id=\"rusp-welcome\"", Net::HTTP.get_response("127.0.0.1", "/", port).body, "the welcome page in development"
       refute_match "compiling SQLite", File.read(log)
       assert_equal stamps, sqlite.map { |f| [f, File.mtime(f)] }, "the prebuilt SQLite was used as it is"
     ensure

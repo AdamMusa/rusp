@@ -1,0 +1,173 @@
+# The lean master (lib/rusp/server/lean_master.rb), black-box against
+# examples/hello as `rusp build` compiles it (the fixed tree, no database):
+#   * the master is a small process; worker 0 serves;
+#   * a burst forks every worker, each booting afresh; once quiet the
+#     server is the master alone, and the next request is served;
+#   * a worker killed is replaced and the server keeps answering;
+#   * SIGHUP runs the new binary on the same socket and the master keeps
+#     its pid; SIGTERM stops everything and the master exits 0;
+#   * RUSP_LEAN_MASTER=0 gives the master in Ruby, a larger process.
+#   RUSP_TEST_PORT=8700 ruby test/lean_master_feature_test.rb [build/hello-lean]
+require "minitest/autorun"
+require "socket"
+require "timeout"
+require "tmpdir"
+require "etc"
+
+ROOT = File.expand_path("..", __dir__)
+APP = File.join(ROOT, "examples/hello/app.rb")
+BIN = File.expand_path(ARGV.shift || File.join(ROOT, "build/hello-lean"))
+
+def hello_stale?
+  return true unless File.exist?(BIN)
+  built = File.mtime(BIN)
+  srcs = [APP] + Dir.glob(File.join(ROOT, "lib/**/*.rb")) + [File.join(ROOT, "bin/rusp")]
+  srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
+end
+
+if hello_stale?
+  rusp = File.join(ROOT, "bin/rusp")
+  unless File.exist?(rusp)
+    ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
+    abort "could not build bin/rusp" unless ok
+  end
+  abort "rusp build failed" unless system(rusp, "build", APP, "-o", BIN, out: File::NULL)
+end
+
+BASE = (ENV["RUSP_TEST_PORT"] || (8700 + rand(40))).to_i
+DIR = Dir.mktmpdir("rusp-lean-master")
+
+class LeanMasterTest < Minitest::Test
+  def start(port, env = {})
+    log = File.join(DIR, "server-#{port}.log")
+    pid = Process.spawn({ "PORT" => port.to_s, "SECRET_KEY_BASE" => "e" * 64, "RUSP_ELASTIC_LOG" => "1" }.merge(env),
+                        [BIN, BIN], out: log, err: log, chdir: DIR)
+    Timeout.timeout(30) do
+      begin
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    [pid, log]
+  end
+
+  def stop(pid)
+    Process.kill("TERM", pid)
+    Timeout.timeout(15) { Process.wait(pid) }
+  rescue StandardError
+    Process.kill("KILL", pid) rescue nil
+  end
+
+  def kids(pid) = `pgrep -P #{pid}`.split.map(&:to_i)
+
+  def get(port, path = "/")
+    s = TCPSocket.new("127.0.0.1", port)
+    s.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+    r = s.read
+    s.close
+    [r[9, 3], r.split("\r\n\r\n", 2)[1].to_s]
+  end
+
+  # phys_footprint in KB (macOS); nil elsewhere.
+  def footprint_kb(pid)
+    return nil unless RUBY_PLATFORM.include?("darwin")
+    out = `footprint -p #{pid} --noCategories -f bytes 2>/dev/null`
+    b = out[/phys_footprint: (\d+) B/, 1]
+    b && b.to_i / 1024
+  end
+
+  def test_the_master_is_small_and_worker_zero_serves
+    port = BASE
+    pid, log = start(port)
+    begin
+      assert_equal "200", get(port)[0]
+      assert_equal ["200", '{"id":"42","name":"User 42"}'], get(port, "/users/42")
+      assert_equal 1, kids(pid).size, "the master and worker 0"
+      assert_match(/worker 0 booted \(pid \d+\)/, File.read(log))
+      assert_match(/\[rusp #{pid}\] Rusp .* listening on/, File.read(log), "the master logs the boot line")
+      fp = footprint_kb(pid)
+      wfp = footprint_kb(kids(pid).first)
+      if fp && wfp
+        assert_operator fp, :<, wfp, "the master (#{fp} KB) is smaller than the worker (#{wfp} KB)"
+      end
+    ensure
+      stop(pid)
+    end
+  end
+
+  def test_a_burst_forks_every_worker_then_the_master_alone_serves_the_next_request
+    port = BASE + 1
+    pid, log = start(port, "RUSP_WORKER_IDLE_S" => "1", "RUSP_WORKER0_IDLE_S" => "2")
+    begin
+      socks = Array.new(24) { TCPSocket.new("127.0.0.1", port) }
+      socks.each { |c| c.write("GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n") }
+      Timeout.timeout(20) { sleep 0.1 until kids(pid).size == Etc.nprocessors }
+      assert_match(/on-demand: \d+ connections; \d+ worker\(s\) forked/, File.read(log))
+      socks.each(&:close)
+      Timeout.timeout(40) { sleep 0.2 until kids(pid).empty? }
+      st, body = Timeout.timeout(10) { get(port, "/json") }
+      assert_equal "200", st, "the first request after the quiet spell is served"
+      assert_equal '{"message":"Hello, World!"}', body
+      assert_equal 1, kids(pid).size
+      refute_match(/exited \(/, File.read(log), "nothing crashed")
+    ensure
+      stop(pid)
+    end
+  end
+
+  def test_a_killed_worker_is_replaced
+    port = BASE + 2
+    pid, log = start(port, "RUSP_WORKER0_IDLE_S" => "0")
+    begin
+      assert_equal "200", get(port)[0]
+      w = kids(pid).first
+      Process.kill("KILL", w)
+      Timeout.timeout(10) { sleep 0.05 until (k = kids(pid)).size == 1 && k.first != w }
+      assert_equal "200", get(port)[0]
+      assert_match(/worker 0 \(pid #{w}\) exited \(signal 9\)/, File.read(log))
+    ensure
+      stop(pid)
+    end
+  end
+
+  def test_sighup_reloads_on_the_same_socket_and_sigterm_stops_cleanly
+    port = BASE + 3
+    pid, log = start(port, "RUSP_WORKER0_IDLE_S" => "0")
+    begin
+      assert_equal "200", get(port)[0]
+      old = kids(pid)
+      Process.kill("HUP", pid)
+      Timeout.timeout(60) { sleep 0.2 until File.read(log).include?("reloaded; asked") }
+      Timeout.timeout(20) { sleep 0.2 until (kids(pid) & old).empty? }
+      assert_equal "200", get(port)[0]
+      Process.kill("TERM", pid)
+      _, st = Timeout.timeout(20) { Process.wait2(pid) }
+      assert st.success?, "the master exits 0"
+      assert_match(/shut down cleanly/, File.read(log))
+    ensure
+      Process.kill("KILL", pid) rescue nil
+    end
+  end
+
+  def test_rusp_lean_master_0_keeps_the_master_in_ruby
+    return skip("footprint is macOS's") unless RUBY_PLATFORM.include?("darwin")
+    port = BASE + 4
+    pid, = start(port)
+    lean = begin
+      get(port)
+      footprint_kb(pid)
+    ensure
+      stop(pid)
+    end
+    pid, = start(port + 1, "RUSP_LEAN_MASTER" => "0")
+    ruby = begin
+      assert_equal "200", get(port + 1)[0]
+      footprint_kb(pid)
+    ensure
+      stop(pid)
+    end
+    assert_operator lean + 300, :<, ruby, "the lean master (#{lean} KB) against the master in Ruby (#{ruby} KB)"
+  end
+end

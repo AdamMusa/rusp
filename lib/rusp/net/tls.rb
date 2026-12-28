@@ -368,12 +368,48 @@ module Rusp
       # @rbs @riv_next: String
       # @rbs @version: Integer
       # @rbs @suite: Integer
+      # @rbs @verify: Integer
+      # @rbs @alpn: String
 
       #: (Rusp::TCPClient, String, Rusp::X509::TrustStore) -> Rusp::TLS::Connection
       def self.handshake(sock, host, store)
         c = Connection.new(sock)
         c.run_handshake(host, store)
         c
+      end
+
+      # For the database clients' sslmode (rusp/db_tls): verify 0 checks
+      # the chain and the name (as handshake does), 1 the chain only
+      # (verify-ca), 2 nothing (require: encryption without authentication,
+      # libpq's meaning). The handshake's own signatures and Finished MACs
+      # are checked in every mode.
+      # alpn: the one protocol offered ("" none; PostgreSQL 17+ refuses any
+      # but "postgresql").
+      #: (Rusp::TCPClient, String, Rusp::X509::TrustStore, Integer, String) -> Rusp::TLS::Connection
+      def self.handshake_verify(sock, host, store, verify, alpn)
+        c = Connection.new(sock)
+        c.verify_mode = verify
+        c.alpn = alpn
+        c.run_handshake(host, store)
+        c
+      end
+
+      #: (Integer) -> void
+      def verify_mode=(v)
+        @verify = v
+      end
+
+      #: (String) -> void
+      def alpn=(v)
+        @alpn = v
+      end
+
+      # The server's chain, as verify_mode asks.
+      #: (Array[Rusp::X509::Certificate], String, Rusp::X509::TrustStore) -> void
+      def check_chain(certs, host, store)
+        return nil if @verify == 2
+        X509.verify_chain(certs, host, store, Time.now.to_i, @verify == 0)
+        nil
       end
 
       #: (Rusp::TCPClient) -> void
@@ -400,6 +436,8 @@ module Rusp
         @riv_next = ""
         @version = 0
         @suite = 0
+        @verify = 0
+        @alpn = "http/1.1"
       end
 
       # 0x0304 (TLS 1.3) or 0x0303 (TLS 1.2), once the handshake is done.
@@ -616,8 +654,8 @@ module Rusp
         exts << TLS.ext(44, cookie) unless cookie.empty?
         share = TLS.u16(group) + TLS.u16(pub.bytesize) + pub
         exts << TLS.ext(51, TLS.u16(share.bytesize) + share) # key_share
-        alpn = "http/1.1".b
-        exts << TLS.ext(16, TLS.u16(alpn.bytesize + 1) + TLS.u8(alpn.bytesize) + alpn)
+        alpn = @alpn.b
+        exts << TLS.ext(16, TLS.u16(alpn.bytesize + 1) + TLS.u8(alpn.bytesize) + alpn) unless alpn.empty?
         suites = TLS.u16(AES_128_GCM_SHA256) + TLS.u16(AES_256_GCM_SHA384) +
                  TLS.u16(ECDHE_ECDSA_AES128) + TLS.u16(ECDHE_RSA_AES128) + TLS.u16(ECDHE_ECDSA_AES256) + TLS.u16(ECDHE_RSA_AES256)
         body = TLS.u16(0x0303) + random + TLS.u8(32) + sid + TLS.u16(suites.bytesize) + suites +
@@ -725,7 +763,7 @@ module Rusp
         certs = TLS.parse_certificates(m)
         transcript << m
         begin
-          X509.verify_chain(certs, host, store, Time.now.to_i)
+          check_chain(certs, host, store)
         rescue X509::Error => ex
           raise Error, "certificate verify failed: #{ex.message}"
         end
@@ -789,7 +827,7 @@ module Rusp
         certs = TLS.parse_certificates(m, false)
         transcript << m
         begin
-          X509.verify_chain(certs, host, store, Time.now.to_i)
+          check_chain(certs, host, store)
         rescue X509::Error => ex
           raise Error, "certificate verify failed: #{ex.message}"
         end

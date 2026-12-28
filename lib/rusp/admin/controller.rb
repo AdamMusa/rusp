@@ -22,7 +22,21 @@ module Rusp
       def rusp_admin_guard
         @rusp_authorized = true # the admin does its own checks (verify_authorized)
         @rusp_admin_basic = ""
+        an = action_name.to_s
+        return if an == "login" || an == "login_create" || an == "logout" # the login page is for everyone
         cfg = Admin.config
+        rules = adm_rules_allow
+        unless rules.nil?
+          return if rules
+          user0 = rusp_admin_user
+          if user0.nil? && Admin.has_login? && request.get?
+            session[:return_to] = request.target
+            redirect_to Admin.login_path
+            return
+          end
+          render html: adm_bare_page("Not allowed", "Your account may not use the admin panel."), status: 403
+          return
+        end
         if cfg.basic?
           cred = http_basic_credentials
           if cred.nil? || !Admin.basic_ok?(cred[0].to_s, cred[1].to_s)
@@ -35,6 +49,11 @@ module Rusp
         rule = Admin::AUTH.last
         user = rusp_admin_user
         return if !rule.nil? && rule.call(request, user)
+        if user.nil? && Admin.has_login? && !cfg.basic?
+          session[:return_to] = request.target if request.get?
+          redirect_to Admin.login_path, status: :see_other
+          return
+        end
         if user.nil? && !cfg.sign_in.empty? && request.get? && !cfg.basic?
           session[:return_to] = request.target
           redirect_to cfg.sign_in, alert: "Please sign in to continue."
@@ -60,10 +79,11 @@ module Rusp
       end
 
       # May the current user run `action` on `rec` (nil: on the resource)?
-      # The resource's `actions` list, the model's policy (the queries
+      # The user's permission for it, the resource's `actions` list, the model's policy (the queries
       # index? show? create? update? destroy? or the custom action's own
       # query) and the resource's authorize? must all agree.
       def adm_can?(res, action, rec)
+        return false unless adm_permitted?(res, action) # the user's permissions (Rusp::Authorization)
         builtin = Admin.builtin_for(action)
         return false if Admin::BUILTIN_ACTIONS.include?(builtin) && !res.allows?(action)
         r = rec.nil? ? res.rusp_new_record : rec

@@ -29,9 +29,10 @@
 #     end
 #   end
 #
-# A Live action runs on a stack of its own (a fiber-backed Enumerator, not
-# Fiber.new: see lib/rusp/server/park.rb for why) on the event loop that
-# took the request. `response.stream.write` buffers;
+# A Live action runs on a stack of its own (a C coroutine,
+# lib/rusp/server/coroutine.rb; a fiber-backed Enumerator where those are
+# off; never Fiber.new: see lib/rusp/server/park.rb for why) on the event
+# loop that took the request. `response.stream.write` buffers;
 # the first write (or wait) commits the head (status, headers, cookies:
 # set them before), and from then on the loop writes the body as chunks.
 # The fiber gives the loop back its turn when its buffer holds 64 KB that
@@ -55,8 +56,10 @@ module Rusp
     MODE_RECEIVE = 2
     MAX_INBOX = 1000
 
-    attr_accessor :fiber # the action's stack: an Enumerator run by `next` (nil before it starts)
-    attr_accessor :yielder # its yielder: a value given to it hands the loop its turn back
+    attr_accessor :co #: Integer # the action's C coroutine (-1: none)
+    attr_accessor :fiber # or its Enumerator stack, run by `next` (nil before it starts)
+    attr_accessor :yielder # the Enumerator's yielder: a value given to it hands the loop its turn back
+    attr_accessor :body # what the stack runs: the action
     attr_reader :finished #: bool
     attr_reader :committed #: bool
     attr_reader :error #: StandardError?
@@ -66,6 +69,9 @@ module Rusp
       super()
       @ctl = controller
       @buf = +""
+      @co = -1
+      @slot = -1
+      @body = nil
       @fiber = nil
       @yielder = nil
       @finished = false
@@ -199,9 +205,68 @@ module Rusp
       commit unless @committed
       @mode = mode
       @wake = wake
-      @yielder << 0 # (back to resume_fiber's `next`)
+      if @co >= 0
+        Co.rusp_co_park # (back to resume_fiber's rusp_co_resume)
+      else
+        @yielder << 0 # (back to resume_fiber's `next`)
+      end
       @mode = MODE_RUN
       raise ClientDisconnected, "client disconnected" if @gone
+    end
+
+    # ---- its stack's side (Rusp.co_entry, Rusp::Co.wait, Rusp::Co.wake) ---------------
+
+    def co_run
+      begin
+        @body.call
+      rescue ClientDisconnected
+        nil
+      rescue => e
+        fail(e)
+      end
+      finish
+      nil
+    end
+
+    # A wait inside the action (a Rusp::Task's value, a Rusp::TaskChannel):
+    # handed back to the loop, which runs it again on its next pass (or
+    # once ms have passed).
+    #: (Integer) -> Integer
+    def co_wait(ms)
+      if ms < 0
+        park(MODE_RUN, 0)
+      else
+        park(MODE_SLEEP, Native.rusp_now_ms + ms)
+      end
+      Co::WOKEN
+    end
+
+    #: (Integer) -> void
+    def co_wake(h)
+      nil
+    end
+
+    # Starts the action on its stack (a C coroutine, else an Enumerator).
+    def start_stack
+      slot = Co.attach(self)
+      @slot = slot
+      co = Co.spawn(slot)
+      if co >= 0
+        @co = co
+        Co.rusp_co_external(co) # (resumed by pump and abort, not by the task scheduler)
+      else
+        me = self
+        @fiber = Enumerator.new do |y|
+          me.yielder = y
+          Rusp.co_entry(slot)
+        end
+      end
+      nil
+    end
+
+    #: () -> bool
+    def stack?
+      @co >= 0 || !@fiber.nil?
     end
 
     # ---- the loop's side -------------------------------------------------------------
@@ -211,11 +276,27 @@ module Rusp
     # process, and the loop serves other requests while the fiber is
     # parked -- without this a parked tenant's shard answered the next
     # tenant's request, and theirs ran the stream's queries.
+    #: (untyped) -> void
     def resume_fiber(f)
       outer = Rusp.db_route_state
       Rusp.db_route_restore(@db_state) unless @db_state.empty?
       begin
-        f.next
+        co = @co
+        if co >= 0
+          st = Co.rusp_co_resume(co)
+          if st != 1
+            if st == -1
+              # (SystemStackError or another non-StandardError escaped the action)
+              fail(RuntimeError.new("#{Co.rusp_co_error(co)} escaped the streaming action"))
+              Co.rusp_co_free(co)
+              finish
+            end
+            @co = -1
+            Co.detach(@slot)
+          end
+        elsif !f.nil?
+          f.next
+        end
       rescue StopIteration
         nil # (the action's body has returned)
       ensure
@@ -244,7 +325,7 @@ module Rusp
     def pump(out)
       f = @fiber
       # What is buffered goes first; the action runs on only once it has.
-      resume_fiber(f) if f && !@finished && @buf.empty?
+      resume_fiber(f) if stack? && !@finished && @buf.empty?
       unless @buf.empty?
         if @raw
           out << @buf
@@ -262,7 +343,7 @@ module Rusp
     def abort
       @gone = true
       f = @fiber
-      if f && !@finished
+      if stack? && !@finished
         begin
           resume_fiber(f) # the action's pending wait raises ClientDisconnected
         rescue => e
@@ -320,19 +401,9 @@ module Rusp
       st = LiveStream.new(self)
       @rusp_live = st
       me = self
-      f = Enumerator.new do |y|
-        st.yielder = y
-        begin
-          me.rusp_process_core(request, route_params, route)
-        rescue ClientDisconnected
-          nil
-        rescue => e
-          st.fail(e)
-        end
-        st.finish
-      end
-      st.fiber = f
-      st.resume_fiber(f)
+      st.body = proc { me.rusp_process_core(request, route_params, route) }
+      st.start_stack
+      st.resume_fiber(st.fiber)
       err = st.error
       raise err if err
       r = @response

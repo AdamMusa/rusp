@@ -163,6 +163,11 @@ module Rusp
           int64_t want = need + need / 8 + 32;
           int64_t half = (want - 15) / 2; /* the runtime makes 2 * half + 16 */
           if (half >= h->cap && !sp_fd_grow(h, half)) return 0;
+          /* checked, not assumed: sp_fd_grow promises only cap > half, and
+             a runtime that grows by less than double left a heap overflow
+             here (found by test/fuzz/native.rb, whose stand-in grows to
+             exactly what is asked) */
+          if (need < h->cap) return 1;
         }
         if (need >= h->cap && !sp_fd_grow(h, need)) return 0;
         return need < h->cap;

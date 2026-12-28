@@ -221,6 +221,16 @@ module Rusp
       knob("force_ssl", "RUSP_FORCE_SSL", v ? "1" : "0")
     end
 
+    # TLS terminated by the server itself (a build with it: RUSP_TLS=1, or
+    # this setting in a config file): the certificate chain and key, PEM
+    def tls_certificate=(path)
+      knob("tls_certificate", "RUSP_TLS_CERT", path.to_s)
+    end
+
+    def tls_key=(path)
+      knob("tls_key", "RUSP_TLS_KEY", path.to_s)
+    end
+
     # trust X-Forwarded-For / -Proto from the proxy in front
     def trust_proxy=(v)
       knob("trust_proxy", "RUSP_TRUST_PROXY", v ? "1" : "0")
@@ -310,6 +320,11 @@ module Rusp
 
     def cable_origins=(list)
       knob("cable_origins", "RUSP_CABLE_ORIGINS", list.map(&:to_s).join(","))
+    end
+
+    # no boot without the credentials' key (config/master.key or the variable)
+    def require_master_key=(v)
+      knob("require_master_key", "RUSP_REQUIRE_MASTER_KEY", v ? "1" : "0")
     end
   end
 

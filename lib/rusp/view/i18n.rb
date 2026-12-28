@@ -41,8 +41,18 @@ module Rusp
       LOCALES << loc unless LOCALES.include?(loc)
     end
 
+    # The locales of the loaded files, or the list the app set
+    # (I18n.available_locales = %i[en fr]).
+    AVAILABLE = [""]
+    AVAILABLE.clear
+
     def self.available_locales
-      LOCALES
+      AVAILABLE.empty? ? LOCALES : AVAILABLE
+    end
+
+    def self.available_locales=(list)
+      AVAILABLE.clear
+      list.each { |l| AVAILABLE << l.to_s }
     end
 
     def self.default_locale
@@ -388,6 +398,16 @@ module Rusp
   })
 end
 
+module Rusp
+  # More locale files beyond config/locales/**/*.yml, as globs relative to
+  # the app (config/initializers): `rusp build` reads the literal globs and
+  # compiles the files' translations in; nothing happens at run time.
+  #   Rusp.locale_files "vendor/locales/*.yml"
+  def self.locale_files(*globs)
+    nil
+  end
+end
+
 # The top-level entry point: I18n.t, I18n.l, I18n.locale.
 module I18n
   def self.t(key, **opts);          Rusp::I18n.t(key, **opts); end
@@ -398,6 +418,7 @@ module I18n
   def self.default_locale;          Rusp::I18n.default_locale; end
   def self.default_locale=(l);      Rusp::I18n.default_locale = l; end
   def self.available_locales;       Rusp::I18n.available_locales; end
+  def self.available_locales=(l);   Rusp::I18n.available_locales = l; end
   def self.exists?(key, locale = nil); Rusp::I18n.exists?(key, locale); end
   def self.with_locale(l, &block);  Rusp::I18n.with_locale(l, &block); end
 end

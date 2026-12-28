@@ -84,6 +84,16 @@ module Rusp
     f.call
   end
 
+  # Whether the app's connection class has a `connect` of its own. Without
+  # one there is nothing of the app's to run at an upgrade, and the C side
+  # answers the handshake (EventLoop#ws_fast).
+  #: () -> bool
+  def self.cable_connects?
+    f = $rusp_connection_factory
+    return false if f.nil?
+    f.call.rusp_connects?
+  end
+
   # A subscription identifier, interned per event loop: subscribers that
   # share one share these strings, and a broadcast builds its frame once
   # per identifier.
@@ -201,21 +211,38 @@ module Rusp
       @closed = false
     end
 
-    # This object now stands for socket fd, whose kept request head is
-    # `head` (a connection that holds nothing of its own serves every such
-    # socket of a loop: EventLoop#ws_conn).
-    #: (Integer, String, Rusp::EventLoop) -> void
-    def rusp_bind(fd, head, loop)
+    # This object now stands for socket fd (a connection that holds nothing
+    # of its own serves every such socket of a loop: EventLoop#ws_conn).
+    # Its request head stays on the C side until something asks for it.
+    #: (Integer, Rusp::EventLoop) -> void
+    def rusp_bind(fd, loop)
       @fd = fd
       @loop = loop
       @request = nil
-      @head = head
+      @head = nil
       @closed = false
     end
 
+    # The request target and headers kept for this socket: its own, or the
+    # copy the C side keeps with the socket (Rusp::WsNative).
     #: () -> String?
     def rusp_head
-      @head
+      h = @head
+      return h if h
+      l = @loop
+      return nil if l.nil? || @fd < 0
+      h = l.cable_head(@fd)
+      return nil if h.empty?
+      @head = h
+      h
+    end
+
+    # Its class has a `connect` of its own (`rusp build` generates `false`
+    # for an app's connection class without one; the plain CableConnection
+    # has none).
+    #: () -> bool
+    def rusp_connects?
+      !instance_of?(CableConnection)
     end
 
     # Its class gives its objects no state of their own (`rusp build`
@@ -286,7 +313,7 @@ module Rusp
     def request
       r = @request
       return r if r
-      head = @head.to_s
+      head = rusp_head.to_s
       nl = head.index("\n") || head.bytesize
       target = head[0, nl].to_s
       raw = head.byteslice(nl + 1, head.bytesize - nl - 1).to_s
@@ -481,6 +508,9 @@ module Rusp
         l.cable_send(c, rusp_ident, data)
         return
       end
+      # A message's own data, untouched: framed on the C side straight from
+      # the bytes the client sent (CableData).
+      return if data.is_a?(CableData) && l.cable_send_view(c, rusp_ident, data)
       # Serialized into the loop's scratch buffer, which cable_send copies
       # into the socket's output: no String per message.
       sc = l.cable_scratch
@@ -520,6 +550,24 @@ module Rusp
       rusp_perform_action(action, data)
     end
 
+    # The same with the message's data unparsed (a Rusp::CableData over its
+    # bytes, valid while the action runs): `rusp build` generates the
+    # override for the actions whose code reads `data` only by key or hands
+    # it whole to transmit or Rusp.broadcast -- they run without a Hash.
+    # False for any other action: the server then builds the Hash and calls
+    # rusp_perform_action.
+    #: (String, Rusp::CableData) -> bool
+    def rusp_perform_view(action, data)
+      false
+    end
+
+    # What the server calls for a message's view (rusp/presence wraps it,
+    # as it wraps rusp_perform).
+    #: (String, Rusp::CableData) -> bool
+    def rusp_run_view(action, data)
+      rusp_perform_view(action, data)
+    end
+
     # `rusp build` generates the override: a `case` over the channel's
     # public methods (build/channels.rb). Unknown actions land in receive.
     def rusp_perform_action(action, data)
@@ -529,6 +577,152 @@ module Rusp
     # Messages without a matching action land here.
     def receive(data)
       Rusp.log("#{self.class.name}: no action #{data["action"].inspect}")
+    end
+  end
+
+  # A message's data as a channel action reads it. In the common case a
+  # view of the message's bytes, which CableScanner checked and located:
+  # `data["key"]` decodes one value on the C side, and `transmit(data)` or
+  # `Rusp.broadcast(stream, data)` frame the data straight from those bytes
+  # (Rusp::WsNative), with no Hash and no String in between. A view lives
+  # for the action that gets it; the event loop reuses it for the next
+  # message, so only actions that cannot keep it get one
+  # (Channel#rusp_perform_view). Otherwise it wraps the Hash a JSON parse
+  # gave (CableData.wrap).
+  class CableData
+    # @rbs @buf: IO::Buffer?
+    # @rbs @tok: IO::Buffer?
+    # @rbs @ws: Integer
+    # @rbs @table: Hash[String, untyped]?
+
+    def initialize
+      @buf = nil
+      @tok = nil
+      @ws = 0
+      @table = nil
+    end
+
+    #: (Hash[String, untyped]) -> Rusp::CableData
+    def self.wrap(table)
+      d = CableData.new
+      d.rusp_table = table
+      d
+    end
+
+    #: (Hash[String, untyped]) -> void
+    def rusp_table=(t)
+      @table = t
+    end
+
+    # The message in b, as CableScanner#message left its tokens in tok.
+    #: (IO::Buffer, IO::Buffer, Integer) -> void
+    def rusp_view(b, tok, ws)
+      @buf = b
+      @tok = tok
+      @ws = ws
+      @table = nil
+    end
+
+    # The action returned: the bytes are the next message's from now on.
+    def rusp_end
+      @buf = nil
+      @tok = nil
+    end
+
+    # A view (not a Hash)?
+    #: () -> bool
+    def rusp_view?
+      !@buf.nil?
+    end
+
+    #: () -> IO::Buffer
+    def rusp_buf
+      b = @buf
+      raise Error, "a message's data used after its action returned" if b.nil?
+      b
+    end
+
+    #: () -> IO::Buffer
+    def rusp_tok
+      t = @tok
+      raise Error, "a message's data used after its action returned" if t.nil?
+      t
+    end
+
+    # The value of a key, as the Hash would answer it (Strings only: a
+    # parsed object's keys are Strings).
+    def [](key)
+      return nil unless key.is_a?(String)
+      t = @table
+      return t[key] if t
+      b = rusp_buf
+      tok = rusp_tok
+      o = WsNative.rusp_ws_dv_find(b, b.size, tok, key, key.bytesize)
+      return nil if o < 0
+      ty = tok.get_value(:s64, (o + 3) * 8)
+      if ty == 0
+        b.get_string(tok.get_value(:s64, (o + 4) * 8), tok.get_value(:s64, (o + 5) * 8)).force_encoding(Encoding::UTF_8)
+      elsif ty == 1
+        tok.get_value(:s64, (o + 4) * 8)
+      elsif ty == 2
+        true
+      elsif ty == 3
+        false
+      end
+    end
+
+    #: (untyped) -> bool
+    def key?(key)
+      return false unless key.is_a?(String)
+      t = @table
+      return t.key?(key) if t
+      b = rusp_buf
+      WsNative.rusp_ws_dv_find(b, b.size, rusp_tok, key, key.bytesize) >= 0
+    end
+
+    # The Hash it stands for. (Not `to_h`: an untyped call of that name
+    # elsewhere would bind to it.)
+    #: () -> Hash[String, untyped]
+    def rusp_hash
+      t = @table
+      return t if t
+      h = CableScanner.table
+      b = rusp_buf
+      tok = rusp_tok
+      n = tok.get_value(:s64, 16)
+      j = 0
+      while j < n
+        o = 64 + j * 48
+        k = b.get_string(tok.get_value(:s64, o + 8), tok.get_value(:s64, o + 16)).force_encoding(Encoding::UTF_8)
+        vt = tok.get_value(:s64, o + 24)
+        if vt == 0
+          h[k] = b.get_string(tok.get_value(:s64, o + 32), tok.get_value(:s64, o + 40)).force_encoding(Encoding::UTF_8)
+        elsif vt == 1
+          h[k] = tok.get_value(:s64, o + 32)
+        elsif vt == 2
+          h[k] = true
+        elsif vt == 3
+          h[k] = false
+        else
+          h[k] = nil
+        end
+        j += 1
+      end
+      h
+    end
+
+    # As JSON.generate writes the Hash.
+    #: () -> String
+    def rusp_json
+      t = @table
+      return JSON.generate(t) if t
+      b = rusp_buf
+      WsNative.rusp_ws_view_json(@ws, b, b.size, rusp_tok, JSON.escape_html_entities? ? 1 : 0).force_encoding(Encoding::UTF_8)
+    end
+
+    #: () -> String
+    def to_json
+      rusp_json
     end
   end
 
@@ -617,12 +811,22 @@ module Rusp
   # every other worker's.
   def self.broadcast(stream, message)
     s = stream.to_s
+    # Streams starting with NUL are the framework's own hub records
+    # (presence): one named by request data must not reach Rusp.hub_control.
+    return nil if s.getbyte(0) == 0
     Telemetry.cable(7, s) if $rusp_telemetry # telemetry hook
     l = $rusp_loop
     # No subscriber on any worker (and no streaming action or other server
     # to tell): nothing to encode or deliver.
     return nil if l && !$rusp_live && !$rusp_cable_db && !l.listened?(s)
-    payload = JSON.generate(message)
+    if message.is_a?(CableData)
+      # A message's own data, to this worker's subscribers alone: framed
+      # once, on the C side, from the client's bytes.
+      return nil if l && !$rusp_defer_broadcasts && !$rusp_live && !$rusp_cable_db && l.cable_deliver_view(s, message)
+      payload = message.rusp_json
+    else
+      payload = JSON.generate(message)
+    end
     if l
       # Broadcast while an HTTP request is being handled: held until its
       # response is on the wire (Rusp.deliver_deferred_broadcasts), so the
@@ -703,6 +907,7 @@ module Rusp
 
   $rusp_hub_base = 0    # the shared mapping (0: no hub: one process)
   $rusp_hub_slot = -1   # this process's producer slot
+  $rusp_hub_pid = 0     # the process that last resynced it (Hub.publish_blocking)
   $rusp_hub_workers = 0 # consumer slots (one per worker)
   $rusp_hub_rfds = [-1] # each worker's wake pipe (read end), by slot
   $rusp_hub_rfds.pop
@@ -771,13 +976,20 @@ module Rusp
       base = $rusp_hub_base
       return if base == 0
       me = $rusp_hub_slot
-      mask = CableNative.rusp_hub_targets(base, me, Hub.bit(stream))
-      return if mask == 0
+      pid = Native.rusp_getpid
+      if $rusp_hub_pid != pid
+        # A new process in this slot (a restarted job runner or child):
+        # whatever its predecessor left half written is skipped.
+        $rusp_hub_pid = pid
+        CableNative.rusp_hub_resync(base, me, -1)
+      end
+      bit = Hub.bit(stream)
+      return if CableNative.rusp_hub_targets(base, me, bit) == 0
       rec = record(stream, payload)
       len = rec.bytesize
       j = 0
       while j < $rusp_hub_workers
-        if j < 62 && (mask >> j) & 1 == 1
+        if CableNative.rusp_hub_wants(base, me, j, bit) == 1
           off = 0
           tries = 0
           while off < len && tries <= 2000
@@ -788,6 +1000,9 @@ module Rusp
               sleep 0.001
             end
           end
+          # Given up halfway through the record: the receiver skips it
+          # rather than read the next record as the rest of this one.
+          CableNative.rusp_hub_resync(base, me, j) if off > 0 && off < len
         end
         j += 1
       end
@@ -842,9 +1057,15 @@ module Rusp
          same pages. One single-producer/single-consumer byte ring per
          (producer slot, consumer slot); each consumer has a wake pipe and a
          "wake pending" flag, so a producer writes to the pipe only when the
-         consumer is not already due to look. Rings carry Hub records; a
-         producer publishes `head` only after whole records, so a producer
-         killed mid-write leaves nothing visible. */
+         consumer is not already due to look. Rings carry Hub records, which
+         have no sync marker: a record left half written (its producer died,
+         or gave up waiting for room) would run into the next one written
+         after it -- one stream's payload delivered to another stream's
+         subscribers. So a producer that starts afresh (a new process in the
+         slot, or one that abandons a record) bumps the ring's epoch with
+         `sync` at its head (rusp_hub_resync); the consumer reads nothing
+         past an epoch it has not seen, then skips to `sync` and drops its
+         partial record (rusp_hub_restarted). */
       typedef struct { uint64_t magic, nprod, ncons, ring; } rusp_hub_hdr;
       /* bloom: the streams the consumer has subscribers for (one bit per
          stream name hash, see rusp_hub_bit); a producer skips a consumer
@@ -853,7 +1074,9 @@ module Rusp
          bit is set before the subscription is confirmed, and cleared (by
          a rebuild) only after the last subscriber of its streams left. */
       typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad0; uint64_t bloom[4]; uint32_t pad[4]; } rusp_hub_cons;
-      typedef struct { uint64_t head; uint32_t blocked; uint32_t pad1[13]; uint64_t tail; uint64_t pad2[7]; } rusp_hub_ring;
+      /* head, blocked, epoch, sync: the producer's cache line; tail, seen: the consumer's. */
+      typedef struct { uint64_t head; uint32_t blocked; uint32_t epoch; uint64_t sync; uint32_t pad1[10];
+                       uint64_t tail; uint32_t seen; uint32_t pad3; uint64_t pad2[6]; } rusp_hub_ring;
 
       static rusp_hub_hdr *rusp_hub_h(intptr_t base) { return (rusp_hub_hdr *)(intptr_t)base; }
       static rusp_hub_cons *rusp_hub_c(intptr_t base, intptr_t cons) {
@@ -870,11 +1093,14 @@ module Rusp
         return rings + ((size_t)(((uintptr_t)rings + 16383) & ~(uintptr_t)16383) - (size_t)(uintptr_t)rings) + off;
       }
 
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       intptr_t rusp_hub_create(intptr_t nprod, intptr_t ncons, intptr_t ring) {
         size_t meta = 64 + 64 * (size_t)ncons + sizeof(rusp_hub_ring) * (size_t)(nprod * ncons) + 16384;
         size_t total = meta + (size_t)(nprod * ncons) * (size_t)ring;
-        void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
+        int fresh = 1;
+        void *p = rusp_shared_map("hub", total, &fresh);
+        if (!p) return 0;
+        if (!fresh) return (intptr_t)(intptr_t)p;
         rusp_hub_hdr *h = p;
         h->magic = 0x46616365744875ULL; h->nprod = (uint64_t)nprod; h->ncons = (uint64_t)ncons; h->ring = (uint64_t)ring;
         for (intptr_t i = 0; i < ncons; i++) rusp_hub_c((intptr_t)(intptr_t)p, i)->wake_fd = -1;
@@ -912,21 +1138,23 @@ module Rusp
         return 0;
       }
 
-      /* The live consumers other than `me` that want a record of a stream
-         with bit `bit` (bit < 0: a framework record, for every live one),
-         as a bit mask over the consumer slots (at most 62). */
-      intptr_t rusp_hub_targets(intptr_t base, intptr_t me, intptr_t bit) {
+      /* Does consumer j, live and not `me`, want a record of a stream with
+         bit `bit` (bit < 0: a framework record, which every live one takes)? */
+      intptr_t rusp_hub_wants(intptr_t base, intptr_t me, intptr_t j, intptr_t bit) {
         rusp_hub_hdr *h = rusp_hub_h(base);
-        intptr_t n = (intptr_t)h->ncons, m = 0;
-        if (n > 62) n = 62;
-        for (intptr_t j = 0; j < n; j++) {
-          if (j == me) continue;
-          rusp_hub_cons *c = rusp_hub_c(base, j);
-          if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) continue;
-          if (bit >= 0 && !(__atomic_load_n(&c->bloom[(bit >> 6) & 3], __ATOMIC_SEQ_CST) & (1ULL << (bit & 63)))) continue;
-          m |= ((intptr_t)1) << j;
-        }
-        return m;
+        if (j < 0 || j >= (intptr_t)h->ncons || j == me) return 0;
+        rusp_hub_cons *c = rusp_hub_c(base, j);
+        if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) return 0;
+        if (bit >= 0 && !(__atomic_load_n(&c->bloom[(bit >> 6) & 3], __ATOMIC_SEQ_CST) & (1ULL << (bit & 63)))) return 0;
+        return 1;
+      }
+
+      /* How many consumers want it (rusp_hub_wants), over every consumer
+         slot: a count, not a bit mask, so no slot past the 62nd is left out. */
+      intptr_t rusp_hub_targets(intptr_t base, intptr_t me, intptr_t bit) {
+        intptr_t n = (intptr_t)rusp_hub_h(base)->ncons, k = 0;
+        for (intptr_t j = 0; j < n; j++) k += rusp_hub_wants(base, me, j, bit);
+        return k;
       }
 
       /* Backpressure (EventLoop#bp_update): pad[0] of a consumer is 1 while
@@ -940,10 +1168,9 @@ module Rusp
       /* 1 if a live consumer (other than `me`) that wants records of the
          stream with bit `bit` is backlogged. */
       intptr_t rusp_hub_backlogged(intptr_t base, intptr_t me, intptr_t bit) {
-        intptr_t m = rusp_hub_targets(base, me, bit);
-        if (m == 0) return 0;
-        for (intptr_t j = 0; j < 62; j++)
-          if (((m >> j) & 1) && __atomic_load_n(&rusp_hub_c(base, j)->pad[0], __ATOMIC_ACQUIRE)) return 1;
+        intptr_t n = (intptr_t)rusp_hub_h(base)->ncons;
+        for (intptr_t j = 0; j < n; j++)
+          if (rusp_hub_wants(base, me, j, bit) && __atomic_load_n(&rusp_hub_c(base, j)->pad[0], __ATOMIC_ACQUIRE)) return 1;
         return 0;
       }
 
@@ -995,6 +1222,8 @@ module Rusp
         uint64_t size = h->ring;
         uint64_t tail = r->tail;
         uint64_t head = __atomic_load_n(&r->head, __ATOMIC_SEQ_CST);
+        /* (after head: a restarted producer's bytes come with its new epoch) */
+        if (__atomic_load_n(&r->epoch, __ATOMIC_SEQ_CST) != r->seen) return 0;
         uint64_t n = head - tail;
         if (n == 0) return 0;
         if (n > (uint64_t)cap) n = (uint64_t)cap;
@@ -1010,12 +1239,48 @@ module Rusp
         return (intptr_t)n;
       }
 
+      /* Producer `prod` starts afresh towards consumer `cons` (every
+         consumer when cons < 0): what its ring holds up to the current head
+         may end in half a record that will never be finished. */
+      intptr_t rusp_hub_resync(intptr_t base, intptr_t prod, intptr_t cons) {
+        rusp_hub_hdr *h = rusp_hub_h(base);
+        intptr_t from = cons < 0 ? 0 : cons, to = cons < 0 ? (intptr_t)h->ncons : cons + 1;
+        for (intptr_t j = from; j < to; j++) {
+          rusp_hub_ring *r = rusp_hub_r(base, prod, j);
+          __atomic_store_n(&r->sync, r->head, __ATOMIC_SEQ_CST);
+          __atomic_fetch_add(&r->epoch, 1, __ATOMIC_SEQ_CST);
+          rusp_hub_wake(base, j);
+        }
+        return 0;
+      }
+
+      /* Did producer `prod` start afresh since consumer `cons` last looked?
+         Then the bytes before its `sync` are skipped (they may end in half a
+         record), and the consumer must drop the partial record it holds: 1. */
+      intptr_t rusp_hub_restarted(intptr_t base, intptr_t cons, intptr_t prod) {
+        rusp_hub_hdr *h = rusp_hub_h(base);
+        rusp_hub_ring *r = rusp_hub_r(base, prod, cons);
+        uint32_t e = __atomic_load_n(&r->epoch, __ATOMIC_SEQ_CST);
+        if (e == r->seen) return 0;
+        uint64_t sync = __atomic_load_n(&r->sync, __ATOMIC_SEQ_CST);
+        if ((int64_t)(sync - r->tail) > 0) __atomic_store_n(&r->tail, sync, __ATOMIC_SEQ_CST);
+        r->seen = e;
+        if (__atomic_load_n(&r->blocked, __ATOMIC_SEQ_CST) && __atomic_exchange_n(&r->blocked, 0, __ATOMIC_SEQ_CST) &&
+            prod < (intptr_t)h->ncons)
+          rusp_hub_wake(base, prod);
+        return 1;
+      }
+
+      /* Producer slots (workers, the job runner, the master, app children). */
+      intptr_t rusp_hub_nprod(intptr_t base) { return (intptr_t)rusp_hub_h(base)->nprod; }
+
       /* A (re)started consumer: whatever its predecessor left unread is stale. */
       intptr_t rusp_hub_reset(intptr_t base, intptr_t cons) {
         rusp_hub_hdr *h = rusp_hub_h(base);
         for (intptr_t p = 0; p < (intptr_t)h->nprod; p++) {
           rusp_hub_ring *r = rusp_hub_r(base, p, cons);
           __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
+          r->seen = __atomic_load_n(&r->epoch, __ATOMIC_SEQ_CST);
         }
         __atomic_store_n(&rusp_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
         __atomic_store_n(&rusp_hub_c(base, cons)->pad[0], 0, __ATOMIC_SEQ_CST);
@@ -1036,8 +1301,10 @@ module Rusp
       /* ---- the cable message scanner, in C (Rusp::CableScanner#message) ----
          The same grammar as CableScanner#message_rb, decision for decision;
          see there. Results go into `tok` (int64 slots): [0] identifier
-         offset, [1] its length, [2] data fields, then 6 slots per field at
-         8 + 6j: key index (-1: not interned), key offset, key length, value
+         offset, [1] its length, [2] data fields, [3] [4] the data string's
+         bytes (offset, length; still escaped), [5] the action's key index
+         (-1: not interned, -2: no action), [6] [7] its bytes, then 6 slots
+         per field at 8 + 6j: key index (-1: not interned), key offset, key length, value
          type (0 string, 1 integer, 2 true, 3 false, 4 null), value (the
          integer, or the string's offset), string length. Keys are interned
          in `kt` (one table per scanner, mirrored by its @keys): an entry is
@@ -1069,6 +1336,21 @@ module Rusp
         return -1;
       }
       static intptr_t rusp_cs_inner_end(const unsigned char *b, intptr_t i, intptr_t e) {
+      #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        /* eight bytes at a time to the first that may end the string or
+           refuse it (a backslash, a quote, a control byte, a non-ASCII
+           one): the lowest flagged byte of each "has" test is exact */
+        while (i + 8 <= e) {
+          uint64_t x; memcpy(&x, b + i, 8);
+          uint64_t q = x ^ 0x2222222222222222ULL, s = x ^ 0x5c5c5c5c5c5c5c5cULL;
+          uint64_t m = (x & 0x8080808080808080ULL) |
+                       ((x - 0x2020202020202020ULL) & ~x & 0x8080808080808080ULL) |
+                       ((q - 0x0101010101010101ULL) & ~q & 0x8080808080808080ULL) |
+                       ((s - 0x0101010101010101ULL) & ~s & 0x8080808080808080ULL);
+          if (m) { i += __builtin_ctzll(m) >> 3; break; }
+          i += 8;
+        }
+      #endif
         while (i < e) {
           unsigned char c = b[i];
           if (c == 92) return (i + 1 < e && b[i + 1] == 34) ? i : -1;
@@ -1163,7 +1445,7 @@ module Rusp
         const unsigned char *b = buf;
         int64_t *tok = tokp;
         rusp_cs_keys *kt = ktp;
-        intptr_t i = p;
+        intptr_t i = p, dvs = 0, dve = 0;
         int cmd = 0, data = 0;
         kt->prov = kt->count;
         tok[0] = -1;
@@ -1192,6 +1474,7 @@ module Rusp
           if (rusp_cs_same(b, ks, kn, "data", 4)) {
             i = rusp_cs_data(b, vs, e, tok, kt);
             if (i < 0) return 0;
+            dvs = vs; dve = i - 1;
             data = 1;
           } else {
             i = vs;
@@ -1223,6 +1506,18 @@ module Rusp
           break;
         }
         if (!(rusp_cs_ws(b, i, e) == e && cmd && data && tok[0] >= 0)) return 0;
+        /* the data's own bytes, and its action (the last one, as the Hash
+           keeps it), interned with the keys */
+        tok[3] = dvs; tok[4] = dve - dvs;
+        tok[5] = -2; tok[6] = 0; tok[7] = 0;
+        for (intptr_t j = tok[2] - 1; j >= 0; j--) {
+          int64_t *f = tok + 8 + 6 * j;
+          if (f[2] == 6 && memcmp(b + f[1], "action", 6) == 0) {
+            if (f[3] != 0) return 0; /* data["action"].to_s: the generic path */
+            tok[5] = rusp_cs_key(kt, b, f[4], f[5]); tok[6] = f[4]; tok[7] = f[5];
+            break;
+          }
+        }
         kt->count = kt->prov;
         return 1;
       }
@@ -1343,12 +1638,16 @@ module Rusp
     ffi_func :rusp_hub_put, [:long, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_hub_get, [:long, :long, :long, :ptr, :long], :long
     ffi_func :rusp_hub_reset, [:long, :long], :long
+    ffi_func :rusp_hub_resync, [:long, :long, :long], :long
+    ffi_func :rusp_hub_restarted, [:long, :long, :long], :long
+    ffi_func :rusp_hub_nprod, [:long], :long
     ffi_func :rusp_hub_bit, [:str], :long
     ffi_func :rusp_hub_sub_add, [:long, :long, :long], :long
     ffi_func :rusp_hub_sub_begin, [], :long
     ffi_func :rusp_hub_sub_stage, [:long], :long
     ffi_func :rusp_hub_sub_commit, [:long, :long], :long
     ffi_func :rusp_hub_targets, [:long, :long, :long], :long
+    ffi_func :rusp_hub_wants, [:long, :long, :long, :long], :long
     ffi_func :rusp_hub_set_backlog, [:long, :long, :long], :long
     ffi_func :rusp_hub_backlogged, [:long, :long, :long], :long
     ffi_func :rusp_pipe, [:ptr], :long
@@ -1375,6 +1674,8 @@ module Rusp
     attr_reader :id_off  #: Integer
     attr_reader :id_len  #: Integer
     attr_reader :action  #: String
+    attr_reader :tok     #: IO::Buffer
+    # The Hash message_rb (the interpreter's scanner) built.
     attr_reader :data    #: Hash[String, untyped]
 
     KEYS_MAX = 64
@@ -1391,16 +1692,42 @@ module Rusp
     end
 
     # The envelope [p, e): true when it is a "message" command this
-    # scanner can take whole (then id_off/id_len, action and data are set).
-    # Compiled, the bytes are scanned in C (CableNative.rusp_cable_scan,
-    # the grammar of message_rb) and only the data Hash is built here.
+    # scanner can take whole (then id_off/id_len and action are set, and
+    # the data is in tok, or in a Hash under an interpreter). Compiled, the
+    # bytes are scanned in C (CableNative.rusp_cable_scan, the grammar of
+    # message_rb); the data Hash is built only if an action takes one
+    # (table).
     #: (IO::Buffer, Integer, Integer) -> bool
     def message(b, p, e)
       return message_rb(b, p, e) if Native::INTERPRETED
       t = @tok
-      return false if CableNative.rusp_cable_scan(b, p, e, t, @ktab) != 1
+      kt = @ktab
+      return false if CableNative.rusp_cable_scan(b, p, e, t, kt) != 1
       @id_off = t.get_value(:s64, 0)
       @id_len = t.get_value(:s64, 8)
+      # the keys (and action names) the C table took with this message:
+      # the same indexes here
+      keys = @keys
+      while keys.size < kt.get_value(:s64, 0)
+        j = keys.size
+        keys << kt.get_string(17 + j * 40, kt.get_value(:U8, 16 + j * 40)).force_encoding(Encoding::UTF_8).freeze
+      end
+      ai = t.get_value(:s64, 40)
+      if ai == -2
+        @action = ""
+      elsif ai >= 0 && ai < keys.size
+        @action = keys[ai]
+      else
+        @action = b.get_string(t.get_value(:s64, 48), t.get_value(:s64, 56)).force_encoding(Encoding::UTF_8)
+      end
+      true
+    end
+
+    # The data Hash of the message just scanned.
+    #: (IO::Buffer) -> Hash[String, untyped]
+    def table(b)
+      return @data if Native::INTERPRETED
+      t = @tok
       n = t.get_value(:s64, 16)
       h = CableScanner.table
       keys = @keys
@@ -1412,7 +1739,6 @@ module Rusp
           k = keys[ki]
         else
           k = b.get_string(t.get_value(:s64, o + 8), t.get_value(:s64, o + 16)).force_encoding(Encoding::UTF_8).freeze
-          keys << k if ki >= 0 # a key the C table took just now: same index here
         end
         vt = t.get_value(:s64, o + 24)
         if vt == 0
@@ -1428,16 +1754,8 @@ module Rusp
         end
         j += 1
       end
-      a = h["action"]
-      if a.nil?
-        @action = ""
-      elsif a.is_a?(String)
-        @action = a
-      else
-        return false # data["action"].to_s: the generic path
-      end
       @data = h
-      true
+      h
     end
 
     # The envelope [p, e): a subscribe command (then id_off/id_len give

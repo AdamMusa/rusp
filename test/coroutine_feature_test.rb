@@ -1,0 +1,210 @@
+# The C coroutine engine (lib/rusp/server/coroutine.rb), compiled by Spinel
+# on its own (test/fixtures/coroutine/probe.rb) and run:
+#   * resume and park answers, nesting off the loop's stack;
+#   * a SystemStackError from a deep recursion, and an exception that is
+#     not a StandardError, end only their coroutine (resume answers -1),
+#     and later coroutines run;
+#   * tasks and channels pass values in order; an exception raised after
+#     a park reaches the task's caller; a rescue inside a coroutine
+#     catches one raised after a park and may park again in its clause;
+#   * cancellation raises Rusp::Cancelled at the park point and ensure
+#     blocks run; a timed-out Channel#pop raises it too;
+#   * break, next and a method's return from inside blocks, across parks;
+#   * the GC keeps what parked coroutines hold (200 of them, several
+#     collections), and runs while a coroutine allocates;
+#   * 100,000 short coroutines leave nothing live and only the warm pool
+#     of stacks mapped;
+#   * all of it with compact parking (the default: one shared run stack, a
+#     parked coroutine keeps a copy of what it used, read by the GC through
+#     an address translation) and with private stacks.
+# Building the probe is also the check that the trampoline's direct call
+# of Rusp.co_entry matches the C Spinel generates for it: a renamed or
+# re-typed method is a compile error here.
+#
+#   SPINEL=/path/to/spinel ruby test/coroutine_feature_test.rb
+require "minitest/autorun"
+require "tmpdir"
+require "fileutils"
+require "open3"
+require "timeout"
+require "socket"
+
+ROOT = File.expand_path("..", __dir__)
+SPINEL_BIN = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
+WORK = Dir.mktmpdir("rusp-co")
+Minitest.after_run { FileUtils.rm_rf(WORK) }
+
+class CoroutineTest < Minitest::Test
+  PROBE = File.join(ROOT, "test/fixtures/coroutine/probe.rb")
+
+  def self.binary(incremental)
+    @bins ||= {}
+    @bins[incremental] ||= begin
+      out = File.join(WORK, incremental ? "probe-inc" : "probe")
+      out += ".exe" if Gem.win_platform? # (the compiler writes out.exe there)
+      args = [SPINEL_BIN, PROBE, "-o", out]
+      args << "--incremental" if incremental
+      args << "--cc=gcc -I#{File.join(ROOT, "lib/rusp/win32")}" if Gem.win_platform? # (Rusp's Windows headers first, as `rusp build` puts them)
+      log, st = Open3.capture2e(*args)
+      [st.success? && File.executable?(out) ? out : nil, log]
+    end
+  end
+
+  def run_probe(bin, env = {})
+    out = +""
+    st = nil
+    Timeout.timeout(600) do
+      out, st = Open3.capture2e(env, bin)
+    end
+    [out, st]
+  end
+
+  def assert_probe(incremental, env = {})
+    skip "no Spinel (SPINEL=/path/to/spinel)" unless SPINEL_BIN
+    bin, log = self.class.binary(incremental)
+    assert bin, "the probe did not compile (a changed Rusp.co_entry signature fails here):\n#{log}"
+    out, st = run_probe(bin, env)
+    $stderr.puts out.lines.grep(/^stats /).join
+    fails = out.lines.grep(/^FAIL/)
+    assert fails.empty?, fails.join
+    assert st.success?, out
+    assert_includes out, "all ok"
+    %w[on resume\ parks stack\ overflow\ contained raise\ across\ park cancel\ runs\ ensure
+       break\ next\ return\ across\ parks gc\ keeps\ parked\ roots churn\ leaks\ nothing].each do |name|
+      assert_match(/^ok #{Regexp.escape(name)}$/, out)
+    end
+  end
+
+  def test_engine
+    assert_probe(false)
+  end
+
+  # The smallest stacks (asking for 16 KB gets the floor: Spinel's 64 KB
+  # allocator margin plus 64 KB): the deep recursion overflows sooner,
+  # everything else still fits.
+  def test_engine_small_stacks
+    assert_probe(false, "RUSP_CO_COMPACT" => "0", "RUSP_CO_STACK_KB" => "16", "RUSP_CO_POOL" => "8")
+  end
+
+  # Private stacks (RUSP_CO_COMPACT=0): each coroutine on a stack of its
+  # own instead of the shared run stack with a copy kept while parked.
+  def test_engine_private_stacks
+    assert_probe(false, "RUSP_CO_COMPACT" => "0")
+  end
+
+  # Development builds compile in parts (--incremental): the trampoline
+  # must still find Rusp.co_entry.
+  def test_engine_incremental_build
+    assert_probe(true)
+  end
+end
+
+# The same engine inside the server: bench/fault-rusp built by bin/rusp,
+# one worker. Its code names park points (Rusp.sleep_ms, sleep in its
+# actions), so rusp build turns parking on by default: no RUSP_PARK here.
+class CoroutineServerTest < Minitest::Test
+  RUSP = File.join(ROOT, "bin/rusp")
+  APP = File.join(ROOT, "bench/fault-rusp/app.rb")
+  PORT = (ENV["RUSP_TEST_PORT"] || (13_060 + rand(30))).to_i
+
+  def self.server_bin
+    @server_bin ||= begin
+      out = File.join(WORK, "fault-rusp")
+      log, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", APP, "-o", out)
+      [st.success? ? out : nil, log]
+    end
+  end
+
+  def get(path)
+    s = TCPSocket.new("127.0.0.1", PORT)
+    s.write("GET #{path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    head, body = s.read.split("\r\n\r\n", 2)
+    [head[/HTTP\/1\.1 (\d+)/, 1].to_i, body.to_s]
+  ensure
+    s&.close
+  end
+
+  def with_server(env)
+    skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
+    bin, log = self.class.server_bin
+    assert bin, "bench/fault-rusp did not build:\n#{log}"
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "1" }.merge(env), bin,
+                        out: File::NULL, err: File::NULL, pgroup: true)
+    Timeout.timeout(30) do
+      begin
+        TCPSocket.new("127.0.0.1", PORT).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    yield
+  ensure
+    if pid
+      Process.kill("-TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+  end
+
+  # A recursion that runs into the coroutine's guard answers 500; the
+  # same worker then serves the next requests, parked or not.
+  def assert_overflow_contained(env)
+    with_server(env) do
+      code, w1 = get("/pid")
+      assert_equal 200, code
+      code, = get("/deep")
+      assert_equal 500, code
+      code, w2 = get("/pid")
+      assert_equal 200, code
+      assert_equal w1, w2, "the worker was replaced: the overflow escaped its request"
+      code, = get("/sleep?ms=20")
+      assert_equal 200, code
+    end
+  end
+
+  def test_build_turns_parking_on
+    skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
+    bin, log = self.class.server_bin
+    assert bin, log
+    assert_match(/parking\s+on \(app uses /, log)
+  end
+
+  def test_overflow_is_a_500_compact
+    assert_overflow_contained({})
+  end
+
+  def test_overflow_is_a_500_private_stacks
+    assert_overflow_contained("RUSP_CO_COMPACT" => "0")
+  end
+
+  # Parked requests overlap: 40 requests that each wait 300 ms on one
+  # worker take about 300 ms, not 12 s -- Rusp.sleep_ms, and the plain
+  # `sleep` of an action.
+  def test_waits_overlap
+    assert_overlap("/sleep?ms=300")
+  end
+
+  def test_controller_sleep_overlaps
+    assert_overlap("/block?ms=300")
+  end
+
+  # RUSP_PARK=0 overrides the build's default: the plain sleep blocks.
+  def test_park_off_blocks
+    with_server("RUSP_PARK" => "0") do
+      t0 = Time.now
+      threads = Array.new(6) { Thread.new { get("/block?ms=300")[0] } }
+      assert_equal [200] * 6, threads.map(&:value)
+      assert Time.now - t0 >= 1.5, "#{(Time.now - t0).round(2)} s: the sleeps overlapped with parking off"
+    end
+  end
+
+  def assert_overlap(path)
+    with_server({}) do
+      t0 = Time.now
+      threads = Array.new(40) { Thread.new { get(path)[0] } }
+      codes = threads.map(&:value)
+      assert_equal [200] * 40, codes
+      assert Time.now - t0 < 6, "#{(Time.now - t0).round(2)} s for 40 overlapping 300 ms waits"
+    end
+  end
+end

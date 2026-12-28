@@ -1,0 +1,2 @@
+gem "rusp_sqlite"
+gem "inertia_rails"

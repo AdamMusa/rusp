@@ -41,6 +41,7 @@
 # api_token: ...` in config/app.rb compiles one in and makes it the default.
 require_relative "../net/tcp_client"
 require_relative "../net/tls"
+require_relative "../server/peer" # development's previews: clients on this machine only
 
 module Rusp
   MAILER_DEFAULTS = {}
@@ -605,7 +606,7 @@ module Rusp
     private
 
     def rusp_previews_enabled
-      return if ENV["RUSP_ENV"] == "development" || ENV["RUSP_MAIL_PREVIEWS"] == "1"
+      return if ENV["RUSP_MAIL_PREVIEWS"] == "1" || (ENV["RUSP_ENV"] == "development" && Rusp.dev_client?(request)) # (a client on this machine)
       render plain: "Not Found\n", status: 404
     end
 

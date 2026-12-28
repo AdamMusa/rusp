@@ -1,0 +1,10 @@
+source "https://rubygems.org"
+
+gem "rails", "~> 8.1.0"
+gem "sqlite3", ">= 2.1"
+gem "importmap-rails"
+gem "stimulus-rails"
+# Inertia pages rendered by React
+gem "inertia_rails", "~> 3.22"
+# Vite builds the React frontend
+gem "vite_rails", "~> 3.11"

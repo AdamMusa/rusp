@@ -4,7 +4,7 @@
 #
 #   <%= vite_client_tag %>                 <%# development: Vite's HMR client %>
 #   <%= vite_react_refresh_tag %>          <%# development: @vitejs/plugin-react's preamble %>
-#   <%= vite_javascript_tag "inertia" %>   <%# src/inertia.jsx: script, modulepreloads, its CSS %>
+#   <%= vite_javascript_tag "main" %>      <%# src/main.jsx: script, modulepreloads, its CSS %>
 #   <%= vite_stylesheet_tag "styles.css" %>
 #   <img src="<%= vite_asset_path "images/logo.svg" %>">
 #
@@ -19,10 +19,10 @@
 # Loaded only by apps with a frontend (or that call a vite_ helper).
 module Rusp
   # Entry names as templates write them -> the manifest key (the path
-  # under the frontend's root): "inertia", "inertia.jsx",
-  # "src/inertia.jsx" -> "src/inertia.jsx".
+  # under the frontend's root): "main", "main.jsx",
+  # "src/main.jsx" -> "src/main.jsx".
   VITE_ALIASES = Params.table
-  # Manifest key -> output file under the base ("assets/inertia-BB63yJlG.js").
+  # Manifest key -> output file under the base ("assets/main-BB63yJlG.js").
   VITE_FILES = Params.table
   # Manifest key -> its stylesheets, comma-separated output files.
   VITE_CSS = Params.table

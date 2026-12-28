@@ -421,6 +421,14 @@ jobs:
           gem install --no-document minitest > /dev/null
           ruby test/unit_framework_test.rb 2>&1 | tee "$W/logs/unit.log" | tail -60
           exit "${PIPESTATUS[0]}"
+      - name: "The C coroutine engine: parking, nesting, overflow, tasks, channels, cancellation, GC (test/coroutine_feature_test.rb)"
+        id: coroutines
+        if: ${{ !inputs.spinel_only && hashFiles('test/coroutine_feature_test.rb') != '' }}
+        continue-on-error: true
+        run: |
+          export SPINEL="$PWD/$W/spinel/spinel"
+          ruby test/coroutine_feature_test.rb 2>&1 | tee "$W/logs/coroutines.log" | tail -60
+          exit "${PIPESTATUS[0]}"
       - name: Summary
         if: always()
         run: |
@@ -435,6 +443,7 @@ jobs:
             echo "| rusp new, build, serve | ${{ steps.app.outcome }} |"
             echo "| rusp server | ${{ steps.dev.outcome }} |"
             echo "| unit tests | ${{ steps.unit.outcome }} |"
+            echo "| coroutine engine | ${{ steps.coroutines.outcome }} |"
           } >> "$GITHUB_STEP_SUMMARY"
           cat "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

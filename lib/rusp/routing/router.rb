@@ -493,6 +493,11 @@ module Rusp
       !@cable_paths.empty?
     end
 
+    #: () -> Array[String]
+    def cable_paths
+      @cable_paths.keys
+    end
+
     # Unknown GET paths serve the single-page app's entry file (client-side
     # routing), as a decoupled React/Vue/Svelte build expects.
     def spa_fallback(file = "index.html")
@@ -531,17 +536,20 @@ module Rusp
       add("GET", "/", (to || target).to_s, "root")
     end
 
-    def get(path, to: nil, as: nil, constraints: nil);    map("GET", path, to, as, constraints); end
-    def post(path, to: nil, as: nil, constraints: nil);   map("POST", path, to, as, constraints); end
-    def put(path, to: nil, as: nil, constraints: nil);    map("PUT", path, to, as, constraints); end
-    def patch(path, to: nil, as: nil, constraints: nil);  map("PATCH", path, to, as, constraints); end
-    def delete(path, to: nil, as: nil, constraints: nil); map("DELETE", path, to, as, constraints); end
+    # `get "/x", to: "a#b"`, or the one-pair form `get "/x" => "a#b"`
+    # (its pair arrives as a keyword with a String key: **pair)
+    def get(path = nil, to: nil, as: nil, constraints: nil, **pair);    map_pair("GET", path, to, as, constraints, pair); end
+    def post(path = nil, to: nil, as: nil, constraints: nil, **pair);   map_pair("POST", path, to, as, constraints, pair); end
+    def put(path = nil, to: nil, as: nil, constraints: nil, **pair);    map_pair("PUT", path, to, as, constraints, pair); end
+    def patch(path = nil, to: nil, as: nil, constraints: nil, **pair);  map_pair("PATCH", path, to, as, constraints, pair); end
+    def delete(path = nil, to: nil, as: nil, constraints: nil, **pair); map_pair("DELETE", path, to, as, constraints, pair); end
 
-    # `match "/x", to: "a#b", via: [:get, :post]` (via: :all for every verb)
-    def match(path, to: nil, via: [:get], as: nil, constraints: nil)
+    # `match "/x", to: "a#b", via: [:get, :post]` (via: :all for every verb;
+    # also `match "/x" => "a#b", via: ...`)
+    def match(path = nil, to: nil, via: [:get], as: nil, constraints: nil, **pair)
       verbs = via.is_a?(Array) ? via.map(&:to_s) : [via.to_s]
       verbs = %w[get post put patch delete] if verbs == ["all"]
-      verbs.each { |v| map(v.upcase, path, to, as, constraints) }
+      verbs.each { |v| map_pair(v.upcase, path, to, as, constraints, pair) }
     end
 
     # `get "/old", to: redirect("/new")`; `%{name}` takes a path segment:
@@ -924,6 +932,18 @@ module Rusp
 
     private
 
+    # A route given as `"/x" => "a#b"`: the pair is its path and target.
+    def map_pair(verb, path, to, as, cons, pair)
+      if path.nil?
+        raise ArgumentError, "route #{verb}: give a path (\"/x\", to: \"a#b\" or \"/x\" => \"a#b\")" unless pair.size == 1
+        pair.each do |k, v|
+          path = k.to_s
+          to = v
+        end
+      end
+      map(verb, path, to, as, cons)
+    end
+
     def map(verb, path, to, as, cons = nil)
       top = @resource_stack.last
       p = path.to_s
@@ -1063,7 +1083,7 @@ module Rusp
         if r
           seg = path.byteslice(pos, seglen).to_s
           # (A segment with nothing escaped is used as it is: unescape copies.)
-          vals << (seg.include?("%") || seg.include?("+") ? Params.unescape(seg) : seg.force_encoding(Encoding::UTF_8))
+          vals << (seg.include?("%") || seg.include?("+") ? Router.segment_value(seg) : seg.force_encoding(Encoding::UTF_8))
           return r
         end
       end
@@ -1076,6 +1096,18 @@ module Rusp
         end
       end
       nil
+    end
+
+    # A percent-encoded path segment as a param value. As for query
+    # strings (Params.parse_query): bytes that do not decode to UTF-8 are
+    # a 400, not a String that raises in the action (a 500), and NUL+"null"
+    # stays text -- `find_by(token: params[:token])` on /reset/%00null read
+    # params[:token] as nil and matched the rows whose token IS NULL.
+    #: (String) -> String
+    def self.segment_value(seg)
+      v = Params.unescape(seg)
+      raise BadRequest, "invalid UTF-8 in the path" unless v.valid_encoding?
+      v == Params::NULL ? Params::NULL_TEXT : v
     end
 
     def normalize(path)

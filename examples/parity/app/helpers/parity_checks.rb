@@ -90,7 +90,23 @@ module ParityChecks
       "normalized" => b.email == "x#{u}@mail.test", "normalized_find" => Author.find_by(email: " X#{u}@Mail.Test ") == b,
       "in_order_of" => mine.in_order_of(:views, [25, 5, 15]).pluck(:views),
       "to_sql" => Post.where(views: 3).order(:id).limit(2).to_sql,
-      "annotate" => Post.where(views: 3).annotate("from parity").to_sql.include?("/* from parity */")
+      "annotate" => Post.where(views: 3).annotate("from parity").to_sql.include?("/* from parity */"),
+      "limit_string" => [mine.order(:id).limit("2").pluck(:views), mine.order(:id).limit(2).offset("1").pluck(:views)],
+      "sanitize_like" => Post.sanitize_sql_like("100%_off\\"),
+      "sanitize_like_escape" => Post.sanitize_sql_like("a!b%c", "!"),
+      "sanitize_like_found" => Post.where("title LIKE ? ESCAPE '\\'", "%" + Post.sanitize_sql_like("two #{u}") + "%").count,
+      "sanitize_array" => Post.sanitize_sql_array(["title = ? AND views IN (?)", "it's", [1, 2]]),
+      "sanitize_named" => Post.sanitize_sql_array(["views > :min", { min: 3 }]),
+      "sanitize_conditions" => [Post.sanitize_sql_for_conditions(["views = ?", 5]), Post.sanitize_sql("views = 1"), Post.sanitize_sql(nil)],
+      "preventing_writes" => begin
+                               Post.while_preventing_writes { Post.create!(title: "never #{u}", views: 1, author: a) }
+                               "wrote"
+                             rescue ActiveRecord::ReadOnlyError
+                               "refused"
+                             end,
+      "preventing_reads" => Post.while_preventing_writes { Post.where(views: 3).count } >= 0,
+      "preventing_after" => Post.preventing_writes?,
+      "compact_blank" => [["a", "", nil, " ", "b"].compact_blank, { "x" => "", "y" => "1", "z" => nil }.compact_blank]
     }
   end
 

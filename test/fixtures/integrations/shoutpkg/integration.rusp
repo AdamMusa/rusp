@@ -1,0 +1,7 @@
+# A provided package (test/gems_feature_test.rb): Rusp's own implementation
+# of the shouty gem's API, which a Gemfile's gem "shouty" resolves to.
+name shoutpkg
+summary shouty's API, provided
+provides shouty
+database no
+file shoutpkg.rb
