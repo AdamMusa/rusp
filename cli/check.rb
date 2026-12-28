@@ -572,7 +572,7 @@ module RuspCLI
           done << "Spinel #{want[0, 12]}: the copy from #{from} is replaced by one from #{wanted_spinel_repo}"
         end
         before = spinel_cached(want)
-        before_flux = before.empty? ? false : File.exist?(File.join(File.dirname(before), "bin/fluxpinel"))
+        before_flux = before.empty? ? false : File.exist?(exe(File.join(File.dirname(before), "bin/fluxpinel")))
         script = File.join(RUSP_HOME, "cli/spinel_install.sh")
         unless system("sh", script, want, spinel_cache_root, spinel_repo, "fluxpinel", wanted_spinel_repo)
           die("could not install Spinel #{want[0, 12]} (see above); `rusp check --fix` again resumes")

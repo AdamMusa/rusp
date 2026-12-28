@@ -73,7 +73,10 @@ File.write(src, main)
 bin = File.join(BUILD, "unit_tests")
 t0 = Time.now
 log = File.join(BUILD, "compile.log")
-ok = system(SPINEL, src, "-o", bin, "--incremental", out: log, err: log)
+# (Windows: Rusp's Windows headers ahead of Spinel's, as `rusp build` puts them; the program is unit_tests.exe)
+win = Gem.win_platform? ? ["--cc=gcc -I#{File.join(ROOT, "lib/rusp/win32")}"] : []
+bin += ".exe" if Gem.win_platform?
+ok = system(SPINEL, src, "-o", bin, "--incremental", *win, out: log, err: log)
 unless ok
   $stderr.puts File.read(log).lines.reject { |l| l.include?("define_method") }.last(40).join
   abort "unit_framework_test: compilation failed (spinel #{src})"
