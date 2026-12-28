@@ -274,8 +274,14 @@ jobs:
           ruby script/release_gem.rb --toolchain pkg/toolchain.json >> "$W/logs/install.log" 2>&1 || { tail -40 "$W/logs/install.log"; exit 1; }
           v="$(sed -n 's/^ *VERSION = "\(.*\)"/\1/p' lib/rusp.rb | head -1)"
           ls -la pkg
+          # (the Spinel tree the assets were built in is moved aside, as on a
+          # user's machine: Fluxpinel reads its libraries from where the asset
+          # is unpacked)
+          mv "$W/spinel" "$W/spinel.aside"
           sh script/install_test.sh "pkg/rusp-$v.gem" pkg 3989 2>&1 | tee "$W/logs/install-test.log"
-          exit "${PIPESTATUS[0]}"
+          st="${PIPESTATUS[0]}"
+          mv "$W/spinel.aside" "$W/spinel"
+          exit "$st"
       - name: The rusp command (cli/build.sh, with Rusp's SQLite)
         if: ${{ !inputs.spinel_only }}
         run: |
