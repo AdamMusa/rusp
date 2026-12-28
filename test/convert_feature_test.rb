@@ -131,7 +131,7 @@ class ConvertTest < Minitest::Test
     out, st = Open3.capture2e(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil, "RUSP_ENV" => nil), RUSP, "credentials:show", chdir: DEST)
     assert st.success?, out
     assert_match "api_key: sk_test_rails_51", out
-    out, = Open3.capture2e(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil), RUSP, "credentials:fetch", "aws.access_key_id", "-e", "production", chdir: DEST)
+    out, = Open3.capture2(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil), RUSP, "credentials:fetch", "aws.access_key_id", "-e", "production", chdir: DEST) # (standard output: the value alone)
     assert_equal "AKIAPRODUCTION\n", out
     refute Dir.exist?(File.join(DEST, "app/views/pwa")), "no empty folder"
     refute Dir.exist?(File.join(DEST, "node_modules"))
@@ -139,8 +139,7 @@ class ConvertTest < Minitest::Test
 
   def test_c_the_rewrites
     mig = read("db/migrate/20250101000000_create_notes.rb")
-    assert_match "class CreateNotes < ActiveRecord::Migration\n", mig
-    refute_match "[8.0]", mig
+    assert_match "class CreateNotes < ActiveRecord::Migration[8.0]\n", mig # (the tag is kept: Rusp accepts it)
     app = read("config/application.rb")
     assert_match "class Application < Rusp::Application", app
     assert_match "module Notebook", app
@@ -199,7 +198,10 @@ class ConvertTest < Minitest::Test
     assert_match(/^# rusp: a C extension: .*\n# gem "fastparse"/, g)
     assert_match(/^# rusp: .*rusp generate authentication\n# gem "devise"/, g)
     refute_match(/^ruby /, g)
-    refute_match(/^group/, g, "a group left with no gem goes")
+    refute_match(/^group :development, :test/, g, "a group left with no gem goes")
+    # the development gems, as rusp new writes them (the emptied development group went)
+    assert_match(/^group :development do\n  gem "rusp_linter"\n  gem "rusp_console"\n  gem "rusp_lsp"\nend\n\z/, g)
+    refute_match(/^\s*gem "web-console"/, g)
   end
 
   def test_e_the_report
@@ -213,7 +215,7 @@ class ConvertTest < Minitest::Test
     assert_match(/\| `sqlite3` \| gem "rusp_sqlite": Rusp's adapter/, REPORT)
     assert_match(/\| `fastparse` \| a C extension/, REPORT)
     assert_match "* `shouty`: Spinel compiles it", REPORT
-    assert_match(/\| db\/migrate\/20250101000000_create_notes\.rb \| ActiveRecord::Migration\[x\.y\] -> ActiveRecord::Migration \|/, REPORT)
+    refute_match(/Migration\[x\.y\] ->/, REPORT)
     assert_match "| `rusp build` | builds |", REPORT
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Left out.*?(?=\n## |\z)/m].to_s, "the credentials are not left out")
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Rusp's own file kept.*?(?=\n## |\z)/m].to_s)
@@ -292,6 +294,9 @@ class ConvertTest < Minitest::Test
     assert_match(/^gem "inertia_rails", "~> 3.22"$/, g, "provided by Rusp: the line stays")
     refute_match(/^\s*gem "vite_rails"/, g, "Vite is built in: removed")
     refute_match(/^\s*#\s*gem "inertia_rails"/, g)
+    # the development gems join the development group that is left
+    assert_match(/^group :development do\n  gem "rusp_linter"\n  gem "rusp_console"\n  gem "rusp_lsp"\n  # rusp: [^\n]*\n  # gem "whenever"\nend\n/, g)
+    assert_equal 1, g.scan(/^group :development do/).size
     assert_match(/\* `inertia_rails`: provided by Rusp \(gems\/inertia_rails\)/, IREPORT)
     assert_match(/\| `vite_rails` \| Vite is built in/, IREPORT)
     refute_match(/uses the inertia_rails gem/, IREPORT, "the app's Inertia calls need no person")

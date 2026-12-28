@@ -8,9 +8,9 @@
 #      (convert_skip_reason, convert_transform): the app's own code and
 #      data are kept, files only an interpreter-based stack reads are not;
 #   3. mechanical rewrites only, never application logic: the settings
-#      files keep the settings Rusp has (CONFIG_SETTINGS), migration
-#      version tags and framework require lines go, script commands name
-#      `rusp`;
+#      files keep the settings Rusp has (CONFIG_SETTINGS), framework
+#      require lines go, script commands name `rusp` (migrations keep their
+#      Migration[x.y] tag, which Rusp accepts);
 #   4. the Gemfile keeps gems Spinel compiles (the gems:check resolver and
 #      probe), drops the ones Rusp has built in and comments out the rest
 #      with a `# rusp:` note (convert_gemfile);
@@ -606,13 +606,6 @@ module RuspCLI
     out = src
     if rel == "config/routes.rb"
       out = convert_routes(out, rel)
-    end
-    if rel.start_with?("db/migrate/") || rel == "db/schema.rb"
-      o2 = out.gsub(/ActiveRecord::(Migration|Schema)\[[\d.]+\]/) { "ActiveRecord::" + $1.to_s }
-      if o2 != out
-        $cv_notes << (rel == "db/schema.rb" ? "ActiveRecord::Schema[x.y] -> ActiveRecord::Schema" : "ActiveRecord::Migration[x.y] -> ActiveRecord::Migration")
-      end
-      out = o2
     end
     out = convert_requires(out, rel) if rel.end_with?(".rb") || rel.end_with?(".rake") || rel.start_with?("bin/") || rel.start_with?("script/")
     if rel.start_with?("bin/") || rel.start_with?("script/")
@@ -1294,7 +1287,7 @@ module RuspCLI
       end
       out << line
     end
-    gem_out = convert_drop_empty_groups(out.join)
+    gem_out = convert_dev_group(convert_drop_empty_groups(out.join))
     File.write(File.join(dest, "Gemfile"), gem_out)
     $cv_rewritten << ["Gemfile", "#{$cv_gem_kept.size} kept, #{$cv_gem_compat.size} as Rusp-compatible gems, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out"]
     res
@@ -1359,6 +1352,23 @@ module RuspCLI
     end
     r = $cv_rewritten.find { |x| x[0] == "Gemfile" }
     r[1] = r[1].to_s + ", #{done.size} adapter gem line#{done.size == 1 ? "" : "s"} (#{$cv_gem_replaced.map { |x| x[1].to_s.split(":").first }.join(", ")})" unless r.nil?
+  end
+
+  # The development gems `rusp new` writes (rusp lint, rusp console, rusp
+  # lsp): added to the Gemfile's `group :development do` when one is left,
+  # else as that group at the end. Gems the Gemfile already names stay as
+  # they are.
+  #: (String) -> String
+  def self.convert_dev_group(s)
+    want = NEW_APP_DEV_GROUP[/group :development do\n(.*?)^end\n/m, 1].to_s.scan(/gem "([\w-]+)"/).map { |m| m[0].to_s }
+    have = s.scan(/^\s*gem\s*\(?\s*["']([\w.-]+)["']/).map { |m| m[0].to_s }
+    add = want.reject { |g| have.include?(g) }
+    return s if add.empty?
+    lines = add.map { |g| "  gem \"#{g}\"\n" }.join
+    m = s.match(/^group\s*\(?\s*:development\s*\)?\s+do[ \t]*\n/)
+    return s[0, m.end(0)].to_s + lines + s[m.end(0)..].to_s unless m.nil?
+    s + (s.end_with?("\n\n") ? "" : "\n") + "# Tools for development, never in the release binary: rusp lint, reload on\n" \
+      "# save in rusp server, rusp console, rusp lsp (editors).\ngroup :development do\n" + lines + "end\n"
   end
 
   # Group blocks left with no gem line.
