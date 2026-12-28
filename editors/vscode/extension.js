@@ -77,6 +77,12 @@ async function activate(context) {
       fileEvents: vscode.workspace.createFileSystemWatcher("**/{app,config,db,lib}/**/*")
     }
   };
+  // the code lens above each test: `rusp test FILE:LINE` in a terminal
+  context.subscriptions.push(vscode.commands.registerCommand("rusp.runTest", (where) => {
+    const term = vscode.window.terminals.find((t) => t.name === "Rusp test") || vscode.window.createTerminal({ name: "Rusp test", cwd: folder });
+    term.show(true);
+    term.sendText(`${cmd} test ${where}`);
+  }));
   client = new LanguageClient("rusp", "Rusp", { run, debug: run }, clientOptions);
   output.appendLine(`starting ${cmd} lsp in ${folder || "(no folder)"}`);
   try {

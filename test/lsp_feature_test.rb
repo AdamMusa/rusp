@@ -258,7 +258,7 @@ class LspTest < Minitest::Test
 
   def test_a_initialize
     caps = LspTest.init["result"]["capabilities"]
-    assert_equal 1, caps["textDocumentSync"]["change"]
+    assert_equal 2, caps["textDocumentSync"]["change"] # incremental
     assert caps["completionProvider"]
     assert caps["definitionProvider"]
     assert caps["hoverProvider"]
@@ -398,6 +398,75 @@ class LspTest < Minitest::Test
     assert_equal 9, client.versions[uri(rel)]
     change(rel, good, 10)
     client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+  end
+
+  # Severities: red for what will fail, yellow for missing pages and
+  # deprecations that still work, faded for unused code; deprecations struck
+  # through (tag 2), unused code faded (tag 1); the quick fixes create the
+  # missing view with text and add the missing action to the controller.
+  def test_ec_severities_tags_and_missing_pages
+    routes = "config/routes.rb"
+    rgood = File.read(File.join(APP, routes))
+    rbad = rgood.sub("get \"/about\"", "get \"/contact\", to: \"pages#contact\"\n  get \"/report\", to: \"pages#report\"\n  get \"/about\"")
+    open(routes, rbad)
+    rel = "app/controllers/pages_controller.rb"
+    good = File.read(File.join(APP, rel))
+    bad = <<~RUBY
+      class PagesController < ApplicationController
+        before_filter :about
+
+        def about
+        end
+
+        def report
+          @count = Post.count
+        end
+
+        private
+
+        def never_called
+          1
+        end
+      end
+    RUBY
+    open(rel, bad)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.size >= 3 }
+    d = find_diag(list, "rusp/deprecated", "before_filter")
+    assert_equal [1, [2]], [d["severity"], d["tags"]], d.inspect
+    fix = client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(rel) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"]
+    assert_equal "before_action", fix[0]["edit"]["changes"][uri(rel)][0]["newText"]
+    d = find_diag(list, "rusp/missing-view", "PagesController#report")
+    assert_equal 2, d["severity"]
+    l, c = pos_of(bad, "def report")
+    assert_equal [l, c + 4, l, c + 10], range_of(d)
+    fix = client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(rel) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"][0]
+    assert_equal "Create app/views/pages/report.html.erb", fix["title"]
+    dc = fix["edit"]["documentChanges"]
+    assert_equal "create", dc[0]["kind"]
+    assert_match "Pages#report", dc[1]["edits"][0]["newText"]
+    d = find_diag(list, "rusp/unused-method", "never_called")
+    assert_equal [4, [1]], [d["severity"], d["tags"]], d.inspect
+    rlist = client.wait_diagnostics(uri(routes)) { |x| find_diag(x, "rusp/missing-action", "contact") }
+    d = find_diag(rlist, "rusp/missing-action", "contact")
+    assert_equal 2, d["severity"]
+    fix = client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(routes) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"][0]
+    assert_equal "Add PagesController#contact", fix["title"]
+    edit = fix["edit"]["changes"][uri(rel)][0]
+    assert_equal pos_of(bad, "  private")[0], edit["range"]["start"]["line"], "the stub goes above private"
+    assert_match "def contact", edit["newText"]
+    # a model's keyword enum: deprecated, still working: yellow, struck through
+    mrel = "app/models/comment.rb"
+    mgood = File.read(File.join(APP, mrel))
+    open(mrel, mgood.sub("  belongs_to :post", "  belongs_to :post\n  enum state: { draft: 0, shown: 1 }"))
+    ml = client.wait_diagnostics(uri(mrel)) { |x| find_diag(x, "rusp/deprecated") }
+    d = find_diag(ml, "rusp/deprecated")
+    assert_equal [2, [2]], [d["severity"], d["tags"]]
+    change(mrel, mgood, 2)
+    change(rel, good, 2)
+    change(routes, rgood, 2)
+    client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+    client.wait_diagnostics(uri(routes)) { |x| x.empty? }
+    client.wait_diagnostics(uri(mrel)) { |x| x.empty? }
   end
 
   def test_f_view_mistakes
@@ -703,4 +772,104 @@ class LspTest < Minitest::Test
     assert_match(/expected|unexpected/, d["message"])
     c.close
   end
+
+  # The rest of the protocol, each request under a time budget: incremental
+  # sync, references, rename, workspace symbols, folding, selection ranges,
+  # signature help, document links, code lenses, semantic tokens, the call
+  # hierarchy, formatting and inlay hints.
+  BUDGET = 0.5 # seconds of wall time per request on a loaded machine
+
+  def timed(method, params)
+    t = Time.now
+    r = client.request(method, params)
+    assert_operator Time.now - t, :<, BUDGET, "#{method} took #{Time.now - t}s"
+    assert_nil r["error"], "#{method}: #{r["error"].inspect}"
+    r["result"]
+  end
+
+  def td(rel)
+    { "uri" => uri(rel) }
+  end
+
+  def test_p_the_rest_of_the_protocol
+    caps = LspTest.init["result"]["capabilities"]
+    %w[referencesProvider renameProvider workspaceSymbolProvider foldingRangeProvider selectionRangeProvider signatureHelpProvider
+       documentLinkProvider codeLensProvider inlayHintProvider callHierarchyProvider documentFormattingProvider semanticTokensProvider
+       typeDefinitionProvider implementationProvider].each { |k| assert caps[k], k }
+    assert_equal 2, caps["textDocumentSync"]["change"]
+
+    # incremental sync: an edit by range, then its undo
+    rel = "app/controllers/pages_controller.rb"
+    good = File.read(File.join(APP, rel))
+    open(rel, good)
+    l, = pos_of(good, "def about")
+    client.notify("textDocument/didChange", { "textDocument" => { "uri" => uri(rel), "version" => 20 },
+                                              "contentChanges" => [{ "range" => { "start" => { "line" => l + 1, "character" => 0 }, "end" => { "line" => l + 1, "character" => 0 } }, "text" => "    Post.ne\n" }] })
+    d = client.wait_diagnostics(uri(rel)) { |x| find_diag(x, "rusp/undefined-method", "'ne'") }
+    assert_equal [l + 1, 9, l + 1, 11], range_of(find_diag(d, "rusp/undefined-method"))
+    client.notify("textDocument/didChange", { "textDocument" => { "uri" => uri(rel), "version" => 21 },
+                                              "contentChanges" => [{ "range" => { "start" => { "line" => l + 1, "character" => 0 }, "end" => { "line" => l + 2, "character" => 0 } }, "text" => "" }] })
+    client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+
+    ctrl = "app/controllers/posts_controller.rb"
+    ctext = File.read(File.join(APP, ctrl))
+    open(ctrl, ctext)
+    # references: set_post in its before_action and its def
+    l, c = pos_of(ctext, "def set_post")
+    refs = timed("textDocument/references", { "textDocument" => td(ctrl), "position" => { "line" => l, "character" => c + 5 }, "context" => { "includeDeclaration" => true } })
+    assert_operator refs.size, :>=, 2
+    assert(refs.any? { |r| r["range"]["start"]["line"] == pos_of(ctext, "before_action :set_post")[0] }, refs.inspect)
+    # rename @post: the controller and its views
+    l, c = pos_of(ctext, "@post = Post.new")
+    prep = timed("textDocument/prepareRename", { "textDocument" => td(ctrl), "position" => { "line" => l, "character" => c + 2 } })
+    assert_equal "@post", prep["placeholder"]
+    edit = timed("textDocument/rename", { "textDocument" => td(ctrl), "position" => { "line" => l, "character" => c + 2 }, "newName" => "article" })
+    assert edit["changes"][uri("app/views/posts/show.html.erb")], edit["changes"].keys.inspect
+    assert(edit["changes"][uri(ctrl)].all? { |e| e["newText"] == "@article" })
+    # workspace symbols
+    syms = timed("workspace/symbol", { "query" => "PostsCon" })
+    assert(syms.any? { |x| x["name"] == "PostsController" && x["kind"] == 5 }, syms.inspect)
+    # folding and selection ranges
+    folds = timed("textDocument/foldingRange", { "textDocument" => td(ctrl) })
+    assert(folds.any? { |f| f["startLine"] == 0 }, folds.inspect)
+    l, c = pos_of(ctext, "Post.published")
+    sel = timed("textDocument/selectionRange", { "textDocument" => td(ctrl), "positions" => [{ "line" => l, "character" => c + 1 }] })
+    assert_equal [l, c, l, c + 4], range_of(sel[0])
+    assert sel[0]["parent"]["parent"], "the line, then the method"
+    # signature help inside a call to a method the app defines
+    sig_text = good.sub("def about", "def greet(name, punct = \"!\")\n  end\n\n  def about\n    greet(\"a\", ")
+    change(rel, sig_text, 22)
+    l, c = pos_of(sig_text, "greet(\"a\", ", at_end: true)
+    sh = timed("textDocument/signatureHelp", { "textDocument" => td(rel), "position" => { "line" => l, "character" => c } })
+    assert_equal "greet(name, punct = \"!\")", sh["signatures"][0]["label"]
+    assert_equal 1, sh["activeParameter"]
+    change(rel, good, 23)
+    # document links: render "form" -> the partial
+    view = "app/views/posts/edit.html.erb"
+    open(view, File.read(File.join(APP, view)))
+    dl = timed("textDocument/documentLink", { "textDocument" => td(view) })
+    assert(dl.any? { |x| x["target"].end_with?("app/views/posts/_form.html.erb") }, dl.inspect)
+    # code lenses: an action's routes
+    cl = timed("textDocument/codeLens", { "textDocument" => td(ctrl) })
+    assert(cl.any? { |x| x["command"]["title"].include?("GET /posts") }, cl.inspect)
+    # semantic tokens
+    st = timed("textDocument/semanticTokens/full", { "textDocument" => td(ctrl) })
+    assert_operator st["data"].size, :>, 0
+    assert_equal 0, st["data"].size % 5
+    # call hierarchy: post_params is called by create and update
+    l, c = pos_of(ctext, "def post_params")
+    items = timed("textDocument/prepareCallHierarchy", { "textDocument" => td(ctrl), "position" => { "line" => l, "character" => c + 5 } })
+    inc = timed("callHierarchy/incomingCalls", { "item" => items[0] })
+    assert_equal %w[PostsController#create PostsController#update], inc.map { |x| x["from"]["name"] }.sort
+    # formatting: trailing spaces and tabs
+    fmt = "app/models/comment.rb"
+    ftext = File.read(File.join(APP, fmt))
+    open(fmt, ftext.sub("  belongs_to :post", "\tbelongs_to :post   "))
+    ed = timed("textDocument/formatting", { "textDocument" => td(fmt), "options" => { "tabSize" => 2, "insertSpaces" => true } })
+    assert_equal ftext, ed[0]["newText"]
+    change(fmt, ftext, 2)
+    # inlay hints answer (Spinel's types arrive after a save)
+    assert_kind_of Array, timed("textDocument/inlayHint", { "textDocument" => td(ctrl), "range" => { "start" => { "line" => 0, "character" => 0 }, "end" => { "line" => 40, "character" => 0 } } })
+  end
 end
+

@@ -16,6 +16,9 @@
     "onLanguage:erb"
   ],
   "contributes": {
+    "commands": [
+      { "command": "rusp.runTest", "title": "Rusp: Run test" }
+    ],
     "languages": [
       {
         "id": "erb",

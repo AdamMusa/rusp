@@ -14,10 +14,19 @@ module RuspLsp
     attr_accessor :fix_title #: String
     attr_accessor :fix_text #: String
     attr_accessor :fix_file #: String
+    attr_accessor :fix_file_text #: String
+    attr_accessor :fix_edit_file #: String
+    attr_accessor :fix_edit_line #: Integer
+    attr_accessor :fix_edit_text #: String
+    attr_accessor :tags #: Array[Integer]
 
     ERROR = 1
     WARNING = 2
+    INFO = 3
     HINT = 4
+    # DiagnosticTag: editors fade unnecessary code and strike deprecated code through
+    UNNECESSARY = 1
+    DEPRECATED = 2
 
     #: (Integer, Integer, Integer, Integer, Integer, String, String) -> void
     def initialize(line, col, end_line, end_col, severity, message, code)
@@ -32,6 +41,37 @@ module RuspLsp
       @fix_title = ""
       @fix_text = ""
       @fix_file = ""
+      @fix_file_text = ""
+      @fix_edit_file = ""
+      @fix_edit_line = -1
+      @fix_edit_text = ""
+      @tags = [0]
+      @tags.pop
+    end
+
+    # A file to create with this text (a view from the generator's template).
+    #: (String, String, String) -> Diag
+    def create_with(title, file, text)
+      @fix_title = title
+      @fix_file = file
+      @fix_file_text = text
+      self
+    end
+
+    # Text to insert at the start of a line of another file (an action stub).
+    #: (String, String, Integer, String) -> Diag
+    def insert_into(title, file, line, text)
+      @fix_title = title
+      @fix_edit_file = file
+      @fix_edit_line = line
+      @fix_edit_text = text
+      self
+    end
+
+    #: (Integer) -> Diag
+    def tag(t)
+      @tags << t unless @tags.include?(t)
+      self
     end
 
     # A replacement of the diagnostic's range ("did you mean").
@@ -118,7 +158,27 @@ module RuspLsp
       end
       column_refs(index, spans, rel, out)
       Calls.run(index, rel, spans, classes, out)
-      out
+      merge_deprecated(out)
+    end
+
+    # A removed API the app still calls is an error that will fail (undefined
+    # method) and a deprecation: one diagnostic, the error, struck through,
+    # with the replacement as its fix.
+    #: (Array[Diag]) -> Array[Diag]
+    def self.merge_deprecated(out)
+      deps = out.select { |d| d.code == "rusp/deprecated" }
+      return out if deps.empty?
+      keep = out.first(0)
+      out.each do |d|
+        dep = d.code == "rusp/undefined-method" ? deps.find { |x| x.line == d.line && x.col == d.col } : nil
+        unless dep.nil?
+          d.message = d.message.sub(/; did you mean .*\z/, "") + " (" + dep.message + ")"
+          d.replace_with(dep.fix_title, dep.fix_text) unless dep.fix_title.empty?
+          d.tag(Diag::DEPRECATED)
+        end
+        keep << d
+      end
+      keep.reject { |d| d.code == "rusp/deprecated" && keep.any? { |x| x.code == "rusp/undefined-method" && x.line == d.line && x.col == d.col } }
     end
 
     # ---- shared ------------------------------------------------------------------
@@ -202,6 +262,18 @@ module RuspLsp
       Text.strs
     end
 
+    LAYOUT_STUB = "<!DOCTYPE html>\n<html>\n  <head>\n    <title><%= content_for(:title) || \"App\" %></title>\n    <%= csrf_meta_tags %>\n  </head>\n  <body>\n    <%= yield %>\n  </body>\n</html>\n"
+
+    # What `rusp generate controller` writes into a new view (a partial: a comment).
+    #: (String) -> String
+    def self.view_stub(file)
+      key = file.delete_prefix("app/views/").sub(/\..*\z/, "")
+      base = File.basename(key)
+      return "<%# #{file} %>\n" if base.start_with?("_")
+      ctrl = Text.camelize(File.dirname(key).split("/").last.to_s)
+      "<h1>#{ctrl}##{base}</h1>\n<p>Find me in #{file}</p>\n"
+    end
+
     # ---- render --------------------------------------------------------------------
 
     # `render` calls in a template: partials (and layout:).
@@ -217,8 +289,8 @@ module RuspLsp
           next if index.partial?(key)
           next if shared && !name.include?("/") && any_partial_named?(index, name)
           file = partial_file(key)
-          out << at(sp, from, to, Diag::ERROR, "missing partial #{key}: #{file} doesn't exist", "rusp/missing-partial")
-                 .create("Create #{file}", file)
+          out << at(sp, from, to, Diag::WARNING, "missing partial #{key}: #{file} doesn't exist", "rusp/missing-partial")
+                 .create_with("Create #{file}", file, view_stub(file))
         end
       end
     end
@@ -239,9 +311,9 @@ module RuspLsp
     def self.check_layout(index, sp, from, to, name, out)
       return if index.layouts.key?(name)
       file = "app/views/layouts/#{name}.html.erb"
-      d = at(sp, from, to, Diag::ERROR, "missing layout #{name}: #{file} doesn't exist", "rusp/missing-layout")
+      d = at(sp, from, to, Diag::WARNING, "missing layout #{name}: #{file} doesn't exist", "rusp/missing-layout")
       close = Text.closest(name, index.layouts.keys)
-      out << (close.empty? ? d.create("Create #{file}", file) : d.replace_with("Use layout \"#{close}\"", close))
+      out << (close.empty? ? d.create_with("Create #{file}", file, LAYOUT_STUB) : d.replace_with("Use layout \"#{close}\"", close))
     end
 
     # Yields (kind, from, to, name) per literal a `render` on the span names:
@@ -291,15 +363,15 @@ module RuspLsp
             key = index.partial_key(name, cpath)
             next if index.partial?(key)
             file = partial_file(key)
-            out << at(sp, from, to, Diag::ERROR, "missing partial #{key}: #{file} doesn't exist", "rusp/missing-partial")
-                   .create("Create #{file}", file)
+            out << at(sp, from, to, Diag::WARNING, "missing partial #{key}: #{file} doesn't exist", "rusp/missing-partial")
+                   .create_with("Create #{file}", file, view_stub(file))
           else
             next if cpath.empty? && !name.include?("/")
             key = name.include?("/") ? name : cpath + "/" + name
             next if index.view?(key)
             file = "app/views/#{key}.html.erb"
-            d = at(sp, from, to, Diag::ERROR, "missing template #{key}: #{file} doesn't exist", "rusp/missing-template")
-            out << d.create("Create #{file}", file)
+            d = at(sp, from, to, Diag::WARNING, "missing template #{key}: #{file} doesn't exist", "rusp/missing-template")
+            out << d.create_with("Create #{file}", file, view_stub(file))
           end
         end
       end
@@ -326,7 +398,7 @@ module RuspLsp
           from = Regexp.last_match.begin(1).to_i
           next if index.route_helper?(n) || locals.key?(n)
           names = index.route_helper_names if names.empty?
-          d = at(sp, from, from + n.length, Diag::ERROR,
+          d = at(sp, from, from + n.length, Diag::WARNING,
                  "undefined route helper #{n}: #{index.routes_file} defines no route named #{n.sub(/_(path|url)\z/, "")}",
                  "rusp/unknown-route-helper")
           close = Text.closest(n, names)
@@ -604,7 +676,87 @@ module RuspLsp
           out << at(sp, s, s + key.length, Diag::ERROR, "rescue_from with: :#{key}: #{c.name} defines no method #{key}", "rusp/missing-method")
         end
       end
-      action_routes(index, c, out) unless c.is_module
+      return if c.is_module
+      action_routes(index, c, out)
+      missing_views(index, c, out)
+      unused_privates(index, c, out)
+    end
+
+    # What answers a request without a template of the action's name.
+    RESPONDERS = %w[render redirect_to redirect_back redirect_back_or_to head respond_to respond_with send_data send_file
+                    render_to_string stream turbo_stream response raise fail].freeze
+
+    # A routed action with no template of its name (any format, its
+    # controller's folder or an ancestor's) that doesn't render, redirect or
+    # head itself (nor through the methods it calls): warnings on its def.
+    #: (AppIndex, ClassInfo, Array[Diag]) -> void
+    def self.missing_views(index, c, out)
+      return if c.name == "ApplicationController"
+      path = Text.underscore(c.name.delete_suffix("Controller"))
+      routed = Text.strs
+      index.routes.each { |r| routed << r.action if r.controller == path }
+      return if routed.empty?
+      methods = index.controller_methods(c.name)
+      callbacks = Text.strs # every callback (before, around, after): one may answer for the action
+      index.chain(c.name).each do |k|
+        k.macros.each { |mc| symbol_args(mc.args).each { |pr| callbacks << pr[0] } if CONTROLLER_CALLBACKS.include?(mc.name) && !mc.name.start_with?("skip_") }
+      end
+      folders = Text.strs
+      index.chain(c.name).each { |k| folders << Text.underscore(k.name.delete_suffix("Controller")) if !k.is_module && k.name.end_with?("Controller") }
+      c.methods_list.each do |m|
+        next if m.singleton || m.visibility != "public" || !index.no_arg?(m.params) || m.name.end_with?("=")
+        next unless routed.include?(m.name)
+        next if folders.any? { |f| index.view?(f + "/" + m.name) || !Dir.glob(File.join(index.root, "app/views", f, m.name + ".*")).empty? }
+        next if responds?(methods, m)
+        next if callbacks.any? { |n| !methods[n].nil? && responds?(methods, methods[n]) }
+        src = Text.lines(index.text(c.file))[m.line, m.end_line - m.line + 1].to_a.join("\n")
+        next if src.match?(/\b(raise|fail)\b/)
+        file = "app/views/#{path}/#{m.name}.html.erb"
+        out << Diag.new(m.line, m.col, m.line, m.col + m.name.length, Diag::WARNING,
+                        "#{c.name}##{m.name} has no view: #{file} doesn't exist, and the action doesn't render, redirect or head",
+                        "rusp/missing-view").create_with("Create #{file}", file, view_stub(file))
+      end
+    end
+
+    # Does a method (or one it calls) render, redirect or head?
+    #: (Hash[String, MethodInfo], MethodInfo) -> bool
+    def self.responds?(methods, m)
+      todo = [m]
+      seen = Text.strs
+      while (x = todo.shift)
+        next if seen.include?(x.name)
+        seen << x.name
+        x.calls.each do |n|
+          return true if RESPONDERS.include?(n) || n.start_with?("render_") || n.start_with?("inertia")
+          y = methods[n]
+          todo << y unless y.nil? || seen.include?(n)
+        end
+      end
+      false
+    end
+
+    # Private methods of a class nothing in it, its subclasses or its
+    # callbacks names: faded (hint, Unnecessary).
+    #: (AppIndex, ClassInfo, Array[Diag]) -> void
+    def self.unused_privates(index, c, out)
+      privates = c.methods_list.select { |m| !m.singleton && m.visibility == "private" }
+      return if privates.empty?
+      used = { "" => true }
+      used.delete("")
+      users = [c]
+      index.classes.each do |_n, list|
+        list.each { |k| users << k if !users.include?(k) && index.resolve_const(k.parent, k.name) == c.name }
+      end
+      users.each do |k|
+        k.methods_list.each { |m| m.calls.each { |n| used[n] = true } }
+        k.macros.each { |mc| mc.args.scan(/:(\w+[?!=]?)/).each { |x| used[x[0].to_s] = true } }
+      end
+      privates.each do |m|
+        next if used.key?(m.name) || m.name.start_with?("rusp_") || m.name == "initialize" || index.helper_defs.key?(m.name)
+        d = Diag.new(m.line, m.col, m.line, m.col + m.name.length, Diag::HINT,
+                     "#{c.name}##{m.name} is private and nothing calls it", "rusp/unused-method")
+        out << d.tag(Diag::UNNECESSARY)
+      end
     end
 
     # Public methods of a controller no route reaches (warnings).
@@ -652,6 +804,7 @@ module RuspLsp
           file = "app/controllers/#{r.controller}_controller.rb"
           out << Diag.new(r.line, r.col, r.line, r.col + r.len, Diag::WARNING,
                           "#{r.verb} #{r.pattern} goes to #{r.target}, but there is no #{want} (#{file})", "rusp/missing-controller")
+                 .create_with("Create #{file}", file, "class #{want} < ApplicationController\n  def #{r.action}\n  end\nend\n")
           next
         end
         acts = index.controller_methods(cname)
@@ -672,7 +825,22 @@ module RuspLsp
         if r.decl.start_with?("resources", "resource ")
           msg += " (add only: or except: to #{r.decl.sub(/\s+do\s*(\|[^|]*\|)?\s*\z/, "")})"
         end
-        out << Diag.new(r.line, r.col, r.line, r.col + r.len, Diag::WARNING, msg, "rusp/missing-action")
+        d = Diag.new(r.line, r.col, r.line, r.col + r.len, Diag::WARNING, msg, "rusp/missing-action")
+        k = index.controllers[cname]
+        unless k.nil?
+          pad = " " * (k.indent + 2)
+          at_line = k.end_line
+          lines = Text.lines(index.text(k.file))
+          (k.line..k.end_line).each do |i|
+            if lines[i].to_s.strip.match?(/\A(private|protected)\z/)
+              at_line = i
+              break
+            end
+          end
+          stubs = missing.map { |a| "#{pad}def #{a}\n#{pad}end\n\n" }.join
+          d.insert_into("Add #{missing.map { |a| cname + "#" + a }.join(", ")}", k.file, at_line, stubs)
+        end
+        out << d
       end
     end
 

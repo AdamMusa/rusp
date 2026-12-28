@@ -48,9 +48,35 @@ module RuspLsp
                     find_or_create_by find_or_create_by! find_or_initialize_by create_or_find_by create_or_find_by!].freeze
     FINDER_PREFIXES = %w[find_by_ find_all_by_ find_or_create_by_ find_or_initialize_by_ find_last_by_ scoped_by_].freeze
 
+    # Deprecated APIs: [pattern, the replacement (what the quick fix writes,
+    # "" for none), the message]. Struck through (DiagnosticTag.Deprecated).
+    DEPRECATED = [
+      [/(?<![\w.:])((?:prepend_|append_|skip_)?(?:before|after|around)_filter)\b/, "", "%s was removed from Rails (5.1) and Rusp has none: use %s"],
+      [/\.(update_attributes!?)(?=[\s(]|\z)/, "", "%s was removed from Rails (6.1) and Rusp has none: use %s"],
+      [/\brender\s*\(?\s*(text:)/, "plain:", "render text: was removed from Rails (5.1) and Rusp has none: use render plain:"],
+      [/\.(scoped)\b(?![?!(])/, "all", "Model.scoped was removed from Rails (4.1) and Rusp has none: use all"],
+      [/(?<![\w.:])(attr_accessible|attr_protected)\b/, "", "%s was removed from Rails (4.0) and Rusp has none: permit the parameters in the controller (params.require(...).permit(...))"],
+      [/\b(Rails\.application\.secrets)\b/, "Rails.application.credentials", "Rails.application.secrets was removed (Rails 7.2) and Rusp has none: use Rails.application.credentials"],
+      [/\.(find_all_by_\w+|find_last_by_\w+|scoped_by_\w+)\b/, "", "%s was removed from Rails (4.0) and Rusp has none: use where(...)"]
+    ].freeze
+    # Deprecated but still working in Rusp: [pattern, replacement, message] (yellow, struck through).
+    DEPRECATED_WORKING = [
+      [/\A\s*enum\s+([a-z_]\w*:)\s*[\[{]/, "", "enum %s {...} (keywords) is deprecated in Rails (7.2): write enum :name, {...}"],
+      [/\b(redirect_to\s*\(?\s*:back\b\)?)/, "redirect_back(fallback_location: \"/\")", "redirect_to :back was removed from Rails (5.1): use redirect_back(fallback_location: ...)"],
+      [/\.(to_s|to_formatted_s)\((:\w+)\)/, "", "%s(:format) is deprecated (Rails 7.0): use to_fs(:format)"]
+    ].freeze
+    # What Rusp leaves out or does another way: [pattern, the message] (yellow, not struck through).
+    DIFFERENT = [
+      [/\b(Rails\.application\.(?:reloader|executor))\b/, "%s: Rusp has none (rusp server reloads the whole app; each request runs to completion)"],
+      [/\b(ActiveSupport::Inflector\.inflections)\b/, "%s: Rusp has no inflection rules setting (it is ignored)"],
+      [/\b(config\.middleware\.\w+)/, "%s: middleware is Rusp.use (rusp generate middleware)"]
+    ].freeze
+    FILTER_TO_ACTION = { "before_filter" => "before_action", "after_filter" => "after_action", "around_filter" => "around_action" }.freeze
+
     # Every diagnostic of this kind for one file.
     #: (AppIndex, String, Array[Span], Array[ClassInfo], Array[Diag]) -> void
     def self.run(index, rel, spans, classes, out)
+      deprecations(spans, out)
       const_calls(index, spans, classes, out)
       unknown_consts(index, spans, classes, out)
       if rel.end_with?(".erb")
@@ -59,6 +85,48 @@ module RuspLsp
       end
       record_calls(index, spans, classes, out)
       own_calls(index, spans, classes, out)
+    end
+
+    # Deprecated APIs (warnings, struck through, with the replacement) and
+    # what Rusp does another way (warnings).
+    #: (Array[Span], Array[Diag]) -> void
+    def self.deprecations(spans, out)
+      spans.each do |sp|
+        b = sp.blank
+        (DEPRECATED + DEPRECATED_WORKING).each_with_index do |e, ei|
+          re = e[0]
+          next unless b.match?(re)
+          severity = ei < DEPRECATED.length ? Diag::ERROR : Diag::WARNING
+          b.scan(re) do
+            md = Regexp.last_match
+            name = md[1].to_s
+            from = md.begin(1).to_i
+            repl = e[1].to_s
+            if repl.empty?
+              repl = name.sub(/_filter\z/, "_action") if name.end_with?("_filter")
+              repl = name.sub("update_attributes", "update") if name.start_with?("update_attributes")
+              if name == "to_s" || name == "to_formatted_s"
+                next if md[2].to_s.empty?
+                repl = "to_fs"
+              end
+              repl = ":" + name.delete_suffix(":") + "," if name.end_with?(":") && e[2].to_s.start_with?("enum")
+            end
+            msg = e[2].to_s.sub("%s", name).sub("%s", repl.empty? ? name : repl)
+            d = Checks.at(sp, from, from + name.length, severity, msg, "rusp/deprecated").tag(Diag::DEPRECATED)
+            out << (repl.empty? || name.start_with?("find_") || name.start_with?("scoped_by") ? d : d.replace_with("Change to #{repl}", repl))
+          end
+        end
+        DIFFERENT.each do |e|
+          re = e[0]
+          next unless b.match?(re)
+          b.scan(re) do
+            md = Regexp.last_match
+            name = md[1].to_s
+            from = md.begin(1).to_i
+            out << Checks.at(sp, from, from + name.length, Diag::WARNING, e[1].to_s.sub("%s", name), "rusp/different")
+          end
+        end
+      end
     end
 
     #: (Span) -> bool

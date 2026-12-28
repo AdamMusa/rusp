@@ -53,6 +53,8 @@ module RuspLsp
       @versions = { "" => 0 } # rel -> the editor's version of an open document
       @versions.delete("")
       @pending = Text.strs # documents edited since their last check (a burst of keystrokes: one check)
+      @progress_ok = false # the client takes window/workDoneProgress
+      @progress_shown = false
       @recheck_at = -1.0
       @shutdown = false
       @seen_generation = 0
@@ -99,6 +101,7 @@ module RuspLsp
 
     #: () -> void
     def tick
+      progress
       if @analysis.poll || @analysis.generation != @seen_generation
         @seen_generation = @analysis.generation
         publish_all
@@ -162,6 +165,7 @@ module RuspLsp
     def handle(msg)
       method = J.s(msg["method"])
       id = msg["id"]
+      return if method.empty? # a response to a request of ours (workDoneProgress/create)
       params = J.h(msg["params"])
       flush_pending unless id.nil? # a request answers from the latest text
       case method
@@ -183,12 +187,17 @@ module RuspLsp
       when "textDocument/didChange"
         td = J.h(params["textDocument"])
         changes = params["contentChanges"]
-        text = ""
-        if changes.is_a?(Array) && !changes.empty?
-          text = J.s(J.h(changes[changes.length - 1])["text"])
+        u = J.s(td["uri"])
+        note_version(u, td["version"])
+        if changes.is_a?(Array) && in_app?(u)
+          text = @index.text(rel_of(u))
+          changes.each do |ch|
+            c = J.h(ch)
+            r = c["range"]
+            text = r.is_a?(Hash) ? apply_edit(text, J.h(r), J.s(c["text"])) : J.s(c["text"])
+          end
+          edited(u, text)
         end
-        note_version(J.s(td["uri"]), td["version"])
-        edited(J.s(td["uri"]), text)
       when "textDocument/didSave"
         saved(J.s(J.h(params["textDocument"])["uri"]))
       when "textDocument/didClose"
@@ -208,6 +217,46 @@ module RuspLsp
         respond(id, symbols(params))
       when "textDocument/codeAction"
         respond(id, code_actions(params))
+      when "textDocument/references"
+        respond(id, references(params))
+      when "textDocument/prepareRename"
+        respond(id, prepare_rename(params))
+      when "textDocument/rename"
+        respond(id, rename(params))
+      when "textDocument/typeDefinition"
+        respond(id, type_definition(params))
+      when "textDocument/implementation"
+        respond(id, definition(params))
+      when "textDocument/signatureHelp"
+        respond(id, signature_help(params))
+      when "workspace/symbol"
+        respond(id, workspace_symbols(params))
+      when "textDocument/foldingRange"
+        respond(id, folding(params))
+      when "textDocument/selectionRange"
+        respond(id, selection(params))
+      when "textDocument/documentLink"
+        respond(id, links(params))
+      when "textDocument/codeLens"
+        respond(id, lenses(params))
+      when "textDocument/inlayHint"
+        respond(id, inlay(params))
+      when "textDocument/semanticTokens/full"
+        respond(id, tokens(params))
+      when "textDocument/prepareCallHierarchy"
+        respond(id, prepare_calls(params))
+      when "callHierarchy/incomingCalls"
+        respond(id, incoming_calls(params))
+      when "callHierarchy/outgoingCalls"
+        respond(id, outgoing_calls(params))
+      when "textDocument/formatting"
+        respond(id, formatting(params))
+      when "workspace/didChangeConfiguration"
+        configure(J.h(params["settings"]))
+      when "workspace/didChangeWorkspaceFolders"
+        folders_changed(J.h(params["event"]))
+      when "$/cancelRequest", "$/setTrace", "window/workDoneProgress/cancel"
+        nil # (requests are answered in order, at once: nothing to cancel)
       when "rusp/status"
         respond(id, status)
       else
@@ -221,6 +270,8 @@ module RuspLsp
 
     #: (Hash[String, untyped]) -> Hash[String, untyped]
     def initialize_result(params)
+      win = J.h(J.h(params["capabilities"])["window"])
+      @progress_ok = win["workDoneProgress"] == true
       root = J.s(params["rootUri"])
       root = J.s(params["rootPath"]) if root.empty?
       folders = params["workspaceFolders"]
@@ -230,12 +281,27 @@ module RuspLsp
       set_root(Text.uri_to_path(root)) unless root.empty?
       {
         "capabilities" => {
-          "textDocumentSync" => { "openClose" => true, "change" => 1, "save" => { "includeText" => false } },
+          "textDocumentSync" => { "openClose" => true, "change" => 2, "save" => { "includeText" => false } },
           "completionProvider" => { "triggerCharacters" => [".", ":", "\"", "'", "@", "/", "#"], "resolveProvider" => false },
           "definitionProvider" => true,
+          "typeDefinitionProvider" => true,
+          "implementationProvider" => true,
+          "referencesProvider" => true,
+          "renameProvider" => { "prepareProvider" => true },
           "hoverProvider" => true,
+          "signatureHelpProvider" => { "triggerCharacters" => ["(", ","], "retriggerCharacters" => [","] },
           "documentSymbolProvider" => true,
-          "codeActionProvider" => { "codeActionKinds" => ["quickfix"] }
+          "workspaceSymbolProvider" => true,
+          "foldingRangeProvider" => true,
+          "selectionRangeProvider" => true,
+          "documentLinkProvider" => { "resolveProvider" => false },
+          "codeLensProvider" => { "resolveProvider" => false },
+          "inlayHintProvider" => true,
+          "callHierarchyProvider" => true,
+          "documentFormattingProvider" => true,
+          "semanticTokensProvider" => { "legend" => { "tokenTypes" => Features::TOKEN_TYPES.map { |x| x }, "tokenModifiers" => Features::TOKEN_MODIFIERS.map { |x| x } }, "full" => true },
+          "codeActionProvider" => { "codeActionKinds" => ["quickfix"] },
+          "workspace" => { "workspaceFolders" => { "supported" => true, "changeNotifications" => true } }
         },
         "serverInfo" => { "name" => VERSION_NAME, "version" => RuspLsp.version }
       }
@@ -449,6 +515,7 @@ module RuspLsp
         "message" => d.message,
         "code" => d.code
       }
+      h["tags"] = d.tags.map { |t| t } unless d.tags.empty?
       h
     end
 
@@ -552,12 +619,21 @@ module RuspLsp
       sl = J.i(J.h(r["start"])["line"])
       el = J.i(J.h(r["end"])["line"])
       lines = Text.lines(@index.text(rel))
+      @pure[rel] = Checks.run(@index, rel, @index.text(rel)) # (fixes from the files as they are now)
       diags_of(rel).each do |d|
         next if d.fix_title.empty? || d.line > el || d.end_line < sl
         action = { "title" => d.fix_title, "kind" => "quickfix", "diagnostics" => [diag_json_in(d, lines)], "isPreferred" => true }
         if !d.fix_file.empty?
           target = Text.path_to_uri(@index.abs(d.fix_file))
-          action["edit"] = { "documentChanges" => [{ "kind" => "create", "uri" => target, "options" => { "ignoreIfExists" => true } }] }
+          changes = [{ "kind" => "create", "uri" => target, "options" => { "ignoreIfExists" => true } }]
+          unless d.fix_file_text.empty?
+            changes << { "textDocument" => { "uri" => target, "version" => nil },
+                         "edits" => [{ "range" => J.range(0, 0, 0, 0), "newText" => d.fix_file_text }] }
+          end
+          action["edit"] = { "documentChanges" => changes }
+        elsif !d.fix_edit_file.empty?
+          target = @uris[d.fix_edit_file] || Text.path_to_uri(@index.abs(d.fix_edit_file))
+          action["edit"] = { "changes" => { target => [{ "range" => J.range(d.fix_edit_line, 0, d.fix_edit_line, 0), "newText" => d.fix_edit_text }] } }
         else
           range = J.range(d.line, utf16_col(lines, d.line, d.col), d.end_line, utf16_col(lines, d.end_line, d.end_col))
           action["edit"] = { "changes" => { uri => [{ "range" => range, "newText" => d.fix_text }] } }
@@ -565,6 +641,305 @@ module RuspLsp
         out << action
       end
       out
+    end
+
+    # ---- the rest of the protocol (lsp/features.rb) ------------------------------------
+
+    # text with one incremental edit applied (range in UTF-16 units).
+    #: (String, Hash[String, untyped], String) -> String
+    def apply_edit(text, r, repl)
+      a = offset(text, J.h(r["start"]))
+      b = offset(text, J.h(r["end"]))
+      b = a if b < a
+      text[0, a].to_s + repl + text[b, text.length - b].to_s
+    end
+
+    # The character offset of an LSP position (UTF-16 character) in text.
+    #: (String, Hash[String, untyped]) -> Integer
+    def offset(text, pos)
+      line = J.i(pos["line"])
+      ch = J.i(pos["character"])
+      i = 0
+      l = 0
+      while l < line
+        nl = text.index("\n", i)
+        return text.length if nl.nil?
+        i = nl + 1
+        l += 1
+      end
+      units = 0
+      while units < ch && i < text.length
+        c = text[i].to_s
+        break if c == "\n"
+        units += c.ord > 0xFFFF ? 2 : 1
+        i += 1
+      end
+      i
+    end
+
+    # A position's character column from the editor's UTF-16 one.
+    #: (String, Integer, Integer) -> Integer
+    def char_col(text, line, ch)
+      l = Text.lines(text)[line].to_s
+      return ch if l.bytesize == l.length
+      units = 0
+      i = 0
+      l.each_char do |c|
+        break if units >= ch
+        units += c.ord > 0xFFFF ? 2 : 1
+        i += 1
+      end
+      i
+    end
+
+    # [rel, text, line, character (as characters)] of a request, [] outside the app.
+    #: (Hash[String, untyped]) -> Array[String]
+    def at(params)
+      w = where(params)
+      return w if w.empty?
+      w[3] = char_col(w[1], w[2].to_i, w[3].to_i).to_s
+      w
+    end
+
+    #: (Hit) -> Hash[String, untyped]
+    def hit_range(h)
+      lines = Text.lines(@index.text(h.file))
+      J.range(h.line, utf16_col(lines, h.line, h.col), h.line, utf16_col(lines, h.line, h.col + h.len))
+    end
+
+    #: (String) -> String
+    def uri_of(rel)
+      @uris[rel] || Text.path_to_uri(@index.abs(rel))
+    end
+
+    #: (Hit) -> Hash[String, untyped]
+    def hit_loc(h)
+      { "uri" => uri_of(h.file), "range" => hit_range(h) }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def references(params)
+      w = at(params)
+      return [] if w.empty?
+      Features.references(@index, w[0], w[1], w[2].to_i, w[3].to_i).map { |h| hit_loc(h) }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def prepare_rename(params)
+      w = at(params)
+      return nil if w.empty?
+      t = Features.word_at(@index, w[0], w[1], w[2].to_i, w[3].to_i)
+      return nil if t.empty?
+      l = Text.lines(w[1])[w[2].to_i].to_s
+      r = Text.word_range(l, w[3].to_i)
+      from = t[0].start_with?("@") ? r[0] - 1 : r[0]
+      h = Hit.new(w[0], w[2].to_i, from, r[1] - from)
+      { "range" => hit_range(h), "placeholder" => t[0] }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def rename(params)
+      w = at(params)
+      return nil if w.empty?
+      t = Features.word_at(@index, w[0], w[1], w[2].to_i, w[3].to_i)
+      return nil if t.empty?
+      name = Features.valid_name(t[0], J.s(params["newName"]))
+      raise "#{J.s(params["newName"])} can't be the name of #{t[0]}" if name.empty?
+      changes = { "" => [{ "range" => J.range(0, 0, 0, 0), "newText" => "" }] }
+      changes.delete("")
+      Features.references(@index, w[0], w[1], w[2].to_i, w[3].to_i).each do |h|
+        list = (changes[uri_of(h.file)] ||= [{ "range" => J.range(0, 0, 0, 0), "newText" => "" }].first(0))
+        list << { "range" => hit_range(h), "newText" => name }
+      end
+      { "changes" => changes }
+    end
+
+    # A variable that holds one record of a model: the model's class; else
+    # what definition answers.
+    #: (Hash[String, untyped]) -> untyped
+    def type_definition(params)
+      w = at(params)
+      return nil if w.empty?
+      t = Features.word_at(@index, w[0], w[1], w[2].to_i, w[3].to_i)
+      unless t.empty?
+        rhs = w[1].match(/#{Regexp.escape(t[0])}\s*=\s*([A-Z]\w*)\./)
+        unless rhs.nil?
+          c = @index.class_named(rhs[1].to_s)
+          return [loc_json(Loc.new(c.file, c.line, c.col))] unless c.nil?
+        end
+      end
+      definition(params)
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def signature_help(params)
+      w = at(params)
+      return nil if w.empty?
+      sig = Features.signature(@index, w[0], w[1], w[2].to_i, w[3].to_i)
+      return nil if sig.empty?
+      ps = sig[1].split("\t").map { |p| { "label" => p } }
+      { "signatures" => [{ "label" => sig[0], "parameters" => ps }], "activeSignature" => 0, "activeParameter" => sig[2].to_i }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def workspace_symbols(params)
+      Features.workspace_symbols(@index, J.s(params["query"])).first(300).map do |h|
+        kind = h.text.start_with?("class") ? 5 : (h.text.start_with?("module") ? 2 : (h.text.start_with?("route") ? 12 : 6))
+        { "name" => h.text.split(" ", 2)[1].to_s, "kind" => kind, "location" => hit_loc(h), "containerName" => h.file }
+      end
+    end
+
+    #: (Hash[String, untyped]) -> String
+    def doc_rel(params)
+      uri = J.s(J.h(params["textDocument"])["uri"])
+      in_app?(uri) ? rel_of(uri) : ""
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def folding(params)
+      rel = doc_rel(params)
+      return [] if rel.empty?
+      Features.folding(rel, @index.text(rel)).map { |r| { "startLine" => r[0], "endLine" => r[1] } }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def selection(params)
+      rel = doc_rel(params)
+      list = params["positions"]
+      return [] if rel.empty? || !list.is_a?(Array)
+      text = @index.text(rel)
+      lines = Text.lines(text)
+      list.map do |p|
+        pos = J.h(p)
+        line = J.i(pos["line"])
+        rs = Features.selection(rel, text, line, char_col(text, line, J.i(pos["character"])))
+        node = nil
+        rs.reverse.each do |r|
+          h = { "range" => J.range(r[0], utf16_col(lines, r[0], r[1]), r[2], utf16_col(lines, r[2], r[3])) }
+          h["parent"] = node unless node.nil?
+          node = h
+        end
+        node
+      end
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def links(params)
+      rel = doc_rel(params)
+      return [] if rel.empty?
+      Features.links(@index, rel, @index.text(rel)).map { |h| { "range" => hit_range(h), "target" => Text.path_to_uri(@index.abs(h.text)) } }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def lenses(params)
+      rel = doc_rel(params)
+      return [] if rel.empty?
+      Features.lenses(@index, rel, @index.text(rel)).map do |h|
+        cmd = h.text == "Run test" ? { "title" => "Run test", "command" => "rusp.runTest", "arguments" => ["#{rel}:#{h.line + 1}"] } : { "title" => h.text, "command" => "" }
+        { "range" => hit_range(h), "command" => cmd }
+      end
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def inlay(params)
+      rel = doc_rel(params)
+      return [] if rel.empty?
+      types = @analysis.types[rel] || [TypeEntry.new(0, 0, 0, 0)].first(0)
+      lines = Text.lines(@index.text(rel))
+      Features.inlay(@index.text(rel), types).map do |h|
+        { "position" => J.pos(h.line, utf16_col(lines, h.line, h.col)), "label" => h.text, "kind" => 1, "paddingLeft" => false }
+      end
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def tokens(params)
+      rel = doc_rel(params)
+      return { "data" => [] } if rel.empty?
+      { "data" => Features.tokens(rel, @index.text(rel)) }
+    end
+
+    #: (Hit, String) -> Hash[String, untyped]
+    def call_item(h, name)
+      r = hit_range(h)
+      { "name" => name, "kind" => 6, "uri" => uri_of(h.file), "range" => r, "selectionRange" => r, "data" => name }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def prepare_calls(params)
+      w = at(params)
+      return nil if w.empty?
+      t = Features.word_at(@index, w[0], w[1], w[2].to_i, w[3].to_i)
+      return nil if t.empty? || t[1] != "name"
+      loc = @index.app_defs[t[0]]
+      return nil if loc.nil?
+      lc = Loc.parse(loc)
+      [call_item(Hit.new(lc.file, lc.line, lc.col, t[0].length), t[0])]
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def incoming_calls(params)
+      name = J.s(J.h(params["item"])["name"])
+      Features.callers(@index, name).map do |h|
+        refs = [Hit.new("", 0, 0, 0)].first(0)
+        meth = Features.method_at(@index, h.file, @index.text(h.file), h.line)
+        Features.scan_file(@index, h.file, name, h.line, meth.nil? ? h.line : meth.end_line, refs)
+        { "from" => call_item(h, h.text), "fromRanges" => refs.map { |x| hit_range(x) } }
+      end
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def outgoing_calls(params)
+      name = J.s(J.h(params["item"])["name"])
+      Features.callees(@index, name).map { |h| { "to" => call_item(h, h.text), "fromRanges" => [hit_range(h)] } }
+    end
+
+    #: (Hash[String, untyped]) -> untyped
+    def formatting(params)
+      rel = doc_rel(params)
+      return [] if rel.empty?
+      text = @index.text(rel)
+      out = Features.formatted(rel, text)
+      return [] if out == text
+      lines = Text.lines(text)
+      [{ "range" => J.range(0, 0, lines.length, 0), "newText" => out }]
+    end
+
+    # workspace/didChangeConfiguration: {"rusp": {"spinelAnalysis": false, ...}}.
+    #: (Hash[String, untyped]) -> void
+    def configure(settings)
+      r = J.h(settings["rusp"])
+      v = r["spinelAnalysis"]
+      @analysis.enabled = (v != false) unless v.nil?
+    end
+
+    # A folder added with an app in it (and none open yet): it becomes the app.
+    #: (Hash[String, untyped]) -> void
+    def folders_changed(event)
+      added = event["added"]
+      return unless added.is_a?(Array)
+      added.each do |f|
+        p = Text.uri_to_path(J.s(J.h(f)["uri"]))
+        r = Server.app_root(p)
+        if !r.empty? && (!@is_app || @uris.empty?)
+          set_root(r)
+          break
+        end
+      end
+    end
+
+    # The background analysis as editor progress (window/workDoneProgress).
+    #: () -> void
+    def progress
+      running = @analysis.running?
+      return if running == @progress_shown || !@progress_ok
+      @progress_shown = running
+      token = "rusp-analysis"
+      if running
+        send_json({ "jsonrpc" => "2.0", "id" => "rusp-progress-#{@analysis.generation}", "method" => "window/workDoneProgress/create", "params" => { "token" => token } })
+        notify("$/progress", { "token" => token, "value" => { "kind" => "begin", "title" => "Spinel's analysis", "message" => "the whole program, after the save" } })
+      else
+        notify("$/progress", { "token" => token, "value" => { "kind" => "end", "message" => "done in #{@analysis.last_ms.round}ms" } })
+      end
     end
 
     # rusp/status: what the server knows (for tests and the docs).
