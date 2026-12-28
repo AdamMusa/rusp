@@ -84,7 +84,7 @@ class SpinelForkTest < Minitest::Test
     assert_equal "file://#{FORK}", File.read(File.join(CACHE, rev, ".rusp-repository")).strip
     assert_match "(#{rev[0, 9]})", IO.popen([File.join(CACHE, rev, "spinel"), "-v"], &:read)
     out, = rusp("check")
-    assert_match(/ok\s+spinel\s+#{rev[0, 9]} \(.*\), the revision of rusp\.lock \(file:\/\/#{Regexp.escape(FORK)}\)/, out)
+    assert_match(/(?:✓|ok)\s+spinel\s+#{rev[0, 9]} \(.*\), the revision of rusp\.lock \(file:\/\/#{Regexp.escape(FORK)}\)/, out)
   end
 
   def test_c_another_repository_is_a_mismatch
