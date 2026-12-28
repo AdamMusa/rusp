@@ -1004,6 +1004,21 @@ module Rusp
       #endif
       }
 
+      /* The HTTP Date (RFC 1123, GMT) of this second, from gmtime_r alone:
+         Time#httpdate set the process's time zone up on its first call
+         (~0.6 M instructions of each worker's start) for a time in GMT. */
+      static const char *const rusp_wday[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+      static const char *const rusp_mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+      const char *rusp_http_date(void) {
+        static char out[40];
+        time_t t = time(NULL);
+        struct tm g;
+        gmtime_r(&t, &g);
+        snprintf(out, sizeof out, "%s, %02d %s %04d %02d:%02d:%02d GMT", rusp_wday[g.tm_wday], g.tm_mday, rusp_mon[g.tm_mon],
+                 g.tm_year + 1900, g.tm_hour, g.tm_min, g.tm_sec);
+        return out;
+      }
+
       long rusp_now_ms(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
@@ -1074,6 +1089,7 @@ module Rusp
     ffi_func :rusp_text_open, [], :long
     ffi_func :rusp_text_release, [], :long
     ffi_func :rusp_now_ms, [], :long
+    ffi_func :rusp_http_date, [], :str
     ffi_func :rusp_now_us, [], :long
     ffi_func :rusp_waited_us, [], :long
     ffi_func :rusp_malloc_release, [], :long

@@ -603,7 +603,7 @@ module Rusp
 
     #: () -> String
     def self.date_lines
-      "Server: Rusp\r\nDate: " + Time.now.httpdate + "\r\n"
+      "Server: Rusp\r\nDate: " + Native.rusp_http_date + "\r\n"
     end
 
     private
