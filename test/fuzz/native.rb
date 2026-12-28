@@ -17,6 +17,11 @@
 #   params  ParamsNative.rusp_pa_build and the arena readers (request
 #           bodies and query strings decoded for Params)
 #   route   RouteNative.rusp_rt_match (request paths against a route trie)
+#   wshs    WsNative.rusp_ws_hs (WebSocket upgrade requests answered in C)
+#   wsdata  a message's data re-emitted as JSON from its bytes, and the
+#           subscribe lookup by identifier (WsNative)
+#   filter  Telemetry's secret filter (rusp_tm_filter: every log line goes
+#           through it), also from four threads at once
 #
 #   ruby test/fuzz/native.rb                        # every target, FUZZ_NATIVE_ITERS each
 #   FUZZ_NATIVE_ITERS=5000000 FUZZ_SEED=7 ruby test/fuzz/native.rb pg mysql
@@ -34,7 +39,7 @@ RSA_ITERS = (ENV["FUZZ_NATIVE_RSA_ITERS"] || 1500).to_i
 # (each WebSocket input is a socket's whole life in chunks, up to 70 KB of frames)
 WS_ITERS = (ENV["FUZZ_NATIVE_WS_ITERS"] || 100_000).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-TARGETS = ARGV.empty? ? %w[head cable ws pg mysql escape rsa params route] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[head cable ws wshs wsdata pg mysql escape rsa params route filter] : ARGV.dup
 $stdout.sync = true
 FileUtils.mkdir_p(DIR)
 
@@ -61,8 +66,10 @@ write_frag("frag_my.c", fragment("gems/rusp_mysql/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
 write_frag("frag_ws.c", fragment("lib/rusp/cable/sockets.rb", "module WsNative"))
+write_frag("frag_digest.c", fragment("lib/rusp/crypto/digest.rb"))
 write_frag("frag_params.c", fragment("lib/rusp/server/params.rb", "module ParamsNative"))
 write_frag("frag_route.c", fragment("lib/rusp/routing/router.rb", "module RouteNative"))
+write_frag("frag_tm.c", fragment("lib/rusp/telemetry/native.rb"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
@@ -86,7 +93,7 @@ SEEDS["head"] = [
   "POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\nX-A:\tv\t \r\n\r\n5\r\nhello\r\n0\r\n\r\n",
   "GET /a HTTP/1.0\r\n\r\nGET /b HTTP/1.1\r\nConnection: close\r\n\r\n",
   "\r\n\r\n", "GET\r\n\r\n", "GET / HTTP/1.1\r\n x: folded\r\n\r\n", "GET / HTTP/1.1\r\nBad Name: v\r\n\r\n",
-  "GET / HTTP/1.1\r\nX: a\nY: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\rY: b\r\n\r\n", "GET  /  HTTP/1.1 \r\nx:\r\n\r\n",
+  "GET / HTTP/1.1\r\nHost: a\r\nhOsT: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\nY: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\rY: b\r\n\r\n", "GET  /  HTTP/1.1 \r\nx:\r\n\r\n",
   "GET / HTTP/1.1\r\n" + (1..120).map { |i| "X-#{i}: #{i}\r\n" }.join + "\r\n",
   "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
 ]
@@ -225,11 +232,47 @@ SEEDS["ws"] = [
   wsf(1, "\xFF\xFE invalid utf-8".b) + wsf(1, "") + wsf(1, "z" * 125) + wsf(1, "q" * 126)
 ]
 
+WS_KEY = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+SEEDS["wshs"] = [
+  "GET /cable HTTP/1.1\r\nHost: example.com:8080\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}Sec-WebSocket-Protocol: actioncable-v1-json, actioncable-unsupported\r\nOrigin: http://example.com:8080\r\nCookie: a=1; b=2\r\n\r\n",
+  "GET /c2?token=abc HTTP/1.1\r\nhost: X\r\nupgrade: WebSocket\r\nconnection: keep-alive, Upgrade\r\n#{WS_KEY}origin: HTTPS://x/\r\nx-a:\tv\t\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}Origin: http://evil.example\r\nHost: good.example\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}Content-Length: 0\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}\r\n",
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: #{"k" * 300}\r\nSec-WebSocket-Version: 13\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}\r\n\x81\x85abcd" + "hello",
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}" + (1..130).map { |i| "X-#{i}: #{i}\r\n" }.join + "\r\n",
+  "GET /cable HTTP/1.0\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}\r\n",
+  "GET /cable HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY} x: folded\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nHost: x\r\nX-Forwarded-Proto: https, http\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}Origin: https://x\r\n\r\n",
+  "GET /cable HTTP/1.1\r\nHost: x\r\nX-Forwarded-Proto: http\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n#{WS_KEY}Origin: https://x\r\n\r\n"
+]
+SEEDS["wsdata"] = SEEDS["cable"] + [
+  "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\",\"data\":\"{\\\"action\\\":\\\"echo\\\",\\\"body\\\":\\\"<b>&amp;\\\",\\\"id\\\":-0,\\\"t\\\":9223372036854775807,\\\"id\\\":2}\"}",
+  "{\"command\":\"message\",\"identifier\":\"x\",\"data\":\"{\\\"action\\\":1}\"}",
+  "{\"command\":\"subscribe\",\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\"}",
+  "{\"identifier\":\"{\\\"channel\\\":\\\"B\\\"}\",\"command\":\"subscribe\"}"
+] + [7, 8, 9, 15, 16, 17, 31, 64].map do |k|
+  # strings around the 8-byte steps of the scanners, a < > & at either end
+  body = "<" + "x" * k + "&" + "y" * (k / 2) + ">"
+  "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\",\"data\":\"{\\\"action\\\":\\\"echo\\\",\\\"#{"k" * k}\\\":\\\"#{body}\\\",\\\"id\\\":#{k}}\"}"
+end
+
 SEEDS["escape"] = [
   "plain ascii text without specials, long enough for the 16-byte loop",
   "<script>alert('x')</script> & \"quoted\" \u2028 line \u2029 sep",
   "\x00\x01\x1f\x7f\\\"\n\r\t\b\f\xe2\x80\xa8\xe2\x80\xe2\x80\xa9\xe2", "&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&&<<<<<<<<<<",
   "caf\u00e9 \u2603 \xff\xfe invalid utf-8 \xc3", ("a" * 15) + "<" + ("b" * 17) + "'"
+]
+
+SEEDS["filter"] = [
+  "GET /users?user[password]=hunter2&user[name]=ann&token=abc -> 302 (3ms) [rid]",
+  "POST /login?user%5Bpassword%5D=pw&remember=1 -> 200",
+  "{\"accessToken\":\"abc\",\"clientSecret\":\"x\",\"api_key\": \"k\"}",
+  "Authorization: Bearer abc.def\r\nCookie: _rusp_session=xyz; theme=dark\r\nX-Api-Key: k\r\n",
+  "ActiveRecord error: password_digest can't be blank (secret=\"s3\", passwd='p')",
+  "tokenizer=1 AuthorizationNotPerformed: isPasswordValid=true signature=ab%2F",
+  "q=x\u0000y&otp: 123456, private_key=-----BEGIN"
 ]
 
 # rsa seeds: real keys packed as RSA::PrivateKey packs them, a message < n

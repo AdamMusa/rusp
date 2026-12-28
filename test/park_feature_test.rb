@@ -55,7 +55,7 @@ FileUtils.cp(SEED, DB_PATH)
 
 class ParkTest < Minitest::Test
   def setup
-    @pid = Process.spawn({ "PORT" => PORT.to_s, "CRUD_DB" => DB_PATH, "RUSP_WORKERS" => "1" }, [BIN, BIN],
+    @pid = Process.spawn({ "PORT" => PORT.to_s, "CRUD_DB" => DB_PATH, "RUSP_WORKERS" => "1", "SECRET_KEY_BASE" => "p" * 64 }, [BIN, BIN],
                          out: File.join(DIR, "server.log"), err: File.join(DIR, "server.log"), pgroup: true)
     Timeout.timeout(20) do
       begin

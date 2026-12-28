@@ -161,7 +161,17 @@ end
 # one: Spinel's fault handler treats a signal that is no fault as nothing.)
 module SvCrash
   ffi_source <<~C
+    #include <sys/resource.h>
     long sv_segfault(void) { volatile long *p = (volatile long *)0; return *p; }
+    /* Lowers this process's descriptor limit to n (its soft limit): the
+       tests that run one worker short of descriptors. */
+    long sv_set_nofile(long n) {
+      struct rlimit r;
+      if (getrlimit(RLIMIT_NOFILE, &r) != 0) return -1;
+      r.rlim_cur = (rlim_t)n;
+      return setrlimit(RLIMIT_NOFILE, &r) == 0 ? n : -1;
+    }
   C
   ffi_func :sv_segfault, [], :long
+  ffi_func :sv_set_nofile, [:long], :long
 end

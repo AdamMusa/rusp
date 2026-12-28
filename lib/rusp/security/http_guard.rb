@@ -14,7 +14,10 @@
 #     separators in the name, an empty name);
 #   * more than MAX_FIELDS field lines (each is a Hash entry later, and
 #     Spinel's String hash is not seeded: see docs/security.md, hash
-#     flooding).
+#     flooding);
+#   * a second Host field (RFC 9112 3.2): a proxy routes by the first,
+#     Request#host read the last, so absolute URLs the app built from it
+#     (a password-reset link) could name a host the client chose.
 # Any of these answers 400.
 module Rusp
   module HttpGuard
@@ -54,6 +57,11 @@ module Rusp
         return p;
       }
 
+      /* Is the field name p[0, n) "host", in any case? */
+      static inline int rusp_is_host(const unsigned char *p, long n) {
+        return n == 4 && (p[0] | 32) == 'h' && (p[1] | 32) == 'o' && (p[2] | 32) == 's' && (p[3] | 32) == 't';
+      }
+
       /* Is the head s[off, e + 2) well formed? e is the offset of the CRLF
          CRLF that ends it (Native.rusp_head_end), so s[e .. e + 3] are in
          bounds and every read below stays below s + e + 2.
@@ -65,12 +73,13 @@ module Rusp
         p = rusp_ctl(p, end);
         if (p >= end || *p != 13 || p[1] != 10) return 0;
         p += 2;
-        long fields = 0;
+        long fields = 0, hosts = 0;
         while (p < end) {
           if (++fields > max_fields) return -1;
           const unsigned char *name = p;
           while (p < end && rusp_tchar[*p]) p++;
           if (p == name || p >= end || *p != ':') return 0; /* obs-fold, bad name, no colon */
+          if (rusp_is_host(name, (long)(p - name)) && ++hosts > 1) return 0; /* a second Host */
           p++;
           for (;;) {
             p = rusp_ctl(p, end);
@@ -87,9 +96,9 @@ module Rusp
       /* The whole request-head pass of the parser, in one walk over its
          bytes: finds the CRLF CRLF that ends the head starting at off (as
          rusp_head_end did), checks it as rusp_head_valid does, and notes
-         the request line's CRLF and spaces and whether a field line may be
-         a framing field (as rusp_head_scan did; rusp_head_info answers
-         them). A malformed line is refused as soon as it is complete, even
+         the request line's CRLF and spaces, whether a field line may be
+         a framing field (as rusp_head_scan did) and how many Host fields
+         there are (rusp_head_info answers them). A malformed line is refused as soon as it is complete, even
          before the head's end has arrived.
          Answers the offset of the ending CRLF CRLF, or -1 more bytes are
          needed, -2 malformed (400), -3 more than max_fields lines (431). */
@@ -109,13 +118,14 @@ module Rusp
           if (c) sp2 = (long)(c - b);
         }
         p += 2;
-        long fields = 0, framing = 0;
+        long fields = 0, framing = 0, hosts = 0;
         for (;;) {
           if (p + 1 >= end) return -1;
           if (*p == 13) {
             if (p[1] != 10) return 0 - 2;
             long e = (long)(p - 2 - (const unsigned char *)s);
-            rusp_hp_info = e - off >= 0xFFFFF ? -1 : (le | (sp1 << 20) | (sp2 << 40) | (framing << 60));
+            long hb = hosts == 1 ? 1 : hosts > 1 ? 2 : 0;
+            rusp_hp_info = e - off >= 0xFFFFF ? -1 : (le | (sp1 << 20) | (sp2 << 40) | (framing << 60) | (hb << 61));
             return e;
           }
           if (++fields > max_fields) return 0 - 3;
@@ -125,6 +135,7 @@ module Rusp
           while (p < end && rusp_tchar[*p]) p++;
           if (p >= end) return -1;
           if (p == name || *p != ':') return 0 - 2; /* obs-fold, bad name, no colon */
+          if (rusp_is_host(name, (long)(p - name)) && ++hosts > 1) return 0 - 2; /* a second Host */
           p++;
           for (;;) {
             p = rusp_ctl(p, end);
@@ -141,7 +152,8 @@ module Rusp
       }
       /* The last head rusp_head_parse took (relative to its off): bits 0-19
          the request line's CRLF, 20-39 its first space, 40-59 the next one
-         (0xFFFFF: none), bit 60 a field line starting with C, c, T or t;
+         (0xFFFFF: none), bit 60 a field line starting with C, c, T or t,
+         bits 61-62 the Host fields (0 none, 1 one, 2 more than one);
          -1 when the head is too large to encode. */
       long rusp_head_info(void) { return rusp_hp_info; }
 

@@ -271,15 +271,14 @@ are left out; each one is read when the app writes it.
 ```
 app/
   assets/stylesheets/application.css                  served at /assets/<name>, fingerprinted
-  controllers/application_controller.rb  pages_controller.rb
+  controllers/application_controller.rb                the base class of the app's controllers
   javascript/application.js  javascript/controllers/  import maps; Stimulus, vendored with Rusp
   models/application_record.rb                        the base class of the app's models
-  views/layouts/application.html.erb  views/pages/home.html.erb
+  views/layouts/application.html.erb                  the layout of every page
 bin/rusp  bin/dev  bin/setup                         scripts; the compiled app is bin/<app>
 config/application.rb  routes.rb  importmap.rb       settings and boot code, routes, the import map
-config/credentials.yml.enc  master.key               (master.key is git-ignored)
+config/credentials.yml.enc  master.key               encrypted secrets (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
-test/controllers/pages_controller_test.rb
 Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
                                                     the development gems: rusp_linter, rusp_console, rusp_lsp
 rusp.lock                                           the Spinel the app is built with (and its gems' versions)
@@ -299,6 +298,17 @@ the app writes them: `config/environments/<env>.rb`,
 test/fixtures/conventional_app_paths.txt records every path of the
 conventional layout and what `rusp new` does with it.
 
+* **The welcome page.** A new app's `config/routes.rb` has no root route,
+  so `rusp server` shows Rusp's welcome page at `/`: the versions in use
+  (Rusp, the Spinel of `rusp.lock`, Ruby), the environment, port and
+  database, the scaffold command, the guides, and links to the built-in
+  tools the routes mount (admin, dashboard, jobs, mail). It disappears as
+  soon as `/` has a route (`root "posts#index"`, or a `get "/"`). It lives
+  in `lib/rusp/support/welcome.rb`, which only development builds load
+  (`rusp server`, `rusp build --dev`), and only in the development
+  environment (`RUSP_WELCOME=0` turns it off there too); a release build
+  (`rusp build`) does not contain it, so `/` without a root answers 404 in
+  production.
 * **bin/**: `bin/rusp` runs the rusp command the app was created with
   (`RUSP=/path/to/bin/rusp` picks another), `bin/dev` is `rusp server`,
   `bin/setup` checks the toolchain and migrates the database (its comments
@@ -345,6 +355,29 @@ conventional layout and what `rusp new` does with it.
 * **app/assets/**: every file under `app/assets/<kind>/` is embedded at
   `/assets/<path under the kind>` with a fingerprinted name;
   `stylesheet_link_tag "application"` and `image_tag "logo.svg"` find them.
+* **More code folders.** `rusp build` reads config/application.rb's own
+  path settings, so a copied file works as written (loops over a directory
+  listing are expanded with the folders there are when the app is built):
+
+  | Setting | Compiled as |
+  |---|---|
+  | `config.paths["app"] << File.join(pack, "app")` (also `paths["app/models"] << "x/app/models"`) | a folder laid out like app/: its models, controllers and concerns, jobs, mailers, helpers, channels, views and assets compiled exactly like app/'s |
+  | `config.paths["config/routes.rb"] << ...` | more routes, loaded after config/routes.rb |
+  | `config.paths["db/migrate"] << ...` | more migrations, in version order with db/migrate's |
+  | `config.autoload_paths << ...`, `eager_load_paths +=`, `config.paths.add "x", eager_load: true` | a folder of plain Ruby, loaded after the models |
+
+  `packs/*/app` needs no setting, and `Rusp.app_folders "components/*/app"`
+  (literal globs; nothing at run time) is Rusp's own spelling of the first
+  row. For each such folder the build also takes the `config/routes.rb`,
+  `db/migrate/` and `test/` beside it (packs/blog/test runs with `rusp test`).
+  Any folder of app/ (or of another app folder) Rusp does not compile by
+  kind, such as app/services/, is plain Ruby loaded after the models.
+  lib/ keeps its own handling.
+* **Implicit rendering** goes through `default_render`, which a controller
+  or a concern it includes may define (`super` renders the action's
+  template, else 204); `view_assigns` answers the instance variables the
+  action set, by name, and `view_context` is the controller (views are its
+  methods).
 * **public/404.html, 422.html, 500.html** are the error pages outside
   development (a JSON client still gets JSON).
 * **test/application_system_test_case.rb** is loaded after
@@ -398,7 +431,7 @@ Downloading Spinel 5ce2007b398a with Fluxpinel (24.6 MB): rusp server needs it (
 current directory needs (Spinel, and SQLite or the adapter gem its
 database names), then runs the checks; outside an app, Spinel.
 `rusp check --fix --all` installs every piece and adapter gem, for CI
-images and offline use. `RUSP_OFFLINE=1` refuses every download (a command
+images and offline use. `RUSP_NO_DOWNLOAD=1` refuses every download (a command
 that needs one stops and says what is missing).
 
 Platforms: `darwin-arm64`, `darwin-x86_64`, `linux-x86_64`,
@@ -668,7 +701,7 @@ each problem, errors in red with a hint; colour only on a terminal
 | `rusp generate task NAME [action...]` | `lib/tasks/NAME.rake` (the folder too), a namespace with one task per action |
 | `rusp runner [-e ENV] 'puts Note.count'` / `rusp runner script.rb args` / `rusp runner -` | runs the script (or standard input) once with the app's code loaded, on Fluxpinel |
 | `rusp tasks` (`-T`), `rusp task NAME` (or `rusp NAME`) | the tasks of `lib/tasks/*.rake`: list them, run one with the app, as `rusp runner` does ([migrating.md](migrating.md#tasks-libtasksrake)) |
-| `rusp credentials:edit`, `credentials:show`, `credentials:fetch PATH`, `credentials:keys` | encrypted secrets, below (one file for every environment) |
+| `rusp credentials:edit [-e ENV]`, `credentials:show`, `credentials:fetch PATH`, `credentials:keys`, `credentials:diff --enroll` | encrypted secrets, below (per environment with `-e`) |
 | `rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]`, `rusp up` | maintenance mode, see [deploy.md](deploy.md#maintenance-mode) |
 | `rusp features`, `features:enable NAME [SCOPE]`, `features:disable`, `features:percentage NAME N`, `features:forget` | feature flags, see [app-services.md](app-services.md#feature-flags) |
 | `rusp config [ENV]` | the environment's settings and where each value came from (`bin/<app> config` in production); see [Environments](#environments-and-configuration) |
@@ -1273,11 +1306,15 @@ always logs to stderr, which editors show as the server's output). See
 
 ## Gems
 
-**Rusp supports a gem only if Spinel can compile it into the binary.
-Every other gem is refused. No fallback interpreter, no embedded CRuby,
-no loading at run time, and no C-extension shims.** `rusp build` and
-`rusp gems:check` refuse a gem that does not compile, naming the file,
-line and construct, and Rusp's built-in alternative when there is one.
+**Rusp supports a gem only if Spinel can compile it into the binary:
+the real gem, from RubyGems, its Ruby compiled with the app and its C
+extension (if any) compiled by Spinel's C-extension layer. No fallback
+interpreter, no embedded CRuby, no loading at run time.** `rusp build`
+and `rusp gems:check` refuse a gem that does not compile, naming the
+file, line and construct, and Rusp's built-in alternative when there is
+one. Where a gem depends on the framework's own libraries (railties,
+activesupport, actionpack...), Rusp provides their API itself (below), so
+the gem's gemspec resolves and its `require "rails"` finds Rusp.
 
 An app can have a Gemfile. `rusp build` resolves it from gems already on
 the machine (or in the Rusp checkout) and compiles them into the binary
@@ -1310,10 +1347,107 @@ puts Rainbow("ready").green
 with Rusp): the Gemfile names the app's adapter and only the named ones
 are compiled in ([data-layer.md](data-layer.md#postgresql-and-mysql)).
 The database driver gems an existing app names (`sqlite3`, `pg`, `mysql2`,
-`trilogy`) are C extensions written against CRuby's C API and are refused;
+`trilogy`) are C extensions: they go through Spinel's C-extension layer
+(below) and are refused today for the parts of CRuby's C API it does not
+implement yet (sqlite3 2.12: 11 functions and macros, among them
+`rb_ary_delete_at`, `rb_thread_local_aref`, `RTYPEDDATA_DATA`; trilogy
+2.13: 22, the IO checks and `rb_wait_for_single_fd` among them; mysql2
+0.5: 18, `rb_thread_select`, `rb_enc_copy`, `rb_fiber_current`...; pg 1.7:
+54, encodings, `rb_io_wait`, the fiber scheduler, `rb_time_timespec_new`).
 `rusp gems:check` also lists an adapter config/database.yml uses without
 its gem, and `rusp gems:check --fix` adds the gem line or puts it in place
 of the driver gem's.
+
+**The framework API gems depend on is provided by Rusp.** Most gems
+written for Rails apps name `railties`, `activesupport`, `actionpack`,
+`activerecord` (...) in their gemspec. Those libraries are not compiled:
+their own dependencies are C extensions (concurrent-ruby, nokogiri) and
+run-time loaders (zeitwerk, rack's autoloads), and Rusp already is the
+framework. A dependency on one of `rails`, `railties`, `activesupport`,
+`actionpack`, `actionview`, `activemodel`, `activerecord`, `activejob`,
+`actionmailer`, `actioncable`, `activestorage`, `actiontext`,
+`actionmailbox` (or `zeitwerk`, below) resolves against Rusp's implementation of its API
+(version 8.1.0 for the gemspec's requirement: `>= 7.0` is met, `< 7` is
+a conflict), its dependencies are not followed, and `rusp gems:check`
+lists it as `provided by Rusp`. The gem's requires then find
+`lib/rusp/provided` (a feature root of such a build only):
+`require "rails"`, `"rails/railtie"`, `"active_support"`,
+`"action_controller"`, ...; any other feature of those libraries the gem
+requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
+`build/provided/` that requires the library's own. What is there:
+
+| API | Provided as |
+|---|---|
+| `Rails::Railtie`, `Rails::Engine` | `initializer` blocks kept and run at boot in declaration order, `config` (an OrderedOptions), `config.after_initialize`; `rake_tasks`, `generators`, `console` are ignored (no rake in a compiled app) |
+| `ActiveSupport.on_load(:name)` | kept and run at boot, after the initializers, with the class the name stands for as self (`instance_exec`; `:action_controller` and `:action_controller_base` on `ActionController::Base`, i.e. `Rusp::Controller`; `:active_record`, `:active_job`, `:action_mailer` on theirs when the app has them) |
+| `Rails.version`, `Rails::VERSION`, `Rails.configuration`, `Rails.error`, `Rails.application` (its `config`, `env`, `root`), `Rails.env/root/logger` | Rusp's environment, directory and logger |
+| `ActiveSupport::Concern` | the concern shape Spinel compiles: dependencies, `ClassMethods`, `included do`, `class_methods do` |
+| `ActiveSupport::Deprecation`, `Notifications` (`instrument`, `subscribe`), `OrderedOptions`, `SecurityUtils`, `Inflector`, `JSON` | small implementations over Rusp's logger, JSON and comparisons; an `OrderedOptions` setting is read and written by method (`config.my_gem.enabled = true`, `opts.key!`) through accessors `rusp build` generates for the names the app and its gems use on one (no `method_missing`: a hook is a candidate of every call Spinel cannot type, and widens what it answers) |
+| `ActiveSupport::CurrentAttributes` (a gem's) | `attribute :a, :b` becomes readers and writers on the instance and the class at build time (cli/lowering.rb); each request starts with the class's attributes empty |
+| `ActionDispatch::Request.new(env)` | in a Rack middleware: `session` (the controller's), `headers["X-Name"]`, `path`, method predicates, `xhr?` |
+| core extensions | `blank?`/`present?`/`presence` and Array/Hash `compact_blank` (Rusp's), String inflections (`underscore`, `camelize`, `demodulize`, `constantize`, `safe_constantize`...). Not the Array, Hash and Object ones yet: a method added to every Array or Hash changes the types Spinel infers for Rusp's own |
+
+The generated program calls `Rails.rusp_boot` once the app is loaded
+(after config/initializers; a single-file app right after its gems).
+An app whose gems name none of these libraries loads none of this: its
+binary is unchanged.
+
+**Resolved at build time from the gem's source.** Two shapes Spinel
+cannot compile as written (the class graph is fixed when the program is
+compiled) are lowered by `rusp build` into a copy of the gem's require
+paths, `build/gems_lowered/NAME-VERSION/`, line for line (refusals and
+backtraces keep the gem's line numbers; the gem's files are not changed):
+
+* a load hook's mixin of a module into a framework class
+  (`ActiveSupport.on_load(:action_controller) { include M }`,
+  `ActionController::Base.include M`, `ActionController::Base.send :include, M`,
+  `extend`/`prepend` too): the line becomes `nil`, and
+  `ActionController::Base.include(M)` (the module qualified as the gem's
+  nesting finds it) is placed at the top level before `Rails.rusp_boot`
+  runs the rest of the hook. A mixin under a condition or of a module
+  named by an expression stays in the hook (and Spinel refuses it);
+* a Zeitwerk loader (`loader = Zeitwerk::Loader.for_gem` or
+  `for_gem_extension(Ns)`, `loader.setup`): `zeitwerk` is provided by Rusp
+  (its 2.7.0 API, whose methods do nothing at run time), and the setup
+  line requires a generated `rusp_zeitwerk_NAME.rb` beside the gem's
+  files: the namespaces Zeitwerk would make from directories with no file
+  of their own (with the loader's inflections), then every file the loader
+  manages, its `ignore`d paths left out, each after the files that define
+  its superclass and the modules it mixes in. `loader.eager_load` becomes
+  `nil` (everything is loaded at setup).
+
+What Spinel does not compile yet in this API is refused by Spinel at the
+gem's line, like any construct: a load hook's mixin the build cannot
+place (above), and the macros that define
+methods under names a class body passes (`delegate :name, to: :user`,
+`mattr_accessor`, `class_attribute`) when they are defined on Module, as
+ActiveSupport defines them, and `Object#try` (a send of a computed name in
+a method of Object, whose presence keeps a concern's `included` block from
+being expanded). These are not provided yet; a gem that calls one is
+refused at its line. All are Spinel features in progress (the class graph
+is fixed when the program is compiled, so the mixin or the method has to
+be placed then).
+
+**C extensions.** A gem with an `ext/` C extension is compiled through
+Spinel's C-extension layer, the one that builds the sqlite3 and racc
+packages Spinel ships: the extension's C is compiled against the part of
+CRuby's C API Spinel implements, its `Init_` function is recorded, and the
+program links the result; the gem's Ruby is compiled with the app as any
+gem's. The recipe is read from the gem's `extconf.rb`, never run:
+`create_makefile`'s feature, the C sources beside it, its
+`$defs << "-D..."`, and the C libraries its `have_library` / `pkg_config`
+calls name (found by pkg-config, else `-l`). It is built once per gem
+version and Spinel revision into the gems cache (`cext-<gem>-...`). An
+extension that uses more of the C API than Spinel provides, or C++ or
+assembly, stays refused, with the compiler's first complaint:
+
+```
+REFUSED  needsgvl 0.1.0: a C extension -- its gemspec declares a C extension (ext/needsgvl/extconf.rb);
+         Spinel's C-extension layer does not compile it yet: needsgvl.c:4:10: error: call to undeclared function 'rb_fiber_current'
+```
+
+The real `bcrypt` gem (3.1.22) compiles this way, its C and its Ruby
+(`BCrypt::Password.create`, `==`), so `gem "bcrypt"` works as written.
 
 **Gemfile subset.** `source` and `ruby` (ignored), `gem "name"`, with
 version requirements (`"~> 1.2"`, `">= 1.0", "< 2"`; `=`, `!=`, `>`,
@@ -1454,8 +1588,8 @@ A gem is **refused** for:
 | Refused | Why |
 |---|---|
 | a refusal of Spinel's (probe or build), any file:line it names | Spinel cannot compile it: the verdict that stands |
-| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) | Spinel compiles Ruby, not CRuby's C API, and Rusp loads nothing at run time (Spinel's own packages carry a few C libraries, like sqlite3, through its own C-extension layer) |
-| `require` / `require_relative` / `autoload` / `load` of a path computed at run time | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine) |
+| a C extension (`ext/`, `extensions` in the gemspec, a `.so`/`.bundle` in lib/) that Spinel's C-extension layer does not compile (C API it lacks, C++, no sources), or a precompiled one | Rusp compiles a C extension only through that layer (the C API Spinel implements, see "C extensions" above) and loads nothing at run time |
+| `require` / `require_relative` / `autoload` / `load` of a path computed at run time, outside a method body | run-time loading: the binary holds only the files it was compiled with (a literal, `File.expand_path("lit", __dir__)`, `File.join(__dir__, "lit")` and a literal list's loop variable are resolved at compile time and are fine). In a method body it is a check, not a refusal: it compiles, and the call raises LoadError where it runs (a gem's `eager_load!` an app never calls) |
 | `eval` of a String, `instance_eval("...")`, `class_eval(string_variable)` | the binary has no parser at run time |
 | `binding` as an object (`ERB#result(binding)`, `binding.eval`) | locals are C stack slots, there is no scope table |
 | `ObjectSpace.each_object` and the like (`define_finalizer` and `ObjectSpace::WeakMap` are fine) | no allocation registry |
@@ -1583,6 +1717,32 @@ build/app`, `build/app routes`):
 | tilt 2.10.0 | refused | Spinel: `prepend` of an expression (tilt.rb:28); the scan also: computed require (mapping.rb:342), class_eval of a String variable, `Class.new(variable)` | |
 | hashie 5.1.0 | refused | Spinel: define_method in a method body reading its locals (define_accessors.rb:19); the scan: 8 more | |
 | mustermann 3.1.1 | refused | the scan: computed require (mustermann.rb:102: pattern types load at run time), `Class.new(superclass.parser)`; Spinel, once `mustermann/sinatra` is required: define_method in a method body (translator.rb:69) | |
+
+**Rails-ecosystem gems** (Spinel 76523c459, the pin's compiler; the gems
+fetched from RubyGems; "scan" is `rusp gems:check --fast`, "Spinel" a
+compile of the gem): what still stands between each gem and the binary,
+by who fixes it: the provided API (Rusp), a Spinel feature, or a C
+extension.
+
+| Gem | Scan | What blocks it |
+|---|---|---|
+| bcrypt 3.1.22 | ok | nothing in the gem: its C extension compiles through Spinel's C-extension layer and the gem compiles and runs on its own; in a Rusp app its `require "openssl"` (for `OpenSSL::Random.random_bytes` alone) loads Rusp's own implementation of it (lib/rusp/provided/openssl.rb), not Spinel's openssl package, which widens the program's types beside Rusp; a gem that needs more of OpenSSL gets the package, and Rusp leaves it the name `Digest` |
+| pundit 2.5.2 | ok (activesupport provided) | none found by the scan; with bcrypt in one app, Spinel's analysis passes once the provided API adds no Array/Hash methods (the last build was not finished) |
+| platform_agent 1.0.1 | ok (activesupport provided) | `delegate` (Spinel: a define_method macro defined on Module) |
+| geared_pagination 1.2.0 | ok (activesupport, railties provided) | its on_load hook includes a module (`ActionController::Base.send :include`): Spinel |
+| inertia_rails 3.24.0 | ok (railties provided) | engine hooks that include and prepend (Spinel); ActionDispatch::Request, Flash, Routing::Mapper, Renderers and Rack middleware APIs not provided yet (Rusp) |
+| vite_rails 3.11.1 | ok (railties provided) | vite_ruby needs zeitwerk (run-time autoload); rack-proxy needs rack (`eval`, `binding` in rack/builder) |
+| lexxy 1.0.4 | ok (its ext/ builds an asset, not C) | engine and ActionText APIs (Rusp) |
+| rqrcode 3.2.0 | ok | chunky_png: a computed `send` on self in a module a class extends (Spinel) |
+| stripe 22.0.0 | ok (346 autoloads read correctly) | Spinel's verdict not taken here (1,521 files) |
+| faraday 2.17.0, httparty 0.25.1, image_processing 2.3.3 | ok | Spinel's verdict not taken here |
+| http 6.0.7 | refused | llhttp's C extension computes its method IDs (`rb_intern2`); `binding` in http/options.rb |
+| pagy 43.9.0 | refused | autoload paths built with Pathname, `require_relative cond ? "a" : "b"` (Spinel) |
+| kaminari 1.3.3 | refused | `eval` of a String, refinements, includes on a class held in a variable |
+| devise 5.0.4 | refused | warden needs rack; responders builds classes at run time; on_load includes |
+| friendly_id 5.7.0, activerecord-tenanted 0.9.0 | refused | the data layer's internals they patch; zeitwerk |
+| ruby_llm 2.3.0 | refused | zeitwerk |
+| sqlite3 2.12.0, pg 1.7.1, mysql2 0.5.7, trilogy 2.13.3 | refused | C API Spinel's C-extension layer lacks (see "Database adapters are gems") |
 
 So: small, plain gems (string formatting, terminal output, sorting)
 compile and run; gems built on run-time loading, run-time class building
@@ -1759,25 +1919,76 @@ lock) warn when the compiler in use is another revision
 
 ## Encrypted credentials
 
-`rusp credentials:edit` creates `config/master.key` (32 random bytes, hex;
-git-ignored) on first use and opens the decrypted
-`config/credentials.yml.enc` in `$VISUAL`/`$EDITOR`. The file is AES-256-GCM
-(Rusp::Crypto, no OpenSSL): `base64(ciphertext)--base64(iv)--base64(tag)`,
-the layout earlier OpenSSL-based Rusp versions
-wrote, so existing files open unchanged (`test/unit/crypto_test.rb` opens
-one OpenSSL wrote); a wrong key or a modified file is refused. `rusp
-build` embeds the encrypted file in the binary; at run time the key comes
-from `RUSP_MASTER_KEY` (or `config/master.key`, or the file named by
-`RUSP_MASTER_KEY_FILE`). The plaintext is `key: value` lines with one level
-of nesting:
+The files and commands are Rails' own, so an existing app's files and a
+Rails developer's habits work unchanged:
 
-```ruby
-Rusp.credentials[:api_key]
-Rusp.credentials.dig(:smtp, :password)
-Rusp.credentials.fetch(:stripe_key)   # raises if missing
+```sh
+rusp credentials:edit                  # config/credentials.yml.enc in $VISUAL (else $EDITOR)
+rusp credentials:edit -e production    # config/credentials/production.yml.enc, key config/credentials/production.key
+rusp credentials:show [-e ENV]         # the decrypted text the app reads in ENV
+rusp credentials:fetch aws.access_key_id
+rusp credentials:keys                  # every value's path
+rusp credentials:diff --enroll         # `git diff` shows the files decrypted (--disenroll undoes it)
 ```
 
-Only apps with credentials load `rusp/credentials`.
+* **Format:** ActiveSupport::EncryptedFile's: AES-128-GCM (Rusp::Crypto,
+  no OpenSSL) of the YAML text serialized as a Marshal String, written
+  `base64(ciphertext)--base64(iv)--base64(tag)`. A file
+  `bin/rails credentials:edit` wrote opens here and the other way round
+  (`test/credentials_feature_test.rb` checks both directions against
+  files ActiveSupport wrote). A wrong key or a modified file is refused:
+  "Couldn't decrypt config/credentials.yml.enc. Perhaps you passed the
+  wrong key?"
+* **Keys:** 16 random bytes as 32 hex characters, created (mode 600, never
+  printed) on the first `credentials:edit`, with `/config/*.key` or
+  `/config/credentials/*.key` added to `.gitignore` when it does not
+  already leave the file out. `RUSP_MASTER_KEY`, then `RAILS_MASTER_KEY`,
+  win over any key file; `RUSP_MASTER_KEY_FILE` names another file.
+* **Per environment:** in environment X the app reads
+  `config/credentials/X.yml.enc` when it exists (key:
+  `config/credentials/X.key`, else `config/master.key`), else
+  `config/credentials.yml.enc`. The commands' `-e X` (`--environment X`,
+  a prefix such as `prod` expands) picks X; without it, `RUSP_ENV`
+  (development when unset).
+* **Editing:** the decrypted text goes to a mode-600 file in `tmp/` that
+  is deleted afterwards; an editor that exits non-zero saves nothing.
+  Invalid YAML is saved with a warning, as the app could not read it.
+  Without `$VISUAL` or `$EDITOR` the command says how to set one.
+* **Earlier Rusp files** (AES-256-GCM, a 64-character key) still open; the
+  next `credentials:edit` rewrites them in the current format under a new
+  key in the key file (deploy with the new key). With the old key in
+  `RUSP_MASTER_KEY` it asks you to move it to the key file first.
+* **In the app** (`Rails.application.credentials` is the same object):
+
+  ```ruby
+  Rusp.credentials[:api_key]                   # nil when not set
+  Rusp.credentials[:aws][:access_key_id]       # a nested mapping indexes like a Hash
+  Rusp.credentials.dig(:aws, :access_key_id)   # dig(:hosts, 0) into a list
+  Rusp.credentials.fetch(:stripe_key)          # KeyError if missing; fetch(:k, "default")
+  Rusp.credentials.aws.access_key_id
+  Rusp.credentials.api_key!                    # KeyError if blank; api_key? -> true/false
+  Rusp.credentials.keys                        # [:api_key, :aws, ...]; to_h -> nested Hash
+  ```
+
+  The YAML may nest to any depth and use quoted, block (`|`, `>`) and
+  list values, typed as the YAML loader types them: `port: 5432` is an
+  Integer, `ratio: 0.5` a Float, `yes`/`true` true, `~` nil, `:fast` a
+  Symbol, `[a, b]` an Array (timestamps and dates stay Strings).
+
+  The methods (`credentials.aws`) are generated by `rusp build` for the
+  names the app's code calls on `Rusp.credentials`,
+  `Rails.application.credentials` or a variable assigned from them.
+  Where the build can decrypt every file and a name's values are all of
+  one type, its method has that type (`credentials.port` an Integer the
+  compiler sees as one); `credentials[:x]` and the other methods answer
+  a value typed at run time. Without a key the credentials are empty, unless
+  `config.require_master_key = true` (`RUSP_REQUIRE_MASTER_KEY=1`), which
+  stops the boot (and `rusp runner`) with "Missing encryption key to
+  decrypt file with."
+* `rusp build` embeds every encrypted file in the binary; the key is read
+  at run time, so a deploy is still one file plus the key.
+
+Only apps with credentials (or that read them) load `rusp/credentials`.
 
 ## Logging, health check, .env
 

@@ -529,7 +529,11 @@ module Rusp
       else
         extra_csrf = ""
       end
-      head = +"#{verb} #{target} HTTP/1.1\r\nHost: www.example.com\r\n"
+      head = +"#{verb} #{target} HTTP/1.1\r\n"
+      # One Host field (a second one is a 400): the test's own, or the default.
+      own_host = false
+      extra.each { |k, _v| own_host = true if k.to_s.downcase == "host" } if extra
+      head << "Host: www.example.com\r\n" unless own_host
       head << "Content-Type: #{ctype}\r\n" unless ctype.empty?
       head << "Content-Length: #{body.bytesize}\r\n" unless body.empty?
       head << "X-CSRF-Token: #{extra_csrf}\r\n" unless extra_csrf.empty?

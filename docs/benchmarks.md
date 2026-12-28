@@ -160,6 +160,14 @@ machine. `RUSP_HELLO_BIN=path` measures another Rusp build and
 (threads sharing one listener), Rusp its default of one worker process
 per core, Phoenix one BEAM scheduler per core. How the HTTP path got its numbers: `docs/performance-http.md`.
 
+On Apple silicon every cell also reports **E-cores**: the share of the
+server's instructions that ran on efficiency cores (`bench/bin/pidstat`,
+which reads `proc_pid_rusage`'s performance-core count). A request takes
+two to four times as long there, and the share moves from run to run with
+the machine's other work: on a shared machine Rust axum's page p99 went
+from 16 to 130 ms as its share went from 15% to 26%, and Rusp's from 26 to
+106 ms as its share went from 18% to 30% (performance-http.md, Part 9). Read a p99 next to its E-cores.
+
 ### 2. WebSockets (`bench/ws_run.rb`)
 
 The Action Cable JSON protocol: welcome on connect; `subscribe` → confirm;

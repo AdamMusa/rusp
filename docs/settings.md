@@ -14,11 +14,14 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | Variable | Default | |
 |---|---|---|
 | `RUSP_ENV` | `production` for a release binary; `development` under `rusp server` | `development`, `test`, `production` or any `config/environments/<name>.rb`: request logs and exception pages in development, `.env` only there ([deploy.md](deploy.md#production-settings)) |
-| `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from; required in production |
+| `SECRET_KEY_BASE` (or `RUSP_SECRET`) | a random secret in `tmp/` in development | the key everything signed or encrypted derives from. Required outside development and test: without it (or `secret_key_base` in the credentials) the server refuses to start, exit status 78 |
+| `SECRET_KEY_BASE_DUMMY` | | `1`: no secret needed outside development and test; a random one is made per boot (sessions and signed cookies do not survive a restart: for CI, tests and benchmarks) |
 | `SECRET_KEY_BASE_FALLBACKS` | | old secrets, comma-separated, still accepted (key rotation) |
-| `RUSP_MASTER_KEY`, `RUSP_MASTER_KEY_FILE` | `config/master.key` | the credentials key, or the file holding it |
+| `RUSP_MASTER_KEY` (or `RAILS_MASTER_KEY`), `RUSP_MASTER_KEY_FILE` | `config/credentials/<env>.key` for `config/credentials/<env>.yml.enc`, else `config/master.key` | the credentials key (32 hex characters; it wins over any key file), or the file holding it ([tooling.md](tooling.md#encrypted-credentials)) |
+| `RUSP_REQUIRE_MASTER_KEY` | | `1` (`config.require_master_key = true`): the app does not boot without the credentials key |
 | `RUSP_DOTENV` | `1` | `0`: do not load `.env` in development |
 | `RUSP_HOST` | `localhost` | host for `*_url` helpers outside a request (mail, broadcasts) |
+| `RUSP_DEV_NETWORKS` | | in development, the detailed exception pages, `/rusp/dashboard`, `/rusp/jobs`, the mailer previews and the mail inbox answer only clients on this machine (loopback, not through a proxy); this adds others by address prefix (`192.168.1.,10.0.0.`), `*` for any. Other clients see what production shows |
 | `RUSP_KEEP_TZ` | | `1`: leave the `TZ` variable alone (otherwise a zone name is turned into its POSIX rule at startup, so time conversion reads no zone file) |
 
 ## Server
@@ -32,9 +35,10 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WORKER0_IDLE_S` | `5` (`0` with `RUSP_MIN_WORKERS` set) | worker 0 of the default pool stops after this long quiet too: a quiet server is the master alone, and the next connection forks worker 0 ([performance-memory.md](performance-memory.md)) |
 | `RUSP_WORKER_IDLE_S` | `5` | an extra worker idle this long is stopped |
 | `RUSP_THREADS` | `1` | event loops per worker (`0`: one per core) |
-| `RUSP_ELASTIC` | on | `0`: start all workers at boot instead of as load grows |
+| `RUSP_ELASTIC` | on (off when the server terminates TLS: a TLS connection cannot move between workers) | `0`: start all workers at boot instead of as load grows; every worker accepts |
 | `RUSP_ELASTIC_ACTIVE` | `0` | workers pinned active regardless of load |
 | `RUSP_ELASTIC_LOG` | | `1`: log every worker start and stop |
+| `RUSP_SHARED_CONNECTIONS` | while short of cores | while a worker waits for a core (the kernel's runnable time, 5% of a tick or more), active workers hold duplicates of each other's idle keep-alive connections and serve the waiting requests of a worker that has lost its core; `1`: always; `0`: never; `eager`: always, and a worker that has been inside one pass for 1 ms counts as held up even while it makes progress (a worker on a slower core or in a long request, on a quiet machine too), off by default until it is measured there ([performance-http.md](performance-http.md), Parts 8 and 9) |
 | `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |
 | `RUSP_WORKER_SPREAD` | `512` | connections per active worker past which more workers take part in accepting, so a burst spreads as it arrives |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
@@ -42,9 +46,10 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
 | `RUSP_WORKER_MAX_MB` | `0` (none) | a worker whose footprint passes this finishes its in-flight requests and is replaced ([fault-tolerance.md](fault-tolerance.md)) |
 | `RUSP_WORKER_STALL_MS` | `10000` | a worker whose loop has not ticked for this long is killed and replaced (`0` = off) |
-| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | `50`, `10` | errors a worker may log within the window before it is retired and replaced (`0` = off) |
+| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | `50`, `10` | exceptions that may escape a connection's handling or the event loop within the window before the worker is retired and replaced (`0` = off); a request's own failure, answered 500, does not count |
 | `RUSP_MAX_RESTARTS`, `RUSP_MAX_RESTARTS_WITHIN_S`, `RUSP_GROUP_COOLDOWN_S` | `5`, `10`, `10` | restart intensity per supervision group, and how long a failed group's children stay down |
 | `RUSP_LOOP_RESTART` | off | `1`: restart a crashed event loop inside its worker instead of replacing the worker |
+| `RUSP_LEAN_MASTER` | on for a release build with the fixed supervision tree and no database | `0`: the master runs the program like a worker, as in development builds, instead of staying a C process that never runs it ([performance-memory.md](performance-memory.md), section 15); it is also the Ruby master with `RUSP_WORKERS=0`, `RUSP_THREADS` other than `1`, `RUSP_TEXT_RELEASE=1`, telemetry, or more than 64 workers |
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file `bin/<app> supervisor` reads (`""`: none) |
 | `RUSP_GC_BUSY_KB` | `0` | the collector's floor while a loop is answering requests ([performance-memory.md](performance-memory.md)) |
 | `RUSP_GC_PCT`, `RUSP_GC_HEADROOM_KB` | `25`, `2048` | the collector's next trigger: what survived a collection plus this percent of it, at least this many KB more; `RUSP_GC_PCT=0` = the runtime's own rule (twice the survivors) ([performance-memory.md](performance-memory.md), round 4) |
@@ -53,10 +58,12 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_MAX_BODY_BYTES` | 8 MiB | request body (413 beyond) |
 | `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_HEADER_FIELDS` | 32 KiB, `100` | request headers (431 beyond) |
 | `RUSP_HEADER_TIMEOUT_MS`, `RUSP_HEADER_TOTAL_MS` | `10000`, `30000` | time to send a request's headers (per read, in all) |
+| `RUSP_BODY_MIN_RATE` | `1024` | once `RUSP_HEADER_TOTAL_MS` has passed, the average rate (bytes per second since the request began) below which an unfinished request body is cut off; `0` turns it off |
 | `RUSP_KEEPALIVE_TIMEOUT_MS` | `15000` | idle keep-alive connections are closed after this |
 | `RUSP_WS_IDLE_TIMEOUT_MS` | `60000` | a WebSocket silent for half of this is pinged, and closed when all of it passes (`0` = off) |
 | `RUSP_WRITE_TIMEOUT_MS` | `30000` | a client that reads nothing for this long is dropped |
 | `RUSP_SHUTDOWN_GRACE_MS` | `10000` | time in-flight requests get on shutdown or reload |
+| `RUSP_DRAIN_DELAY_MS` | `0` | on SIGTERM, keep serving this long first, with the health check answering 503 `DRAINING` and every response closing its connection, so a load balancer or Kubernetes takes the instance out of rotation before it stops listening (`5000` behind one; [deploy.md](deploy.md#load-balancers-and-kubernetes)) |
 | `RUSP_MAX_PARAMS`, `RUSP_MAX_JSON_KEYS` | `1000`, `10000` | parameters and JSON keys per request |
 | `RUSP_MAX_MULTIPART_PARTS`, `RUSP_UPLOAD_MEMORY_BYTES` | `128`, 1 MiB | multipart parts; uploads larger than this go to a temp file |
 | `RUSP_PAGE_CACHE_MB` | `16` | memory for cached pages per worker |
@@ -69,32 +76,56 @@ their feature (for instance `Rusp.json_time_format = :db`,
 |---|---|---|
 | `RUSP_LOG` | on in development | `1`: log every request |
 | `RUSP_LOG_LEVEL` | `info` (`warn` under test) | `debug`, `info`, `warn`, `error` |
-| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line |
+| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
 | `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement |
 | `RUSP_TELEMETRY` | as `config/telemetry.rb` says | `1`/`0` forces telemetry on or off |
 | `RUSP_TELEMETRY_SAMPLE`, `RUSP_TELEMETRY_SLOW_MS` | | trace sample rate (0 to 1); requests slower than this are always traced |
 | `RUSP_TELEMETRY_CONSOLE` | | print a telemetry summary every N seconds (0 = off) |
 | `RUSP_OTLP_ENDPOINT` | | OTLP collector URL (`""` = off) |
 | `RUSP_PROMETHEUS`, `RUSP_METRICS_TOKEN` | | `1`: serve `/rusp/metrics`; the bearer token it requires |
-| `RUSP_DASHBOARD`, `RUSP_DASHBOARD_USER`, `RUSP_DASHBOARD_PASSWORD` | on in development | the dashboard at `/rusp/dashboard` and its HTTP Basic login |
-| `RUSP_DASHBOARD_PATH` | `/rusp/dashboard` | where the dashboard is mounted (also `Rusp.dashboard path:`); its pages, links and live socket follow it |
-| `RUSP_JOBS_DASHBOARD`, `RUSP_JOBS_PASSWORD` | | the job monitor outside development, and its password |
+| `RUSP_DASHBOARD`, `RUSP_DASHBOARD_USER`, `RUSP_DASHBOARD_PASSWORD` | on in development | the dashboard at `/rusp/dashboard` and its HTTP Basic login; `0` also turns off a mounted dashboard (`config.dashboard.enabled = false`) |
+| `RUSP_DASHBOARD_PATH` | `/rusp/dashboard`, or the mount line's path | where the dashboard is mounted (also `Rusp.dashboard path:`, `config.dashboard.path`); its pages, links and live socket follow it |
+| `RUSP_DASHBOARD_PUBLIC` | | `1`: the mounted dashboard is open to everyone (`config.dashboard.public = true`; warned about at boot and by `rusp check` in production) ([modules.md](modules.md)) |
+| `RUSP_JOBS_DASHBOARD`, `RUSP_JOBS_PASSWORD` | | the job monitor's JSON API (`/rusp/jobs`) outside development, and its password |
+| `RUSP_WELCOME` | on in development | `0`: no welcome page at `/` while `config/routes.rb` has no root route (development builds only; release builds never have it, [tooling.md](tooling.md#the-apps-layout)) |
 
 [telemetry-and-dashboard.md](telemetry-and-dashboard.md)
+
+## The mounted tools
+
+`mount ... => "/path"` lines in `config/routes.rb` ([modules.md](modules.md)); each
+has a `config.<tool>.*` setting that writes the variable.
+
+| Variable | Default | |
+|---|---|---|
+| `RUSP_ADMIN_PATH` | the mount line's path | where the admin answers (`config.admin.path`) |
+| `RUSP_ADMIN` | on | `0`: the admin draws no routes (`config.admin.enabled = false`) |
+| `RUSP_ADMIN_CREATE_PASSWORD` | | the password `rusp admin:create EMAIL` (`bin/<app> admin:create`) gives the new admin |
+| `RUSP_JOBS_PATH` | the mount line's path | where the job monitor answers (`config.jobs.path`) |
+| `RUSP_JOBS_MONITOR` | on | `0`: the job monitor draws no routes (`config.jobs.enabled = false`) |
+| `RUSP_JOBS_PUBLIC` | | `1`: the job monitor is open to everyone (`config.jobs.public = true`; warned about at boot and by `rusp check` in production) |
+| `RUSP_MAIL_INBOX_PATH` | the mount line's path | where the development inbox answers (`config.mailbox.path`) |
+| `RUSP_MAIL_INBOX` | on in development | `0`: the inbox answers 404 and draws no routes (`config.mailbox.enabled = false`) |
+| `RUSP_MAIL_INBOX_DIR` | `tmp/mail_inbox` | the folder the inbox keeps its messages in |
+
+[modules.md](modules.md)
 
 ## Security
 
 | Variable | Default | |
 |---|---|---|
 | `RUSP_HOSTS` | any | allowed Host headers (`example.com,.example.com`) |
-| `RUSP_FORCE_SSL` | | `1` (TLS terminated in front of the app): HSTS header and secure session cookies |
+| `RUSP_REQUIRE_HOST` | on | an HTTP/1.1 request without a `Host` field is answered 400 (RFC 9112), as is any request with two; `0` accepts a missing one (old clients, hand-written health probes) |
+| `RUSP_FORCE_SSL` | | `1` (TLS terminated in front of the app): HSTS header and secure session cookies; WebSocket origins must be `https://` |
+| `RUSP_TLS_CERT`, `RUSP_TLS_KEY` | | the server terminates TLS itself with this certificate chain and key (PEM; one file may hold both); needs a build with TLS (`RUSP_TLS=1` below, or `config.tls_certificate`, which also sets it): a binary built without it has none of the TLS code and refuses to start when either variable is set (exit status 78) rather than serve plain HTTP ([deploy.md](deploy.md#tls-in-the-binary)) |
+| `RUSP_TLS_LIB` | `libssl.so.3`, `libssl.so.1.1`, Homebrew's `openssl@3` | the OpenSSL library the server loads for TLS. Only a server started with `RUSP_TLS_CERT` loads one; when none can be loaded the boot stops (exit status 78) with what was tried and the package to install (`libssl3` on Debian, Ubuntu and Alpine, `openssl-libs` on Fedora and RHEL, `brew install openssl@3` on macOS) |
 | `RUSP_SESSION_SECURE`, `RUSP_SESSION_EXPIRE_AFTER` | | secure session cookie; sliding expiry in seconds |
 | `RUSP_SECURITY_HEADERS` | on | `0`: no default security headers |
 | `RUSP_CSRF_STRATEGY` | `token` | default CSRF strategy: `token`, `header_only`, `header_or_legacy_token` |
 | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` | , `1` | use `X-Forwarded-For`/`-Proto` from a proxy you control |
 | `RUSP_TLD_LENGTH` | `1` | labels in the top-level domain, for `request.subdomain` |
 | `RUSP_BCRYPT_COST` | `12` | bcrypt cost of new password digests |
-| `RUSP_CABLE_ORIGINS` | the app's own host | other WebSocket origins allowed (`*`: any) |
+| `RUSP_CABLE_ORIGINS` | the app's own scheme and host | other WebSocket origins allowed (`*`: any); the scheme is https with `RUSP_FORCE_SSL=1` or an `X-Forwarded-Proto: https` |
 | `RUSP_CABLE_MAX_SUBSCRIPTIONS` | `100` | subscriptions per WebSocket connection |
 | `RUSP_HTTP_PUBLIC_ONLY`, `RUSP_HTTP_MAX_BODY` | , 64 MiB | outbound `Rusp::HTTP`: refuse private addresses; largest response body |
 | `RUSP_WEBHOOK_ALLOW_PRIVATE` | | `1`: outgoing webhooks may target private addresses |
@@ -111,8 +142,18 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `DATABASE_READONLY` | | `1`: open the database read-only |
 | `RUSP_APP_NAME` | `rusp` | PostgreSQL `application_name` |
 | `RUSP_DB_POOL` | `1` | connections per worker for PostgreSQL and MySQL |
-| `RUSP_DB_WORKERS_PER_CORE` | `3` | workers per core for a PostgreSQL or MySQL app |
-| `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | on (PostgreSQL), off (MySQL); on | park requests waiting on the database instead of blocking the loop |
+| `RUSP_DB_WORKERS_PER_CORE` | 1 (database on this machine); up to 3, elastic (remote) | workers per core for a PostgreSQL or MySQL app. Unset: one per core when the database is on this machine (a Unix socket, localhost, a loopback address or one of its interfaces), as more only compete with its backends for the cores; with a remote database up to three per core, which the elastic controller starts at one per core and grows a core's worth at a time only while each step raises the rate by 10% without a worse p99. Set: that many per core, fixed. The boot log says which (`database on this machine: 8 workers, queries block`, `remote database: elastic 8-24 workers, queries parked and pipelined`) ([performance-http.md](performance-http.md), Part 9) |
+| `RUSP_DB_LOCAL` | from the address | `1`/`0`: the database is (is not) on this machine, when its address says otherwise (a local proxy or pooler in front of a remote database) |
+| `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | where the database is; on | `RUSP_DB_PARK=1`/`0`: park requests waiting on a server database (PostgreSQL, MySQL) and pipeline their queries, or block the loop. Unset: queries block when the database is on this machine (`RUSP_DB_LOCAL`) and park when it is remote; the boot log says which; `RUSP_PARK_WRITES`: retry a SQLite write that meets another worker's lock parked ([performance-http.md](performance-http.md), Part 9) |
+| `RUSP_PARK` | on when the app's own code waits in a request (`sleep` in a controller, `Rusp.sleep_ms`, `Rusp.spawn`, `Rusp::Task`, `Rusp::TaskChannel`, Live/SSE streams: `rusp build` says "parking: on"), else off | every request runs on a C coroutine, so such a wait parks it and its worker serves its other connections meanwhile; `0`/`1` decide at run time. On an app that never waits, a coroutine per request costs a hello request about a fifth more instructions, hence the default |
+| `RUSP_CO` | on | `0`: parked requests, Live streams and `Rusp::Task` run on Enumerator stacks instead of C coroutines ([performance-data.md](performance-data.md#c-coroutines)) |
+| `RUSP_CO_STACK_KB` | `256` | with `RUSP_CO_COMPACT=0`, or for a coroutine started inside another: the size of its own stack (virtual: a parked coroutine costs the pages it touched; at least 128 KB, of which the last 64 KB is the runtime's margin); a recursion past it raises SystemStackError in that request only |
+| `RUSP_CPU_THREADS` | half the cores (1 to 4) | threads of the CPU pool that hashes passwords (bcrypt) for requests running on a coroutine, which park meanwhile instead of holding up their worker |
+| `RUSP_CPU_OFFLOAD` | on | `0`: password hashing runs on the event loop even in a request that could park |
+| `RUSP_CO_COMPACT` | on | coroutines resumed by the loop share one 1 MB run stack, and a parked one keeps a copy of only the bytes it used (memory per parked request or task: its depth, not a page of stack); `0`: a stack of its own for each |
+| `RUSP_CO_FRAMES` | | `n`: print the frames of the first n compact parks to stderr, with their sizes (for tuning what a parked coroutine keeps) |
+| `RUSP_CO_RUN_STACKS` | `64` | (compact) how many 1 MB run stacks may be mapped: up to this many parked coroutines keep their frames in place and switch without a copy; past it, the one the clock hand finds is copied out. Each stack in use keeps about 80 KB resident once requests have run on it; 1024 suits rings of hundreds of hot coroutines |
+| `RUSP_CO_POOL` | `64` | (private stacks) finished coroutine stacks kept mapped for the next spawn; stacks past this are unmapped |
 | `RUSP_PG_PIPELINE`, `RUSP_MYSQL_PIPELINE` | `32`, `8` | statements pipelined per round trip |
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |
 | `RUSP_DB_CHECKPOINT_MS` | `200` | SQLite WAL checkpoint interval in the master (`0`: left to each worker's COMMIT) |
@@ -120,6 +161,9 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WRITE_QUEUE` | | `1`: SQLite writers queue in arrival order |
 | `RUSP_QUERY_CACHE` | `1` | `0`: no query cache in controller actions (identical model SELECTs of one action are otherwise read once; any write empties it) |
 | `RUSP_WRITE_BATCH`, `RUSP_WRITE_BATCH_MAX` | , `64` | `1`: group commit of a loop's transactions; most per batch |
+| `RUSP_MIGRATION_LOCK_TIMEOUT_MS` | `5000` | PostgreSQL/MySQL: how long a migration's DDL waits for a table lock before giving up (`lock_timeout`, MySQL `lock_wait_timeout` in whole seconds); `0` = the server's own setting ([deploy.md](deploy.md#migrations-beside-live-traffic)) |
+| `RUSP_MIGRATION_LOCK_RETRIES` | `3` | PostgreSQL: a migration that timed out is rolled back and retried this many times, after 1, 2, 4 ... s |
+| `RUSP_MIGRATION_LOCK_WAIT_S` | `600` | how long a server waits for another one that is migrating the same database (the migration lock) before its boot fails |
 
 [data-layer.md](data-layer.md)
 
@@ -132,7 +176,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_JOBS_ADAPTER` | `database` | `redis`: the Redis job queue |
 | `RUSP_JOBS_REDIS_URL`, `RUSP_JOBS_NAMESPACE` | | Redis for jobs |
 | `RUSP_SCHEDULE_TZ` | `UTC` | time zone of `config/schedule.rb` |
-| `RUSP_MAIL_DELIVERY` | `log` | `smtp`, `log`, `file`, `test`, or a provider |
+| `RUSP_MAIL_DELIVERY` | `log` (`inbox` in a development build that mounts `Rusp::Mailbox`) | `smtp`, `log`, `file`, `test`, `inbox`, or a provider |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | , , , , `auto` | SMTP delivery ([deploy.md](deploy.md#production-settings)) |
 | `RUSP_MAIL_HOST` | `RUSP_HOST` | host of URLs in mail |
 | `RUSP_MAIL_PREVIEWS` | on in development | `1`: serve `/rusp/mailers` |
@@ -145,8 +189,10 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_CACHE_REDIS_URL`, `RUSP_CACHE_NAMESPACE` | | Redis for `Rusp.cache` |
 | `RUSP_RATE_LIMIT_REDIS_URL`, `RUSP_RATE_LIMIT_REDIS_TIMEOUT`, `RUSP_RATE_LIMIT_NAMESPACE` | , `0.25` | Redis for rate limits |
 | `RUSP_REDIS_MAX_BULK` | 64 MiB | largest Redis reply accepted |
+| `RUSP_IDEMPOTENCY_TTL` | `86400` | seconds the response of an `Idempotency-Key` request is kept (`Rusp.offline ttl:`) ([offline.md](offline.md#idempotency-keys)) |
+| `RUSP_IDEMPOTENCY_SLOTS`, `RUSP_IDEMPOTENCY_BYTES` | `4096`, `8192` | entries of the key table, shared by every worker, and response bytes kept per entry (a longer response keeps its status and headers) |
 
-[app-services.md](app-services.md), [http-and-files.md](http-and-files.md)
+[app-services.md](app-services.md), [http-and-files.md](http-and-files.md), [offline.md](offline.md)
 
 ## WebSockets
 
@@ -173,11 +219,15 @@ Read by `rusp build`, not by the app:
 | `RUSP_TASKS_BINARY` | unset: `1` for an app with `Rusp::DB.readonly = true`, else `0` | `1`: a database app's release build is two binaries, the server without migrations and `bin/<app>-tasks` with them and the `db:` commands ([deploy.md](deploy.md)) |
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
+| `RUSP_TLS` | `1`: compile TLS termination into the server (it loads the system's OpenSSL when started with `RUSP_TLS_CERT`) |
+| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
+| `RUSP_OFFLINE` | `1`: compile the offline layer in ([offline.md](offline.md)) without `app/views/pwa` or a `Rusp.offline` call |
 | `RUSP_EXPORT_ALL` | `1`: export every symbol of the binary (macOS) |
 | `RUSP_CACHE_DIR` | the per-version cache of the `rusp` gem: SQLite (default `~/.cache/rusp/<version>`; before 0.1.0.alpha4 also the framework and the compiled command; [tooling.md](tooling.md#installing-the-cli)) |
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
+| `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
@@ -209,7 +259,7 @@ are downloaded the first time a command needs them), `rusp check --fix`,
 | `RUSP_DOWNLOAD_RATE` | | the most bytes a second a download takes (a shared link) |
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
-| `RUSP_OFFLINE` | | `1`: download nothing; a command that needs Spinel, SQLite or an adapter gem it does not have stops and says which (install them first with `rusp check --fix`, or `--all`) |
+| `RUSP_NO_DOWNLOAD` | | `1`: download nothing; a command that needs Spinel, SQLite or an adapter gem it does not have stops and says which (install them first with `rusp check --fix`, or `--all`) |
 
 ## Editor support
 
@@ -242,7 +292,7 @@ default `tmp/release`: the pinned Spinel and the static libraries Fluxpinel
 links) and `RUSP_RELEASE_UNCHECKED` (`1`: the release scripts skip the
 check that the fork tags the pin, for an offline dry run) are read by the
 release scripts.
-`RUSP_GEMS_PROBE` and `RUSP_GEMS_PROBE_DIRS` (`rusp gems:check` probing a gem
+`RUSP_GEMS_PROBE`, `RUSP_GEMS_PROBE_DIRS` and `RUSP_GEMS_PROBE_STDLIB` (`rusp gems:check` probing a gem
 with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
 `TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,
 `RUSP_VITE_ROOT`, `RUSP_VITE_USER_CONFIG` (what `rusp` hands the Vite build) are

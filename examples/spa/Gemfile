@@ -1,2 +1,4 @@
 # The database adapter (only gems Spinel can compile; rusp gems:check).
 gem "rusp_sqlite"
+# Inertia pages (render inertia:): provided by Rusp (gems/inertia_rails).
+gem "inertia_rails"

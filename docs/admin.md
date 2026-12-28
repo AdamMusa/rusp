@@ -19,6 +19,15 @@ $ rusp generate admin                     # app/admin/<model>_admin.rb for every
 $ rusp build && bin/app                   # then open http://localhost:3000/admin
 ```
 
+An app made by `rusp new` already has it: authentication, `mount
+Rusp::Admin => "/admin"` in `config/routes.rb`, `config/admin.rb` with
+the login hooks, and `app/admin/user_admin.rb`. Make the first admin with
+`bin/rusp admin:create you@example.com`, then log in at `/admin/login`.
+Mounted, the admin has its own login page, a Groups page (roles and their
+permissions) and checks every model and action against the user's
+permissions; how to move, configure, override, replace or remove it, and
+the permissions and groups themselves, are in [modules.md](modules.md).
+
 ## Resources
 
 `rusp generate admin` (or `rusp generate admin Product` for one model)
@@ -120,7 +129,8 @@ computed columns, `authorize?`.
 
 ## Pages
 
-Mounted at `/admin` (`Rusp::Admin.mount "/backoffice"` to move it):
+Mounted at `/admin` (the mount line in `config/routes.rb`, or
+`Rusp::Admin.mount "/backoffice"` in an app without one):
 
 | | |
 |---|---|
@@ -138,8 +148,10 @@ Mounted at `/admin` (`Rusp::Admin.mount "/backoffice"` to move it):
 | `PATCH .../:id/toggle/:field` | flip a boolean form field (the index's inline switch) |
 | `GET /admin/audit`, `/admin/audit/:id` | the audit log, filterable by resource, action and user; one entry with before/after |
 
-`rusp routes` lists them. The slugs `audit`, `search` and `assets` are
-reserved. An app route with the same path as an admin route wins.
+Mounted from `config/routes.rb`, there are also `GET/POST /admin/login`,
+`POST /admin/logout` and the Groups pages (`/admin/groups`, `/new`,
+`/:id/edit`). `rusp routes` lists them. The slugs `audit`, `search`,
+`assets`, `groups`, `login` and `logout` are reserved. An app route with the same path as an admin route wins.
 
 Every page works without JavaScript. `/rusp-admin.js` (about 4 KB) adds
 the dark/light switch (remembered per browser), select-all, confirmation

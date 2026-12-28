@@ -127,10 +127,12 @@ module Rusp
   # The secret every key is derived from: SECRET_KEY_BASE (or RUSP_SECRET),
   # else credentials[:secret_key_base]. Without one, a well-known value is
   # used only under RUSP_ENV=test; development keeps a random secret in
-  # tmp/development_secret.txt, and every other environment
-  # -- an unset RUSP_ENV included -- gets a random secret made once per
-  # boot in the master (Rusp.run), so no deployment ever signs with a
-  # public key. See docs/security.md.
+  # tmp/development_secret.txt. Every other environment -- an unset
+  # RUSP_ENV included -- refuses to serve without one (Rusp.run,
+  # secret_missing?), unless SECRET_KEY_BASE_DUMMY=1 asks for a random
+  # secret made once per boot in the master, so no deployment ever signs
+  # with a public key or loses its sessions at a restart unawares. See
+  # docs/security.md.
   def self.secret
     s = ENV["SECRET_KEY_BASE"] || ENV["RUSP_SECRET"]
     return s if s && !s.empty?
@@ -145,6 +147,12 @@ module Rusp
   #: () -> String
   def self.credentials_secret_key_base
     ""
+  end
+
+  # Redefined by rusp/credentials (config.require_master_key).
+  #: () -> void
+  def self.credentials_boot_check
+    nil
   end
 
   #: () -> String
@@ -172,21 +180,45 @@ module Rusp
     SecureRandom.hex(64)
   end
 
+  # No secret for an environment other than development and test: neither
+  # SECRET_KEY_BASE (RUSP_SECRET) nor credentials[:secret_key_base], and
+  # no SECRET_KEY_BASE_DUMMY=1. Rusp.run refuses to start then.
+  #: () -> bool
+  def self.secret_missing?
+    s = ENV["SECRET_KEY_BASE"] || ENV["RUSP_SECRET"]
+    return false if s && !s.empty?
+    env = ENV["RUSP_ENV"].to_s
+    return false if env == "development" || env == "test" || ENV["SECRET_KEY_BASE_DUMMY"] == "1"
+    Rusp.credentials_secret_key_base.empty?
+  end
+
   # At boot, before any worker forks: settles the secret once (so every
   # worker shares it) and says when there is none.
   def self.check_secret
+    w = secret_warning
+    Rusp.log(w) unless w.empty?
+    Rusp.secret
+    nil
+  end
+
+  # What check_secret warns about ("" when the secret is fine).
+  #: () -> String
+  def self.secret_warning
     s = ENV["SECRET_KEY_BASE"] || ENV["RUSP_SECRET"]
     env = ENV["RUSP_ENV"].to_s
     if s.nil? || s.empty?
       if Rusp.credentials_secret_key_base.empty? && env != "development" && env != "test"
-        Rusp.log("WARNING: SECRET_KEY_BASE is not set; using a random secret for this boot " \
-                  "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE.")
+        # (SECRET_KEY_BASE_DUMMY=1, for CI and benchmarks: the random secret
+        # is meant; a db: command still says so)
+        if ENV["SECRET_KEY_BASE_DUMMY"] != "1" || ARGV.any? { |a| a.to_s.start_with?("db:") }
+          return "WARNING: SECRET_KEY_BASE is not set; using a random secret for this boot " \
+                 "(sessions, signed cookies and tokens will not survive a restart). Set SECRET_KEY_BASE."
+        end
       end
     elsif s.bytesize < 32
-      Rusp.log("WARNING: SECRET_KEY_BASE is shorter than 32 bytes; use 64 random hex characters (openssl rand -hex 64)")
+      return "WARNING: SECRET_KEY_BASE is shorter than 32 bytes; use 64 random hex characters (openssl rand -hex 64)"
     end
-    Rusp.secret
-    nil
+    ""
   end
 
   # ---- message encryption (encrypted cookies, the session) -----------------------
@@ -312,7 +344,12 @@ module Rusp
         v = Params.unescape(pair[(eq + 1)..].to_s.strip)
         # (a cookie that is not UTF-8 is dropped: String methods would raise on it)
         next unless k.valid_encoding? && v.valid_encoding?
-        j[k] = v
+        # The first of several with one name wins: browsers send the most
+        # specific (longest path) first. The last one used to win,
+        # so a cookie set later for the same path by a sibling subdomain
+        # (Domain=.example.com) replaced the session: fixation by cookie
+        # tossing.
+        j[k] = v unless j.key?(k)
       end
       @jar = j
       j
@@ -790,11 +827,14 @@ module Rusp
   module CacheGenerations
     ffi_source <<~C
       #include <stdint.h>
-      #include <sys/mman.h>
+      #include <stdio.h>
       #define RUSP_CG_SLOTS 65536
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_cg_create(void) {
-        void *p = mmap(NULL, sizeof(uint64_t) * (RUSP_CG_SLOTS + 1), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        return p == MAP_FAILED ? 0 : (long)(intptr_t)p;
+        static int made; /* one table per cache store, in the order they are made */
+        char tag[24];
+        snprintf(tag, sizeof tag, "cg%d", made++);
+        return (long)(intptr_t)rusp_shared_map(tag, sizeof(uint64_t) * (RUSP_CG_SLOTS + 1), NULL);
       }
       /* The generation of the key whose hash is h: its slot's plus clear's
          (both only grow, so the sum moves whenever either does). */

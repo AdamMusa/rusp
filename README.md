@@ -20,10 +20,11 @@ of the work most web applications share, such as:
 - [Models, migrations and queries](docs/data-layer.md) on SQLite, PostgreSQL or MySQL.
 - [Views, components and live updates](docs/views-and-frontend.md).
 - [WebSocket channels and presence](docs/views-and-frontend.md#websocket-channels).
+- [Offline support](docs/offline.md): apps that keep working without the network and sync when it is back.
 - [Background jobs, mail and scheduling](docs/app-services.md).
 - [Authentication, authorization and secure defaults](docs/security.md).
 - [An admin panel](docs/admin.md) and [a telemetry dashboard](docs/telemetry-and-dashboard.md).
-- [Zero-downtime deploys of one file](docs/deploy.md).
+- [Zero-downtime deploys of one file](docs/deploy.md), and [what running in production takes](docs/production.md).
 - [Fault tolerance](docs/fault-tolerance.md): a supervision tree that replaces whatever crashes with a fresh process.
 
 Every worker runs a non-blocking event loop, a supervisor replaces any worker

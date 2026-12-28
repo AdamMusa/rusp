@@ -365,6 +365,7 @@ module Rusp
   module DB
     @@kind = -1
     @@config = nil
+    @@local = -1
     @@remote = nil
     @@remote_pid = 0
     @@remote_used = 0
@@ -402,6 +403,28 @@ module Rusp
     #: (String) -> Rusp::DBConfig
     def self.compiled_config(env)
       DBConfig.new
+    end
+
+    # The server database runs on this machine (RUSP_DB_LOCAL=1/0 says so
+    # when its address cannot: a local proxy in front of a remote one);
+    # asked once a process. Decides the worker count (default_workers)
+    # and whether queries park (park_requests?).
+    #: () -> bool
+    def self.on_this_machine?
+      v = @@local
+      return v == 1 if v >= 0
+      w = ENV["RUSP_DB_LOCAL"].to_s
+      l = w.empty? ? DB.server_local? : w == "1"
+      @@local = l ? 1 : 0
+      l
+    end
+
+    # Does the server database run on this machine? (remote.rb answers for
+    # PostgreSQL/MySQL: a Unix socket, localhost, a loopback address or one
+    # of this machine's interfaces.)
+    #: () -> bool
+    def self.server_local?
+      true
     end
 
     # 0 SQLite, 1 PostgreSQL, 2 MySQL.
@@ -821,32 +844,53 @@ module Rusp
 end
 
 module Rusp
+  # Do a server database's queries park and pipeline? RUSP_DB_PARK=1 / =0,
+  # else where the database is (on another machine: yes). Decided once;
+  # the adapters' pipelining reads it per query (RemoteBase#run).
+  #: () -> bool
+  def self.db_park?
+    return $rusp_db_park if $rusp_db_park_known
+    v = ENV["RUSP_DB_PARK"].to_s
+    $rusp_db_park = v.empty? ? !DB.on_this_machine? : v == "1"
+    $rusp_db_park_known = true
+    $rusp_db_park
+  end
+
   # Parked requests (lib/rusp/server/park.rb): with a PostgreSQL or MySQL
   # database every request runs parkable -- a query waits for its answer
   # parked, so the worker serves its other connections meanwhile, and
   # several requests' queries share the worker's one connection
-  # (RemoteBase#run_pipelined). On by default with PostgreSQL
-  # (RUSP_DB_PARK=0 turns it off), opt-in with MySQL (RUSP_DB_PARK=1): with
-  # the default 24 workers each has few connections to serve, and the
-  # parked path cost MySQL about a quarter more CPU per request than the
-  # blocking one, which outweighed what overlapping the waits gained;
-  # PostgreSQL gains. With one worker and many connections parking doubles
-  # MySQL's rate too (docs/performance-data.md).
+  # (RemoteBase#run_pipelined). By default where the database is
+  # (DB.on_this_machine?): on this machine queries block -- its backends
+  # need the cores the parked requests would wait for, and a parked request
+  # can neither move to another worker nor make its worker look held up,
+  # so the requests parked behind one connection shared its tail (a quarter
+  # of the p99 blocking); on another machine they park and pipeline, one
+  # connection overlapping the round trips of many requests (3.3 times
+  # Go's rate at a third of its p99 through a 1 ms proxy). RUSP_DB_PARK=1 /
+  # =0 decides instead (performance-http.md, Part 9). RUSP_PARK=1 runs
+  # every request on a coroutine for its other waits (long polls,
+  # Rusp.sleep_ms, tasks).
   #: () -> bool
   #
   # With SQLite, a request that may write (not GET/HEAD) is parked by
   # retrying when its first write meets another worker's lock or waits
   # for its turn on the writers' queue (Rusp::DB.park_wait, park_turn,
   # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
+  #: () -> bool
+  def self.db_blocks?
+    DB.kind > 0 && !Rusp.park_requests?
+  end
+
   def self.park_requests?
-    return ENV["RUSP_DB_PARK"] == "1" if DB.mysql?
-    return ENV["RUSP_DB_PARK"] != "0" if DB.kind > 0
+    return true if $rusp_park_all
+    return Rusp.db_park? if DB.kind > 0
     !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"
   end
 
   #: (bool) -> bool
   def self.park_request?(get)
-    DB.kind > 0 || !get
+    DB.kind > 0 || !get || $rusp_park_all
   end
 
   #: () -> bool

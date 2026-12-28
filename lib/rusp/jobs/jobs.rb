@@ -26,6 +26,9 @@
 # it is retried or discarded (see the /rusp/jobs dashboard). The same
 # process runs the scheduler (rusp/scheduler), queued event listeners
 # and the presence sweeper: they register RUNNER_HOOKS.
+require_relative "../server/peer" # development's /rusp/jobs: clients on this machine only
+$rusp_jobs_history = false # finished jobs kept for the job monitor (rusp/jobs/monitor sets it)
+
 module Rusp
   JOB_CLASSES = []
   JOB_RETRIES = {}
@@ -261,7 +264,7 @@ module Rusp
   module Jobs
     COLUMNS = [["queue", "TEXT NOT NULL DEFAULT 'default'"], ["priority", "INTEGER NOT NULL DEFAULT 0"],
                ["unique_key", "TEXT"], ["failed_at", "INTEGER"], ["started_at", "INTEGER"], ["backtrace", "TEXT"]]
-    # Finished jobs kept for the dashboard (while telemetry is on).
+    # Finished jobs kept for the dashboard (while telemetry is on) and the job monitor.
     DONE_KEEP = 1000
 
     def self.setup!
@@ -456,14 +459,14 @@ module Rusp
         end
         Jobs.batch_progress(row["args"].to_s, true) # rusp/jobs/batch
         Jobs.chain_progress(row["args"].to_s, true, cname) # rusp/jobs/chain
-        if $rusp_telemetry
+        if $rusp_telemetry || $rusp_jobs_history # the dashboard's or the job monitor's "done" list
           begin
             record_done(id, cname, queue, row["args"].to_s, attempts, row["created_at"].to_i, started)
           rescue => e2
             Rusp.log_error(e2, "job history")
           end
-          Telemetry.job_stop(cname, queue, attempts, 0) # telemetry hook
         end
+        Telemetry.job_stop(cname, queue, attempts, 0) if $rusp_telemetry # telemetry hook
       rescue => e
         $rusp_tm_quiet = true
         rule = job.nil? ? ["retry", 1, 0] : job.rusp_rule_for(e)
@@ -872,7 +875,7 @@ module Rusp
   # retry, discard) needs HTTP Basic with RUSP_JOBS_PASSWORD; without one
   # set it answers 403. (RUSP_JOBS_DASHBOARD=1 used to open it to anyone.)
   def self.jobs_api_basic_ok?(controller)
-    return true if ENV["RUSP_ENV"] == "development"
+    return true if ENV["RUSP_ENV"] == "development" && Rusp.dev_client?(controller.request) # (a client on this machine)
     pw = ENV["RUSP_JOBS_PASSWORD"].to_s
     if pw.empty?
       controller.render json: { "error" => "the job monitor needs RUSP_JOBS_PASSWORD outside development" }, status: 403
@@ -925,10 +928,14 @@ module Rusp
 
       static volatile sig_atomic_t rusp_jobs_asked;
       static void rusp_jobs_on_signal(int sig) { (void)sig; rusp_jobs_asked = 1; }
+      /* the master that listens, recorded before it forks: its workers
+         inherit it */
+      static pid_t rusp_jobs_master;
 
       /* Master: SIGUSR2 (from a worker that queued a job) asks for the
          job runner. 0, or -1 if the handler could not be installed. */
       long rusp_jobs_listen(void) {
+        rusp_jobs_master = getpid();
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
         sa.sa_handler = rusp_jobs_on_signal;
@@ -944,10 +951,14 @@ module Rusp
          it stays ignored until the new program installs its handler. */
       long rusp_jobs_ignore(void) { return signal(SIGUSR2, SIG_IGN) == SIG_ERR ? -1 : 0; }
 
-      /* Worker: wake the master (its parent) after queueing a job. */
+      /* Worker: wake the master after queueing a job -- the one recorded
+         at listen, and only while it is still this process's parent: a
+         worker whose master died was reparented, and the process that
+         adopted it (init, a service manager) must not get the signal. */
       long rusp_jobs_wake(void) {
-        pid_t p = getppid();
-        return p > 1 ? (long)kill(p, SIGUSR2) : -1;
+        pid_t m = rusp_jobs_master;
+        if (m <= 1 || getppid() != m) return -1;
+        return (long)kill(m, SIGUSR2);
       }
     C
 

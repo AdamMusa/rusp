@@ -34,7 +34,11 @@ module FrameworkSource
   def self.lines
     # (an integration's test/ directory is its test suite -- CRuby fakes and
     # fixture apps, not framework code; it moves to gems/rusp-<name>/test)
-    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/}) }.flat_map do |f|
+    # (lib/rusp/provided is the API third-party gems call -- Concern, on_load,
+    # delegate, OrderedOptions -- compiled only into an app whose gems depend
+    # on a library Rusp provides (cli/gems.rb): it is the metaprogramming those gems
+    # do, and it is not framework code any other app compiles)
+    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       RuspLint.code_lines(File.read(f, encoding: "UTF-8")).map { |n, code, _raw| [rel, n, code] }
     end
@@ -43,7 +47,7 @@ module FrameworkSource
   # Like lines, but each line as written (only whole-line comments
   # dropped): a regexp literal's "#" is not a comment.
   def self.raw_lines
-    @raw_lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/}) }.flat_map do |f|
+    @raw_lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       out = []
       heredoc = nil
@@ -238,7 +242,8 @@ class FrameworkRulesTest < Minitest::Test
                   support/notifications.rb:size support/notifications.rb:empty? support/notifications.rb:any?],
     HASH_LIKE => %w[controller/web.rb:to_h controller/web.rb:each crypto/credentials.rb:dig crypto/credentials.rb:keys
                     crypto/credentials.rb:to_h server/params.rb:each server/params.rb:keys server/params.rb:to_h
-                    server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each],
+                    server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each
+                    server/rack.rb:each server/rack.rb:include?],
     RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
                     cable/cable.rb:reject],
     ARITY => %w[controller/api.rb:limit controller/api.rb:only controller/controller.rb:only

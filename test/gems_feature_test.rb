@@ -125,11 +125,12 @@ class GemsTest < Minitest::Test
     dir = app("evil", "gem \"evilgem\", require: false\n", %w[evilgem-0.1.0])
     out, st = rusp(dir, "gems:check", "--fast")
     refute st.success?
-    assert_match(/REFUSED\s+evilgem 0\.1\.0: vendor\/gems\/evilgem-0\.1\.0 \(2 files scanned\) -- 3 refused, 1 to check/, out)
+    assert_match(/REFUSED\s+evilgem 0\.1\.0: vendor\/gems\/evilgem-0\.1\.0 \(2 files scanned\) -- 2 refused, 2 to check/, out)
     assert_match "refused  lib/evilgem.rb:5  eval of a String", out
     assert_match "refused  lib/evilgem.rb:9  ObjectSpace.each_object", out
-    # run-time loading is refused (the binary holds only what it was compiled with)
-    assert_match "refused  lib/evilgem.rb:13  require of a path computed at run time: Rusp refuses run-time loading", out
+    # run-time loading in a method body: the binary holds only what it was
+    # compiled with, so the call raises LoadError where it runs (Spinel decides)
+    assert_match "check    lib/evilgem.rb:13  require of a path computed at run time in a method body: compiles; the call raises LoadError where it runs", out
     assert_match "check    lib/evilgem/dsl.rb:3  method_missing", out
     assert_match "Rusp supports a gem only if Spinel can compile it into the binary", out
   end
@@ -207,6 +208,309 @@ class GemsTest < Minitest::Test
     assert_match "json (Spinel): Spinel's own library", out
   end
 
+  # A gem built on the framework API (its gemspec names railties and
+  # activesupport) resolves against what Rusp provides: the dependency
+  # tree of the real libraries (concurrent-ruby, i18n, zeitwerk, rack...)
+  # is not pulled in, and a requirement Rusp's API version does not meet is
+  # a conflict.
+  def test_framework_api_dependencies_are_provided_by_rusp
+    dir = app("provided", "gem \"railsy\"\n", %w[railsy-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    assert st.success?, out
+    assert_match(/ok\s+railsy 0\.1\.0: vendor\/gems\/railsy-0\.1\.0 \(5 files scanned\)/, out)
+    assert_match "ok       railties (for railsy): provided by Rusp (its 8.1.0 API): Rails::Railtie / Rails::Engine", out
+    assert_match "ok       activesupport (for railsy): provided by Rusp (its 8.1.0 API): ActiveSupport::Concern", out
+    refute_match(/concurrent-ruby|zeitwerk|i18n|MISSING/, out)
+    dir = app("tooold", "gem \"oldrails\"\n", %w[oldrails-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match "CONFLICT  activesupport: oldrails needs < 7; Rusp provides its 8.1.0 API", out
+  end
+
+  # The real build: the gem's `require "active_support"`, `require
+  # "rails/railtie"` and `require "active_support/core_ext/object/blank"`
+  # resolve to lib/rusp/provided (the last through a generated one-line
+  # file), its initializer and on_load hook run at boot, and its concern
+  # is mixed into the app's controller.
+  def test_build_runs_a_gem_on_the_provided_framework_api
+    need_spinel
+    dir = app("providedbuild", "gem \"railsy\"\n", %w[railsy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        include Railsy::Greeting
+
+        def index
+          render plain: "\#{railsy_greeting}; \#{railsy_blank?("  ")}; \#{Railsy.booted}"
+        end
+      end
+
+      Rusp.routes do
+        root "pages#index"
+      end
+
+      puts Railsy.booted if ARGV[0] == "routes"
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    assert File.exist?(File.join(dir, "build/provided/active_support/core_ext/object/blank.rb")), "the generated feature file"
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "initializer ran, hook ran on the controller base", out
+  end
+
+  # A package whose integration.rusp `provides` a gem wins over a copy of
+  # the gem itself (until the gem compiles with Rusp as it is): the Gemfile
+  # line stays as written, nothing of the gem is resolved (its dependency
+  # neither), and naming it turns the package on.
+  def test_a_provided_package_wins_over_the_gem
+    dir = app("providespkg", "gem \"shouty\", \"~> 1.0\"\n", %w[shouty-1.2.0 tinydep-0.3.0])
+    out, st = rusp(dir, "gems:check", "--fast", env: { "RUSP_INTEGRATIONS_PATH" => File.join(ROOT, "test/fixtures/integrations") })
+    assert st.success?, out
+    assert_match(/ok\s+shouty [\w.]+: the integration `shoutpkg`/, out)
+    refute_match "tinydep", out
+    assert_match "Integrations compiled in: shoutpkg (Gemfile)", out
+  end
+
+  # Load hooks that mix a module into a framework class, and Zeitwerk
+  # loaders, are resolved by the build from the gem's source: it compiles a
+  # lowered copy (build/gems_lowered/), line for line, where the hook's
+  # mixin line is `nil` and the loader's setup requires a generated file of
+  # the loader's files (ignored ones left out, superclasses first, the
+  # namespace a directory stands for made a module).
+  def test_hook_mixins_and_zeitwerk_loaders_are_lowered
+    dir = app("lowered", "gem \"hooky\"\ngem \"zeity\"\n", %w[hooky-0.1.0 zeity-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    assert st.success?, out
+    assert_match "ok       zeitwerk (for zeity): provided by Rusp (its 2.7.0 API)", out
+    refute_match "tasks/release.rb", out
+    railtie = File.read(File.join(dir, "build/gems_lowered/hooky-0.1.0/lib/hooky/railtie.rb"))
+    assert_match "nil # placed by rusp build: ActionController::Base.include", railtie
+    assert_equal File.read(File.join(dir, "vendor/gems/hooky-0.1.0/lib/hooky/railtie.rb")).lines.size, railtie.lines.size
+    gen = File.read(File.join(dir, "build/gems_lowered/zeity-0.1.0/lib/rusp_zeitwerk_zeity.rb"))
+    assert_match "module Zeity; module Shapes; end; end", gen
+    assert_operator gen.index("require \"zeity/shapes/base\"").to_i, :<, gen.index("require \"zeity/shapes/square\"").to_i
+    refute_match "tasks", gen
+    assert_match "require \"rusp_zeitwerk_zeity\" # loader.setup", File.read(File.join(dir, "build/gems_lowered/zeity-0.1.0/lib/zeity.rb"))
+  end
+
+  def test_build_runs_lowered_hooks_and_zeitwerk_gems
+    need_spinel
+    dir = app("loweredbuild", "gem \"hooky\"\ngem \"zeity\"\n", %w[hooky-0.1.0 zeity-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        def index
+          render plain: hooky_greeting
+        end
+      end
+
+      Rusp.routes do
+        root "pages#index"
+      end
+
+      puts Zeity.hello if ARGV[0] == "routes"
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    # the concern's before_action reaches the controller's generated dispatch
+    assert_match "when \"hooky_mark\" then", File.read(File.join(dir, "build/app.dispatch.rb"))
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "square of 3: 9 api", out
+    port = (ENV["RUSP_TEST_PORT"] || "12600").to_i + 11
+    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "0" }, File.join(dir, "build/app"), chdir: dir, out: File::NULL, err: File::NULL)
+    begin
+      body = nil
+      40.times do
+        body = (Net::HTTP.get(URI("http://127.0.0.1:#{port}/")) rescue nil)
+        break if body
+        sleep 0.25
+      end
+      assert_equal "hooked into PagesController, marked by its before_action", body
+    ensure
+      Process.kill("TERM", pid)
+      Process.wait(pid)
+    end
+  end
+
+  # A gem's settings on the application's configuration, read and written
+  # by method (config.configy.greeting = "hello", opts.name!): the build
+  # gives the settings class a reader, writer and bang reader for each name
+  # the app and its gems use (cli/lowering.rb), no method_missing.
+  def test_settings_by_method_without_method_missing
+    need_spinel
+    dir = app("optionsbuild", "gem \"configy\"\n", %w[configy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        def index
+          render plain: Configy.greeting
+        end
+      end
+
+      Rusp.routes do
+        root "pages#index"
+      end
+
+      puts Configy.greeting if ARGV[0] == "routes"
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    main = File.read(File.join(dir, "build/app.main.rb"))
+    assert_match "def greeting = self[\"greeting\"]", main
+    assert_match "def name!", main
+    refute_match(/def method_missing/, File.read(File.join(ROOT, "lib/rusp/provided/active_support.rb")))
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "hello, configy (nil)", out
+  end
+
+  # Callbacks, rescue_from handlers and etags given as blocks (with only:,
+  # if: and a lambda) become methods the generated dispatch calls by name
+  # (cli/lowering.rb, the same line); a renderer a gem registers answers
+  # `render name: obj`.
+  def test_block_callbacks_handlers_etags_and_renderers
+    need_spinel
+    dir = app("blocks", "gem \"railsy\"\n", %w[railsy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        before_action(only: :index) { @log = +"before" }
+        before_action :mark, if: -> { params[:mark] == "1" }
+        around_action do |c, action|
+          (@log ||= +"") << ",around"
+          action.call
+        end
+        rescue_from ArgumentError do |e|
+          render plain: "rescued \#{e.message}", status: 422
+        end
+        rescue_from KeyError, with: ->(e) { render plain: "key", status: 409 }
+        etag { "v1" }
+
+        def index
+          render plain: @log
+        end
+
+        def boom
+          raise ArgumentError, "bad"
+        end
+
+        def missing
+          raise KeyError, "k"
+        end
+
+        def shout
+          render shout: "quiet", status: 201
+        end
+
+        def cached
+          render plain: "fresh" if stale?(etag: "page")
+        end
+
+        def who
+          before = Railsy::Current.who.inspect
+          Railsy::Current.who = params[:who]
+          render plain: "\#{before} \#{Railsy::Current.who}"
+        end
+
+        private
+
+        def mark
+          @log << ",marked"
+        end
+      end
+
+      Rusp.routes do
+        get "/", to: "pages#index"
+        get "/boom", to: "pages#boom"
+        get "/missing", to: "pages#missing"
+        get "/shout", to: "pages#shout"
+        get "/cached", to: "pages#cached"
+        get "/who", to: "pages#who"
+      end
+
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    port = (ENV["RUSP_TEST_PORT"] || "12600").to_i + 13
+    pid = Process.spawn({ "PORT" => port.to_s, "RUSP_WORKERS" => "0" }, File.join(dir, "build/app"), chdir: dir, out: File::NULL, err: File::NULL)
+    begin
+      40.times do
+        break if (Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/up")) rescue nil)
+        sleep 0.25
+      end
+      get = ->(path, h = {}) { Net::HTTP.start("127.0.0.1", port) { |http| http.get(path, h) } }
+      assert_equal "before,around", get.("/").body
+      assert_equal "before,marked,around", get.("/?mark=1").body
+      r = get.("/boom")
+      assert_equal ["422", "rescued bad"], [r.code, r.body]
+      r = get.("/missing")
+      assert_equal ["409", "key"], [r.code, r.body]
+      r = get.("/shout")
+      assert_equal ["201", "QUIET!"], [r.code, r.body]
+      r = get.("/cached")
+      assert_equal "fresh", r.body
+      tag = r["ETag"].to_s
+      refute_empty tag
+      assert_equal "304", get.("/cached", { "If-None-Match" => tag }).code
+      # a gem's CurrentAttributes: per request, empty as each begins
+      assert_equal "nil a", get.("/who?who=a").body
+      assert_equal "nil b", get.("/who?who=b").body
+    ensure
+      Process.kill("TERM", pid)
+      Process.wait(pid)
+    end
+  end
+
+  # Lines the source scan read as mixins or run-time loading that are not:
+  # an object's own method named prepend, a `K.singleton_class.prepend(M)`
+  # and a `K.include M` on constants, `included`/`include_private` words,
+  # an autoload whose path is on the next line.
+  def test_scan_reads_methods_named_like_mixins_as_calls
+    dir = app("mixnames", "gem \"mixnames\"\n", %w[mixnames-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    assert st.success?, out
+    assert_match(/ok\s+mixnames 0\.1\.0: vendor\/gems\/mixnames-0\.1\.0 \(2 files scanned\)$/, out)
+    refute_match "refused", out
+  end
+
+  # A C extension whose C stays within the part of CRuby's C API Spinel
+  # implements is compiled by Spinel's C-extension layer (its recipe read
+  # from extconf.rb: the feature, the sources, `$defs`) and linked into the
+  # binary with the gem's Ruby; one that uses more stays refused, with the
+  # compiler's complaint.
+  def test_c_extensions_compile_through_spinels_c_extension_layer
+    need_spinel
+    skip "this Spinel has no C-extension layer (bin/spinel-cext-build)" unless File.executable?(File.join(File.dirname(spinel_path), "bin/spinel-cext-build"))
+    dir = app("cextok", "gem \"tinyc\"\ngem \"needsgvl\"\n", %w[tinyc-0.1.0 needsgvl-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    refute st.success?
+    assert_match(/ok\s+tinyc 0\.1\.0: vendor\/gems\/tinyc-0\.1\.0 \(1 file scanned; its C extension compiled by Spinel's C-extension layer\)/, out)
+    assert_match(/REFUSED  needsgvl 0\.1\.0: a C extension -- its gemspec declares a C extension \(ext\/needsgvl\/extconf\.rb\); Spinel's C-extension layer does not compile it yet: .*rb_fiber_current/, out)
+    File.write(File.join(dir, "Gemfile"), "gem \"tinyc\"\n")
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+      puts "\#{Tinyc.greeting}: \#{Tinyc.sum([1, 2, 3])} \#{Tinyc.scale(4)}" if ARGV[0] == "routes"
+      Rusp.routes do
+      end
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "hello from C: 6 40", out
+  end
+
   def test_database_driver_gems_are_refused_with_the_built_in_adapter
     # not installed here: refused by name, no install hint for a gem that would be refused
     dir = app("dbgems", "gem \"sqlite3\", \"~> 2.0\"\ngem \"pg\"\ngem \"mysql2\"\ngem \"trilogy\"\n", [])
@@ -224,8 +528,8 @@ class GemsTest < Minitest::Test
     File.write(File.join(dir, "Gemfile"), "gem \"sqlite3\"\ngem \"pg\"\n")
     out, st = rusp(dir, "gems:check", "--fast", rubygems: true)
     refute st.success?
-    assert_match(/REFUSED  sqlite3 [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension|it has an ext\/ directory)/, out)
-    assert_match(/REFUSED  pg [\d.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension|it has an ext\/ directory)/, out)
+    assert_match(/REFUSED  sqlite3 [\w.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension|it has an ext\/ directory)/, out)
+    assert_match(/REFUSED  pg [\w.]+: a C extension -- (it ships a compiled library|its gemspec declares a C extension|it has an ext\/ directory)/, out)
   end
 
   def test_the_gemfile_names_the_database_adapter
@@ -403,7 +707,7 @@ class GemsTest < Minitest::Test
     File.write(File.join(dir, "app/controllers/gems_controller.rb"),
                "class GemsController < ApplicationController\n  def index\n" \
                "    render plain: Shouty.shout(\"hi\") + \" \" + Rusp::Hello::Greeter.new(\"!\").greet(\"Ada\")\n  end\nend\n")
-    File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/gems\", to: \"gems#index\"\nend\n")
+    File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\n  get \"/gems\", to: \"gems#index\"\nend\n")
     out, st = rusp(dir, "build", "--report")
     assert st.success?, out
     assert_match(/telemetry  time per gem: \d+ class(es)? of shouty, .*rusp_hello/, out)

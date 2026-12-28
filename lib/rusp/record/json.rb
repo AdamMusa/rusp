@@ -456,6 +456,20 @@ module Rusp
       out << "]"
     end
 
+    # The extra (select-ed) values of rusp_json_into, after its columns;
+    # answers whether nothing has been written yet.
+    def rusp_json_extra_into(out, plan, ex, first)
+      ex.each do |k, v|
+        next unless plan.wants?(k)
+        out << "," unless first
+        first = false
+        Escape.json_str_into(out, k)
+        out << ":"
+        Rusp.json_value_into(out, v)
+      end
+      first
+    end
+
     #: (String, Rusp::JsonPlan) -> void
     def rusp_json_into(out, plan)
       out << "{"
@@ -485,16 +499,7 @@ module Rusp
         i += 1
       end
       ex = @extra
-      if ex
-        ex.each do |k, v|
-          next unless plan.wants?(k)
-          out << "," unless first
-          first = false
-          Escape.json_str_into(out, k)
-          out << ":"
-          Rusp.json_value_into(out, v)
-        end
-      end
+      first = rusp_json_extra_into(out, plan, ex, first) if ex # (a block here would capture out/plan/first in cells every record pays for)
       incs = plan.includes
       k = 0
       while k < incs.size

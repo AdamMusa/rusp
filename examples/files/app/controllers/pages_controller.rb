@@ -53,7 +53,7 @@ class PagesController < ApplicationController
     return head(:forbidden) unless url.start_with?("http://127.0.0.1:")
     Rusp::HTTP.public_only = params[:public_only] == "1"
     res = begin
-      Rusp::HTTP.get(url, timeout: (params[:timeout] || "5").to_f)
+      Rusp::HTTP.get(url, timeout: (params[:timeout] || "5").to_f, retries: (params[:retries] || "0").to_i)
     ensure
       Rusp::HTTP.public_only = false
     end

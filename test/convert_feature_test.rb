@@ -4,8 +4,19 @@
 # app has, and a Gemfile with built-in gems (rails, puma, sqlite3, bcrypt...),
 # a gem Spinel compiles (shouty, with its dependency tinydep), a C extension
 # (fastparse) and a gem Rusp replaces under its own API (devise); an import
-# map with a package vendored as a folder (vendor/javascript/highlight.js/). The fixture
+# map with a package vendored as a folder (vendor/javascript/highlight.js/);
+# two packs (packs/blog, packs/shop: a model, a controller, a view, routes
+# and migrations each; a test and a concern overriding default_render with
+# view_assigns and view_context in blog, plain code in shop/app/services)
+# added by config/application.rb's config.paths loop, and a flat code
+# folder (extras/) in config.autoload_paths. rusp build reads those Rails
+# settings itself, so convert leaves them as written. The fixture
 # gems come from a scratch RubyGems directory (RUSP_GEM_PATH).
+#
+# A second fixture, test/fixtures/rails_inertia_app, is an Inertia + React
+# app built with Vite (config/vite.json, vite.config.ts, package.json), with
+# a Rails-style CSP initializer, i18n settings with a locale glob outside
+# config/, and Stimulus pins of the import map.
 #
 # Checks: the source app is untouched; the new app has the app's files and
 # not the ones Rusp does not read; the mechanical rewrites; the Gemfile;
@@ -49,7 +60,8 @@ if READY
   File.write(File.join(SRC, "storage/development.sqlite3"), "data")
   FileUtils.mkdir_p(File.join(SRC, "node_modules/left-pad"))
   File.write(File.join(SRC, "node_modules/left-pad/index.js"), "module.exports = 1\n")
-  File.write(File.join(SRC, "config/master.key"), "0" * 32)
+  # credentials as `bin/rails credentials:edit` writes them (and their keys, not checked in)
+  FileUtils.cp_r(File.join(ROOT, "test/fixtures/rails_credentials/config/."), File.join(SRC, "config"))
   File.chmod(0o755, File.join(SRC, "bin/rails"), File.join(SRC, "bin/setup"), File.join(SRC, "bin/dev"))
   # the gems, laid out as a RubyGems directory
   %w[shouty-1.2.0 tinydep-0.3.0 fastparse-0.1.0].each do |g|
@@ -62,6 +74,12 @@ if READY
   BEFORE = tree_digest(SRC)
   OUT, STATUS = Open3.capture2e(ENVS, RUSP, "convert", SRC, DEST, chdir: WORK)
   REPORT = File.exist?(File.join(DEST, "CONVERSION.md")) ? File.read(File.join(DEST, "CONVERSION.md")) : ""
+  # an Inertia + Vite app (test/fixtures/rails_inertia_app), converted without the build check
+  ISRC = File.join(WORK, "pages-rails")
+  IDEST = File.join(WORK, "pages")
+  FileUtils.cp_r(File.join(ROOT, "test/fixtures/rails_inertia_app"), ISRC)
+  IOUT, ISTATUS = Open3.capture2e(ENVS, RUSP, "convert", ISRC, IDEST, "--no-check", chdir: WORK)
+  IREPORT = File.exist?(File.join(IDEST, "CONVERSION.md")) ? File.read(File.join(IDEST, "CONVERSION.md")) : ""
 end
 
 class ConvertTest < Minitest::Test
@@ -86,7 +104,12 @@ class ConvertTest < Minitest::Test
        app/views/layouts/application.html.erb app/assets/stylesheets/application.css db/migrate/20250101000000_create_notes.rb
        db/seeds.rb lib/tasks/notes.rake lib/notebook/version.rb test/models/note_test.rb test/fixtures/notes.yml public/404.html
        config/routes.rb config/initializers/greeting.rb config/locales/en.yml README.md config/importmap.rb
-       app/javascript/application.js vendor/javascript/highlight.js/core.js vendor/javascript/highlight.js/languages/ruby.js].each do |f|
+       app/javascript/application.js vendor/javascript/highlight.js/core.js vendor/javascript/highlight.js/languages/ruby.js
+       packs/blog/app/models/post.rb packs/blog/app/controllers/posts_controller.rb packs/blog/app/views/posts/index.html.erb
+       packs/blog/config/routes.rb packs/shop/app/models/item.rb packs/shop/app/controllers/shop/items_controller.rb
+       packs/shop/app/views/shop/items/index.html.erb packs/shop/config/routes.rb packs/blog/db/migrate/20250102000000_create_posts.rb
+       packs/shop/db/migrate/20250103000000_create_items.rb packs/blog/test/models/post_test.rb packs/shop/app/services/price_formatter.rb
+       extras/item_badge.rb].each do |f|
       assert File.exist?(File.join(DEST, f)), "#{f} is copied"
     end
     # what `rusp new` writes, which the app had no version of
@@ -99,7 +122,17 @@ class ConvertTest < Minitest::Test
        tmp/cache/x storage/development.sqlite3 log/development.log].each do |f|
       refute File.exist?(File.join(DEST, f)), "#{f} is left out"
     end
-    refute_equal "0" * 32, read("config/master.key").strip, "the old key is left out; config/master.key is Rusp's own"
+    # the credentials and their keys, as they are: Rusp reads that format
+    %w[config/credentials.yml.enc config/master.key config/credentials/production.yml.enc config/credentials/production.key].each do |f|
+      assert_equal File.binread(File.join(SRC, f)), File.binread(File.join(DEST, f)), "#{f} is copied as it is"
+    end
+    assert_equal 0o600, File.stat(File.join(DEST, "config/credentials/production.key")).mode & 0o777
+    assert_match "/config/credentials/*.key", read(".gitignore")
+    out, st = Open3.capture2e(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil, "RUSP_ENV" => nil), RUSP, "credentials:show", chdir: DEST)
+    assert st.success?, out
+    assert_match "api_key: sk_test_rails_51", out
+    out, = Open3.capture2e(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil), RUSP, "credentials:fetch", "aws.access_key_id", "-e", "production", chdir: DEST)
+    assert_equal "AKIAPRODUCTION\n", out
     refute Dir.exist?(File.join(DEST, "app/views/pwa")), "no empty folder"
     refute Dir.exist?(File.join(DEST, "node_modules"))
   end
@@ -116,6 +149,11 @@ class ConvertTest < Minitest::Test
     refute_match "Bundler", app
     refute_match "load_defaults", app
     refute_match "autoload_lib", app
+    # the code paths stay as written: rusp build reads them
+    assert_match "Dir[root.join(\"packs/*\")].select { |path| File.directory?(path) }.sort.each do |pack|", app
+    assert_match "config.paths[\"app\"] << File.join(pack, \"app\")", app
+    assert_match "config.paths[\"db/migrate\"] << File.join(pack, \"db/migrate\")", app
+    assert_match "config.autoload_paths << Rails.root.join(\"extras\")", app
     dev = read("config/environments/development.rb")
     assert_match "Rusp.configure do |config|", dev
     refute_match "enable_reloading", dev
@@ -177,6 +215,8 @@ class ConvertTest < Minitest::Test
     assert_match "* `shouty`: Spinel compiles it", REPORT
     assert_match(/\| db\/migrate\/20250101000000_create_notes\.rb \| ActiveRecord::Migration\[x\.y\] -> ActiveRecord::Migration \|/, REPORT)
     assert_match "| `rusp build` | builds |", REPORT
+    refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Left out.*?(?=\n## |\z)/m].to_s, "the credentials are not left out")
+    refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Rusp's own file kept.*?(?=\n## |\z)/m].to_s)
     assert_match "cd #{DEST}", REPORT
     assert_match(/\d+ files converted automatically/, OUT)
     assert_match "rusp build: builds", OUT
@@ -218,9 +258,99 @@ class ConvertTest < Minitest::Test
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes/new"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "name=\"note[title]\"", res.body
+      # the packs: their models, controllers, views and routes compiled like app/'s
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/posts"))
+      assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
+      assert_match "<h1>Blog pack</h1>", res.body
+      assert_match "Posts: 0", res.body
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/shop/items"))
+      assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
+      assert_match "<h1>Shop pack</h1>", res.body
+      assert_match "Mug (1200 cents) [premium]", res.body # the seed, the pack model's method, its app/services and extras/ code
+      assert_match "Items: 1", res.body
+      # default_render overridden in a concern; view_assigns and view_context
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/posts/summary"))
+      assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
+      assert_equal "assigns: heading,posts; context: true", res.body
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/posts"))
+      assert_match "<h1>Blog pack</h1>", res.body, "super: the template, as before"
+      out, st = Open3.capture2e(env, bin, "db:status", chdir: DEST)
+      assert_match "20250103000000", out, "the pack's own db/migrate"
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)
     end
+  end
+
+  def iread(rel)
+    File.read(File.join(IDEST, rel))
+  end
+
+  def test_g_inertia_and_vite_gems_stay
+    assert ISTATUS.success?, IOUT
+    g = iread("Gemfile")
+    assert_match(/^gem "inertia_rails", "~> 3.22"$/, g, "provided by Rusp: the line stays")
+    refute_match(/^\s*gem "vite_rails"/, g, "Vite is built in: removed")
+    refute_match(/^\s*#\s*gem "inertia_rails"/, g)
+    assert_match(/\* `inertia_rails`: provided by Rusp \(gems\/inertia_rails\)/, IREPORT)
+    assert_match(/\| `vite_rails` \| Vite is built in/, IREPORT)
+    refute_match(/uses the inertia_rails gem/, IREPORT, "the app's Inertia calls need no person")
+    refute_match(/InertiaRails\.configuration/, IREPORT.split("## Rewritten").first.to_s)
+  end
+
+  def test_h_the_frontend_is_kept_and_old_builds_left_out
+    %w[package.json package-lock.json tsconfig.json vite.config.ts config/vite.json app/frontend/entrypoints/application.jsx
+       app/frontend/pages/Home.jsx config/initializers/inertia_rails.rb test/integration/pages_test.rb].each do |f|
+      assert File.exist?(File.join(IDEST, f)), "#{f} is kept"
+    end
+    %w[public/vite-dev/manifest.json public/vite/assets/application-old.js bin/vite].each do |f|
+      refute File.exist?(File.join(IDEST, f)), "#{f} is left out"
+    end
+    assert_match(/^\| public\/vite-dev\/ \| files the old stack's Vite gem built/, IREPORT)
+    assert_match(/^\| bin\/vite \| /, IREPORT)
+    assert_equal File.read(File.join(ISRC, "config/vite.json")), iread("config/vite.json")
+  end
+
+  def test_i_csp_i18n_and_stimulus
+    csp = iread("config/initializers/content_security_policy.rb")
+    assert_match "Rusp.content_security_policy do |policy|", csp
+    assert_match "policy.script_src  :self, :nonce", csp
+    assert_match "policy.img_src     :self, :data", csp
+    refute_match "Rails.application.configure", csp
+    refute_match "nonce_generator", csp
+    lang = iread("config/initializers/languages.rb")
+    assert_match "I18n.available_locales = %i[en fr]", lang
+    assert_match "I18n.default_locale = :en", lang
+    assert_match 'Rusp.locale_files "extra/locales/*.yml"', lang
+    assert File.exist?(File.join(IDEST, "extra/locales/fr.yml")), "the glob's files come along"
+    im = iread("config/importmap.rb")
+    assert_match(/^pin "@hotwired\/stimulus", to: "stimulus.min.js"$/, im, "Rusp ships Stimulus")
+    assert_match(/^pin "@hotwired\/stimulus-loading", to: "stimulus-loading.js"$/, im)
+    human = IREPORT[/## Needs a human.*?## Rewritten/m].to_s
+    refute_match "content_security_policy", human
+    refute_match "languages.rb", human
+    refute_match "importmap.rb", human
+    %w[config/initializers/content_security_policy.rb config/initializers/languages.rb].each do |f|
+      out, st = Open3.capture2e("ruby", "-c", File.join(IDEST, f))
+      assert st.success?, "#{f}: #{out}"
+    end
+  end
+
+  # Needs rusp build's ready blocks and Dir-listing expansion (the commit
+  # that adds them) to build the result; the conversion itself is checked here.
+  def test_j_initialization_hooks_are_kept
+    hooks = iread("config/initializers/hooks.rb")
+    assert_equal File.read(File.join(ISRC, "config/initializers/hooks.rb")), hooks
+    assert File.exist?(File.join(IDEST, "lib/ext/greeting.rb"))
+    refute_match(/^\| config\/initializers\/hooks\.rb \|/, IREPORT, "not left out")
+    refute_match "hooks.rb", IREPORT[/## Needs a human.*?## Rewritten/m].to_s
+  end
+
+  # rusp test runs the tests beside each pack (packs/blog/test).
+  def test_k_pack_tests_run
+    out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_GEM_PATH" => GEMS }, File.join(DEST, "bin/rusp"), "test", "packs/blog/test", "-v", chdir: DEST)
+    assert st.success?, out
+    assert_match(/^PostTest#\S.* = \d+ ms = \.$/, out)
+    refute_match(/^NoteTest#/, out, "only the pack's folder was asked for")
   end
 end

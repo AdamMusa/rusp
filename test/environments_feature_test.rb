@@ -44,6 +44,8 @@ if SKIP_REASON.nil?
       end
     end
   RUBY
+  FileUtils.mkdir_p(File.join(APP, "app/views/pages"))
+  File.write(File.join(APP, "app/views/pages/home.html.erb"), "<h1>Envapp</h1>\n")
   FileUtils.mkdir_p(File.join(APP, "config/environments")) # (rusp new writes none)
   File.write(File.join(APP, "config/environments/production.rb"), <<~RUBY)
     Rusp.configure do |config|

@@ -430,23 +430,26 @@ module RuspCLI
         end
       end
     end
-    if File.exist?("config/credentials.yml.enc")
-      seen << "credentials"
-      key = Rusp::Credentials.master_key
+    cred_files = Dir.glob("config/credentials/*.yml.enc").sort
+    cred_files.unshift("config/credentials.yml.enc") if File.exist?("config/credentials.yml.enc")
+    seen << "credentials" unless cred_files.empty?
+    cred_files.each do |f|
+      key = Rusp::Credentials.key_for(f)
       if key.empty?
-        check_add(probs, "config", "config/credentials.yml.enc", "", "", "no key to decrypt it (no config/master.key, no RUSP_MASTER_KEY)",
-                  "put the key in config/master.key or RUSP_MASTER_KEY")
-      else
+        kp = Rusp::Credentials.key_path_for(f)
+        check_add(probs, "config", f, "", "", "no key to decrypt it (no #{kp}, no RUSP_MASTER_KEY or RAILS_MASTER_KEY)",
+                  "put the key in #{kp} or RAILS_MASTER_KEY")
+        next
+      end
+      begin
+        plain = Rusp::Credentials.decrypt(File.read(f), key)
         begin
-          plain = Rusp::Credentials.decrypt(File.read("config/credentials.yml.enc"), key)
-          begin
-            YAML.load(plain)
-          rescue StandardError => e
-            check_add(probs, "config", "config/credentials.yml.enc", "", "", "the decrypted credentials are not valid YAML: #{e.message}", "rusp credentials:edit")
-          end
+          Rusp::Credentials.parse(plain)
         rescue Rusp::CredentialsError => e
-          check_add(probs, "config", "config/credentials.yml.enc", "", "", "cannot decrypt: #{e.message}", "the key does not match: use the key it was written with")
+          check_add(probs, "config", f, "", "", "the decrypted credentials are not YAML Rusp reads: #{e.message}", "rusp credentials:edit")
         end
+      rescue Rusp::CredentialsError => e
+        check_add(probs, "config", f, "", "", "cannot decrypt: #{e.message}", "the key does not match: use the key it was written with")
       end
     end
     seen.empty? ? "no config files" : seen.join(", ")
@@ -464,8 +467,8 @@ module RuspCLI
   # every such call on a query result, and can change its type.
   #: (Array[Array[String]]) -> void
   def self.check_query_names(warns)
-    Dir.glob("{app,lib}/**/*.rb").sort.each do |f|
-      next if f.start_with?("app/models/") || f.start_with?("app/views/")
+    (app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort.each do |f|
+      next if app_rel(f).start_with?("models/") || app_rel(f).start_with?("views/")
       src = File.read(f)
       priv = false
       src.lines.each_with_index do |l, i|
@@ -894,14 +897,15 @@ module RuspCLI
     port = (ENV["PORT"] || "3000").to_i
     port_free?(port) ? check(true, "port #{port}", "free") : warn_line("port #{port}", "in use (set PORT for `rusp server`)")
     if File.exist?("config/credentials.yml.enc")
-      key = !ENV["RUSP_MASTER_KEY"].to_s.empty? || File.exist?("config/master.key")
-      key ? check(true, "credentials key", "present") : warn_line("credentials key", "no config/master.key and no RUSP_MASTER_KEY")
+      key = !Rusp::Credentials.master_key.empty?
+      key ? check(true, "credentials key", "present") : warn_line("credentials key", "no config/master.key and no RUSP_MASTER_KEY or RAILS_MASTER_KEY")
     end
     gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
-    warn_line("config/master.key", "not in .gitignore -- never commit it") if File.exist?("config/master.key") && !gi.include?("master.key")
+    warn_line("config/master.key", "not in .gitignore -- never commit it") if File.exist?("config/master.key") && !gi.include?("master.key") && !gi.include?("/config/*.key")
     tests = test_files.size
     tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (rusp generate scaffold writes some)")
     doctor_admin
+    doctor_modules # the mounted tools (cli/modules.rb)
     doctor_telemetry
     warn_line(".env", "present; loaded in development only") if File.exist?(".env")
   end

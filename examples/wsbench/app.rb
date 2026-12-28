@@ -27,10 +27,23 @@ class BenchChannel < Rusp::Channel
     true
   end
 
-  def rusp_perform_action(action, data)
+  # Both actions read `data` only to hand it whole to transmit or
+  # Rusp.broadcast, so (as `rusp build` generates for such actions) they
+  # run on the message's bytes, with no Hash; a message the scanner does
+  # not take gets its parsed Hash wrapped the same way.
+  def rusp_perform_view(action, data)
     case action
     when "echo" then echo(data)
     when "broadcast" then broadcast(data)
+    else return false
+    end
+    true
+  end
+
+  def rusp_perform_action(action, data)
+    case action
+    when "echo" then echo(Rusp::CableData.wrap(data))
+    when "broadcast" then broadcast(Rusp::CableData.wrap(data))
     else super(action, data)
     end
   end

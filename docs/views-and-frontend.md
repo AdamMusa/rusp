@@ -308,6 +308,10 @@ turbo-rails, with these differences:
   broadcasts reach every worker process.
 * `turbo_frame_tag "edit", src: "/x", loading: "lazy"` (or with a block) renders `<turbo-frame>`.
 
+Pages that keep working offline -- the manifest and service worker of
+`app/views/pwa`, an outbox for writes, sync on reconnect -- are
+[offline.md](offline.md) (`rusp generate pwa`).
+
 ## Live components (Rusp::Live)
 
 ```ruby
@@ -621,6 +625,17 @@ script), and then:
 3. turns Vite's manifest into tables (`build/vite.rb`) for the helpers
    below, and its digest into Inertia's asset version.
 
+**vite-plugin-ruby's layout.** An app with `config/vite.json` beside a
+root `package.json` (the layout of the old stack's Vite gem, whose
+`vite-plugin-ruby` reads that file) builds as it is: the plugin still
+picks the entries (`sourceCodeDir`/`entrypointsDir`), while Rusp's base
+(`/vite/`), output directory and manifest are applied after every
+plugin's own settings, so its `publicOutputDir` is not used. The
+manifest keys are relative to `sourceCodeDir`
+(`vite_javascript_tag "application.jsx"` finds
+`entrypoints/application.jsx`), and `rusp server` starts Vite's dev
+server on the development `port` of config/vite.json.
+
 Rusp never installs packages. Without `node_modules` the build stops
 with the command to run (`(cd frontend && npm ci)`); the binary it then
 builds needs none of them.
@@ -681,7 +696,14 @@ works and the client's router takes over. Routes and assets always win;
 and its props; the official client adapters (`@inertiajs/react`,
 `@inertiajs/vue3`, `@inertiajs/svelte`) render it. Routing, sessions,
 authentication, authorization, validation and redirects stay in Rusp;
-there is no API to write:
+there is no API to write. The protocol is the API of the inertia_rails
+gem, provided by Rusp (gems/inertia_rails, loaded only when the Gemfile
+names it; nothing of the gem itself is compiled):
+
+```ruby
+# Gemfile
+gem "inertia_rails"
+```
 
 ```ruby
 class ApplicationController < Rusp::Controller
@@ -750,10 +772,20 @@ What Rusp implements of [the protocol](https://inertiajs.com/the-protocol):
   (inherited, a subclass adds to them) and one `inertia_share do ... end`
   block per controller class (a subclass's block replaces its parent's).
   Page props win over shared props of the same name.
-* **Validation errors:** `inertia_errors(hash_or_record_errors)` keeps them
-  in the session for the next Inertia page, as `props.errors` (one message
-  per attribute, as the adapters' `useForm` expects), under
-  `X-Inertia-Error-Bag`'s name when the client sends one.
+* **Validation errors:** `redirect_to path, inertia: { errors: record.errors }`
+  (each attribute's messages, as an Array; a Hash as it is) or
+  `inertia_errors(hash_or_record_errors)` (one message per attribute)
+  keeps them in the session for the next Inertia page, as `props.errors`,
+  under `X-Inertia-Error-Bag`'s name when the client sends one.
+* **History:** `redirect_to path, inertia: { clear_history: true }` makes
+  the next page clear the client's history; `encryptHistory` comes from
+  `Rusp.inertia encrypt_history: true` (or `InertiaRails.configure`) or
+  `render inertia: ..., encrypt_history: true`.
+* **The InertiaRails namespace:** `InertiaRails.configure { |config| ... }`
+  (version, encrypt_history, root_dom_id,
+  use_script_element_for_initial_page), `InertiaRails.configuration.version`
+  (what an app's tests send as `X-Inertia-Version`), `InertiaRails.optional`,
+  `.lazy` and `.always`.
 * **Redirects:** `redirect_to` answering a `PUT`, `PATCH` or `DELETE`
   client visit is a **303** (so the client follows it with a `GET`);
   `inertia_location(url)` is a 409 with `X-Inertia-Location` for a client
@@ -766,16 +798,18 @@ What Rusp implements of [the protocol](https://inertiajs.com/the-protocol):
   `protect_from_forgery` accepts that header beside `X-CSRF-Token`.
 
 `render inertia:` is compiled to `render_inertia` (which you may call
-directly) and an `inertia_share do` block to a method, by `rusp build`;
-props go out through Rusp's JSON encoder (records through their
-`to_json`). Not implemented: server-side rendering (it would need Node
-beside the binary), deferred and merge props, history encryption (sent as
-`false`).
+directly), an `inertia_share do` block to a method, and redirect_to's
+one-line `inertia: { errors: x }` / `inertia: { clear_history: x }` to
+typed keywords, by `rusp build` (the `rewrite` lines of
+gems/inertia_rails/integration.rusp); props go out through Rusp's JSON
+encoder (records through their `to_json`). Not implemented: server-side
+rendering (it would need Node beside the binary), deferred and merge props.
 
 ### Development: `rusp server`
 
 `rusp server` starts the frontend's dev server beside the app: Vite with
-your config plus Rusp's (port 5173, or `RUSP_VITE_PORT`; `base`;
+your config plus Rusp's (port 5173, or config/vite.json's development
+`port`, or `RUSP_VITE_PORT`; `base`;
 `server.origin`, so CSS `url()`s and imports resolve to it; CORS for the
 app's origin), in a process group of its own, restarted if it exits, and
 sets `RUSP_VITE_DEV_SERVER=http://localhost:5173` for the app. The

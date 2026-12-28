@@ -1,0 +1,912 @@
+# The lean master: the supervisor of a compiled server as a C process
+# that never runs the program.
+#
+# A server is a master that supervises and forks, and workers that run
+# the app (a crash in app code ends a worker, never the master). The
+# master used to be the program booted like any worker -- its heap, its
+# runtime tables, everything a process touches on the way to serving --
+# kept only to be the template the workers fork from: about 2.4 MB of an
+# idle hello server's 4.4, and the whole of it once the workers had
+# stopped. Here the master stops before the program starts:
+#
+#   * A C constructor runs before the runtime's own and forks. The child
+#     goes on to start the program; the parent is the master and stays in
+#     C, in the constructor, for the server's life (about 1.1 MB: an empty
+#     process).
+#   * The first child boots, does what the master did before its first
+#     fork (the shared mappings, the wake pipe, the listening socket),
+#     and hands the master what it needs: numbers through a region the
+#     master mapped before forking (rusp_shared_map, native.rb), every
+#     descriptor it holds over a socket. Then it serves as worker 0.
+#   * Every later process (a worker the load needs, a replacement) is a
+#     fork of the master that returns from the constructor and boots the
+#     program afresh, its role chosen by the master. The shared mappings
+#     have tags, so the boot finds the ones the first child made instead
+#     of making its own; the rest comes from the hand-off.
+#   * The tree's rules are the C of supervision.rb, as with the master in
+#     Ruby; the loop around them (forks, reaping, the on-demand pool, logs,
+#     the published state, SIGHUP, the shutdown) is here.
+#
+# Only for a compiled program whose tree is the fixed one: `rusp build`
+# passes -D RUSP_LEAN_MASTER=false to an app with its own children, a
+# database or a job queue, and the program as an interpreter runs it has
+# no constructor. RUSP_LEAN_MASTER=0, RUSP_WORKERS=0, RUSP_THREADS other
+# than 1 and RUSP_TEXT_RELEASE=1 keep the master in Ruby, and so does a
+# first child that finds telemetry on, several event loops configured or
+# more than 64 workers: the master then runs the program again without the
+# lean master (docs/settings.md).
+module Rusp
+  module LeanMaster
+    ffi_source <<~C
+      #ifdef SP_RUNTIME_H
+      #include <stdint.h>
+      #include <stdio.h>
+      #include <stdlib.h>
+      #include <string.h>
+      #include <errno.h>
+      #include <time.h>
+      #include <unistd.h>
+      #include <fcntl.h>
+      #include <poll.h>
+      #include <setjmp.h>
+      #include <signal.h>
+      #include <sys/types.h>
+      #include <sys/socket.h>
+      #include <sys/wait.h>
+      #include <sys/mman.h>
+      #include <sys/resource.h>
+      #if defined(__APPLE__)
+      #include <crt_externs.h>
+      #include <mach-o/dyld.h>
+      #endif
+
+      /* native.rb */
+      long rusp_shm_init(void *at, long size);
+      long rusp_lm_iv(long k);
+      const char *rusp_lm_sv(long k);
+      long rusp_lm_fds_note(int skip);
+      long rusp_lm_nfds(void);
+      long rusp_lm_fd_at(long i);
+      long rusp_lm_fd_flags(long i);
+      long rusp_lm_env_save(void);
+      long rusp_lm_env_apply(void);
+      extern char *rusp_lm_arena;
+      long rusp_now_ms(void);
+      /* supervision.rb */
+      long rusp_sv_init(long base, long stall_ms, long telemetry, long crash, long dbst, long retire, long recycle, long poison, long memcap);
+      long rusp_sv_g_add(const char *name, long strategy, long maxr, long within_ms, long cooldown_ms, long parent, long level, long floor);
+      long rusp_sv_c_add(long gi, const char *id, long kind, long idx, long policy, long shutdown_ms, long hb_ms, long beat);
+      long rusp_sv_g_find(const char *name);
+      long rusp_sv_g_int(long gi, long f);
+      long rusp_sv_c_int(long ci, long f);
+      long rusp_sv_leaves(void);
+      long rusp_sv_leaf(long k);
+      long rusp_sv_launch(long ci);
+      long rusp_sv_started(long idx, long pid, long started_ms);
+      long rusp_sv_exit(long pid, long lm_stopping, long dbsetup);
+      long rusp_sv_tick(void);
+      long rusp_sv_shutdown_begin(void);
+      long rusp_sv_shutdown_step(void);
+      long rusp_sv_slot_free(long idx);
+      long rusp_sv_q_next(void);
+      long rusp_sv_q_n(long i);
+      const char *rusp_sv_q_s(long i);
+      long rusp_sv_reap(void);
+      long rusp_sv_sleep(long fd, long ms);
+      long rusp_sv_sigchld(long fd);
+      long rusp_sv_wbeat(long base, long slot, long now);
+      long rusp_sv_task_release_pid(long base, long pid);
+      long rusp_sv_pub_tree(long lm_port, const char *path);
+      long rusp_sv_reexec_check(const char *interp, const char *bin);
+      long rusp_sv_reexec(const char *interp, const char *bin, long lm_lfd, const char *pids, const char *args);
+      /* elastic.rb */
+      long rusp_el_active(long b);
+      long rusp_el_want(long b);
+      long rusp_el_load(long b, long i);
+      long rusp_el_ws(long b, long i);
+      long rusp_el_http(long b, long i);
+      long rusp_el_conns(long b, long i);
+      long rusp_el_work(long b, long i);
+      long rusp_el_accepting(long b, long i);
+      long rusp_el_inbox(long b, long i);
+      long rusp_el_fresh(long b, long i, long ms);
+      /* cable.rb */
+      long rusp_hub_alive(long base, long cons);
+      long rusp_hub_set_alive(long base, long cons, long v);
+      long rusp_hub_targets(long base, long me, long bit);
+      long rusp_hub_put(long base, long prod, long cons, const char *s, long off, long len);
+
+      /* The hand-off's numbers (LeanMaster::K_* in Ruby). */
+      enum { LK_WORKERS, LK_MIN_WORKERS, LK_THREADS, LK_SHUT_GRACE, LK_STALL_MS, LK_PORT, LK_LFD, LK_WAKE_R, LK_WAKE_W,
+             LK_HUB, LK_HUB_WORKERS, LK_EL, LK_EL_WORKERS, LK_EL_PINNED, LK_EL_STATIC, LK_SV, LK_ON_DEMAND, LK_EAGER,
+             LK_EAGER_RETIRE, LK_LOG_LEVEL, LK_LOG_JSON, LK_VERBOSE, LK_WS_WORKERS, LK_WS_FULL, LK_HTTP_FULL, LK_SPREAD_AT,
+             LK_CRASH, LK_DBST, LK_RETIRE, LK_RECYCLE, LK_POISON, LK_MEMCAP, LK_SATURATED, LK_BUSY, LK_STUCK_MS, LK_PRESENCE,
+             LK_HUB_RFD = 64 };
+      enum { LS_STATUS, LS_WARN, LS_BOOT };
+      enum { R_BOOT = 0, R_WORKER = 1 };
+      enum { SV_WORKER = 0, SV_F_KIND = 2, SV_F_IDX = 3, SV_G_FAILED = 6,
+             SV_Q_LOG = 1, SV_Q_LAUNCH, SV_Q_SPAWN, SV_Q_EMIT, SV_Q_DBFAIL, SV_Q_REMOVE };
+      #define LM_MAX_WORKERS 64
+      #define LM_LOADED 200
+      #define LM_GROW_CONNS 16
+
+      long rusp_lm_role_v = -1, rusp_lm_idx_v = -1;
+      static sigjmp_buf lm_jb;
+      static int lm_ctl = -1, lm_ctl_peer = -1; /* the socket to the first child (each end) */
+      static const char *lm_argv0 = "";
+      static volatile sig_atomic_t lm_sig_stop, lm_sig_reload, lm_sig_any;
+      static int lm_stop_passed; /* a stop asked before the hand-off, passed on to the first child */
+      static int lm_wake_w = -1;
+
+      /* ---- the processes it lm_starts ---- */
+      static void lm_child_reset(void) {
+        int sigs[] = { SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGUSR2, SIGPIPE, SIGQUIT };
+        for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) signal(sigs[i], SIG_DFL);
+        sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, NULL);
+      }
+      /* A process that boots the program in `role`: returns its pid here;
+         there, it returns from the constructor, and the program lm_starts. */
+      static pid_t lm_fork(long role, long idx) {
+        pid_t p = fork();
+        if (p != 0) return p;
+        lm_child_reset();
+        if (lm_ctl_peer >= 0) { close(lm_ctl_peer); lm_ctl_peer = -1; }
+        if (role != R_BOOT && lm_ctl >= 0) { close(lm_ctl); lm_ctl = -1; }
+        rusp_lm_role_v = role;
+        rusp_lm_idx_v = idx;
+        /* One event loop per worker: the runtime sized for one thread from
+           the start (Rusp.run would otherwise re-exec a threaded build for it). */
+        if (!getenv("SPINEL_WORKERS")) setenv("SPINEL_WORKERS", "1", 1);
+        siglongjmp(lm_jb, 1);
+        return 0;
+      }
+
+      /* ---- its own log lines, as Logging writes them ---- */
+      static long lm_log_level = 1, lm_log_json = 0;
+      static void lm_log(long lvl, const char *msg) {
+        if (lvl < lm_log_level) return;
+        static const char *names[] = { "debug", "info", "warn", "error" };
+        if (lvl < 0 || lvl > 3) lvl = 1;
+        char out[4600];
+        int n;
+        if (lm_log_json) {
+          struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+          struct tm tm; time_t t = ts.tv_sec; gmtime_r(&t, &tm);
+          char esc[4200]; size_t k = 0;
+          for (const char *p = msg; *p && k < sizeof esc - 8; p++) {
+            unsigned char c = (unsigned char)*p;
+            if (c == '"' || c == '\\\\') { esc[k++] = '\\\\'; esc[k++] = (char)c; }
+            else if (c == '\\n') { esc[k++] = '\\\\'; esc[k++] = 'n'; }
+            else if (c < 0x20) k += (size_t)snprintf(esc + k, sizeof esc - k, "\\\\u%04x", c);
+            else esc[k++] = (char)c;
+          }
+          esc[k] = 0;
+          n = snprintf(out, sizeof out, "{\\"time\\":\\"%04d-%02d-%02dT%02d:%02d:%02d.%03ldZ\\",\\"level\\":\\"%s\\",\\"p" "id\\":%ld,\\"msg\\":\\"%s\\"}\\n",
+                       tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000, names[lvl],
+                       (long)getpid(), esc);
+        } else {
+          time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
+          const char *tag = lvl == 1 ? "" : lvl == 2 ? "WARN " : lvl == 3 ? "ERROR " : "DEBUG ";
+          n = snprintf(out, sizeof out, "%02d:%02d:%02d [rusp %ld] %s%s\\n", tm.tm_hour, tm.tm_min, tm.tm_sec, (long)getpid(), tag, msg);
+        }
+        if (n > (int)sizeof out - 1) n = (int)sizeof out - 1;
+        if (n > 0) { ssize_t w = write(2, out, (size_t)n); (void)w; }
+      }
+
+      /* ---- signals: flags the loop reads; a byte on the wake pipe ends its wait ---- */
+      static void lm_poke(void) { if (lm_wake_w >= 0) { char c = 3; ssize_t w = write(lm_wake_w, &c, 1); (void)w; } }
+      static void lm_on_stop(int s) { (void)s; int e = errno; lm_sig_stop = 1; lm_sig_any = 1; lm_poke(); errno = e; }
+      static void lm_on_reload(int s) { (void)s; int e = errno; lm_sig_reload = 1; lm_sig_any = 1; lm_poke(); errno = e; }
+      static void lm_signals(void) {
+        struct sigaction sa; memset(&sa, 0, sizeof sa); sigemptyset(&sa.sa_mask);
+        sa.sa_handler = lm_on_stop; sigaction(SIGTERM, &sa, NULL); sigaction(SIGINT, &sa, NULL);
+        sa.sa_handler = lm_on_reload; sigaction(SIGHUP, &sa, NULL);
+        sa.sa_handler = SIG_IGN; sigaction(SIGPIPE, &sa, NULL);
+      }
+
+      /* ---- the first child's exit before the hand-off: the master exits as it did ---- */
+      static void lm_mirror(int st) {
+        if (WIFSIGNALED(st)) { signal(WTERMSIG(st), SIG_DFL); kill(getpid(), WTERMSIG(st)); }
+        _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
+      }
+      /* It could not take this program (telemetry on, ...): run it again
+         without the lean master, once the first child has exited. */
+      static char **lm_argv;
+      static void lm_rerun(pid_t c0) {
+        int st;
+        while (waitpid(c0, &st, 0) < 0 && errno == EINTR) {}
+        setenv("RUSP_LEAN_MASTER", "0", 1);
+        /* (TERM, INT and HUP stay blocked across the exec -- a blocked
+           signal waits, pending, until the program's own handlers are in
+           place and it unblocks them: Native.rusp_signals_install -- so a
+           stop that comes while the program boots again is a graceful one;
+           one this master was asked already is raised again for it) */
+        sigset_t held; sigemptyset(&held);
+        sigaddset(&held, SIGTERM); sigaddset(&held, SIGINT); sigaddset(&held, SIGHUP);
+        sigprocmask(SIG_BLOCK, &held, NULL);
+        if (lm_sig_stop || lm_stop_passed) kill(getpid(), SIGTERM);
+        char path[4096];
+        const char *bin = lm_argv[0];
+        if (!strchr(bin, '/')) {
+      #if defined(__APPLE__)
+          uint32_t len = sizeof path;
+          if (_NSGetExecutablePath(path, &len) == 0) bin = path;
+      #else
+          ssize_t l = readlink("/proc/self/exe", path, sizeof path - 1);
+          if (l > 0) { path[l] = 0; bin = path; }
+      #endif
+        }
+        execv(bin, lm_argv);
+        _exit(1);
+      }
+
+      /* ---- the master's state ---- */
+      static long lm_n_workers, lm_min_workers, lm_shut_grace, lm_port, lm_lfd = -1, lm_wake_r = -1, lm_hub, lm_hubw, lm_el, lm_elw, lm_el_pinned, lm_svb;
+      static long lm_on_demand, lm_eager, lm_verbose, lm_ws_workers_cfg, lm_ws_full, lm_http_full, lm_spread_at, lm_saturated, lm_busy_at, lm_stuck_ms;
+      static long lm_web = -1, lm_stopping, lm_shutdown_on, lm_sat_checks, lm_stuck_checks, lm_busy_checks, lm_grown_at, lm_od_quiet, lm_od_awake_until;
+      static long lm_eager_work0 = -1, lm_eager_boot, lm_status_failed, lm_presence;
+      static pid_t lm_slot_pid[LM_MAX_WORKERS];
+      static long lm_starts[LM_MAX_WORKERS];
+      static pid_t lm_kid_pid[LM_MAX_WORKERS * 2];
+      static long lm_kid_idx[LM_MAX_WORKERS * 2];
+      static long lm_nkids;
+      static pid_t lm_c0_pid;
+      static int lm_c0_waiting;
+      static char lm_status_path[1024];
+
+      static void lm_kid_add(pid_t p, long idx) { if (lm_nkids < LM_MAX_WORKERS * 2) { lm_kid_pid[lm_nkids] = p; lm_kid_idx[lm_nkids++] = idx; } }
+      static long lm_kid_take(pid_t p) {
+        for (long i = 0; i < lm_nkids; i++) if (lm_kid_pid[i] == p) {
+          long idx = lm_kid_idx[i];
+          lm_kid_pid[i] = lm_kid_pid[lm_nkids - 1]; lm_kid_idx[i] = lm_kid_idx[lm_nkids - 1]; lm_nkids--;
+          return idx;
+        }
+        return -1;
+      }
+      static long lm_live_workers(void) { long n = 0; for (long j = 0; j < lm_n_workers; j++) if (lm_slot_pid[j]) n++; return n; }
+      static int lm_web_failed(void) { return rusp_sv_g_int(lm_web, SV_G_FAILED) == 1; }
+      static int lm_slot_free(long j) { return rusp_sv_slot_free(j) == 1; }
+      static int lm_fd_ready(long fd) { struct pollfd p = { (int)fd, POLLIN, 0 }; return poll(&p, 1, 0) == 1 && (p.revents & POLLIN); }
+
+      /* ---- the elastic board, as Elastic reads it ---- */
+      static int lm_available(long j) {
+        if (lm_hub && rusp_hub_alive(lm_hub, j) != 1) return 0;
+        return rusp_el_accepting(lm_el, j) == 1 && rusp_el_fresh(lm_el, j, lm_stuck_ms) == 1;
+      }
+      static long lm_ws_workers(void) { long k = lm_ws_workers_cfg; if (k > lm_elw) k = lm_elw; return k < 1 ? 1 : k; }
+      static int lm_ws_open(void) { for (long j = 0; j < lm_elw; j++) if (rusp_el_ws(lm_el, j) > 0) return 1; return 0; }
+      static long lm_acceptors(long *list) {
+        long k = rusp_el_active(lm_el), n = lm_elw, wsk = lm_ws_workers(), c = 0;
+        if (k < n) {
+          long total = 0;
+          for (long j = 0; j < n; j++) { total += rusp_el_conns(lm_el, j); if (wsk > 1) total -= rusp_el_ws(lm_el, j); }
+          long want = (total + lm_spread_at - 1) / lm_spread_at;
+          if (want > k) k = want > n ? n : want;
+        }
+        if (wsk > 1 && k < wsk && lm_ws_open()) k = wsk;
+        for (long j = 0; j < n && c < k; j++)
+          if (lm_available(j) && rusp_el_ws(lm_el, j) < lm_ws_full && rusp_el_http(lm_el, j) < lm_http_full) list[c++] = j;
+        if (c == 0) for (long j = 0; j < n; j++) if (!lm_hub || rusp_hub_alive(lm_hub, j) == 1) list[c++] = j;
+        return c;
+      }
+
+      /* ---- forks ---- */
+      static void lm_spawn(long idx) {
+        if (idx < 0 || idx >= lm_n_workers) return;
+        rusp_sv_wbeat(lm_svb, idx, 0); /* (no heartbeat yet: its predecessor's is gone) */
+        pid_t pid;
+        if (idx == 0 && lm_c0_waiting) {
+          /* the first child: it has booted, and serves as worker 0 */
+          pid = lm_c0_pid;
+          lm_c0_waiting = 0;
+          char g = 'G';
+          ssize_t w = write(lm_ctl, &g, 1); (void)w;
+          close(lm_ctl); lm_ctl = -1;
+        } else {
+          pid = lm_fork(R_WORKER, idx);
+          if (pid < 0) { lm_log(3, "fork failed"); return; }
+        }
+        lm_kid_add(pid, idx);
+        lm_starts[idx] = rusp_now_ms();
+        lm_slot_pid[idx] = pid;
+        lm_grown_at = lm_starts[idx];
+        rusp_sv_started(idx, pid, lm_starts[idx]);
+        if (!(lm_on_demand && idx >= lm_min_workers)) {
+          char m[96]; snprintf(m, sizeof m, "worker %ld booted (pid %ld)", idx, (long)pid); lm_log(1, m);
+        }
+      }
+      static void lm_fork_child(long ci) {
+        if (rusp_sv_c_int(ci, SV_F_KIND) != SV_WORKER) return;
+        long idx = rusp_sv_c_int(ci, SV_F_IDX);
+        if (idx >= 0 && idx < lm_n_workers && lm_slot_pid[idx] == 0) lm_spawn(idx);
+      }
+      static void lm_launch(long ci) { if (rusp_sv_launch(ci) == 1) lm_fork_child(ci); }
+      static void lm_obey(void) {
+        for (;;) {
+          long k = rusp_sv_q_next();
+          if (k == 0) break;
+          if (k == SV_Q_LOG) lm_log(rusp_sv_q_n(0), rusp_sv_q_s(0));
+          else if (k == SV_Q_LAUNCH) lm_fork_child(rusp_sv_q_n(0));
+          else if (k == SV_Q_SPAWN) lm_spawn(rusp_sv_q_n(0));
+          else if (k == SV_Q_DBFAIL) lm_stopping = 1;
+        }
+      }
+      static void lm_grow(long live, long n, long want, const char *why) {
+        if (want > n) want = n;
+        long added = 0;
+        for (long j = 0; j < n && live + added < want; j++) if (lm_slot_pid[j] == 0 && lm_slot_free(j)) { lm_spawn(j); added++; }
+        lm_sat_checks = lm_stuck_checks = lm_busy_checks = 0;
+        lm_grown_at = rusp_now_ms();
+        if (lm_verbose) {
+          char m[256]; snprintf(m, sizeof m, "on-demand: %s; %ld worker(s) forked (%ld of %ld)", why, added, live + added, n); lm_log(1, m);
+        }
+      }
+
+      /* A child is gone: the others stop queueing for its slot, and drop
+         the presence entries it owned (Hub.publish_blocking's record). */
+      static void lm_hub_gone(long idx, pid_t pid) {
+        if (!lm_hub) return;
+        if (idx < lm_n_workers) rusp_hub_set_alive(lm_hub, idx, 0);
+        long logger = -1;
+        for (long i = 0; i < lm_n_workers; i++) if (rusp_hub_alive(lm_hub, i) == 1) { logger = i; break; }
+        if (!lm_presence) return; /* (built without WebSockets: no channel holds a presence entry) */
+        long me = lm_hubw + 1;
+        long mask = rusp_hub_targets(lm_hub, me, -1);
+        if (mask == 0) return;
+        static const char stream[] = "\\0presence:down";
+        long slen = (long)sizeof stream - 1;
+        char payload[64], rec[160];
+        int pl = snprintf(payload, sizeof payload, "%ld:%ld", (long)pid, logger);
+        int hl = snprintf(rec, sizeof rec, "%ld:%d\\n", slen, pl);
+        memcpy(rec + hl, stream, (size_t)slen);
+        memcpy(rec + hl + slen, payload, (size_t)pl);
+        long len = hl + slen + pl;
+        for (long j = 0; j < lm_hubw; j++) {
+          if (j >= 62 || ((mask >> j) & 1) == 0) continue;
+          long off = 0, tries = 0;
+          while (off < len && tries <= 2000) {
+            off += rusp_hub_put(lm_hub, me, j, rec, off, len - off);
+            if (off < len) { tries++; usleep(1000); }
+          }
+        }
+      }
+
+      /* ---- the on-demand pool (Supervisor#on_demand_tick and the rest) ---- */
+      static int lm_od_quiet_now(void) {
+        for (long j = 0; j < lm_n_workers; j++) {
+          if (lm_slot_pid[j]) { if (rusp_el_load(lm_el, j) > 0 || !lm_available(j)) return 0; }
+          else if (rusp_el_inbox(lm_el, j) >= 0 && lm_fd_ready(rusp_el_inbox(lm_el, j))) return 0;
+        }
+        return 1;
+      }
+      static int lm_eager_tick(void) {
+        long live = lm_live_workers(), n = lm_n_workers;
+        if (live >= n) { lm_eager_work0 = -1; return 1; }
+        if (live == 0) { lm_eager_boot = 1; return 0; }
+        if (lm_eager_boot) {
+          if (!(lm_slot_pid[0] && lm_available(0))) return 0;
+          lm_eager_boot = 0;
+          lm_grow(live, n, n, "boot");
+          return 1;
+        }
+        long w = rusp_el_work(lm_el, 0);
+        if (lm_eager_work0 < 0) { lm_eager_work0 = w; return 0; }
+        if (w <= lm_eager_work0) return 0;
+        lm_eager_work0 = -1;
+        lm_grow(live, n, n, "traffic after a quiet spell");
+        return 1;
+      }
+      static int lm_od_burst(void) {
+        long live = 0, conns = 0, n = lm_n_workers;
+        for (long j = 0; j < n; j++) if (lm_slot_pid[j]) { live++; conns += rusp_el_http(lm_el, j); }
+        if (live >= n || conns < LM_GROW_CONNS || rusp_now_ms() < lm_grown_at + 300) return 0;
+        char why[48]; snprintf(why, sizeof why, "%ld connections", conns);
+        lm_grow(live, n, n, why);
+        return 1;
+      }
+      static void lm_od_tick(void) {
+        long n = lm_n_workers, now = rusp_now_ms();
+        lm_od_quiet = now >= lm_od_awake_until && lm_od_quiet_now();
+        if (lm_eager && lm_eager_tick()) return;
+        if (lm_od_quiet) return;
+        if (lm_od_burst()) return;
+        long live = 0, avail = 0, blocked = 0;
+        for (long j = 0; j < n; j++) {
+          if (lm_slot_pid[j]) {
+            live++;
+            if (lm_available(j) && rusp_el_ws(lm_el, j) < lm_ws_full) avail++;
+            else if (rusp_el_accepting(lm_el, j) == 1) blocked++;
+          } else if (lm_slot_free(j) && !lm_web_failed() && rusp_el_inbox(lm_el, j) >= 0 && lm_fd_ready(rusp_el_inbox(lm_el, j))) {
+            lm_spawn(j); /* connections passed to a worker that stopped before reading them */
+            return;
+          }
+        }
+        long acc[LM_MAX_WORKERS];
+        long na = lm_acceptors(acc);
+        int sat = 0, busy = 0;
+        if (avail > 0) {
+          sat = 1;
+          for (long i = 0; i < na; i++) { long l = rusp_el_load(lm_el, acc[i]); if (l < lm_saturated) sat = 0; if (l >= lm_busy_at) busy = 1; }
+        }
+        int spare = avail > na;
+        lm_sat_checks = sat && !spare ? lm_sat_checks + 1 : 0;
+        lm_busy_checks = busy && !spare ? lm_busy_checks + 1 : 0;
+        lm_stuck_checks = avail == 0 && blocked > 0 ? lm_stuck_checks + 1 : 0;
+        if (live >= n || now < lm_grown_at + 300 || lm_web_failed()) return;
+        long kw = lm_ws_workers();
+        if (live < kw && lm_ws_open()) { lm_grow(live, n, kw, "websockets"); return; }
+        long want = rusp_el_want(lm_el);
+        int loaded = 0;
+        for (long i = 0; i < na; i++) if (rusp_el_load(lm_el, acc[i]) >= LM_LOADED) loaded = 1;
+        if (want > live && loaded) lm_grow(live, n, want, "elastic target");
+        else if (lm_sat_checks >= 2) lm_grow(live, n, n, "saturated");
+        else if (lm_stuck_checks >= 2) lm_grow(live, n, live + 1, "stuck");
+        else if (lm_busy_checks >= 4) lm_grow(live, n, live + 1, "busy");
+      }
+      /* How long the master may sleep while every worker is idle: until
+         something happens, unless the tree has a restart due. */
+      static long lm_quiet_sleep_ms(void) {
+        if (lm_web_failed()) return 50;
+        for (long j = 0; j < lm_n_workers; j++) if (lm_slot_pid[j] == 0 && !lm_slot_free(j)) return 50;
+        return lm_nkids > lm_live_workers() ? 1000 : -1;
+      }
+      static void lm_od_wait(void) {
+        if (lm_live_workers() > 0 || lm_web_failed() || !lm_slot_free(0)) {
+          long woke = rusp_sv_sleep(lm_wake_r, lm_od_quiet ? lm_quiet_sleep_ms() : 50);
+          if (woke == 1) lm_od_awake_until = rusp_now_ms() + 1000;
+          return;
+        }
+        /* the master alone: a connection forks worker 0, which takes it from the listen queue */
+        struct pollfd p[2] = { { (int)lm_lfd, POLLIN, 0 }, { (int)lm_wake_r, POLLIN, 0 } };
+        if (poll(p, 2, (int)lm_quiet_sleep_ms()) <= 0) return;
+        if (p[1].revents & POLLIN) { char buf[64]; while (read((int)lm_wake_r, buf, sizeof buf) > 0) {} }
+        if ((p[0].revents & POLLIN) && !lm_sig_stop) { lm_spawn(0); lm_grown_at = rusp_now_ms(); }
+      }
+
+      static void lm_publish(void) {
+        if (rusp_sv_pub_tree(lm_port, lm_status_path) >= 0 || lm_status_failed) return;
+        char m[1200]; snprintf(m, sizeof m, "supervision: cannot write %s; `supervisor` will not see this server", lm_status_path);
+        lm_log(1, m);
+        lm_status_failed = 1;
+      }
+
+      /* SIGHUP: the binary now at argv[0], checked, then exec'd on the same
+         socket; the running processes drain once the new ones serve. */
+      static void lm_reexec(void) {
+        lm_sig_reload = 0;
+        const char *bin = lm_argv0;
+        char m[2400];
+        if (rusp_sv_reexec_check("", bin) != 1) {
+          snprintf(m, sizeof m, "SIGHUP: %s --check failed; not reloading (still serving the running version)", bin);
+          lm_log(1, m);
+          return;
+        }
+        char pids[1200]; size_t k = 0; pids[0] = 0;
+        for (long i = 0; i < lm_nkids && k < sizeof pids - 24; i++) k += (size_t)snprintf(pids + k, sizeof pids - k, "%s%ld", i ? "," : "", (long)lm_kid_pid[i]);
+        snprintf(m, sizeof m, "SIGHUP: reloading %s; the current processes (%s) drain once the new ones run", bin, pids);
+        lm_log(1, m);
+        long e = rusp_sv_reexec("", bin, lm_lfd, pids, "");
+        snprintf(m, sizeof m, "SIGHUP: exec failed (%s); still serving", strerror((int)e));
+        lm_log(1, m);
+      }
+
+      static void lm_retire_previous_generation(void) {
+        const char *old = getenv("RUSP_OLD_PIDS");
+        if (!old || !*old) return;
+        char list[1200]; snprintf(list, sizeof list, "%s", old);
+        unsetenv("RUSP_OLD_PIDS");
+        usleep(200000); /* the new workers are polling the socket by now */
+        long n = 0;
+        for (char *s = strtok(list, ","); s; s = strtok(NULL, ",")) { long p = strtol(s, NULL, 10); if (p > 0) { kill((pid_t)p, SIGTERM); n++; } }
+        char m[96]; snprintf(m, sizeof m, "reloaded; asked %ld previous process(es) to drain", n); lm_log(1, m);
+      }
+
+      /* ---- the hand-off from the first child ---- */
+      static int lm_receive(pid_t c0) {
+        long nfds = -1, got = 0;
+        int *fds = NULL;
+        for (;;) {
+          struct pollfd p = { lm_ctl, POLLIN, 0 };
+          int r = poll(&p, 1, 200);
+          if (r < 0 && errno != EINTR) return -1;
+          if (lm_sig_stop) { kill(c0, SIGTERM); lm_sig_stop = 0; lm_stop_passed = 1; }
+          int st;
+          if (waitpid(c0, &st, WNOHANG) == c0) lm_mirror(st);
+          if (r <= 0) continue;
+          char byte = 0;
+          char cbuf[CMSG_SPACE(sizeof(int) * 32)];
+          struct iovec io = { &byte, 1 };
+          struct msghdr mh; memset(&mh, 0, sizeof mh);
+          mh.msg_iov = &io; mh.msg_iovlen = 1; mh.msg_control = cbuf; mh.msg_controllen = sizeof cbuf;
+          ssize_t n = recvmsg(lm_ctl, &mh, 0);
+          if (n == 0) { while (waitpid(c0, &st, 0) < 0 && errno == EINTR) {} lm_mirror(st); }
+          if (n < 0) { if (errno == EINTR) continue; return -1; }
+          if (byte == 'F') lm_rerun(c0);
+          if (nfds < 0) {
+            nfds = rusp_lm_nfds();
+            fds = calloc((size_t)(nfds > 0 ? nfds : 1), sizeof(int));
+            long hi = 2;
+            for (long i = 0; i < nfds; i++) if (rusp_lm_fd_at(i) > hi) hi = rusp_lm_fd_at(i);
+            struct rlimit rl;
+            if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < (rlim_t)(hi + nfds + 64)) {
+              rl.rlim_cur = (rlim_t)(hi + nfds + 64);
+              if (rl.rlim_max != RLIM_INFINITY && rl.rlim_cur > rl.rlim_max) rl.rlim_cur = rl.rlim_max;
+              setrlimit(RLIMIT_NOFILE, &rl);
+            }
+            int moved = fcntl(lm_ctl, F_DUPFD, (int)(hi + 1)); /* (out of the way of the numbers it takes) */
+            if (moved >= 0) { close(lm_ctl); lm_ctl = moved; }
+            for (long i = 0; i < nfds; i++) fds[i] = -1;
+          }
+          for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c)) {
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+            int k = (int)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+            int *in = (int *)CMSG_DATA(c);
+            for (int i = 0; i < k; i++) {
+              if (got < nfds) {
+                int hi = fcntl(in[i], F_DUPFD, lm_ctl + 1);
+                close(in[i]);
+                fds[got++] = hi;
+              } else close(in[i]);
+            }
+          }
+          if (byte == 'R') break;
+        }
+        for (long i = 0; i < nfds && i < got; i++) {
+          int want = (int)rusp_lm_fd_at(i);
+          if (fds[i] < 0) continue;
+          if (dup2(fds[i], want) == want) fcntl(want, F_SETFD, (int)rusp_lm_fd_flags(i));
+          close(fds[i]);
+        }
+        free(fds);
+        return 0;
+      }
+
+      static void lm_master(void) {
+        char m[600];
+        lm_signals();
+        if (lm_receive(lm_c0_pid) < 0) { kill(lm_c0_pid, SIGKILL); _exit(1); }
+        if (lm_stop_passed) lm_sig_stop = 1;
+        rusp_lm_env_apply();
+        lm_n_workers = rusp_lm_iv(LK_WORKERS); lm_min_workers = rusp_lm_iv(LK_MIN_WORKERS); lm_shut_grace = rusp_lm_iv(LK_SHUT_GRACE);
+        lm_port = rusp_lm_iv(LK_PORT); lm_lfd = rusp_lm_iv(LK_LFD); lm_wake_r = rusp_lm_iv(LK_WAKE_R); lm_wake_w = (int)rusp_lm_iv(LK_WAKE_W);
+        lm_hub = rusp_lm_iv(LK_HUB); lm_hubw = rusp_lm_iv(LK_HUB_WORKERS); lm_el = rusp_lm_iv(LK_EL); lm_elw = rusp_lm_iv(LK_EL_WORKERS);
+        lm_el_pinned = rusp_lm_iv(LK_EL_PINNED); lm_svb = rusp_lm_iv(LK_SV); lm_on_demand = rusp_lm_iv(LK_ON_DEMAND); lm_eager = rusp_lm_iv(LK_EAGER);
+        lm_log_level = rusp_lm_iv(LK_LOG_LEVEL); lm_log_json = rusp_lm_iv(LK_LOG_JSON); lm_verbose = rusp_lm_iv(LK_VERBOSE);
+        lm_ws_workers_cfg = rusp_lm_iv(LK_WS_WORKERS); lm_ws_full = rusp_lm_iv(LK_WS_FULL); lm_http_full = rusp_lm_iv(LK_HTTP_FULL);
+        lm_spread_at = rusp_lm_iv(LK_SPREAD_AT); lm_saturated = rusp_lm_iv(LK_SATURATED); lm_busy_at = rusp_lm_iv(LK_BUSY); lm_stuck_ms = rusp_lm_iv(LK_STUCK_MS);
+        lm_presence = rusp_lm_iv(LK_PRESENCE);
+        if (lm_spread_at < 1) lm_spread_at = 1;
+        snprintf(lm_status_path, sizeof lm_status_path, "%s", rusp_lm_sv(LS_STATUS));
+        lm_eager_boot = lm_eager;
+        rusp_sv_sigchld(lm_wake_w); /* (a child's death wakes the loop) */
+        rusp_sv_init(lm_svb, rusp_lm_iv(LK_STALL_MS), 0, rusp_lm_iv(LK_CRASH), rusp_lm_iv(LK_DBST), rusp_lm_iv(LK_RETIRE),
+                     rusp_lm_iv(LK_RECYCLE), rusp_lm_iv(LK_POISON), rusp_lm_iv(LK_MEMCAP));
+        /* The fixed tree: system and jobs are empty here, lm_web holds the workers. */
+        rusp_sv_g_add("system", 0, -1, -1, -1, -1, 0, 0);
+        rusp_sv_g_add("jobs", 0, -1, -1, -1, -1, 0, 0);
+        long g = rusp_sv_g_add("web", 0, -1, -1, -1, -1, 0, lm_n_workers);
+        for (long w = 0; w < lm_n_workers; w++) rusp_sv_c_add(g, "", SV_WORKER, w, 0, lm_shut_grace + 2000, 0, -1);
+        lm_web = rusp_sv_g_find("web");
+        long first = lm_on_demand ? (lm_min_workers > 1 ? lm_min_workers : 1) : lm_n_workers;
+        lm_c0_waiting = 1;
+        long count = rusp_sv_leaves();
+        for (long k = 0; k < count; k++) {
+          long ci = rusp_sv_leaf(k);
+          if (rusp_sv_c_int(ci, SV_F_KIND) == SV_WORKER && rusp_sv_c_int(ci, SV_F_IDX) >= first) continue;
+          lm_launch(ci);
+        }
+        if (lm_c0_waiting) { char x = 'X'; ssize_t w = write(lm_ctl, &x, 1); (void)w; lm_c0_waiting = 0; }
+        lm_grown_at = rusp_now_ms();
+        lm_publish();
+        if (rusp_lm_sv(LS_WARN)[0]) lm_log(1, rusp_lm_sv(LS_WARN));
+        lm_log(1, rusp_lm_sv(LS_BOOT));
+        lm_retire_previous_generation();
+        /* Until every child has stopped after SIGTERM/SIGINT. */
+        for (;;) {
+          if (lm_sig_stop) lm_stopping = 1;
+          if (lm_stopping && lm_nkids == 0) break;
+          if (lm_sig_reload && !lm_stopping) lm_reexec();
+          if (lm_stopping && !lm_shutdown_on) { lm_shutdown_on = 1; rusp_sv_shutdown_begin(); }
+          if (lm_shutdown_on) { rusp_sv_shutdown_step(); lm_obey(); }
+          if (lm_on_demand && !lm_stopping) { lm_od_wait(); lm_od_tick(); }
+          else rusp_sv_sleep(lm_wake_r, 50);
+          for (;;) {
+            long pid = rusp_sv_reap();
+            if (pid < 0) { lm_nkids = 0; break; }
+            if (pid == 0) break;
+            rusp_sv_task_release_pid(lm_svb, pid);
+            long idx = lm_kid_take((pid_t)pid);
+            if (idx < 0) continue;
+            if (idx < lm_n_workers && lm_slot_pid[idx] == (pid_t)pid) lm_slot_pid[idx] = 0;
+            lm_hub_gone(idx, (pid_t)pid);
+            rusp_sv_exit(pid, lm_stopping, 0);
+            lm_obey();
+          }
+          rusp_sv_tick();
+          lm_obey();
+          lm_publish();
+        }
+        if (lm_shutdown_on) rusp_sv_shutdown_step();
+        lm_publish();
+        if (lm_status_path[0]) unlink(lm_status_path);
+        lm_log(1, "all workers stopped");
+        lm_log(1, "shut down cleanly");
+        (void)m;
+        _exit(0);
+      }
+
+      /* Before the runtime's own constructors: fork, and stay behind as the master. */
+      #if defined(__APPLE__)
+      __attribute__((constructor(101))) static void rusp_lm_start(void) {
+        int argc = *_NSGetArgc();
+        char **argv = *_NSGetArgv();
+      #else
+      __attribute__((constructor(101))) static void rusp_lm_start(int argc, char **argv, char **envp) {
+        (void)envp;
+      #endif
+        if (argc != 1) return; /* a command (routes, db:..., --check): no server */
+        const char *v = getenv("RUSP_LEAN_MASTER");
+        if (v && strcmp(v, "0") == 0) return;
+        v = getenv("RUSP_WORKERS");
+        if (v && *v && strtol(v, NULL, 10) <= 0) return;
+        v = getenv("RUSP_THREADS");
+        if (v && *v && strtol(v, NULL, 10) != 1) return;
+        v = getenv("RUSP_TEXT_RELEASE");
+        if (v && strcmp(v, "1") == 0) return;
+        size_t size = (size_t)64 << 30;
+      #ifndef MAP_NORESERVE
+      #define MAP_NORESERVE 0
+      #endif
+        void *a = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_NORESERVE, -1, 0);
+        if (a == MAP_FAILED) { size = (size_t)4 << 30; a = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON | MAP_NORESERVE, -1, 0); }
+        if (a == MAP_FAILED) return;
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, sv) != 0) { munmap(a, size); return; }
+        rusp_shm_init(a, (long)size);
+        lm_argv0 = argv[0];
+        lm_argv = argv;
+        if (sigsetjmp(lm_jb, 0) != 0) return; /* a process the master started: on with the program */
+        lm_ctl = sv[1];
+        lm_ctl_peer = sv[0];
+        /* (before the first child: a TERM that comes while it boots -- its
+           listener may be open already -- is a stop passed on to it, not
+           the default action on this process; the child resets them) */
+        lm_signals();
+        lm_c0_pid = lm_fork(R_BOOT, 0);
+        if (lm_c0_pid < 0) { close(sv[0]); close(sv[1]); lm_ctl = lm_ctl_peer = -1; rusp_lm_arena = NULL; munmap(a, size); return; }
+        close(sv[1]);
+        lm_ctl = sv[0];
+        lm_ctl_peer = -1;
+        lm_master();
+      }
+
+      /* ---- the program's side ---- */
+      long rusp_lm_role(void) { return rusp_lm_role_v; }
+      long rusp_lm_idx(void) { return rusp_lm_idx_v; }
+      /* The first child, set up: every descriptor it holds goes to the
+         master, then it waits for its turn. 1: serve as worker 0; 0: exit. */
+      long rusp_lm_handoff(void) {
+        if (lm_ctl < 0) return 0;
+        rusp_lm_env_save();
+        long n = rusp_lm_fds_note(lm_ctl);
+        long i = 0;
+        do {
+          int batch[32]; int k = 0;
+          while (i < n && k < 32) batch[k++] = (int)rusp_lm_fd_at(i++);
+          char byte = i >= n ? 'R' : 'D';
+          char cbuf[CMSG_SPACE(sizeof(int) * 32)];
+          struct iovec io = { &byte, 1 };
+          struct msghdr mh; memset(&mh, 0, sizeof mh);
+          mh.msg_iov = &io; mh.msg_iovlen = 1;
+          if (k > 0) {
+            mh.msg_control = cbuf; mh.msg_controllen = CMSG_SPACE(sizeof(int) * (size_t)k);
+            struct cmsghdr *c = CMSG_FIRSTHDR(&mh);
+            c->cmsg_level = SOL_SOCKET; c->cmsg_type = SCM_RIGHTS; c->cmsg_len = CMSG_LEN(sizeof(int) * (size_t)k);
+            memcpy(CMSG_DATA(c), batch, sizeof(int) * (size_t)k);
+          }
+          while (sendmsg(lm_ctl, &mh, 0) < 0) if (errno != EINTR) return 0;
+        } while (i < n);
+        char go = 0;
+        ssize_t r;
+        while ((r = read(lm_ctl, &go, 1)) < 0 && errno == EINTR) {}
+        close(lm_ctl);
+        lm_ctl = -1;
+        return r == 1 && go == 'G' ? 1 : 0;
+      }
+      /* The first child cannot run under this master: the master runs the
+         program again without it (lm_rerun) once this process exits. */
+      long rusp_lm_fallback(void) {
+        if (lm_ctl < 0) return 0;
+        char f = 'F';
+        ssize_t w = write(lm_ctl, &f, 1); (void)w;
+        return 1;
+      }
+      #else
+      long rusp_lm_role(void) { return -1; }
+      long rusp_lm_idx(void) { return -1; }
+      long rusp_lm_handoff(void) { return 0; }
+      long rusp_lm_fallback(void) { return 0; }
+      #endif
+    C
+    ffi_func :rusp_lm_role, [], :long
+    ffi_func :rusp_lm_idx, [], :long
+    ffi_func :rusp_lm_handoff, [], :long, blocking: true
+    ffi_func :rusp_lm_fallback, [], :long
+
+    BOOT = 0
+    WORKER = 1
+
+    # The hand-off's numbers (the C enum above).
+    K_WORKERS = 0
+    K_MIN_WORKERS = 1
+    K_THREADS = 2
+    K_SHUT_GRACE = 3
+    K_STALL_MS = 4
+    K_PORT = 5
+    K_LFD = 6
+    K_WAKE_R = 7
+    K_WAKE_W = 8
+    K_HUB = 9
+    K_HUB_WORKERS = 10
+    K_EL = 11
+    K_EL_WORKERS = 12
+    K_EL_PINNED = 13
+    K_EL_STATIC = 14
+    K_SV = 15
+    K_ON_DEMAND = 16
+    K_EAGER = 17
+    K_EAGER_RETIRE = 18
+    K_LOG_LEVEL = 19
+    K_LOG_JSON = 20
+    K_VERBOSE = 21
+    K_WS_WORKERS = 22
+    K_WS_FULL = 23
+    K_HTTP_FULL = 24
+    K_SPREAD_AT = 25
+    K_CRASH = 26
+    K_DBST = 27
+    K_RETIRE = 28
+    K_RECYCLE = 29
+    K_POISON = 30
+    K_MEMCAP = 31
+    K_SATURATED = 32
+    K_BUSY = 33
+    K_STUCK_MS = 34
+    K_PRESENCE = 35
+    K_HUB_RFD = 64 # one per worker
+    MAX_WORKERS = 64
+    S_STATUS = 0
+    S_WARN = 1
+    S_BOOT = 2
+
+    # This process was started by the lean master (BOOT: the first one).
+    def self.child?
+      LeanMaster.rusp_lm_role >= 0
+    end
+
+    #: (Integer, Integer) -> void
+    def self.put(k, v)
+      Native.rusp_lm_iv_set(k, v)
+    end
+
+    #: (Integer) -> Integer
+    def self.get(k)
+      Native.rusp_lm_iv(k)
+    end
+  end
+
+  class Supervisor
+    private
+
+    # Under the lean master: the first process sets up what this master
+    # did before its first fork, hands it over and serves as worker 0; any
+    # other takes over that set-up and runs its role. Neither returns.
+    def lean_child
+      return unless LeanMaster.child?
+      n = @cfg.workers
+      if LeanMaster.rusp_lm_role == LeanMaster::BOOT
+        if $rusp_telemetry || @cfg.threads != 1 || n < 1 || n > LeanMaster::MAX_WORKERS
+          # (not under this master: it runs the program again with the master in Ruby)
+          LeanMaster.rusp_lm_fallback
+          exit!(0)
+        end
+        lean_setup(n)
+        exit!(0) if LeanMaster.rusp_lm_handoff != 1
+        Supervisor.child_main(0, @app, @lfd, @cfg)
+      end
+      lean_adopt(n)
+      Supervisor.child_main(LeanMaster.rusp_lm_idx, @app, @lfd, @cfg)
+    end
+
+    # What #run does before it forks, and the hand-off of its results.
+    #: (Integer) -> void
+    def lean_setup(n)
+      Hub.setup(n, 0)
+      $rusp_sv_base = SupervisionNative.rusp_sv_create
+      fds = CableNative.rusp_pipe2
+      if fds >= 0
+        @wake_r = fds & 0xffffffff
+        $rusp_sv_wake = fds >> 32
+      end
+      @on_demand = n > 1 && @cfg.threads == 1 && @cfg.min_workers >= 0 && @cfg.min_workers < n && Elastic.enabled? && !$rusp_el_pinned
+      @eager = !@on_demand && n > 1 && @cfg.threads == 1 && @cfg.min_workers < 0 && ENV["RUSP_WORKERS"].to_s.empty? && Elastic.enabled? && !$rusp_el_pinned
+      @on_demand = true if @eager
+      $rusp_eager_retire = @eager && @cfg.worker0_idle_s > 0
+      $rusp_on_demand = @on_demand
+      open_listener
+
+      LeanMaster.put(LeanMaster::K_WORKERS, n)
+      LeanMaster.put(LeanMaster::K_MIN_WORKERS, @cfg.min_workers)
+      LeanMaster.put(LeanMaster::K_THREADS, @cfg.threads)
+      LeanMaster.put(LeanMaster::K_SHUT_GRACE, @cfg.shutdown_grace_ms + @cfg.drain_delay_ms) # (a stop waits out the drain delay too)
+      LeanMaster.put(LeanMaster::K_STALL_MS, Supervision.env_i("RUSP_WORKER_STALL_MS", 10_000))
+      LeanMaster.put(LeanMaster::K_PORT, @cfg.port)
+      LeanMaster.put(LeanMaster::K_LFD, @lfd)
+      LeanMaster.put(LeanMaster::K_WAKE_R, @wake_r)
+      LeanMaster.put(LeanMaster::K_WAKE_W, $rusp_sv_wake)
+      LeanMaster.put(LeanMaster::K_HUB, $rusp_hub_base)
+      LeanMaster.put(LeanMaster::K_HUB_WORKERS, $rusp_hub_workers)
+      LeanMaster.put(LeanMaster::K_EL, $rusp_el_base)
+      LeanMaster.put(LeanMaster::K_EL_WORKERS, $rusp_el_workers)
+      LeanMaster.put(LeanMaster::K_EL_PINNED, $rusp_el_pinned ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_EL_STATIC, $rusp_el_static ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_SV, $rusp_sv_base)
+      LeanMaster.put(LeanMaster::K_ON_DEMAND, @on_demand ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_EAGER, @eager ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_EAGER_RETIRE, $rusp_eager_retire ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_LOG_LEVEL, $rusp_log_level)
+      LeanMaster.put(LeanMaster::K_LOG_JSON, $rusp_log_json ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_VERBOSE, @verbose ? 1 : 0)
+      LeanMaster.put(LeanMaster::K_WS_WORKERS, Elastic::WS_WORKERS)
+      LeanMaster.put(LeanMaster::K_WS_FULL, Elastic::WS_FULL)
+      LeanMaster.put(LeanMaster::K_HTTP_FULL, Elastic::HTTP_FULL)
+      LeanMaster.put(LeanMaster::K_SPREAD_AT, Elastic::SPREAD_AT)
+      LeanMaster.put(LeanMaster::K_CRASH, Memory::CRASH_STATUS)
+      LeanMaster.put(LeanMaster::K_DBST, Memory::DB_SETUP_STATUS)
+      LeanMaster.put(LeanMaster::K_RETIRE, Memory::RETIRE_STATUS)
+      LeanMaster.put(LeanMaster::K_RECYCLE, Memory::RECYCLE_STATUS)
+      LeanMaster.put(LeanMaster::K_POISON, Memory::POISONED_STATUS)
+      LeanMaster.put(LeanMaster::K_MEMCAP, Memory::MEMCAP_STATUS)
+      LeanMaster.put(LeanMaster::K_SATURATED, Elastic::SATURATED)
+      LeanMaster.put(LeanMaster::K_BUSY, Memory::BUSY)
+      LeanMaster.put(LeanMaster::K_STUCK_MS, Elastic::STUCK_MS)
+      LeanMaster.put(LeanMaster::K_PRESENCE, RUSP_WEBSOCKETS ? 1 : 0)
+      i = 0
+      while i < $rusp_hub_rfds.size && i < LeanMaster::MAX_WORKERS
+        LeanMaster.put(LeanMaster::K_HUB_RFD + i, $rusp_hub_rfds[i])
+        i += 1
+      end
+      Native.rusp_lm_sv_set(LeanMaster::S_STATUS, @status_path)
+      # (the master logs these once worker 0 serves: the first log line of a
+      # process costs time a first response need not wait for)
+      Native.rusp_lm_sv_set(LeanMaster::S_WARN, Rusp.secret_warning)
+      Native.rusp_lm_sv_set(LeanMaster::S_BOOT, Rusp.boot_line(@cfg))
+    end
+
+    # A later process: the first one's set-up, as a fork of it would have it.
+    #: (Integer) -> void
+    def lean_adopt(n)
+      $rusp_hub_base = LeanMaster.get(LeanMaster::K_HUB)
+      $rusp_hub_workers = LeanMaster.get(LeanMaster::K_HUB_WORKERS)
+      rfds = [-1]
+      rfds.pop
+      i = 0
+      while i < $rusp_hub_workers && i < LeanMaster::MAX_WORKERS
+        rfds << LeanMaster.get(LeanMaster::K_HUB_RFD + i)
+        i += 1
+      end
+      $rusp_hub_rfds = rfds
+      $rusp_hub_slot = n + 1
+      $rusp_el_base = LeanMaster.get(LeanMaster::K_EL)
+      $rusp_el_workers = LeanMaster.get(LeanMaster::K_EL_WORKERS)
+      $rusp_el_pinned = LeanMaster.get(LeanMaster::K_EL_PINNED) == 1
+      $rusp_el_static = LeanMaster.get(LeanMaster::K_EL_STATIC) == 1
+      $rusp_sv_base = LeanMaster.get(LeanMaster::K_SV)
+      $rusp_sv_wake = LeanMaster.get(LeanMaster::K_WAKE_W)
+      $rusp_on_demand = LeanMaster.get(LeanMaster::K_ON_DEMAND) == 1
+      $rusp_eager_retire = LeanMaster.get(LeanMaster::K_EAGER_RETIRE) == 1
+      @lfd = LeanMaster.get(LeanMaster::K_LFD)
+      Rusp.extra_listeners(@cfg, true) if $rusp_extra_lfds.empty?
+    end
+  end
+end

@@ -165,18 +165,22 @@ module Rusp
         char key[128];
       } sv_task;
 
+      /* What the master and the workers touch on every turn comes first, the
+         rest after: an idle process is charged for each page it reads. */
       typedef struct {
         uint64_t magic;
         volatile int64_t seq;     /* odd while the master writes */
         volatile int64_t failed;  /* groups failed */
-        int64_t text_len, reason_len, pad[3];
+        int64_t text_len, reason_len;
+        volatile int64_t lock;    /* the unique tasks' table: the holder's pid */
+        volatile int64_t claimed; /* unique tasks ever claimed (0: the table was never used) */
+        int64_t pad;
+        volatile int64_t wbeats[SV_WORKERS]; /* each worker's last loop tick (its monotonic ms; 0 = none yet) */
         volatile int64_t beats[SV_BEATS]; /* last heartbeat (monotonic ms, +1; 0 = none) */
         char reason[SV_REASON];
         char text[SV_TEXT];
         sv_req reqs[SV_REQS];
-        volatile int64_t lock; /* the unique tasks' table: the holder's pid */
         sv_task tasks[SV_TASKS];
-        volatile int64_t wbeats[SV_WORKERS]; /* each worker's last loop tick (its monotonic ms; 0 = none yet) */
       } sv_board;
 
       static char sv_out[SV_TEXT + 1];
@@ -195,10 +199,14 @@ module Rusp
         dst[n] = 0;
       }
 
+      void *rusp_shared_map(const char *tag, size_t n, int *fresh); /* native.rb */
       long rusp_sv_create(void) {
-        void *p = mmap(NULL, sizeof(sv_board), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
-        if (p == MAP_FAILED) return 0;
-        memset(p, 0, sizeof(sv_board));
+        int fresh = 1;
+        void *p = rusp_shared_map("sv", sizeof(sv_board), &fresh);
+        if (!p) return 0;
+        if (!fresh) return (long)(intptr_t)p;
+        /* (a new anonymous mapping reads as zeros: no memset, which would make
+           this process pay for every page of the board) */
         ((sv_board *)p)->magic = 0x52757370535631ULL;
         return (long)(intptr_t)p;
       }
@@ -337,8 +345,39 @@ module Rusp
 
       static int sv_alive(int64_t pid) { return pid > 0 && (kill((pid_t)pid, 0) == 0 || errno == EPERM); }
 
+      /* Has the lock's holder died? Gone, or a zombie: a process that
+         exited but is not reaped yet still answers kill(pid, 0), and the
+         one that would reap it may be the master spinning here -- waiting
+         for it would never end. */
+      static int sv_holder_dead(int64_t pid) {
+        if (pid <= 0) return 0;
+        if (kill((pid_t)pid, 0) != 0) return errno == ESRCH;
+      #if defined(__APPLE__)
+      #ifndef SZOMB
+      #define SZOMB 5 /* <sys/proc.h>: exited, not yet reaped */
+      #endif
+        struct proc_bsdinfo bi;
+        if (proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof bi) == (int)sizeof bi)
+          return bi.pbi_status == SZOMB;
+        return 0;
+      #elif defined(__linux__)
+        char path[64], buf[256];
+        snprintf(path, sizeof path, "/proc/%lld/stat", (long long)pid);
+        FILE *f = fopen(path, "r");
+        if (!f) return 0;
+        size_t n = fread(buf, 1, sizeof buf - 1, f);
+        fclose(f);
+        buf[n] = 0;
+        char *rp = strrchr(buf, ')'); /* (the command may hold spaces and parentheses) */
+        return rp && rp[1] == ' ' && rp[2] == 'Z';
+      #else
+        return 0;
+      #endif
+      }
+
       /* The table's lock: held for a few loads and stores, never across a
-         call that can block; a holder that died is taken over. */
+         call that can block; a holder that died (or is a zombie) is taken
+         over. */
       static void sv_lock(sv_board *b) {
         int64_t me = (int64_t)getpid();
         int spins = 0;
@@ -347,7 +386,7 @@ module Rusp
           if (__atomic_compare_exchange_n(&b->lock, &z, me, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) return;
           if (++spins >= 1000) {
             spins = 0;
-            if (z > 0 && kill((pid_t)z, 0) != 0 && errno == ESRCH)
+            if (sv_holder_dead(z))
               __atomic_compare_exchange_n(&b->lock, &z, 0, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
             sched_yield();
           }
@@ -389,6 +428,7 @@ module Rusp
           else { t->prev_gen = 0; t->prev_result = 0; t->waiters = 0; sv_copy_str(t->key, sizeof t->key, key); }
           t->gen++;
           t->state = 1; t->pid = me; t->result = 0; t->started_ms = sv_now_ms();
+          __atomic_add_fetch(&b->claimed, 1, __ATOMIC_RELEASE);
           ret = (long)(t->gen * 1024 + slot * 4 + 1);
         }
         sv_unlock(b);
@@ -429,6 +469,7 @@ module Rusp
       long rusp_sv_task_release_pid(long base, long pid) {
         if (!base) return 0;
         sv_board *b = (sv_board *)(intptr_t)base;
+        if (__atomic_load_n(&b->claimed, __ATOMIC_ACQUIRE) == 0) return 0; /* (no unique task ever ran) */
         long n = 0;
         sv_lock(b);
         for (int i = 0; i < SV_TASKS; i++) {
@@ -910,7 +951,7 @@ module Rusp
       }
       static int sv_grow(void **p, int64_t *cap, int64_t need, size_t sz) {
         if (need <= *cap) return 1;
-        int64_t c = *cap ? *cap * 2 : 16;
+        int64_t c = *cap ? *cap * 2 : 4; /* (small first: the master's tables are a few entries, and an idle master pays for each page) */
         while (c < need) c *= 2;
         void *n = realloc(*p, (size_t)c * sz);
         if (!n) return 0;

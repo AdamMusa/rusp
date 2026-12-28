@@ -82,7 +82,7 @@ module Rusp
   end
 
   module Admin
-    RESERVED_SLUGS = %w[audit search assets]
+    RESERVED_SLUGS = %w[audit search assets groups login logout]
     BUILTIN_ACTIONS = %w[index show new edit destroy export]
 
     class Config
@@ -266,7 +266,7 @@ module Rusp
       end
     end
 
-    SENSITIVE = /password|digest|token|secret|otp|api_key/
+    SENSITIVE = /password|digest|token|secret|otp|api_key|nonce/
 
     def self.sensitive?(name)
       name.match?(SENSITIVE)
@@ -948,3 +948,5 @@ end
 
 require_relative "views"
 require_relative "controller"
+require_relative "access"
+require_relative "../routing/mounts"

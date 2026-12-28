@@ -20,7 +20,8 @@ def rusp(*args, env: {}, dir: APP)
   [out.lines.reject { |l| l.include?("define_method") }.join, st]
 end
 
-out, st = rusp("new", "shop", dir: WORK)
+# (authentication and the mounted tools have their own suites: auth_feature_test, modules_feature_test)
+out, st = rusp("new", "shop", "--skip-auth", "--skip-tools", dir: WORK)
 raise "rusp new failed:\n#{out}" unless st.success?
 rusp("generate", "scaffold", "Product", "name:string", "price:integer", "available:boolean")
 rusp("generate", "migration", "AddSkuToProducts", "sku:string")
@@ -42,7 +43,7 @@ class CliTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
   def test_a_new_app_layout
-    %w[Dockerfile .dockerignore test/controllers/pages_controller_test.rb db/seeds.rb
+    %w[Dockerfile .dockerignore db/seeds.rb
        test/models/product_test.rb test/fixtures/products.yml test/controllers/products_controller_test.rb
        test/system/products_test.rb app/mailers/orders_mailer.rb app/mailers/application_mailer.rb
        app/views/orders_mailer/confirmation.html.erb test/mailers/orders_mailer_test.rb app/jobs/restock_job.rb
@@ -144,11 +145,16 @@ class CliTest < Minitest::Test
 
   def test_e_credentials_and_runner
     editor = File.join(WORK, "editor.sh")
-    File.write(editor, "#!/bin/sh\nprintf 'api_key: sk_123\\nsmtp:\\n  password: pw\\n' > \"$1\"\n")
+    mode = File.join(WORK, "editor-mode")
+    File.write(editor, "#!/bin/sh\nruby -e 'print File.stat(ARGV[0]).mode & 0777' \"$1\" > #{mode}\n" \
+                       "printf 'api_key: sk_123\\nsmtp:\\n  password: pw\\n' > \"$1\"\n")
     File.chmod(0o755, editor)
     out, st = rusp("credentials:edit", env: { "EDITOR" => editor })
     assert st.success?, out
     assert File.exist?(File.join(APP, "config/master.key"))
+    # created private (O_EXCL, mode 600), not written then chmod'ed
+    assert_equal 0o600, File.stat(File.join(APP, "config/master.key")).mode & 0o777
+    assert_equal "384", File.read(mode), "the decrypted copy the editor opens is private" # 0o600
     refute_match "sk_123", File.read(File.join(APP, "config/credentials.yml.enc"))
     out, = rusp("credentials:show")
     assert_match "api_key: sk_123", out
@@ -158,7 +164,7 @@ class CliTest < Minitest::Test
     assert st.success?, out
     assert_match "n=0 key=sk_123 pw=pw argv=x-y", out
     out, = rusp("credentials:show", env: { "RUSP_MASTER_KEY" => "0" * 64 })
-    assert_match "wrong master key", out
+    assert_match "Perhaps you passed the wrong key?", out
   end
 
   # rusp console: IRB on Fluxpinel with the app's models (skipped where

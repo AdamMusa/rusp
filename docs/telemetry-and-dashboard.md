@@ -26,9 +26,16 @@ the dashboard reads and merges all of them.
 
 ## Turning it on
 
+An app made by `rusp new` mounts the dashboard in `config/routes.rb`
+(`mount Rusp::Dashboard => "/dashboard"`): it is compiled into every
+build, development and release, and shown only to signed-in admins
+unless the app gives it another rule ([modules.md](modules.md#access-to-the-dashboard-and-the-job-monitor)).
+Deleting the line leaves it out. The table below is for apps without the
+mount line.
+
 | Where | Telemetry | Dashboard |
 |---|---|---|
-| `rusp server` (development build, `RUSP_ENV=development`) | on | on, no login |
+| `rusp server` (development build, `RUSP_ENV=development`) | on | on, no login for clients on this machine (others: as in production; `RUSP_DEV_NETWORKS`) |
 | release build (`rusp build`), no configuration | off | not compiled in |
 | `enabled true` in `config/telemetry.rb` | on | as below |
 | `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 |
@@ -252,6 +259,7 @@ Pages, each updated once a second while open:
 | Logs | newest lines of every process, level and text filter, with request ids |
 | Errors | exceptions grouped by class and first backtrace frame, with count, first/last seen, backtrace, link to the last failing trace |
 | Jobs | see below |
+| OS data | CPUs, load, memory total and available, swap, the disk the app runs from, and per process its memory, CPU time and open sockets (HTTP keep-alive connections, WebSockets, the listener) |
 | Supervision | the supervision tree, nested groups indented: groups (strategy, restart intensity, running or failed, with the reason and the retry countdown) and every child (kind, state, pid, uptime, restarts, restart policy, shutdown timeout, heartbeat, last exit), dynamic children by id; the boot steps with their timing; replacements (crashes, stall kills, heartbeat restarts, error-budget and memory-cap retirements) with reason, time and the exit-to-accepting latency; the unique-task keys running now (runner, time, waiters); docs/fault-tolerance.md |
 
 Pages are server-rendered (charts are inline SVG) and kept current by a
@@ -440,6 +448,12 @@ Reading them plainly:
   for ordinary (unpipelined) traffic and not for this synthetic
   pipelined case.
 * Keeping every trace (100% sampling) costs a further ~0.1–0.2 µs.
+
+In a production app on PostgreSQL (`bench/prod_run.rb`'s mix, one
+worker, instructions counted per process), metrics cost about 6k
+instructions a request: 448k against 442k. A statement seen before is
+counted from a per-process cache of its text's hash. Before that cache,
+fingerprinting every statement of every request cost 15k.
 
 When off, each instrumentation point is a read of one global. When on, a
 request costs three C calls into the shared region, all with integer

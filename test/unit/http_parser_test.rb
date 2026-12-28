@@ -4,8 +4,12 @@ class HttpParserTest < Rusp::TestCase
     Rusp::Parser.new(max_header, max_body)
   end
 
+  # Every HTTP/1.1 request carries one Host field (a request without it
+  # is a 400): added to each head that has none.
   def req(s)
-    s.b
+    b = s.b
+    return b if b.downcase.include?("\r\nhost:")
+    b.gsub(" HTTP/1.1\r\n".b, " HTTP/1.1\r\nHost: t\r\n".b)
   end
 
   def test_simple_get
@@ -193,6 +197,35 @@ class HttpParserTest < Rusp::TestCase
     assert_equal 501, pr.status
   end
 
+  # Chunk lines, trailers and Transfer-Encoding read the same way by any
+  # proxy in front, or refused (request smuggling).
+  def test_lenient_chunk_framing_is_refused
+    te = "POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+    [
+      "5;a\nb\r\nhello\r\n0\r\n\r\n",          # bare LF in an extension
+      "5;\x01\r\nhello\r\n0\r\n\r\n",          # control byte in an extension
+      " 5\r\nhello\r\n0\r\n\r\n",              # leading whitespace
+      "5 x\r\nhello\r\n0\r\n\r\n",             # junk after the size
+      "5 \n\r\nhello\r\n0\r\n\r\n",            # BWS then a bare LF
+      "0\r\nX: y\n\nGET /p HTTP/1.1\r\n\r\n",  # bare LF in the trailer
+      "0\r\nX: y\rZ\r\n\r\n",                  # bare CR in the trailer
+      "0\r\n folded\r\n\r\n",                  # obs-fold in the trailer
+      "0\r\nno colon\r\n\r\n"                  # not a field line
+    ].each do |body|
+      pr = parser
+      assert_nil pr.parse(req(te + body), 0), body.inspect
+      assert_equal 400, pr.status, body.inspect
+    end
+    r = parser.parse(req(te + "5 ;a=b\r\nhello\r\n0\t\r\nX-T: v\r\n\r\n"), 0)
+    assert_equal "hello", r.body
+    pr = parser
+    assert_nil pr.parse(req("POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), 0)
+    assert_equal 400, pr.status
+    pr = parser
+    assert_nil pr.parse(req("POST /c HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), 0)
+    assert_equal 400, pr.status
+  end
+
   def test_versions
     pr = parser
     r = pr.parse(req("GET / HTTP/1.0\r\n\r\n"), 0)
@@ -247,10 +280,32 @@ class HttpParserTest < Rusp::TestCase
   end
 
   def test_utf8_path_and_binary_body
-    data = "POST /café HTTP/1.1\r\nContent-Length: 3\r\n\r\n".b + "\xff\x00\xfe".b
+    data = "POST /café HTTP/1.1\r\nHost: t\r\nContent-Length: 3\r\n\r\n".b + "\xff\x00\xfe".b
     r = parser.parse(data, 0)
     assert_equal "/café", r.path
     assert_equal 3, r.body.bytesize
+  end
+
+  # RFC 9112 3.2: Host is required in HTTP/1.1 and allowed once.
+  def test_host_field_required_once
+    pr = parser
+    assert_nil pr.parse("GET / HTTP/1.1\r\nAccept: */*\r\n\r\n".b, 0)
+    assert_equal 400, pr.status
+    pr2 = parser
+    assert_nil pr2.parse("GET / HTTP/1.1\r\nHost: a\r\nhOsT: b\r\n\r\n".b, 0)
+    assert_equal 400, pr2.status
+    pr3 = parser
+    assert_nil pr3.parse("GET / HTTP/1.0\r\nHost: a\r\nHost: b\r\n\r\n".b, 0)
+    assert_equal 400, pr3.status
+    refute_nil parser.parse("GET / HTTP/1.0\r\n\r\n".b, 0)
+    refute_nil parser.parse("GET / HTTP/1.1\r\nHOST: a\r\n\r\n".b, 0)
+    refute_nil parser.parse("GET / HTTP/1.1\r\nX-Host: a\r\nHosts: b\r\nHost:\r\n\r\n".b, 0) # an empty value is allowed
+    $rusp_require_host = false # RUSP_REQUIRE_HOST=0
+    refute_nil parser.parse("GET / HTTP/1.1\r\n\r\n".b, 0)
+    pr4 = parser
+    assert_nil pr4.parse("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n".b, 0)
+    assert_equal 400, pr4.status
+    $rusp_require_host = true
   end
 
   def test_header_lookup_is_case_insensitive_and_lazy

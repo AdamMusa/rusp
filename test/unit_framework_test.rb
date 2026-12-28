@@ -33,6 +33,7 @@ main << "require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/rusp/crypto/rsa").dump}\n" # test/unit/rsa_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/view/markdown").dump}\n" # test/unit/markdown_test.rb (and highlight, test/unit/highlight_test.rb)
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/web_push").dump}\n" # test/unit/web_push_test.rb
+main << "require_relative #{File.join(ROOT, "lib/rusp/offline/offline").dump}\n" # test/unit/offline_test.rb
 # Integrations' unit tests (lib/rusp/integrations/<name>/test/unit/*_test.rb)
 # with the files they test: what UNIT_FILES lists for each (clients only:
 # the unit program has no record layer).
@@ -73,7 +74,9 @@ File.write(src, main)
 bin = File.join(BUILD, "unit_tests")
 t0 = Time.now
 log = File.join(BUILD, "compile.log")
-ok = system(SPINEL, src, "-o", bin, "--incremental", out: log, err: log)
+# (a test build, as `rusp build` makes one: the master stays in Ruby, so
+# the tests run in this process and each shared region they map is new)
+ok = system(SPINEL, src, "-o", bin, "--incremental", "-D", "RUSP_LEAN_MASTER=false", out: log, err: log)
 unless ok
   $stderr.puts File.read(log).lines.reject { |l| l.include?("define_method") }.last(40).join
   abort "unit_framework_test: compilation failed (spinel #{src})"

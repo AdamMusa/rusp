@@ -41,9 +41,9 @@ module RuspCLI
   # --from DIR of `rusp check --fix` (the assets read from a directory).
   $rusp_toolchain_from = ""
 
-  # Whether a download may happen here: RUSP_OFFLINE=1 refuses every one.
+  # Whether a download may happen here: RUSP_NO_DOWNLOAD=1 refuses every one.
   def self.toolchain_offline?
-    ENV["RUSP_OFFLINE"].to_s == "1"
+    ENV["RUSP_NO_DOWNLOAD"].to_s == "1"
   end
 
   # Spinel and Fluxpinel for `why` (the command that needs them): the
@@ -64,7 +64,7 @@ module RuspCLI
     setup = toolchain_installer::Setup
     full, asset = tc.spinel_asset(rev, toolchain_installer.platform)
     if asset && have.empty? && !$rusp_build_spinel
-      die("Spinel #{rev[0, 12]} is not installed, and RUSP_OFFLINE=1 refuses the download (#{why} needs it)") if toolchain_offline?
+      die("Spinel #{rev[0, 12]} is not installed, and RUSP_NO_DOWNLOAD=1 refuses the download (#{why} needs it)") if toolchain_offline?
       loop do
         begin
           setup.spinel!(tc, rev, spinel_cache_root, "#{why} needs it (once per Spinel revision)", RUSP_VERSION,
@@ -145,7 +145,7 @@ module RuspCLI
       end
       return true if File.exist?(src)
       if toolchain_offline?
-        error_msg "SQLite is not installed, and RUSP_OFFLINE=1 refuses the download (#{why})"
+        error_msg "SQLite is not installed, and RUSP_NO_DOWNLOAD=1 refuses the download (#{why})"
         return false
       end
       return true if setup.sqlite_source!(tc, File.dirname(src), "no prebuilt SQLite fits this machine; it is compiled once (#{why})",
@@ -215,7 +215,7 @@ module RuspCLI
   #: (String, String) -> bool
   def self.install_first_party_gem(name, why)
     if toolchain_offline?
-      error_msg "#{name} #{RUSP_VERSION} is not installed, and RUSP_OFFLINE=1 refuses the download (#{why}): gem install #{name} -v #{RUSP_VERSION}"
+      error_msg "#{name} #{RUSP_VERSION} is not installed, and RUSP_NO_DOWNLOAD=1 refuses the download (#{why}): gem install #{name} -v #{RUSP_VERSION}"
       return false
     end
     setup = toolchain_installer::Setup

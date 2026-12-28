@@ -54,7 +54,15 @@ Nothing on the WebSocket path is looked up by name at run time.
   `rusp_perform_action(action, data)`, a `case` over the class's public
   methods that calls them directly (`when "speak" then speak(data)`,
   `else super`); `Rusp::Channel#rusp_perform_action` sends anything
-  else to `receive`. This replaces `CHANNEL_ACTIONS` + `send`.
+  else to `receive`. This replaces `CHANNEL_ACTIONS` + `send`. For the
+  actions whose code reads `data` only by key (`data["body"]`,
+  `data.key?("x")`) or hands it whole to `transmit` or `Rusp.broadcast`,
+  it also writes `rusp_perform_view(action, data)`: those run on a view
+  of the message's bytes (`Rusp::CableData`, round 7), and get the
+  parsed Hash wrapped in one when a message takes the generic path.
+* **Connection callback.** A connection class with no `connect` in its
+  chain gets `rusp_connects?` answering false; with nothing of the app's
+  to run at an upgrade, the handshake is answered in C (round 7).
 * **Connection class.** `Rusp.cable_connection { ApplicationConnection.new }`
   is generated when the app defines one; the default is a plain
   `Rusp::CableConnection`. This replaces `const_get("ApplicationConnection")`
@@ -73,10 +81,19 @@ Nothing on the WebSocket path is looked up by name at run time.
   end
 
   class BenchChannel < Rusp::Channel
-    def rusp_perform_action(action, data)
+    def rusp_perform_view(action, data)
       case action
       when "echo" then echo(data)
       when "broadcast" then broadcast(data)
+      else return false
+      end
+      true
+    end
+
+    def rusp_perform_action(action, data)
+      case action
+      when "echo" then echo(Rusp::CableData.wrap(data))
+      when "broadcast" then broadcast(Rusp::CableData.wrap(data))
       else super(action, data)
       end
     end
@@ -702,7 +719,138 @@ handshake is still parsed and answered in Ruby (the request, its
 headers, the 101): that is most of the 90,000 instructions per connection
 between Rusp and C.
 
+## Round 7 (2026-12-26): the handshake and a message's data in C
+
+Round 6 left two things in Ruby that C does not pay for: the upgrade
+handshake (the request parsed, its headers looked up one by one, the 101
+assembled from Strings, a connection object built and dropped) and, per
+message, the Hash the action receives and `transmit` serializing it entry
+by entry. Both are C now, and the app-facing API is unchanged.
+
+**The handshake.** An app with no `connect` of its own (no connection
+class, or one without `connect` anywhere in its chain: `rusp build`
+generates `rusp_connects?` false for it) has nothing of the app's to run
+at an upgrade, so the first read of a connection goes to
+`WsNative.rusp_ws_hs` straight from the read buffer. It takes the request
+only whole and only as strictly as `HttpGuard` takes heads -- `GET`, a
+cable path, HTTP/1.1, field lines `token ":" value CRLF` with no control
+bytes, each handshake header once, no body framing, nothing pipelined
+behind it, an Origin that is absent or the request's own Host -- and then
+writes the 101 (SHA-1 and base64 in C) and the welcome as the socket's
+first output and opens the socket; no String, `Request` or `Connection`
+work is left but dropping the accepted connection's object. Anything else
+answers 0 and changes nothing: the bytes go the Ruby way, which answers
+its errors (the 400s, the 403 of a foreign Origin) as before. The kept
+request head (target and headers but `Upgrade`, `Connection`,
+`Sec-WebSocket-*`) is on the C side too, interned and refcounted (4 bytes
+per descriptor for its id), and becomes a String only when a channel asks
+its connection for the request, cookies or session.
+
+**Placement.** An upgrade another worker is to answer leaves unparsed
+(checked by the same C function in a mode that opens nothing). Each
+worker's socket count is on the elastic board at once (it was published at
+the next tick, so a burst of upgrades read stale counts and sent sockets
+back and forth), and a socket stays where it was accepted while its
+worker holds at most the fewest plus twice the accept gate's slack. On a
+10,000-client burst that took the default configuration from ~190,000
+instructions per connection to within a few percent of
+`RUSP_WS_WORKERS=1`.
+
+**The heartbeat.** A socket opened since its slot's last heartbeat round
+skips that round: the client counts from its welcome, and the next round,
+one interval on, brings its first heartbeat -- as a server that pings
+every socket on one timer sends it. It was pinged alone half a second
+after its welcome (a write per connection that held a second).
+
+**Subscribe.** A subscribe whose identifier this loop knows is found by
+its escaped bytes in a C index (`WsNative.rusp_ws_known_sub`), so the
+command costs no String and no Hash lookup by name before `subscribed`
+runs.
+
+**A message's data.** The scanner already found the data object's bytes
+in the read buffer; now nothing else is made of them unless an action
+needs it. `Rusp::CableData` is a view of the scanned message: `data["k"]`
+decodes one value on the C side, and `transmit(data)` and
+`Rusp.broadcast(stream, data)` frame the JSON straight from the client's
+bytes into the socket's queue or the shared broadcast frame -- exactly
+what `JSON.generate` writes for the Hash (keys in first-seen order, a
+repeated key once with its last value, the HTML-safe escapes). One view
+per loop, pointed at each message in turn, so it is only for actions that
+cannot keep it: `rusp build` writes `Channel#rusp_perform_view` for the
+actions whose code reads `data` only by key (`data["body"]`,
+`data.key?("x")`) or hands it whole to `transmit` or `Rusp.broadcast`;
+every other action gets the Hash, as before. Strings are scanned eight
+bytes at a time (the scanner's and the writer's), and a socket's small
+queued frames are joined into one buffer and written with one `write`: on
+loopback a gather send of eight 150-byte frames costs the kernel ~2,000
+instructions more than a write of the same bytes.
+
+The parsers have fuzz targets of their own (`ruby test/fuzz/native.rb
+wshs wsdata`, ASan and UBSan): what the handshake takes is a head
+`rusp_head_parse` takes whole, the 101 it writes to a real socket carries
+the RFC's accept key, its kept head is the target and the kept lines; the
+JSON written from a view is byte for byte what a plain byte-by-byte writer
+gives, every lookup answers a key's last field, and tokens that do not
+describe the buffer are refused. The Spinel-compiled parsers fuzzer checks
+the view against the Hash and `JSON.generate` on every message the C
+scanner takes.
+
+Measured on a machine at load average 170-390 (other agents' work), three
+interleaved rounds per cell, medians, every process of a server counted,
+kernel included; "base" is the tree before this round, C the
+hand-written server, both in the same rounds.
+
+| | Base | Rusp | C |
+|---|--:|--:|--:|
+| Instructions per connect + subscribe + close (10,000, `wsload -mode hold`) | 229,928 | **135,750** | 141,263 |
+| ... with the workers forked before the cell (another set of rounds) | 236,403 | **132,250** | 145,624 |
+| System calls per connection | 15.1 | **10.2** | 12.8 |
+| Instructions per echo message (64 clients) | 67,192 | **63,460** | 66,906 |
+| System calls per echo message | 2.80 | 2.84 | 3.31 |
+| Instructions per delivery, fan-out to 100 | 8,549 | **6,535** | 6,882 |
+| Instructions per delivery, fan-out to 1,000 | 7,980 * | 7,281 | **7,247** |
+| System calls per delivery, fan-out to 100 / 1,000 | 0.38 / 0.37 * | **0.30 / 0.35** | 0.37 / 0.40 |
+| Footprint per idle socket (50,000 held, `scale_run.rb idle`, 20 s hold) | 0.30 KB | **0.19 KB** | 0.30 KB |
+
+\* From an earlier set of rounds the same evening (Rusp 7,595, C 6,800
+there): in these the base's workers stopped the moment the cell's sockets
+closed, before they were counted (the quiet-worker fix below), and two of
+its three fan-out-to-1,000 runs lost their counts.
+
+Rusp now retires fewer instructions than C per connection (4%), per
+echo message (5%) and per delivery to 100 subscribers (5%), and as many
+(within 0.5%) per delivery to 1,000; it makes fewer system calls in every
+cell (per connection: no `setsockopt`s per accept, the registration
+batched, no ping alone). An idle socket costs two thirds of what it costs
+C (the head is no Ruby String and no array slot any more, and fewer
+objects per connection leave the collector less headroom to keep). On a
+machine this loaded the three runs of one server spread by ~10% (C's
+echo: 60,225 to 78,669), so these are ties or narrow leads, not margins. The message and fan-out figures include what the cell costs the server's
+processes besides the messages -- the workers forked by the on-demand pool
+as the clients connect, the master -- which the single-process C server
+does not pay; counted per process, a worker's own fan-out delivery costs
+about what C's does (6,800 instructions at 1,000 subscribers in one run,
+C 6,200-7,000).
+
+**A worker that served WebSockets only** stopped the moment its last
+socket closed: its quiet seconds counted HTTP requests alone, so after a
+few seconds of messages it was "quiet", and the next burst of upgrades
+forked it again. A WebSocket's read and a delivery now count as work.
+
+**No leak:** ten minutes of connect, subscribe and close in batches of
+2,000, with 32-client echo runs alongside, against four workers: the
+server's footprint grew from 12.2 to 13.2 MB in the first four minutes
+(the collector's heap reaching its working size) and stayed at 13.2-13.3
+MB for the last six (each worker 2.6-2.7 MB).
+
+
 ## What still loses, and why
+
+Since round 7 a connection and an echo message cost Rusp about what they
+cost the hand-written C server (instructions, all processes) and an idle
+socket less; what is left of the gaps below is mostly placement (sockets
+spread over workers for throughput) and the on-demand pool's forks, which
+a single-process server does not have.
 
 As of round 4 (2026-12-25):
 

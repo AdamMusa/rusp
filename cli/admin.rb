@@ -145,10 +145,13 @@ module RuspCLI
   end
 
   def self.admin_sensitive?(name)
-    name.match?(/password|digest|token|secret|otp|api_key/)
+    name.match?(/password|digest|token|secret|otp|api_key|nonce/)
   end
 
+  # The admin is compiled in when config/routes.rb mounts it; an app that
+  # mounts no tool (cli/modules.rb) has it whenever app/admin has resources.
   def self.admin_used?
+    return tool_mounted?("admin") if tools_app?
     !Dir.glob("app/admin/**/*.rb").empty?
   end
 
@@ -819,6 +822,11 @@ module RuspCLI
     end
     code << "      nil\n    end\n  end\nend\n\n"
     code << "Rusp::Admin.rusp_register_resources\n\n"
+    if admin_routes_from_mount? # custom actions are permissions too ("products.publish")
+      resources.each do |r|
+        r.actions.each { |a| code << "Rusp::Authorization.permission #{(r.slug + "." + a[0].to_s).dump}, #{("Can " + a[1].to_s.downcase + " " + r.label.downcase).dump}\n" }
+      end
+    end
     # the controller
     ctrl_src = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
     has_user = ctrl_src.include?("def current_user") || ctrl_src.include?("include Authentication")
@@ -847,6 +855,11 @@ module RuspCLI
      %w[confirm_destroy confirm_destroy], %w[destroy destroy], %w[run_action member_action], %w[toggle toggle]].each do |pair|
       code << "  def #{pair[0]}\n    admin_#{pair[1]}\n  end\n\n"
     end
+    mounted = admin_routes_from_mount?
+    if mounted
+      code << "  rate_limit to: 10, within: 180, only: [:login_create]\n\n" if has_user
+      code << admin_mount_code(true, has_user) # login, logout, groups, permissions (cli/modules.rb)
+    end
     code << "end\n\n"
     routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
     if routes.include?("\"/sign_in\"")
@@ -855,16 +868,18 @@ module RuspCLI
     if routes.match?(/delete\s+"\/sign_out"/)
       code << "Rusp::Admin.sign_out_path \"/sign_out\" if Rusp::Admin.config.sign_out.empty?\n"
     end
-    code << "\nRusp.routes do\n"
-    [["get", "", "home"], ["get", "/search", "search"], ["get", "/audit", "audit"], ["get", "/audit/:id", "audit_entry"],
-     ["get", "/:resource", "index"], ["post", "/:resource", "create"], ["get", "/:resource/new", "new"],
-     ["get", "/:resource/export", "export"], ["get", "/:resource/lookup", "lookup"], ["post", "/:resource/bulk", "bulk"],
-     ["get", "/:resource/:id", "show"], ["get", "/:resource/:id/edit", "edit"], ["get", "/:resource/:id/delete", "confirm_destroy"],
-     ["patch", "/:resource/:id", "update"], ["put", "/:resource/:id", "update"], ["delete", "/:resource/:id", "destroy"],
-     ["post", "/:resource/:id/actions/:name", "run_action"], ["patch", "/:resource/:id/toggle/:field", "toggle"]].each do |rt|
-      code << "  #{rt[0]} Rusp::Admin.path + #{rt[1].to_s.dump}, to: \"rusp_admin##{rt[2]}\"\n"
+    unless mounted # (mounted: Rusp::Admin.rusp_mount draws them where config/routes.rb says)
+      code << "\nRusp.routes do\n"
+      [["get", "", "home"], ["get", "/search", "search"], ["get", "/audit", "audit"], ["get", "/audit/:id", "audit_entry"],
+       ["get", "/:resource", "index"], ["post", "/:resource", "create"], ["get", "/:resource/new", "new"],
+       ["get", "/:resource/export", "export"], ["get", "/:resource/lookup", "lookup"], ["post", "/:resource/bulk", "bulk"],
+       ["get", "/:resource/:id", "show"], ["get", "/:resource/:id/edit", "edit"], ["get", "/:resource/:id/delete", "confirm_destroy"],
+       ["patch", "/:resource/:id", "update"], ["put", "/:resource/:id", "update"], ["delete", "/:resource/:id", "destroy"],
+       ["post", "/:resource/:id/actions/:name", "run_action"], ["patch", "/:resource/:id/toggle/:field", "toggle"]].each do |rt|
+        code << "  #{rt[0]} Rusp::Admin.path + #{rt[1].to_s.dump}, to: \"rusp_admin##{rt[2]}\"\n"
+      end
+      code << "end\n"
     end
-    code << "end\n"
     File.write("build/admin.rb", code)
     resources.size
   end
@@ -878,6 +893,7 @@ module RuspCLI
   # ... and, after the models and controllers, app/admin, config/admin.rb
   # and the generated build/admin.rb.
   def self.admin_app(m, lib, root)
+    File.delete("build/admin.rb") if !admin_used? && File.exist?("build/admin.rb") # (no trace of a removed admin)
     return unless admin_used?
     ruby_files("app/admin").each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
     m << "require_relative #{File.join(root, "config/admin").dump}\n" if File.exist?("config/admin.rb")
@@ -961,7 +977,7 @@ module RuspCLI
                                "# Dashboard widgets:\n# Rusp::Admin.metric(\"#{admin_label(example.table)} today\") { #{example.cls}.where(\"created_at >= ?\", Time.now.utc.strftime(\"%Y-%m-%d\")).count }\n" \
                                "# Rusp::Admin.list(\"Newest\") { #{example.cls}.order(id: :desc).limit(5).map { |r| [r.id.to_s, \"/admin/#{example.table}/\#{r.id}\"] } }\n")
     end
-    say "\nAdmin resources are in app/admin. `rusp build`, then open /admin." unless picked.empty?
+    say "\nAdmin resources are in app/admin. `rusp build`, then open /admin." unless picked.empty? || $rusp_auth_quiet
   end
 
   def self.destroy_admin(name)

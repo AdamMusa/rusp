@@ -40,6 +40,16 @@ Digest = Rusp::Digest
 SecureRandom = Rusp::SecureRandom
 
 $rusp_stopping = false
+# A server-database app's worker count (rusp/record's default_workers):
+# grow past one worker per core only while it pays (ElasticControl), and
+# the boot banner's line about it.
+$rusp_db_grow = false
+$rusp_db_banner = ""
+# Stopping, but still serving for RUSP_DRAIN_DELAY_MS: the health check
+# answers 503 so load balancers stop sending (lib/rusp/server/server.rb).
+$rusp_draining = false
+# This binary carries TLS termination (lib/rusp/server/tls_server.rb sets it).
+$rusp_tls_built = false
 # Set by the event loop for the request it dispatches when it can retry
 # it: a write that meets SQLite's lock waits for it at most this many ms
 # (0: not at all), then unwinds the request (Rusp::WriteBusy,
@@ -52,12 +62,24 @@ $rusp_qc_on = false # the database layer's query cache is on (a controller actio
 $rusp_park_ticket = -1
 $rusp_jobs_waiting = false
 $rusp_reload = false
-$rusp_errors = 0 # errors logged by this process (a worker's error budget)
+$rusp_errors = 0 # errors logged by this process
+# Exceptions that escaped a connection's handling or the event loop (a
+# worker's error budget, EventLoop#budget_check). A request's own failure
+# (its 500) is not one: it is the client's answer, and a client can ask for
+# as many as it likes.
+$rusp_escapes = 0
 $rusp_hub_fd = -1
 $rusp_loop = nil
 
 module Rusp
   VERSION = "0.1.0.alpha4"
+  # Exit status of a boot refused for its configuration (a setting that
+  # does not parse; rusp/server/tls_server: a certificate or OpenSSL that
+  # cannot be loaded):
+  # EX_CONFIG, which the documented systemd unit does not restart on
+  # (RestartPreventExitStatus=78), so a bad deploy fails once instead of
+  # looping.
+  CONFIG_ERROR_STATUS = 78
   APP = App.new
   CONFIG = Config.new
 
@@ -89,6 +111,15 @@ module Rusp
   # end
   def self.routes(&block)
     APP.router.draw(&block)
+  end
+
+  # config/application.rb: Rusp.app_folders "components/*/app" -- more
+  # folders laid out like app/ (models/, controllers/, views/...): `rusp
+  # build` reads the literal globs and compiles their code with app/'s, and
+  # loads the config/routes.rb beside each. packs/*/app needs no line.
+  # Nothing happens at run time.
+  def self.app_folders(*globs)
+    nil
   end
 
   # config/app.rb: Rusp.storage_service :gcs (or :disk, :s3, :azure...)
@@ -200,6 +231,13 @@ module Rusp
     Native.rusp_ncpu
   end
 
+  # The boot log's line about a server database (rusp/record): where it
+  # is, how many workers, whether queries park.
+  #: (Rusp::Config) -> String
+  def self.db_banner(cfg)
+    $rusp_db_banner
+  end
+
   def self.jobs_enabled?
     false
   end
@@ -307,6 +345,13 @@ module Rusp
     raise Crash, reason.to_s
   end
 
+  # An exception that got past the handling of its connection, or out of
+  # the event loop: logged, and counted against the worker's error budget.
+  def self.log_escape(e, context)
+    $rusp_escapes += 1
+    log_error(e, context)
+  end
+
   def self.log_error(e, context)
     $rusp_errors += 1
     Telemetry.error_seen(e, context) if $rusp_telemetry # telemetry hook: grouped errors, failed trace
@@ -374,14 +419,22 @@ module Rusp
   # how to stop.
   def self.boot_log(cfg)
     Rusp.check_secret
-    shape = "#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes"
     if Rusp.env.development? && !Logging.json? && ENV["RUSP_OLD_PIDS"].to_s.empty?
-      puts "* Rusp #{VERSION} (#{shape})\n*  Environment: #{Rusp.env}\n*          PID: #{Native.rusp_getpid}\n" \
+      puts "* Rusp #{VERSION} (#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)\n" \
+           "*  Environment: #{Rusp.env}\n*          PID: #{Native.rusp_getpid}\n" \
            "* Listening on http://#{cfg.host}:#{cfg.port}\nUse Ctrl-C to stop"
     else
-      log("Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} (#{shape})")
+      log(boot_line(cfg))
     end
+    b = Rusp.db_banner(cfg)
+    log(b) unless b.empty?
     $stdout.flush
+  end
+
+  #: (Rusp::Config) -> String
+  def self.boot_line(cfg)
+    "Rusp #{VERSION} listening on http://#{cfg.host}:#{cfg.port} " \
+      "(#{[cfg.workers, 1].max} worker(s) x #{cfg.threads} event loops, #{APP.router.routes.size} routes)"
   end
 
   def self.run(port: nil, host: nil)
@@ -399,11 +452,25 @@ module Rusp
     end
     cfg.port = port unless port.nil?
     cfg.host = host unless host.nil?
+    # A certificate given to a binary without TLS would be served as plain
+    # HTTP by an operator who believes TLS is on. (db: commands run in the
+    # tasks binary with the server's environment: not refused there.)
+    if !$rusp_tls_built && (!ENV["RUSP_TLS_CERT"].to_s.empty? || !ENV["RUSP_TLS_KEY"].to_s.empty?) &&
+       ARGV.none? { |a| a.to_s.start_with?("db:") }
+      cfg.errors << "this binary was built without TLS; rebuild with RUSP_TLS=1 (or config.tls_certificate), or unset RUSP_TLS_CERT"
+    end
+    unless cfg.errors.empty?
+      # (before anything starts: a reload's --check fails too, and the
+      # running version keeps serving)
+      cfg.errors.each { |e| log("cannot start: #{e}") }
+      exit(CONFIG_ERROR_STATUS)
+    end
     return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
     dev = ENV["RUSP_ENV"] == "development"
     # RUSP_LOG / RUSP_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default
     APP.log_requests = ENV["RUSP_LOG"] == "1" || (dev && ENV["RUSP_LOG"] != "0")
     APP.show_exceptions = ENV["RUSP_SHOW_EXCEPTIONS"] == "1" || (dev && ENV["RUSP_SHOW_EXCEPTIONS"] != "0")
+    Rusp.credentials_boot_check # config.require_master_key: no key, no boot
     APP.boot!
     if !RUSP_WEBSOCKETS && APP.cable_enabled
       # (rusp build found no `cable` route in the program's sources)
@@ -415,6 +482,18 @@ module Rusp
     # (boot_log): the first log line costs ~0.5 ms (local time zone, the
     # secrets filter) that need not delay the first response.
     serving = !(ARGV.include?("--check") || ARGV.include?("routes") || ARGV[0] == "config" || ARGV.include?("db:migrate") || Maintenance.command?(ARGV))
+    # No secret in production: refuse to serve (and a reload's --check
+    # refuses the new program), as sessions, signed cookies and tokens
+    # signed with a secret made at boot break on every restart.
+    # (db: commands and a static export sign nothing that outlives them.)
+    if (serving || ARGV.include?("--check")) && ARGV.none? { |a| a.to_s.start_with?("db:") } && ARGV[0] != "export" &&
+       Rusp.secret_missing?
+      log("cannot start: SECRET_KEY_BASE is not set for the #{ENV["RUSP_ENV"] || "production"} environment. Set SECRET_KEY_BASE " \
+          "to 64 or more random hex characters (openssl rand -hex 64), or secret_key_base in the encrypted credentials " \
+          "(config/credentials.yml.enc with RUSP_MASTER_KEY); SECRET_KEY_BASE_DUMMY=1 uses a random one per boot (for tests " \
+          "and benchmarks: sessions and signed cookies do not survive a restart)")
+      exit(CONFIG_ERROR_STATUS)
+    end
     if serving
       Rusp.secret
     else
