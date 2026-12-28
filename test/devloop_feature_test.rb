@@ -244,7 +244,9 @@ class DevLoopTest < Minitest::Test
     wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
     File.write(CONTROLLER, GOOD.sub("@blog = Blog.new\n", "@blog = Blog.new\n    def qa_marker(\n")) # (in a method body: the file keeps its shape)
     wait_for("the boot error") { live["state"].include?("boot.txt") }
-    assert_equal "500", get("/blogs").code
+    r = get("/blogs")
+    assert_equal "500", r.code
+    assert_equal 2, r.body.scan("The new code does not boot").size, "the title once on the page (and in <title>)"
     File.write(CONTROLLER, GOOD)
     wait_for("the boot error cleared") { live["state"].empty? }
     r = get("/blogs")
@@ -252,5 +254,28 @@ class DevLoopTest < Minitest::Test
     assert_match "text/html", r["content-type"]
     refute File.exist?(File.join(APP, "tmp/rusp_dev/boot.txt"))
     refute File.exist?(File.join(APP, "tmp/rusp_dev/build.txt"))
+  end
+
+  # The dashboard names the app by its folder (the interpreter runs
+  # build/main.rb) and shows no binary size: there is no binary.
+  def test_l_the_dashboard_names_the_app
+    sh(RUSP, "admin:create", "dash@example.com", "--password", "dash-horse-9") # (the dashboard asks for an admin)
+    cookies = {}
+    call = lambda do |req|
+      req["Cookie"] = cookies.map { |k, v| "#{k}=#{v}" }.join("; ") unless cookies.empty?
+      res = Net::HTTP.start("127.0.0.1", PORT, read_timeout: 60) { |h| h.request(req) }
+      Array(res.get_fields("set-cookie")).each { |c| k, v = c.split(";", 2)[0].split("=", 2); cookies[k] = v }
+      res
+    end
+    login = call.call(Net::HTTP::Get.new("/admin/login"))
+    post = Net::HTTP::Post.new("/admin/login")
+    post.set_form_data("email" => "dash@example.com", "password" => "dash-horse-9",
+                       "authenticity_token" => login.body[/name="authenticity_token" value="([^"]+)"/, 1].to_s)
+    assert_equal "303", call.call(post).code
+    r = call.call(Net::HTTP::Get.new("/dashboard"))
+    assert_equal "200", r.code, r.body[0, 500]
+    assert_includes r.body, "<h1>blogapp</h1>"
+    refute_includes r.body, "main.rb"
+    refute_includes r.body, ">Binary<"
   end
 end

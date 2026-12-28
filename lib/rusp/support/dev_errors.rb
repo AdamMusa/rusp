@@ -121,7 +121,8 @@ module Rusp
     # and their heading. A caller adds what it injects (a script) itself.
     #: (String, String, String, String, String, Array[String], String) -> String
     def self.debug_page(title, message, where, code_html, suggestion, trace, trace_label)
-      out = +"<section class=\"detail\" aria-labelledby=\"what\">\n<h2 id=\"what\">#{h(where.empty? ? title : where)}</h2>\n"
+      # the title is the page heading already: the section says where, when known
+      out = where.empty? ? +"<section class=\"detail\">\n" : +"<section class=\"detail\" aria-labelledby=\"what\">\n<h2 id=\"what\">#{h(where)}</h2>\n"
       out << "<p class=\"msg\">#{h(message)}</p>\n"
       out << "<p class=\"tip\">#{h(suggestion)}</p>\n" unless suggestion.empty?
       out << "<pre><code>#{code_html}</code></pre>\n" unless code_html.empty?

@@ -145,10 +145,14 @@ module RuspCLI
     say "  " + dim(glyph("╰", "+") + h * (w + 3) + glyph("╯", "+"))
   end
 
-  # The end of `rusp new`: what was made, then what to run next.
+  # The end of `rusp new`: what was made, then what to run next (not when
+  # another command, `rusp convert`, starts from a new app: it says its own).
+  $rusp_new_summary_quiet = false
+
   #: (String, String, Array[String]) -> void
   def self.new_summary(name, mode, steps)
     toolchain_new_app # the database adapter, the first time (cli/toolchain.rb)
+    return if $rusp_new_summary_quiet
     lock = File.exist?("rusp.lock") ? File.read("rusp.lock")[/^spinel (\S+)/, 1].to_s : ""
     say ""
     say "  #{result_mark(true)}Created #{paint(name, "bold")}, a Rusp #{RUSP_VERSION} #{mode}app" +

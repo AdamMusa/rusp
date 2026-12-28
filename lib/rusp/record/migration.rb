@@ -1065,7 +1065,12 @@ module Rusp
     def say(msg, sub = false)
       return nil unless @verbose
       line = (sub ? "   -> " : "-- ") + msg.to_s
-      $rusp_migrate_say ? puts(line) : Rusp.log(line)
+      if $rusp_migrate_say
+        puts(line)
+        $stdout.flush
+      else
+        Rusp.log(line)
+      end
       nil
     end
 
@@ -1086,13 +1091,17 @@ module Rusp
       @op_depth += 1
       return -1.0 if @op_depth > 1 || @recording || !@verbose || !$rusp_migrate_say
       puts "-- #{desc}"
+      $stdout.flush
       Time.now.to_f
     end
 
     #: (Float) -> void
     def rusp_op_end(t0)
       @op_depth -= 1
-      puts "   -> #{format("%.4f", Time.now.to_f - t0)}s" if t0 >= 0.0
+      if t0 >= 0.0
+        puts "   -> #{format("%.4f", Time.now.to_f - t0)}s"
+        $stdout.flush
+      end
       nil
     end
 
@@ -1620,9 +1629,12 @@ module Rusp
     $stdout.flush
   end
 
+  # (Flushed: the statements' log lines go to standard error, unbuffered,
+  # and come after their banner and operation lines.)
   #: (String) -> void
   def self.migration_banner(text)
     puts "== #{text} #{"=" * [0, 75 - text.length].max}"
+    $stdout.flush
   end
 
   # [{ "version" => 2026..., "name" => "create books", "status" => "up" }, ...]

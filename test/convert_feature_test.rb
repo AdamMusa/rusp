@@ -222,6 +222,10 @@ class ConvertTest < Minitest::Test
     assert_match "cd #{DEST}", REPORT
     assert_match(/\d+ files converted automatically/, OUT)
     assert_match "rusp build: builds", OUT
+    # one set of next steps, the conversion's, at the end (not the new app's)
+    refute_match "generate scaffold", OUT
+    refute_match(/Created \S+, a Rusp/, OUT)
+    assert_match(/Report: .*CONVERSION\.md\n\n.*Next steps.*\n.*cd #{Regexp.escape(DEST)} .*\n.*bin\/rusp db:migrate .*\n.*bin\/rusp server /, OUT)
   end
 
   def test_f_it_builds_and_serves
