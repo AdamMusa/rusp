@@ -109,7 +109,7 @@ module Up
     end
     tc1 = JSON.parse(File.read(File.join(built, "toolchain.json")))
     tc1["version"] = V1
-    Dir.glob(File.join(built, "*.tar.gz")).each { |f| FileUtils.cp(f, v1) && FileUtils.cp(f, v2) }
+    Dir.glob(File.join(built, "*.tar.gz")).each { |f| [v1, v2].each { |d| FileUtils.cp(f, d) } }
     publish(v1, tc1)
     tc2 = JSON.parse(JSON.generate(tc1))
     tc2["version"] = V2
