@@ -82,6 +82,7 @@ module Rusp
       long rusp_lm_handoff_drop(void);
       extern char *rusp_lm_arena;
       long rusp_now_ms(void);
+      void rusp_gmtime(long t, struct tm *g);
       /* supervision.rb */
       long rusp_sv_init(long base, long stall_ms, long telemetry, long crash, long dbst, long retire, long recycle, long poison, long memcap);
       long rusp_sv_g_add(const char *name, long strategy, long maxr, long within_ms, long cooldown_ms, long parent, long level, long floor);
@@ -181,11 +182,12 @@ module Rusp
       }
 
       /* ---- local time for its log lines, from the TZ rule ----
-         The first localtime_r of a process costs ~0.6 M instructions (the
-         time zone set up), a fifth of what the master does on a start. The
-         environment's TZ is a POSIX rule by then (memory.rb turns a zone
+         The first localtime_r (or gmtime_r) of a process loads a zone file,
+         ~0.85 M instructions, a sixth of what the master does on a start.
+         The environment's TZ is a POSIX rule by then (memory.rb turns a zone
          into one), which this reads itself: a fixed offset, or standard and
-         daylight time with "Mm.w.d[/time]" changes. Anything else: localtime_r. */
+         daylight time with "Mm.w.d[/time]" changes, the fields then from
+         rusp_gmtime. Anything else: localtime_r. */
       typedef struct { int ok, dst; long std_off, dst_off; int sm, sw, sd, em, ew, ed; long st, et; } lm_tzr;
       static lm_tzr lm_tz;
       static int lm_tz_read;
@@ -253,7 +255,7 @@ module Rusp
         if (!lm_tz_read) lm_tz_parse();
         if (!lm_tz.ok) return 0;
         if (!lm_tz.dst) { *off = lm_tz.std_off; return 1; }
-        struct tm g; time_t lt = now + lm_tz.std_off; gmtime_r(&lt, &g);
+        struct tm g; rusp_gmtime((long)(now + lm_tz.std_off), &g);
         long y = g.tm_year + 1900;
         long a = lm_tz_when(y, lm_tz.sm, lm_tz.sw, lm_tz.sd, lm_tz.st, lm_tz.std_off);
         long b = lm_tz_when(y, lm_tz.em, lm_tz.ew, lm_tz.ed, lm_tz.et, lm_tz.dst_off);
@@ -272,7 +274,7 @@ module Rusp
         int n;
         if (lm_log_json) {
           struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
-          struct tm tm; time_t t = ts.tv_sec; gmtime_r(&t, &tm);
+          struct tm tm; rusp_gmtime((long)ts.tv_sec, &tm);
           char esc[4200]; size_t k = 0;
           for (const char *p = msg; *p && k < sizeof esc - 8; p++) {
             unsigned char c = (unsigned char)*p;
@@ -287,7 +289,7 @@ module Rusp
                        (long)getpid(), esc);
         } else {
           time_t t = time(NULL); struct tm tm; long off;
-          if (lm_utc_offset(t, &off)) { time_t lt = t + off; gmtime_r(&lt, &tm); } else localtime_r(&t, &tm);
+          if (lm_utc_offset(t, &off)) rusp_gmtime((long)(t + off), &tm); else localtime_r(&t, &tm);
           const char *tag = lvl == 1 ? "" : lvl == 2 ? "WARN " : lvl == 3 ? "ERROR " : "DEBUG ";
           n = snprintf(out, sizeof out, "%02d:%02d:%02d [rusp %ld] %s%s\\n", tm.tm_hour, tm.tm_min, tm.tm_sec, (long)getpid(), tag, msg);
         }

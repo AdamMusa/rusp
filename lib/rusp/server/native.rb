@@ -1004,16 +1004,33 @@ module Rusp
       #endif
       }
 
-      /* The HTTP Date (RFC 1123, GMT) of this second, from gmtime_r alone:
-         Time#httpdate set the process's time zone up on its first call
-         (~0.6 M instructions of each worker's start) for a time in GMT. */
+      /* UTC calendar fields of a second, by arithmetic: the first gmtime_r
+         (or localtime_r) of a process loads a zone file (~0.85 M
+         instructions, a sixth of the master's whole start). Days to a
+         civil date as in the proleptic Gregorian calendar; tm_isdst 0. */
+      void rusp_gmtime(long t, struct tm *g) {
+        long days = t / 86400, rem = t % 86400;
+        if (rem < 0) { rem += 86400; days--; }
+        memset(g, 0, sizeof *g);
+        g->tm_hour = (int)(rem / 3600); g->tm_min = (int)(rem % 3600 / 60); g->tm_sec = (int)(rem % 60);
+        g->tm_wday = (int)((days % 7 + 11) % 7); /* (1970-01-01 was a Thursday) */
+        long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097;
+        long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        long mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9, y = yoe + era * 400 + (m <= 2);
+        g->tm_year = (int)(y - 1900); g->tm_mon = (int)(m - 1); g->tm_mday = (int)d;
+        g->tm_yday = (int)(doy >= 306 ? doy - 306 : doy + 59 + ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+      }
+
+      /* The HTTP Date (RFC 1123, GMT) of this second, without libc's zone
+         set-up (rusp_gmtime): Time#httpdate paid it on each worker's first
+         answer. */
       static const char *const rusp_wday[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
       static const char *const rusp_mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
       const char *rusp_http_date(void) {
         static char out[40];
         time_t t = time(NULL);
         struct tm g;
-        gmtime_r(&t, &g);
+        rusp_gmtime((long)t, &g);
         snprintf(out, sizeof out, "%s, %02d %s %04d %02d:%02d:%02d GMT", rusp_wday[g.tm_wday], g.tm_mday, rusp_mon[g.tm_mon],
                  g.tm_year + 1900, g.tm_hour, g.tm_min, g.tm_sec);
         return out;
