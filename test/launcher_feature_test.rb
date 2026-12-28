@@ -121,7 +121,7 @@ class LauncherTest < Minitest::Test
     end
     script = <<~'RUBY'
       launcher = ARGV[0]
-      src = File.read(launcher, encoding: "UTF-8").sub(/^RuspLauncher\.main\(ARGV\)\s*\z/, "")
+      src = File.read(launcher, encoding: "UTF-8").sub(/^RuspLauncher\.main\(ARGV(\.dup)?\)\s*\z/, "")
       eval(src, TOPLEVEL_BINDING, launcher)
       RuspLauncher.turbo_edits(ARGV[1]).each { |f, _, text| print("== #{f}\n#{text}") }
     RUBY
