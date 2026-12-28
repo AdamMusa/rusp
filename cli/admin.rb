@@ -869,7 +869,7 @@ module RuspCLI
       code << "Rusp::Admin.sign_out_path \"/sign_out\" if Rusp::Admin.config.sign_out.empty?\n"
     end
     unless mounted # (mounted: Rusp::Admin.rusp_mount draws them where config/routes.rb says)
-      code << "\nRusp.routes do\n"
+      code << "\nRusp.routes do\n  cable Rusp::Admin.path + \"/cable\"\n" # the panel's live view (Rusp::ToolLive)
       [["get", "", "home"], ["get", "/search", "search"], ["get", "/audit", "audit"], ["get", "/audit/:id", "audit_entry"],
        ["get", "/:resource", "index"], ["post", "/:resource", "create"], ["get", "/:resource/new", "new"],
        ["get", "/:resource/export", "export"], ["get", "/:resource/lookup", "lookup"], ["post", "/:resource/bulk", "bulk"],

@@ -19,7 +19,8 @@ module Rusp
         o << "<link rel=\"stylesheet\" href=\"" << Admin.h(Rusp.asset_path("/rusp-admin.css")) << "\">"
         o << "<script src=\"" << Admin.h(Rusp.asset_path("/rusp-admin.js")) << "\" defer></script>"
         o << "<script src=\"" << Admin.h(Rusp.asset_path("/rusp.js")) << "\" defer></script>"
-        o << "</head><body><a class=\"skip\" href=\"#main\">Skip to content</a>"
+        o << "<meta name=\"action-cable-url\" content=\"" << Admin.h(Admin.url("cable")) << "\">"
+        o << "</head><body>" << ToolLive.root_open("admin", Admin.path) << "<a class=\"skip\" href=\"#main\">Skip to content</a>"
         o << "<input type=\"checkbox\" id=\"adm-nav\" class=\"nav-toggle\" aria-hidden=\"true\" tabindex=\"-1\">"
         o << "<div class=\"shell\"><aside class=\"side\" aria-label=\"Admin navigation\">"
         o << "<a class=\"brand\" href=\"" << Admin.h(Admin.url) << "\">" << Admin.h(cfg.brand) << "</a>"
@@ -70,7 +71,7 @@ module Rusp
         o << "<div class=\"flash ok\" role=\"status\">" << Admin.h(n) << "</div>" unless n.nil? || n.to_s.empty?
         o << "<div class=\"flash err\" role=\"alert\">" << Admin.h(a) << "</div>" unless a.nil? || a.to_s.empty?
         o << body
-        o << "</main></div></div></body></html>\n"
+        o << "</main></div></div>" << ToolLive.root_close << "</body></html>\n"
         o
       end
 
@@ -492,13 +493,14 @@ module Rusp
         f = FormBuilder.new(self, rec, res.param_key)
         heading = persisted ? "Edit " + res.title_of(rec) : "New " + res.singular.downcase
         o = +"<div class=\"head\"><h1>" + Admin.h(heading) + "</h1></div>"
-        o << "<form class=\"edit\" method=\"post\" action=\"" + Admin.h(action) + "\" enctype=\"multipart/form-data\" novalidate>"
+        files = res.fields_for(res.form_fields).any? { |fld| fld.file? }
+        o << "<form class=\"edit\" method=\"post\" action=\"" + Admin.h(action) + "\"" + (files ? " enctype=\"multipart/form-data\"" : "") + " novalidate data-rusp-validate>"
         o << adm_token
         o << "<input type=\"hidden\" name=\"_method\" value=\"patch\">" if persisted
         if res.lock_version
           o << "<input type=\"hidden\" name=\"" << Admin.h(res.param_key + "[lock_version]") << "\" value=\"" << Admin.h(rec.rusp_admin_text("lock_version")) << "\">"
         end
-        msgs = rec.errors.full_messages + extra_errors
+        msgs = @adm_validating ? extra_errors : rec.errors.full_messages + extra_errors # (checked as typed: each field's own, below)
         unless msgs.empty?
           o << "<div class=\"errors\" role=\"alert\" tabindex=\"-1\" data-focus><p>" << msgs.size.to_s << (msgs.size == 1 ? " error" : " errors") << " prohibited this " << Admin.h(res.singular.downcase) << " from being saved:</p><ul>"
           msgs.each { |m| o << "<li>" << Admin.h(m) << "</li>" }
@@ -564,8 +566,12 @@ module Rusp
           end
           o << "<small class=\"hint\" id=\"" << Admin.h(hint) << "\">" << Admin.h(fld.help) << "</small>" unless hint.empty?
         end
-        o << f.error(col).to_s
-        o << f.error(fld.name).to_s if fld.name != col
+        if @adm_validating # shown once the field was used (rusp-feedback-for)
+          o << "<div rusp-feedback-for=\"" << Admin.h(res.param_key + "[" + col + "]") << "\">" << f.error(col).to_s << "</div>"
+        else
+          o << f.error(col).to_s
+          o << f.error(fld.name).to_s if fld.name != col
+        end
         o << "</div>"
         o
       end

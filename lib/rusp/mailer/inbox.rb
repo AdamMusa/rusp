@@ -12,8 +12,10 @@
 # job runner and from any worker lands in the same place. The pages list
 # the messages (newest first) and show each one as HTML (in a sandboxed
 # frame), as text, as its raw RFC 5322 source, with its attachments; a
-# message or the whole inbox can be deleted. The list refreshes by itself
-# when a new message arrives (the page polls <path>/poll every 2 seconds).
+# message or the whole inbox can be deleted. The page is a live view
+# (Rusp::ToolLive): a message delivered by any process (a worker, the job
+# runner) appears in every open inbox at once, and the message, its
+# HTML/text/source tabs and deletes change in place, without page loads.
 #
 # `rusp build` compiles this file into development builds only, when the
 # routes mount Rusp::Mailbox: a release binary never contains it. Even
@@ -71,6 +73,7 @@ module Rusp
       tmp = File.join(d, "." + id + ".tmp")
       File.write(tmp, JSON.generate(rec))
       File.rename(tmp, File.join(d, id + ".json")) # whole files only: a reader never sees half a message
+      ToolLive.changed("mail", id) # open inboxes show it
       id
     end
 
@@ -121,6 +124,7 @@ module Rusp
       f = File.join(MailInbox.dir, id + ".json")
       return false unless File.exist?(f)
       File.delete(f)
+      ToolLive.changed("mail", id)
       true
     end
 
@@ -139,6 +143,7 @@ module Rusp
       p = Rusp.tool_path(env.empty? ? at : env, "/mail")
       PATH[0] = p
       return if ENV["RUSP_MAIL_INBOX"] == "0"
+      r.cable p + "/cable" # the inbox's live view (Rusp::ToolLive)
       r.get p, to: "rusp_mailbox#index"
       r.get p + "/poll", to: "rusp_mailbox#poll"
       r.post p + "/clear", to: "rusp_mailbox#clear"
@@ -196,12 +201,13 @@ module Rusp
             "button{background:#3a3a3c;color:#f2f2f7;border-color:#48484a}button.danger{color:#ff8a80}a{color:#8ab4ff}.list a{color:inherit}}"
 
     # The page: the list on the left, the selected message (if any) on the right.
-    #: (Array[String], Hash[String, String]?, String, String, String) -> String
-    def self.page_html(ids, msg, tab, csrf, nonce)
+    #: (Array[String], Hash[String, String]?, String, String) -> String
+    def self.page_html(ids, msg, tab, csrf)
       base = MailInbox.path
       sel = msg.nil? ? "" : msg["id"].to_s
       o = +"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-      o << "<meta name=\"robots\" content=\"noindex\"><title>Mail (#{ids.size})</title><style>#{STYLE}</style></head><body>"
+      o << "<meta name=\"robots\" content=\"noindex\"><title>Mail (#{ids.size})</title><style>#{STYLE}</style>#{ToolLive.head_tags(base)}</head><body>"
+      o << ToolLive.root_open("mail", base)
       o << "<header><b>Mail</b><span class=\"n\">#{ids.size} message(s), development only</span>"
       unless ids.empty?
         o << "<form method=\"post\" action=\"#{h(base)}/clear\" onsubmit=\"return confirm('Delete every message?')\">"
@@ -221,12 +227,7 @@ module Rusp
       else
         o << MailInbox.message_html(msg, tab, csrf)
       end
-      o << "</section></div>"
-      latest = ids.empty? ? "" : ids[0].to_s
-      o << "<script nonce=\"#{h(nonce)}\">(function(){var latest=#{JSON.quote(latest)};setInterval(function(){" \
-           "fetch(#{JSON.quote(base + "/poll")},{headers:{Accept:'application/json'}}).then(function(r){return r.json()})" \
-           ".then(function(d){if(d.latest!==latest){location.reload()}}).catch(function(){})},2000)})()</script>"
-      o << "</body></html>"
+      o << "</section></div>" << ToolLive.root_close << "</body></html>"
       o
     end
 
@@ -284,8 +285,7 @@ module Rusp
         @inbox_messages = ids
         return render("rusp_mailbox/index") if rusp_view?("rusp_mailbox/index")
         response.headers["Cache-Control"] = "no-store"
-        render html: MailInbox.page_html(ids, ids.empty? ? nil : MailInbox.message(ids[0].to_s), "#{params[:tab]}", "#{form_authenticity_token}",
-                                    "#{content_security_policy_nonce}")
+        render html: MailInbox.page_html(ids, ids.empty? ? nil : MailInbox.message(ids[0].to_s), "#{params[:tab]}", "#{form_authenticity_token}")
       end
 
       def inbox_show
@@ -295,7 +295,7 @@ module Rusp
         @inbox_messages = MailInbox.message_ids
         return render("rusp_mailbox/show") if rusp_view?("rusp_mailbox/show")
         response.headers["Cache-Control"] = "no-store"
-        render html: MailInbox.page_html(MailInbox.message_ids, m, "#{params[:tab]}", "#{form_authenticity_token}", "#{content_security_policy_nonce}")
+        render html: MailInbox.page_html(MailInbox.message_ids, m, "#{params[:tab]}", "#{form_authenticity_token}")
       end
 
       # The HTML part on its own, for the sandboxed frame: no scripts,

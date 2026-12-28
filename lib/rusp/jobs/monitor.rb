@@ -18,7 +18,10 @@
 #
 # Everything goes through Rusp::Jobs' public functions (list, find,
 # queue_stats, retry_job, ...). Every change is a POST with the session's
-# CSRF token. `rusp build` compiles this file in only when the routes
+# CSRF token. The pages are a live view (Rusp::ToolLive): counts, queues and
+# the job lists change in place as jobs are enqueued, run, fail and finish
+# (the runner and the workers broadcast: Jobs.rusp_changed), tabs and job
+# pages open without page loads, and retry, discard and pause run in place. `rusp build` compiles this file in only when the routes
 # mount Rusp::Jobs.
 require_relative "../routing/mounts"
 
@@ -45,6 +48,7 @@ module Rusp
       PATH[0] = p
       return if ENV["RUSP_JOBS_MONITOR"] == "0"
       Rusp.tool_warn_public("the job monitor", p, "config.jobs.public") if JobsMonitor.public?
+      r.cable p + "/cable" # the monitor's live view (Rusp::ToolLive)
       r.get p, to: "rusp_jobs#index"
       r.get p + "/data", to: "rusp_jobs#data"
       r.get p + "/recurring", to: "rusp_jobs#recurring"
@@ -104,10 +108,11 @@ module Rusp
     def self.layout(title, current, body)
       base = JobsMonitor.path
       o = +"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-      o << "<meta name=\"robots\" content=\"noindex\"><title>#{h(title)} · Jobs</title><style>#{STYLE}</style></head><body><header><b>Jobs</b>"
+      o << "<meta name=\"robots\" content=\"noindex\"><title>#{h(title)} · Jobs</title><style>#{STYLE}</style>#{ToolLive.head_tags(base)}</head><body>"
+      o << ToolLive.root_open("jobs", base) << "<header><b>Jobs</b>"
       o << "<a#{current == "jobs" ? " class=\"on\"" : ""} href=\"#{h(base)}\">Queues and jobs</a>"
       o << "<a#{current == "recurring" ? " class=\"on\"" : ""} href=\"#{h(base)}/recurring\">Recurring</a>"
-      o << "</header><main>#{body}</main></body></html>"
+      o << "</header><main>#{body}</main>" << ToolLive.root_close << "</body></html>"
       o
     end
 
@@ -335,40 +340,82 @@ module Rusp
       def jobs_retry
         id = "#{params[:id]}"
         ok = id.match?(/\A\d+\z/) && Jobs.retry_job(id.to_i)
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path + "/jobs/" + id, notice: ok ? "Job #{id} queued again." : "Job #{id} is not a failed job."
       end
 
       def jobs_discard
         id = "#{params[:id]}"
         ok = id.match?(/\A\d+\z/) && Jobs.discard_job(id.to_i)
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path, notice: ok ? "Job #{id} discarded." : "Job #{id} could not be discarded (running or gone)."
       end
 
       def jobs_retry_all
         n = Jobs.retry_all_failed("#{params[:queue]}")
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path + "?state=ready", notice: "#{n} failed job(s) queued again."
       end
 
       def jobs_discard_all
         n = Jobs.discard_all_failed("#{params[:queue]}")
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path + "?state=failed", notice: "#{n} failed job(s) discarded."
       end
 
       def jobs_pause
         q = "#{params[:queue]}"
         Jobs.pause_queue(q) unless q.empty?
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path, notice: "Paused queue #{q}."
       end
 
       def jobs_resume
         q = "#{params[:queue]}"
         Jobs.resume_queue(q) unless q.empty?
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path, notice: "Resumed queue #{q}."
       end
     end
   end
 
   module Jobs
+    # [the last broadcast (ms), a change held back (0/1), a flush scheduled (0/1)]
+    LIVE_STATE = [0, 0, 0]
+    LIVE_EVERY_MS = 100
+
+    # A job moved (enqueued, started, finished, failed, retried,
+    # discarded, a queue paused): the open monitors render again. At most
+    # one broadcast per LIVE_EVERY_MS from a process; the change of a burst
+    # held back goes at the end of it (a coroutine in a worker, the next
+    # pass of the runner's loop).
+    def self.rusp_changed
+      st = LIVE_STATE
+      now = Native.rusp_now_ms
+      if now - st[0] < LIVE_EVERY_MS
+        st[1] = 1
+        if st[2] == 0 && Co.on?
+          st[2] = 1
+          Rusp.spawn do
+            Rusp.sleep_ms(LIVE_EVERY_MS)
+            LIVE_STATE[2] = 0
+            Jobs.rusp_changed_flush
+          end
+        end
+        return nil
+      end
+      st[0] = now
+      st[1] = 0
+      ToolLive.changed("jobs", "")
+      nil
+    end
+
+    def self.rusp_changed_flush
+      st = LIVE_STATE
+      return nil if st[1] == 0 || Native.rusp_now_ms - st[0] < LIVE_EVERY_MS
+      Jobs.rusp_changed
+    end
+
     # `mount Rusp::Jobs => "/jobs"` in config/routes.rb.
     #: (Rusp::Router, String) -> void
     def self.rusp_mount(r, at)

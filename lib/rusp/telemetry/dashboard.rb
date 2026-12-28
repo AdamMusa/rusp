@@ -1,7 +1,8 @@
 # /rusp/dashboard -- the operations dashboard, built in. Every page reads the telemetry every process
 # writes to shared memory (rusp/telemetry_native), so what it shows is
-# the whole server, whichever worker answers. Pages update once a second
-# over a live component (Rusp::Live on its own cable endpoint); hand-written
+# the whole server, whichever worker answers. Pages are live views pushed by
+# the server (Rusp::Live on its own cable endpoint): what changed, once a
+# second, and nothing when nothing did; hand-written
 # CSS/JS only (lib/rusp/assets/dashboard.*), no CDN.
 #
 # Access: on in development. Anywhere else it is off (404) unless the
@@ -23,6 +24,7 @@ require_relative "report"
 require_relative "os_data"
 require_relative "../server/peer"
 require_relative "../routing/mounts"
+require_relative "../view/live_blocks"
 
 $rusp_dashboard_mounted = false # config/routes.rb mounts Rusp::Dashboard (`rusp build` sets it before config/app.rb runs)
 
@@ -1052,10 +1054,14 @@ module Rusp
     OPTION_KEYS = %w[window sort q status min_ms kind level state queue trace job]
   end
 
-  # The page's live part: re-rendered once a second over the dashboard's
-  # cable endpoint (only sent when it changed).
+  # The page's live part, pushed by the server: while the page is open the
+  # worker holding its socket reads the telemetry again once a second
+  # (DashboardLive::EVERY_MS, a coroutine of its own) and sends what changed
+  # as a block diff (Rusp::LiveBlocks: the rows, cards and charts that
+  # moved, not the page); nothing travels when nothing changed, and the
+  # browser sends nothing at all.
   class DashboardLive < Live
-    every 1000, :tick
+    EVERY_MS = 1000
 
     def mount(params)
       @dash_page = "#{params[:page]}"
@@ -1067,10 +1073,30 @@ module Rusp
       o["csrf"] = "#{params[:csrf]}"
       @dash_opts = o
       @dash_ts = "#{params[:ts]}".to_i
+      return unless connected? && Co.on?
+      me = self
+      Rusp.spawn do # (ends with the view: send_info answers false once it is gone)
+        t = Params.table
+        t["tick"] = "1"
+        loop do
+          Rusp.sleep_ms(EVERY_MS)
+          break unless me.send_info(t)
+        end
+      end
     end
 
     def rusp_dispatch(name, params)
-      nil # "tick": render again
+      nil # (a client of the polling page sent "tick": render again)
+    end
+
+    # The tick: render again (handle_info's render pushes only the diff).
+    def handle_info(message)
+      nil
+    end
+
+    #: (Rusp::LiveWriter) -> void
+    def rusp_diff_template(w)
+      LiveBlocks.write(w, rusp_render)
     end
 
     def rusp_render

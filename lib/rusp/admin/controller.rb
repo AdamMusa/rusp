@@ -295,6 +295,7 @@ module Rusp
         return adm_forbidden unless adm_can?(res, "create", nil)
         rec = res.rusp_new_record
         errs = adm_assign(res, rec)
+        return adm_validated(res, rec, errs, "New " + res.singular.downcase, "New") if adm_validating?
         if errs.empty?
           changes = adm_changes(rec)
           if rec.save
@@ -324,6 +325,7 @@ module Rusp
         return if rec.nil?
         return adm_forbidden unless adm_can?(res, "update", rec)
         errs = adm_assign(res, rec)
+        return adm_validated(res, rec, errs, "Edit " + res.title_of(rec), "Edit") if adm_validating?
         status = 422
         if errs.empty?
           changes = adm_changes(rec)
@@ -343,6 +345,19 @@ module Rusp
           rec.valid?
         end
         adm_page("Edit " + res.title_of(rec), res, "Edit", adm_form_html(res, rec, errs), res.slug, status)
+      end
+
+      # The live form's check on change (Rusp::ToolLive sends the form with
+      # _rusp_validate=1): the record's errors, nothing saved, with the
+      # access and CSRF checks of a save.
+      def adm_validating?
+        "#{params[:_rusp_validate]}" == "1"
+      end
+
+      def adm_validated(res, rec, errs, title, crumb)
+        rec.valid?
+        @adm_validating = true
+        adm_page(title, res, crumb, adm_form_html(res, rec, errs), res.slug, 200)
       end
 
       def admin_confirm_destroy

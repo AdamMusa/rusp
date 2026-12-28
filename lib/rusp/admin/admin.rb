@@ -79,9 +79,27 @@ module Rusp
     def rusp_admin_policy(user, query)
       true
     end
+
+    # A committed write: its after_commit callbacks, then the open admin
+    # pages hear of it (Admin.record_changed).
+    def run_commit_callbacks(kind)
+      run_callbacks("after_commit", kind)
+      Admin.record_changed(self, kind)
+    end
   end
 
   module Admin
+    # A record of a model the admin shows was created, updated or
+    # destroyed: every open admin page renders again (Rusp::ToolLive), in
+    # every worker. Nothing is sent when no admin page is open, nor for
+    # what a page's own render wrote ($rusp_tool_quiet_writes: a session
+    # touched while it loads).
+    def self.record_changed(rec, kind)
+      return nil if $rusp_tool_quiet_writes || !ToolLive.heard?("admin")
+      name = rec.class.name.to_s
+      return nil unless Admin.resources.any? { |r| r.model_name == name }
+      ToolLive.changed("admin", kind)
+    end
     RESERVED_SLUGS = %w[audit search assets groups login logout]
     BUILTIN_ACTIONS = %w[index show new edit destroy export]
 
