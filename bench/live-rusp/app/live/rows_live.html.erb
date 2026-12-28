@@ -1,0 +1,3 @@
+<table id="rows">
+  <% @rows.each do |row| %><tr id="row-<%= row.id %>"><td><%= row.id %></td><td><%= row.label %></td><td><%= row.n %></td></tr><% end %>
+</table>

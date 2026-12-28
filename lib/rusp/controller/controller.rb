@@ -58,6 +58,7 @@ module Rusp
     def text(&block); add(:text, block); end
     def csv(&block);  add(:csv, block); end
     def js(&block);   add(:js, block); end
+    def turbo_stream(&block); add(:turbo_stream, block); end
     def any(&block);  add(:any, block); end
 
     def add(fmt, block)
@@ -381,7 +382,7 @@ module Rusp
     def params
       p = @params
       return p if p
-      p = Params.new(@request, @rusp_route_params)
+      p = Params.new(request, @rusp_route_params)
       @params = p
       p
     end
@@ -627,7 +628,9 @@ module Rusp
     # render "posts/show" / render json: {...} / render plain: "..." / render html: "..."
     # In a view: render "posts/post", post: p / render partial: "x", collection: list
     def render(template = nil, json: nil, plain: nil, html: nil, body: nil, status: 200, content_type: nil,
-               location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, **rest)
+               location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, turbo_stream: nil, **rest)
+      # render turbo_stream: turbo_stream.replace(...) (or a list of them)
+      return render_turbo_stream(turbo_stream, status: status) unless turbo_stream.nil?
       unless !RUSP_TEMPLATES || (partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view)
         return render_partial_value((partial || template).to_s, collection, locals, object, rest)
       end
@@ -695,14 +698,22 @@ module Rusp
     def render_template_into(name, layout, out, inner)
       raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" unless rusp_view?(name)
       tm = $rusp_telemetry ? Telemetry.render_start(name) : -1 # telemetry hook: render span
+      rl = $rusp_rl
+      RequestLog.view_begin(rl, name) unless rl.nil?
       @rendering_view = true
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
       if !lname.empty? && rusp_layout?(lname)
         content = inner.nil? ? +"" : inner.clear
         rusp_view(name, content)
+        RequestLog.view_mid(rl, name, lname) unless rl.nil?
         rusp_layout(lname, out, content)
+        RequestLog.view_end(rl, lname) unless rl.nil?
       else
         rusp_view(name, out)
+        unless rl.nil?
+          RequestLog.view_mid(rl, name, "")
+          RequestLog.view_end(rl, "")
+        end
       end
       @rendering_view = false
       Telemetry.render_stop(tm, name) if tm >= 0 # telemetry hook
@@ -763,6 +774,7 @@ module Rusp
         flash[:notice] = notice unless notice.nil?
         flash[:alert] = alert unless alert.nil?
       end
+      RequestLog.redirect(target, request, Response.code_for(status)) unless $rusp_rl.nil?
       head(status, location: target)
     end
 
@@ -799,6 +811,9 @@ module Rusp
         blk.call
       elsif fmt == :html || (fmt == :any && rusp_view?(@controller_path + "/" + @action_name))
         render(@action_name) if rusp_view?(@controller_path + "/" + @action_name)
+      elsif fmt == :turbo_stream
+        # format.turbo_stream with no block: the action's .turbo_stream.erb
+        render_turbo_stream if rusp_view?(@controller_path + "/" + @action_name + ".turbo_stream")
       end
       nil
     end
@@ -974,7 +989,7 @@ module Rusp
       if RUSP_SESSIONS
         c = @cookies
         return c if c
-        c = Cookies.new(@request, @response)
+        c = Cookies.new(request, @response)
         @cookies = c
         c
       else
@@ -1062,19 +1077,23 @@ module Rusp
       Rusp.json_escape(s.to_s)
     end
 
+    # link_to "Edit", edit_post_path(@post), class: "button"
+    # link_to "Delete", @post, data: { turbo_method: :delete, turbo_confirm: "Sure?" }
+    # method: :delete is data-turbo-method="delete" (Turbo sends that request).
     def link_to(text, url, class: nil, method: nil, **attrs)
       href = Rusp.safe_href(url.is_a?(Record) ? Rusp.path_for(url) : url.to_s)
       css = binding.local_variable_get(:class)
       extra = css ? " class=\"#{Rusp.escape_html(css.to_s)}\"" : ""
-      attrs.each do |k, v|
-        an = k.to_s.tr("_", "-")
-        extra += " #{an}=\"#{Rusp.escape_html(v.to_s)}\"" if Rusp.attr_name_ok?(an)
-      end
+      m = method.to_s.downcase
+      extra += " data-turbo-method=\"#{Rusp.escape_html(m)}\"" unless m.empty? || m == "get"
+      extra += Rusp.tag_attributes(attrs) unless attrs.empty?
       Rusp.raw("<a href=\"#{Rusp.escape_html(href)}\"#{extra}>#{Rusp.out(text)}</a>")
     end
 
     # A one-button form: button_to "Delete", post_path(@post), method: :delete
-    def button_to(text, url, method: :post, confirm: nil)
+    # confirm: asks first (with or without Turbo); form: { data: { turbo_confirm: "Sure?" } }
+    # and form_class: go on the <form>, the other options on the <button>.
+    def button_to(text, url, method: :post, confirm: nil, form: nil, form_class: nil, **attrs)
       href = Rusp.safe_href(url.is_a?(Record) ? Rusp.path_for(url) : url.to_s)
       m = method.to_s.downcase
       override = m == "post" ? "" : "<input type=\"hidden\" name=\"_method\" value=\"#{Rusp.escape_html(m)}\">"
@@ -1083,9 +1102,12 @@ module Rusp
       # escaping alone let `');alert(1);('` out (the browser decodes &#39;
       # back to ' before running the handler).
       onsubmit = confirm ? " onsubmit=\"return confirm(#{Rusp.escape_html(JSON.generate(confirm.to_s))})\"" : ""
-      Rusp.raw("<form class=\"button_to\" method=\"post\" action=\"#{Rusp.escape_html(href)}\"#{onsubmit}>#{override}" \
+      fc = form_class.nil? ? "button_to" : form_class.to_s
+      fa = form.nil? ? "" : Rusp.tag_attributes(form)
+      ba = attrs.empty? ? "" : Rusp.tag_attributes(attrs)
+      Rusp.raw("<form class=\"#{Rusp.escape_html(fc)}\" method=\"post\" action=\"#{Rusp.escape_html(href)}\"#{fa}#{onsubmit}>#{override}" \
                 "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{form_authenticity_token}\">" \
-                "<button type=\"submit\">#{Rusp.escape_html(text.to_s)}</button></form>")
+                "<button type=\"submit\"#{ba}>#{Rusp.escape_html(text.to_s)}</button></form>")
     end
 
     # A per-response nonce for inline <script nonce="..."> / <style>: the

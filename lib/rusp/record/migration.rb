@@ -2029,6 +2029,7 @@ module Rusp
     w = n * k > cap ? cap : n * k
     $rusp_db_grow = given.empty? && !local && w > n
     mode = Rusp.park_requests? ? "queries parked and pipelined" : "queries block"
+    mode += ", #{DB.turn_size} connections each" if !Rusp.park_requests? && DB.turn_size > 1
     $rusp_db_banner = if local
                         "database on this machine: #{w} workers, #{mode}"
                       elsif $rusp_db_grow

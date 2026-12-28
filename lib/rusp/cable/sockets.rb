@@ -340,12 +340,46 @@ module Rusp
 
       #define WSK_GATHER 16384
 
+      /* TLS terminated by the server (lib/rusp/server/tls_server.rb sets
+         these through rusp_ws_set_io): the sockets' output goes through its
+         write, which answers as rusp_write does (bytes taken, -1 try again
+         with the same bytes, -3 out of network buffers, -2 error), and a
+         socket is closed by its close (the session goes with it). Unset,
+         the plain calls below. */
+      static long (*wsk_io_write)(long fd, const char *p, long len) = 0;
+      static long (*wsk_io_close)(long fd) = 0;
+      long rusp_ws_set_io(long w, long c) {
+        wsk_io_write = (long (*)(long, const char *, long))(intptr_t)w;
+        wsk_io_close = (long (*)(long))(intptr_t)c;
+        return 0;
+      }
+
       /* Writes what is queued, up to 64 frames and 256 KB a call. */
       static void wsk_flush(wsk_l *l, wsk *s) {
         if (s->flags & WSK_DEAD) return;
         wsk_q *q = s->q;
         if (!q || q->n == 0) { wsk_drained(l, s); return; }
         if (q->bytes - q->off > l->max_queue) { wsk_kill(l, s); return; }
+        if (wsk_io_write) {
+          /* One frame at a time, each offered again from the same byte
+             until it is taken (an encrypted record of it may be held). */
+          for (;;) {
+            wsk_f *f = q->e[q->head & (q->cap - 1)];
+            long len = (long)f->len - (long)q->off;
+            long w = len > 0 ? wsk_io_write(s->fd, (const char *)f->d + q->off, len) : 0;
+            if (w == -1) { l->io[1]++; wsk_blocked(l, s, 0); return; }
+            if (w == -3) { l->io[2]++; wsk_blocked(l, s, 1); return; }
+            if (w < 0) { wsk_kill(l, s); return; }
+            l->io[0]++;
+            if (s->flags & WSK_WWAIT) s->last_ms = l->now;
+            if (w < len) { q->off += (uint32_t)w; l->io[1]++; wsk_blocked(l, s, 0); return; }
+            q->bytes -= f->len;
+            q->off = 0;
+            q->head++; q->n--;
+            wsk_unref(l, f);
+            if (q->n == 0) { wsk_drained(l, s); return; }
+          }
+        }
         for (;;) {
           struct iovec iov[64];
           int k = 0;
@@ -524,7 +558,7 @@ module Rusp
         l->count--;
         free(s);
         wsk_head_drop(l, fd);
-        close((int)fd);
+        if (wsk_io_close) wsk_io_close(fd); else close((int)fd);
         return 0;
       }
 
@@ -2042,6 +2076,7 @@ module Rusp
 
     ffi_func :rusp_ws_loop, [:long, :long], :long
     ffi_func :rusp_ws_set_poller, [:long, :long], :long
+    ffi_func :rusp_ws_set_io, [:long, :long], :long
     ffi_func :rusp_ws_pass, [:long, :long], :long
     ffi_func :rusp_ws_count, [:long], :long
     ffi_func :rusp_ws_slots, [:long], :long

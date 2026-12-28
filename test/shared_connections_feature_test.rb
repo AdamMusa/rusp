@@ -19,6 +19,10 @@
 #   * a WebSocket upgrade on a shared connection frees its slot (the
 #     board's slots in use go back to zero) and the socket works as a
 #     WebSocket of the worker that upgraded it;
+#   * a long request (a blocking call in the handler, as a CPU-bound one
+#     holds its loop) has its worker share its connections with cores to
+#     spare (the default setting): while it is inside the next long one,
+#     its other connections are answered by the other workers;
 #   * no descriptor is left behind: once the clients close, every worker
 #     holds no TCP socket but the listener.
 #   RUSP_TEST_PORT=8600 ruby test/shared_connections_feature_test.rb [examples/ops/bin/ops]
@@ -448,6 +452,47 @@ class SharedConnectionsTest < Minitest::Test
       3.times { |k| all_answer_once(conns, "eager round #{k}") }
       conns.each(&:close)
       assert_no_leaks(pid)
+    ensure
+      stop(pid)
+    end
+  end
+
+  # The default setting (connections shared while a worker is short of a
+  # core, or for a while after one of its passes took 10 ms or more): after
+  # one long request on a connection of the worker that owns the most, its
+  # other connections are shared, and while it is inside a second long
+  # request they are answered by the other workers, well before it ends.
+  def test_a_long_request_has_its_worker_s_connections_served_elsewhere
+    port = BASE + 6
+    pid, log = start(port, "RUSP_WORKERS" => "3", "RUSP_ELASTIC_ACTIVE" => "3", "RUSP_SHARED_CONNECTIONS" => nil)
+    begin
+      conns = Array.new(24) { KeepAlive.new(port) }
+      owner = warm(conns, 1.0)
+      victim = victim_of(owner)
+      mine = owner.select { |_, w| w == victim }.keys
+      refute_empty mine
+      long = mine.shift
+      refute_empty mine
+      st, = Timeout.timeout(5) { conns[long].get("/ops/slow?ms=50") }
+      assert_equal "200", st
+      warm(conns, 1.5) # (the sweep, once a second, shares its idle connections)
+      conns[long].send_get("/ops/slow?ms=1500")
+      sleep 0.1
+      t0 = Time.now
+      served = mine.map do |i|
+        st, body = Timeout.timeout(3) { conns[i].get("/ops/pid") }
+        assert_equal "200", st
+        body.to_i
+      end
+      waited = Time.now - t0
+      refute_includes served, victim, "answered by the others while the owner is inside a long request"
+      assert_operator waited, :<, 1.0, "answered before the long request ends"
+      st, body = Timeout.timeout(5) { conns[long].read_answer }
+      assert_equal ["200", "slow"], [st, body]
+      all_answer_once(conns, "after the long request")
+      conns.each(&:close)
+      assert_no_leaks(pid)
+      refute_match(/error|crash/i, File.read(log))
     ensure
       stop(pid)
     end

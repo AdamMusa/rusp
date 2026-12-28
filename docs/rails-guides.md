@@ -342,7 +342,7 @@ line saying what to use instead, and exits 0). The full list is
 | `rails new NAME` | `rusp new NAME` | same |
 | `rails new --database=X` / `-d X` | `rusp new NAME -d postgresql` (`mysql`, `sqlite3`; `mariadb-*` is mysql) | alias |
 | `rails new --api` | `rusp new NAME --api` | same |
-| `rails new --skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-active-record` (`-O`) | the same options: those files are left out | added |
+| `rails new --skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-hotwire`, `--skip-active-record` (`-O`) | the same options: those files are left out | added |
 | `rails new` other `--skip-*`, `--minimal` | accepted; a note says a fresh Rusp app has none of those files | pointer |
 | `rails new -j esbuild` (`--javascript`) | import maps; a note: a Vite frontend goes in `frontend/` | pointer |
 | `rails new -m`, `--dev`/`--edge`/`--main`, `-n`, `-r`, `--devcontainer`, `--package-manager` | a note each | pointer |
@@ -518,11 +518,13 @@ add their own supervised children (`Rusp.supervise`), and `rusp supervisor`
 shows the running tree.
 [fault-tolerance.md](fault-tolerance.md), [deploy.md](deploy.md#zero-downtime-deploys-sighup)
 
-### Live components
+### Live views
 
-Components that keep their state on the server, re-render when an event
-arrives over the WebSocket and update the page in place.
-[views-and-frontend.md](views-and-frontend.md#live-components-rusplive)
+Views and components that keep their state on the server, like Phoenix
+LiveView: an event arrives over the WebSocket, the server sends only the
+slots of the template that changed, the page updates in place; live
+navigation, streams, forms, JS commands and hooks.
+[views-and-frontend.md](views-and-frontend.md#live-views-rusplive)
 
 ### The dashboard and the admin panel
 

@@ -117,7 +117,7 @@ class ConvertTest < Minitest::Test
     assert File.executable?(File.join(DEST, "bin/rusp"))
     # what Rusp does not read
     %w[config.ru Rakefile Procfile Gemfile.lock .ruby-version .rubocop.yml bin/rails config/boot.rb config/environment.rb
-       config/puma.rb config/initializers/filter_parameter_logging.rb config/initializers/inflections.rb
+       config/puma.rb config/initializers/inflections.rb
        app/views/notes/index.json.jbuilder app/views/pwa/manifest.json.erb node_modules/left-pad/index.js
        tmp/cache/x storage/development.sqlite3 log/development.log].each do |f|
       refute File.exist?(File.join(DEST, f)), "#{f} is left out"
@@ -170,7 +170,8 @@ class ConvertTest < Minitest::Test
     init = read("config/initializers/greeting.rb")
     assert_match "NOTEBOOK_GREETING = \"Notes, converted (v\#{Notebook::VERSION})\"", init
     assert_match "require \"notebook/version\"", init
-    refute_match "filter_parameters", init
+    assert_match "filter_parameters += [ :body ]", init, "a setting Rusp has (the request log filters it)"
+    assert File.exist?(File.join(DEST, "config/initializers/filter_parameter_logging.rb")), "the filter list is kept"
     assert_match "# rusp: GET /up is built in", read("config/routes.rb")
     helper = read("test/test_helper.rb")
     refute_match "config/environment", helper
@@ -204,8 +205,7 @@ class ConvertTest < Minitest::Test
   def test_e_the_report
     assert_match "| Files rewritten |", REPORT
     { "config.ru" => "the binary is the server", "Rakefile" => "rusp task NAME", "config/puma.rb" => "the binary is the server",
-      "app/views/notes/index.json.jbuilder" => "Jbuilder", "node_modules/" => "import maps", "tmp/" => "scratch",
-      "config/initializers/filter_parameter_logging.rb" => "no parameter filter setting" }.each do |path, why|
+      "app/views/notes/index.json.jbuilder" => "Jbuilder", "node_modules/" => "import maps", "tmp/" => "scratch" }.each do |path, why|
       assert_match(/^\| #{Regexp.escape(path)} \| .*#{Regexp.escape(why)}/, REPORT, path)
     end
     assert_match "| config/application.rb:12 | `config.load_defaults` |", REPORT

@@ -33,7 +33,7 @@ module LibraryChecks
   # mass-assigned (a client could otherwise add id/admin/type fields).
   def self.mass_assignment
     body = "author[name]=Mass&author[id]=987654&author[biography]=b"
-    req = Rusp::Parser.new(8192, 4096).parse(("POST /authors HTTP/1.1\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
+    req = Rusp::Parser.new(8192, 4096).parse(("POST /authors HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\n" \
                                                "Content-Length: #{body.bytesize}\r\n\r\n" + body).b, 0)
     pr = Rusp::Params.new(req, nil)
     raised = begin

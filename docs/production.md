@@ -109,6 +109,7 @@ HTTP/2 and HTTP/3 to the proxy.
 | Item | What Rusp has | Missing | Severity |
 |---|---|---|---|
 | Structured logs | `RUSP_LOG_FORMAT=json`: time, level, pid, msg; request lines with request id, method, path, status, duration_ms, filtered query, user agent | The request line costs a Hash, `JSON.generate` and a `write(2)` per request (see the benchmark); `duration_ms` is whole milliseconds | High (cost) |
+| Request logs (text) | `RUSP_LOG=1`: Started, Processing, filtered Parameters, Redirected to, Completed with view, database and GC times, one write per request, each line with the request id; SQL and template lines at the debug level ([tooling.md](tooling.md#request-logs)); Rails' instrumentation events for gems that subscribe | Source lines name the file and method, not the line (no line table at run time) | Low |
 | Request ids | `X-Request-Id` accepted when sane, else generated; echoed; in log lines and traces | none | - |
 | Log levels, rotation | `RUSP_LOG_LEVEL`; logs go to stderr (journald, Docker and Kubernetes collect and rotate them) | No log file of its own, so nothing to rotate (by design) | - |
 | Metrics | Prometheus text at `/rusp/metrics` (per route, status classes, latency histograms, SQL, jobs, cache, WebSockets, process); OTLP metrics | No StatsD/DogStatsD (OTLP and Prometheus cover the usual collectors) | Low |
@@ -225,6 +226,19 @@ Reading them:
   round.
 * **JSON request logs** cost about 6k instructions a request, with lines
   written ten times a second.
+* **Request logs in text** (`RUSP_LOG=1`, Rails' shape: Started,
+  Processing, Parameters, Completed with view, database and GC times).
+  Off, which is production's default, each instrumentation point is one
+  global read. Measured on 2026-12-28 with one worker, instructions
+  counted per process over interleaved rounds (the machine was loaded,
+  at a load average of 100 to 190): hello 51.5k instructions a request
+  before and after (five rounds each, 50.3-52.4k against 50.4-52.4k), the
+  CRUD API's `GET /articles/5` 122.6k against 124.0k and `GET
+  /articles?page=3` 292.4k against 285.5k, the room page 401.2k against
+  401.8k (three rounds each): within the rounds' spread. On, hello costs
+  119.1k instructions a request against 124.3k for the one line per
+  request it replaced: the three lines go out in one write, and the
+  timestamps are formatted once a second.
 * **Metrics** were the most expensive feature. A controlled measurement
   (one worker, three rounds, instructions counted per process) put them
   at about 15k instructions a request; the 34k of the table above was

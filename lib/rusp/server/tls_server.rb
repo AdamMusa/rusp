@@ -40,9 +40,12 @@ module Rusp
       /* the plain socket calls of lib/rusp/server/native.rb */
       long rusp_read(long fd, void *buf, long cap);
       long rusp_write(long fd, const char *s, long off, long len);
+      long rusp_writev2(long fd, const char *a, long aoff, long alen, const char *b, long boff, long blen);
       long rusp_close(long fd);
       long rusp_accept(long lfd);
       long rusp_accept_batch(long lfd, long pfd, void *out, long max);
+      /* the WebSocket sockets' output and close (lib/rusp/cable/sockets.rb) */
+      long rusp_ws_set_io(long w, long c);
       /* the session of each descriptor (0: plain) */
       static void **rusp_tls_tab = 0;
       static long rusp_tls_cap = 0;
@@ -229,6 +232,28 @@ module Rusp
       long rusp_tls_wr(long fd, const char *p, long off, long len) {
         return RUSP_TLS_FD(fd) ? rt_write(fd, p + off, len) : rusp_write(fd, p, off, len);
       }
+      /* rusp_writev2 (a response's head, then its body from its own bytes):
+         for a TLS connection the two runs go through OpenSSL one after the
+         other, answering as rusp_writev2 does (bytes taken, or -1 / -2 when
+         nothing was). A run OpenSSL could not take whole is offered again
+         from the same byte (the caller's next write starts there). */
+      long rusp_tls_wv2(long fd, const char *a, long aoff, long alen, const char *b, long boff, long blen) {
+        if (!RUSP_TLS_FD(fd)) return rusp_writev2(fd, a, aoff, alen, b, boff, blen);
+        if (aoff < 0 || alen < 0 || boff < 0 || blen < 0) return -2;
+        long w = 0;
+        if (alen > 0) {
+          long r = rt_write(fd, a + aoff, alen);
+          if (r < 0) return r;
+          if (r < alen) return r;
+          w = r;
+        }
+        if (blen > 0) {
+          long r = rt_write(fd, b + boff, blen);
+          if (r < 0) return w > 0 ? w : r;
+          w += r;
+        }
+        return w;
+      }
       long rusp_tls_wr_all(const void *fds, long n, const char *p, long len, void *res) {
         const int32_t *fd = fds;
         int64_t *out = res;
@@ -250,6 +275,15 @@ module Rusp
         if (rusp_tls_ready) for (long i = 0; i < n; i++) if (o[i] >= 0) rt_accept(o[i]);
         return n;
       }
+      /* The WebSocket sockets' writes and closes (the C side writes their
+         frames itself) go through OpenSSL as well. */
+      static long rt_ws_write(long fd, const char *p, long len) {
+        return RUSP_TLS_FD(fd) ? rt_write(fd, p, len) : rusp_write(fd, p, 0, len);
+      }
+      static long rt_ws_close(long fd) { return rusp_tls_cl(fd); }
+      long rusp_tls_ws_hooks(void) {
+        return rusp_ws_set_io((long)(intptr_t)&rt_ws_write, (long)(intptr_t)&rt_ws_close);
+      }
       /* The last error, or the library loaded. */
       const char *rusp_tls_error(void) { return rt_err; }
     C
@@ -258,7 +292,9 @@ module Rusp
     ffi_func :rusp_tls_error, [], :str
     ffi_func :rusp_tls_rd, [:long, :ptr, :long], :long
     ffi_func :rusp_tls_wr, [:long, :str, :long, :long], :long
+    ffi_func :rusp_tls_wv2, [:long, :str, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_tls_wr_all, [:ptr, :long, :str, :long, :ptr], :long
+    ffi_func :rusp_tls_ws_hooks, [], :long
     ffi_func :rusp_tls_cl, [:long], :long
     ffi_func :rusp_tls_acc, [:long], :long
     ffi_func :rusp_tls_acc_batch, [:long, :long, :ptr, :long], :long
@@ -282,6 +318,7 @@ module Rusp
       raise BootError, "TLS: #{TLSServer.rusp_tls_error}" if r != 0
       $rusp_tls_lib = TLSServer.rusp_tls_error.to_s
       $rusp_tls_server = true
+      TLSServer.rusp_tls_ws_hooks # (WebSocket frames, written on the C side)
       Rusp.log("TLS: connections are encrypted with #{cert} (OpenSSL from #{$rusp_tls_lib}); the address below is served as https")
       nil
     end
@@ -315,6 +352,10 @@ module Rusp
 
     def self.rusp_write(fd, s, off, len)
       TLSServer.rusp_tls_wr(fd, s, off, len)
+    end
+
+    def self.rusp_writev2(fd, a, aoff, alen, b, boff, blen)
+      TLSServer.rusp_tls_wv2(fd, a, aoff, alen, b, boff, blen)
     end
 
     def self.rusp_write_all(fds, n, s, len, res)

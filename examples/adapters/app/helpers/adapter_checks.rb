@@ -23,6 +23,7 @@ module AdapterChecks
     when "slow" then slow(ms.to_i)
     when "ping" then { "pong" => true }
     when "index_in_transaction" then index_in_transaction
+    when "turn" then turn
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -68,6 +69,42 @@ module AdapterChecks
     end
     { "order_refused" => order_refused, "pluck_refused" => pluck_refused, "stacked" => stacked, "raw" => raw,
       "safe_order" => Author.order("name DESC, id").limit(1).to_a.size, "arel" => Author.order(Rusp.sql("LOWER(name)")).limit(1).to_a.size }
+  end
+
+  # A server database on this machine: model loads outside a transaction
+  # take the worker's connections in turn while queries block (counts and
+  # raw SQL stay on the first). (Each read with its own bind: the
+  # request's query cache would answer a repeated one.) A row written on
+  # the first (a model's transaction, then a raw autocommitted INSERT) is
+  # read on every one; an advisory lock is taken and released on the same
+  # one; and once raw SQL leaves state in the session (PostgreSQL: a
+  # search_path whose first schema has an empty authors; MySQL:
+  # sql_select_limit 1), every read after it sees that state.
+  def self.turn
+    pg = Rusp::DB.adapter_name == "PostgreSQL"
+    raw = ActiveRecord::Base.connection
+    size = Rusp::DB.turn_size
+    u = uid
+    Author.create!(name: "Turn #{u}", email: "t#{u}@mail.test")
+    model = (1..6).map { |k| Author.where(name: "Turn #{u}").where("id > ?", -k).to_a.size }
+    raw.execute("INSERT INTO authors (name, email, created_at, updated_at) VALUES ('Raw #{u}', 'r#{u}@mail.test', " \
+                "'2026-01-01 00:00:00', '2026-01-01 00:00:00')")
+    autocommit = (1..6).map { |k| Author.where(name: "Raw #{u}").where("id > ?", -k).to_a.size }
+    lock = pg ? [raw.select_value("SELECT pg_try_advisory_lock(4242)::text"), raw.select_value("SELECT pg_advisory_unlock(4242)::text")] :
+                [raw.select_value("SELECT GET_LOCK('rusp_turn', 5)").to_s, raw.select_value("SELECT RELEASE_LOCK('rusp_turn')").to_s]
+    before = Author.all.to_a.size
+    if pg
+      raw.execute("CREATE SCHEMA IF NOT EXISTS turn_s")
+      raw.execute("CREATE TABLE IF NOT EXISTS turn_s.authors (LIKE public.authors INCLUDING ALL)")
+      raw.execute("SET search_path TO turn_s, public")
+    else
+      raw.execute("SET SESSION sql_select_limit = 1")
+    end
+    hidden = (1..6).map { |k| Author.where("id > ?", -k).to_a.size }
+    raw.execute(pg ? "SET search_path TO public" : "SET SESSION sql_select_limit = DEFAULT")
+    after = (1..6).map { |k| Author.where("id > ?", -k).to_a.size }
+    { "size" => size, "model" => model, "autocommit" => autocommit, "lock" => lock, "before" => before, "hidden" => hidden,
+      "after" => after, "size_after" => Rusp::DB.turn_size }
   end
 
   def self.uid

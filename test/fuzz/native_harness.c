@@ -914,8 +914,11 @@ static void t_wsdata(const uint8_t *d, size_t n0) {
       int64_t *fl = cs_tok + 8 + 6 * f;
       long o = rusp_ws_dv_find(b, n, cs_tok, (const char *)b + fl[1], fl[2]);
       CHECK(o >= 8 + 6 * f && (o - 8) % 6 == 0 && o < 8 + 6 * nf);
-      /* the key once in the JSON (keys free of < > &, whose escapes change them) */
-      if (fl[2] < 60 && !memchr(b + fl[1], '<', (size_t)fl[2]) && !memchr(b + fl[1], '>', (size_t)fl[2]) && !memchr(b + fl[1], '&', (size_t)fl[2])) {
+      /* the key once in the JSON (keys free of < > &, whose escapes change
+         them, and of : and , -- a key ':true,' after "t":true reads twice:
+         "t":true,":true,": -- found by a text search for "key":) */
+      if (fl[2] < 60 && !memchr(b + fl[1], '<', (size_t)fl[2]) && !memchr(b + fl[1], '>', (size_t)fl[2]) && !memchr(b + fl[1], '&', (size_t)fl[2]) &&
+          !memchr(b + fl[1], ':', (size_t)fl[2]) && !memchr(b + fl[1], ',', (size_t)fl[2])) {
         char pat[64]; pat[0] = '"'; memcpy(pat + 1, b + fl[1], (size_t)fl[2]); pat[fl[2] + 1] = '"'; pat[fl[2] + 2] = ':'; pat[fl[2] + 3] = 0;
         int count = 0;
         for (char *q = js; (q = strstr(q, pat)); q++) if (q == js + 1 || q[-1] == ',') count++;

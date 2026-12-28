@@ -143,6 +143,7 @@ module Rusp
       #include <sys/stat.h>
       #include <stdio.h>
       #include <sched.h>
+      #include <fcntl.h>
 
       #define SV_BEATS 512
       #define SV_WORKERS 1024
@@ -597,11 +598,18 @@ module Rusp
       }
 
       /* ---- zero-downtime reload (SIGHUP), in C ----
-         `[interp] bin --check` in a child: 1 when it boots and exits 0. */
+         `[interp] bin --check` in a child: 1 when it boots and exits 0.
+         Under `rusp server`, RUSP_DEV_CHECK_LOG names a file that takes
+         the check's output instead (the app shows it: rusp/server/dev_loop). */
       long rusp_sv_reexec_check(const char *interp, const char *bin) {
         pid_t p = fork();
         if (p < 0) return 0;
         if (p == 0) {
+          const char *log = getenv("RUSP_DEV_CHECK_LOG");
+          if (log && *log) {
+            int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+          }
           if (interp && *interp) execlp(interp, interp, bin, "--check", (char *)NULL);
           else execl(bin, bin, "--check", (char *)NULL);
           _exit(127);

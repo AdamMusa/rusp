@@ -186,7 +186,7 @@ if File.executable?(RUSP)
         assert_select "table tbody tr", 2
         assert_select "tbody > tr > td", text: "MyText", minimum: 2
         assert_select "a[href='/posts/new']"
-        assert_select "p a.button", "New post"
+        assert_select "div.header a.button", "New post"
         assert_select "form#nope", false
       end
 
@@ -208,7 +208,7 @@ class MinitestCompatTest < Minitest::Test
     out, st = rusp("test")
     assert st.success?, out
     assert_match(/Run options: --seed \d+/, out)
-    assert_match "13 runs, ", out
+    assert_match "13 runs, ", out # (its own: it replaces test/, the authentication tests rusp new writes included)
     assert_match " 0 failures, 0 errors, 0 skips", out
   end
 

@@ -55,16 +55,22 @@ module RuspCLI
       RUBY
       write("app/models/user.rb", AUTH_USER_MODEL)
     end
-    write_migration(migration_version, "create_sessions", <<~RUBY)
-      create_table :sessions do |t|
-        t.references :user
-        t.string :token, null: false
-        t.string :ip_address
-        t.string :user_agent
-        t.timestamps
-      end
-      add_index :sessions, :token, unique: true
-    RUBY
+    # (again, as after `rusp new`, which adds authentication: one sessions table)
+    sessions = Dir.glob("db/migrate/*_create_sessions.rb").first
+    if sessions
+      say "        skip  #{sessions} (exists)"
+    else
+      write_migration(migration_version, "create_sessions", <<~RUBY)
+        create_table :sessions do |t|
+          t.references :user
+          t.string :token, null: false
+          t.string :ip_address
+          t.string :user_agent
+          t.timestamps
+        end
+        add_index :sessions, :token, unique: true
+      RUBY
+    end
     write("app/models/session.rb", <<~'RUBY')
       # A signed-in browser. The cookie holds a signed random token; deleting
       # the row signs that browser out.
@@ -96,7 +102,9 @@ module RuspCLI
     write("app/views/two_factor/challenge.html.erb", AUTH_VIEW_CHALLENGE)
     write("app/views/magic_links/new.html.erb", AUTH_VIEW_MAGIC_LINK_NEW)
     write("app/views/magic_links/show.html.erb", AUTH_VIEW_MAGIC_LINK_SHOW)
-    if Dir.exist?("test")
+    # (an app with tests, or one rusp new makes: its tests start with these;
+    # rusp new -T leaves them out, gen_skipped?)
+    if Dir.exist?("test") || $rusp_auth_quiet
       write("test/integration/authentication_test.rb", AUTH_TEST)
     end
     add_route(AUTH_ROUTES)

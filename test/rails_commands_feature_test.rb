@@ -119,6 +119,16 @@ class RailsCommandsTest < Minitest::Test
     assert_match "--javascript=esbuild", out
     assert_match(/nothing to skip for --skip-kamal, -M/, out)
     assert File.exist?(File.join(lean, "app/javascript/application.js"))
+    # Turbo by default: the pin and the import
+    assert_match 'pin "@hotwired/turbo-rails", to: "turbo.min.js"', read("config/importmap.rb", dir: lean)
+    assert_match 'import "@hotwired/turbo-rails"', read("app/javascript/application.js", dir: lean)
+
+    rusp!("new", "plain", "--skip-hotwire", dir: WORK)
+    plain = File.join(WORK, "plain")
+    refute_match(/^pin "@hotwired/, read("config/importmap.rb", dir: plain))
+    refute_match(/^import/, read("app/javascript/application.js", dir: plain))
+    refute File.exist?(File.join(plain, "app/javascript/controllers"))
+    assert_match "javascript_importmap_tags", read("app/views/layouts/application.html.erb", dir: plain)
 
     rusp!("new", "--database", "mariadb-trilogy", "mdb", "-J", dir: WORK)
     mdb = File.join(WORK, "mdb")

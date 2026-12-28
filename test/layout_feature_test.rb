@@ -104,6 +104,9 @@ class LayoutTest < Minitest::Test
     end
     # the vendored Stimulus through the import map
     assert_match "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
+    # and Turbo (Drive, Frames, Streams, hover prefetch), imported by every page
+    assert_match "pin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
+    assert_match(/^import "@hotwired\/turbo-rails"$/, File.read(File.join(APP, "app/javascript/application.js")))
     # no start page of its own: development shows Rusp's welcome page until a root route
     refute_match(/^\s*root\b/, NEW_ROUTES)
     assert_match "# root \"posts#index\"", NEW_ROUTES
@@ -117,11 +120,11 @@ class LayoutTest < Minitest::Test
 
   def test_c_the_build_warns_about_settings_it_does_not_use
     %w[config.load_defaults config.autoload_lib config.generators config.enable_reloading config.eager_load
-       config.active_job.queue_adapter config.action_mailer.raise_delivery_errors config.filter_parameters].each do |s|
+       config.active_job.queue_adapter config.action_mailer.raise_delivery_errors].each do |s|
       assert_match s, BUILD_OUTPUT
     end
     warned = BUILD_OUTPUT.lines.grep(/settings Rusp does not use/).join
-    %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage].each { |s| refute_match s, warned }
+    %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage config.filter_parameters].each { |s| refute_match s, warned }
     built = File.read(File.join(APP, "build/application.rb"))
     assert_match "# (rusp build) require \"rails/all\"", built
     assert_equal File.read(File.join(APP, "config/application.rb")).lines.size, built.lines.size, "line for line"
@@ -160,9 +163,13 @@ class LayoutTest < Minitest::Test
       assert_equal "booted=production init=yes cache=sqlite queues=critical,default,mailers storage=disk:uploads tz=UTC0", res.body
       refute_equal "200", get("/settings", "evil.example.com").code, "config.hosts"
       home = get("/").body
-      assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css">}, home, "app/assets/stylesheets"
+      assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css" data-turbo-track="reload">}, home, "app/assets/stylesheets"
       assert_match %r{<img src="/assets/logo-\h{16}\.svg" alt="logo">}, home, "app/assets/images"
       assert_match %r{"@hotwired/stimulus":\s*"/stimulus\.min[\w-]*\.js"}, home, "the import map pins the vendored Stimulus"
+      assert_match %r{"@hotwired/turbo-rails":\s*"/turbo\.min-\h{16}\.js"}, home, "the import map pins the vendored Turbo"
+      turbo = get(home[%r{/turbo\.min-\h{16}\.js}])
+      assert_equal "200", turbo.code
+      assert_match "export{", turbo.body
       stim = get(home[%r{/stimulus\.min[\w-]*\.js}])
       assert_equal "200", stim.code
       assert_match "class", stim.body
@@ -171,7 +178,7 @@ class LayoutTest < Minitest::Test
       assert_equal "public, max-age=31556952", css["cache-control"], "config.public_file_server.headers"
       missing = get("/nowhere")
       assert_equal "404", missing.code
-      assert_match "The page you were looking for doesn't exist", missing.body, "public/404.html"
+      assert_match "Page not found", missing.body, "public/404.html"
     end
   end
 

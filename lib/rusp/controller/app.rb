@@ -224,9 +224,17 @@ module Rusp
     #: (Rusp::Request) -> Rusp::Response
     def call(request)
       return call_unwatched(request) unless $rusp_request_watched
-      t0 = Time.now.to_f
+      t0 = $rusp_http_events ? Time.now.to_f : 0.0
+      RequestLog.start(request) if $rusp_rl_on
       response = call_unwatched(request)
-      events_request(request, response, t0)
+      unless $rusp_rl.nil?
+        if response.equal?(PARKED)
+          $rusp_rl = nil # (run again later, and logged then)
+        else
+          RequestLog.finish(request, response, "") # (requests not logged in text: the events)
+        end
+      end
+      events_request(request, response, t0) if $rusp_http_events
       response
     end
 
@@ -262,7 +270,11 @@ module Rusp
       if @log_requests
         rid = Logging.request_id(request)
         response.headers["X-Request-Id"] = rid
-        Logging.request(request, response, Native.rusp_now_ms - t0, rid)
+        if $rusp_rlog && !$rusp_rl.nil?
+          RequestLog.finish(request, response, rid)
+        else
+          Logging.request(request, response, Native.rusp_now_ms - t0, rid)
+        end
       end
       Telemetry.request_stop(request, response) if $rusp_telemetry # telemetry hook
       response
@@ -374,7 +386,14 @@ module Rusp
       end
       unless ASSETS.empty?
         asset = ASSETS[path]
-        return asset_response(request, asset) if asset && (verb == "GET" || verb == "HEAD")
+        # /favicon.ico, which browsers ask for on a page that links no icon
+        # (Rusp's own pages among them), is the app's public/icon.svg when
+        # it has no favicon.ico of its own (rusp new writes the icon only).
+        asset = ASSETS["/icon.svg"] if asset.nil? && path == "/favicon.ico"
+        if asset && (verb == "GET" || verb == "HEAD")
+          RequestLog.quiet unless $rusp_rl.nil?
+          return asset_response(request, asset)
+        end
       end
       route = @router.static_route(verb, path)
       route_params = Params::NONE
@@ -419,24 +438,36 @@ module Rusp
         return error_response(404, "The action '#{route.action}' could not be found for #{route.controller_class.name}", request)
       end
       Telemetry.route_matched(route) if $rusp_telemetry # telemetry hook: route stats, action span
+      RequestLog.processing(route, request, route_params) unless $rusp_rl.nil?
       controller = route.controller_class.rusp_build
       controller.rusp_process(request, route_params, route)
     rescue WriteBusy
       PARKED # (the event loop retries the request: see Rusp::DB.parkable?)
     rescue InvalidAuthenticityToken => e
+      RequestLog.exception(e) unless $rusp_rl.nil?
       error_response(422, e.message, request)
     rescue NotFound => e
+      RequestLog.exception(e) unless $rusp_rl.nil?
       error_response(404, e.message.empty? ? "Not Found" : e.message, request)
     rescue BadRequest => e
+      RequestLog.exception(e) unless $rusp_rl.nil?
       error_response(400, e.message, request)
     rescue PayloadTooLarge => e
+      RequestLog.exception(e) unless $rusp_rl.nil?
       error_response(413, e.message, request)
     rescue Unauthorized => e
+      RequestLog.exception(e) unless $rusp_rl.nil?
       error_response(401, e.message.empty? ? "Unauthorized" : e.message, request)
     rescue Forbidden => e
+      RequestLog.exception(e) unless $rusp_rl.nil?
       error_response(403, e.message.empty? ? "Forbidden" : e.message, request)
     rescue => e
-      Rusp.log_error(e, "#{request.request_method} #{request.target}")
+      if $rusp_rlog && !$rusp_rl.nil?
+        Rusp.count_error(e, "#{request.request_method} #{request.target}")
+        RequestLog.exception(e) # (written after the request's Completed line)
+      else
+        Rusp.log_error(e, "#{request.request_method} #{request.target}")
+      end
       msg = @show_exceptions ? "#{e.class}: #{e.message}\n\n#{(e.backtrace || []).first(15).join("\n")}" : "Internal Server Error"
       error_response(500, msg, request)
     ensure

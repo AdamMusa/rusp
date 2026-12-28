@@ -301,8 +301,10 @@ conventional layout and what `rusp new` does with it.
 * **The welcome page.** A new app's `config/routes.rb` has no root route,
   so `rusp server` shows Rusp's welcome page at `/`: the versions in use
   (Rusp, the Spinel of `rusp.lock`, Ruby), the environment, port and
-  database, the scaffold command, the guides, and links to the built-in
-  tools the routes mount (admin, dashboard, jobs, mail). It disappears as
+  database, the scaffold command, then the documentation (the Rails
+  Guides, Rusp's guides, what is different, deploying), the built-in
+  tools the routes mount (admin, dashboard, jobs, mail), and Rusp's
+  source code and changelog. It disappears as
   soon as `/` has a route (`root "posts#index"`, or a `get "/"`). It lives
   in `lib/rusp/support/welcome.rb`, which only development builds load
   (`rusp server`, `rusp build --dev`), and only in the development
@@ -378,8 +380,21 @@ conventional layout and what `rusp new` does with it.
   template, else 204); `view_assigns` answers the instance variables the
   action set, by name, and `view_context` is the controller (views are its
   methods).
-* **public/404.html, 422.html, 500.html** are the error pages outside
-  development (a JSON client still gets JSON).
+* **public/400.html, 404.html, 422.html, 500.html** are the error pages
+  outside development (a JSON client still gets JSON): plain, centered
+  pages with the status, a short title ("Page not found", "Something went
+  wrong", "The change you wanted was rejected") and one line, in light and
+  dark, each one self-contained file (inline CSS, nothing to fetch). They
+  are the app's own files: edit them freely. `rusp check --fix` (which
+  `rusp upgrade` runs) adds any the app lacks and replaces one still as an
+  older `rusp new` wrote it; a page the app changed is left alone.
+* **Development's error pages.** While the app shows errors (development,
+  `config.show_exceptions`), a browser gets Rusp's error page with the
+  details: for a 404 the request and the app's routes (and, at `/admin`,
+  `/dashboard`, `/jobs` or `/mail`, the line that mounts that tool), for a
+  500 the exception and its backtrace (to this machine only; other clients
+  get `public/500.html`). API clients still get JSON and other clients the
+  plain text. Development builds only (`lib/rusp/support/dev_errors.rb`).
 * **test/application_system_test_case.rb** is loaded after
   `test/test_helper.rb`; system tests subclass `ApplicationSystemTestCase`.
   `require "test_helper"` lines are dropped as before.
@@ -538,8 +553,15 @@ is released with:
    0.1.0.alpha3 or later, it adds `gem "rusp_linter"` and
    `gem "rusp_console"` to the development group when the Gemfile lacks
    them (`rusp lint` and `rusp console` need the line; both ship with the
-   framework), and moving back before that version takes them out. It
-   never touches the app's code.
+   framework), and moving back before that version takes them out.
+   Moving to 0.1.0.alpha4 or later, an app that loads the import map in a
+   layout and names Turbo nowhere (not in `config/importmap.rb`,
+   `app/javascript/application.js` or a layout) gets Turbo as new apps have
+   it: the `"@hotwired/turbo-rails"` pin and its import
+   ([views-and-frontend.md](views-and-frontend.md#turbo)). An app that
+   mentions Turbo anywhere there (its own pin, `turbo_include_tag`, the
+   comment `rusp new --skip-hotwire` writes) is left as it is. Apart from
+   those two files it never touches the app's code.
 3. It shows the CHANGELOG entries between the two versions, breaking
    changes first, and runs `rusp check --fix` on the new version, which
    downloads what the app needs (Spinel, SQLite or the adapter gem; it
@@ -676,7 +698,7 @@ each problem, errors in red with a hint; colour only on a terminal
 
 | Command | |
 |---|---|
-| `rusp new NAME [--api] [-d DB] [--skip-...]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored. `-d`/`--database` picks the adapter; `--skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-active-record` (`-O`) leave those files out; the other `--skip-*` options are accepted with a note (a fresh app has none of those files) |
+| `rusp new NAME [--api] [-d DB] [--skip-...]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored. `-d`/`--database` picks the adapter; `--skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-hotwire` (no Turbo or Stimulus), `--skip-active-record` (`-O`) leave those files out; the other `--skip-*` options are accepted with a note (a fresh app has none of those files) |
 | `rusp convert APP NEW_APP [--force] [--no-check]` (or `rusp migrate-from-rails`) | an existing app in the conventional layout (a Rails app) as a Rusp app in `NEW_APP`: starts from `rusp new`, copies the app's code, rewrites settings files, migrations, requires and script commands, keeps the gems Spinel compiles, runs `rusp build`, and writes `CONVERSION.md` (what was copied, rewritten, left out, and what needs a human, file:line); `APP` is only read ([migrating.md](migrating.md#rusp-convert)) |
 | `rusp generate scaffold/model/controller/api/channel NAME ...` | tests in the conventional places: `test/models`, `test/fixtures`, `test/controllers` (scaffold, controller), `test/system` (scaffold), `test/channels`; a channel inherits `ApplicationCable::Channel` (`app/channels/application_cable/*` written when missing) |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
@@ -808,6 +830,71 @@ Spinel's `--incremental`: unchanged C units come from a cache kept per
 Spinel binary under the Rusp cache, or `SPINEL_CACHE_DIR`;
 `RUSP_INCREMENTAL=0` turns that off). The gem probes' cached verdicts are
 keyed by the Spinel binary too: another Spinel probes and builds again.
+
+### The development loop in the browser
+
+`rusp server` watches app/, config/, db/, lib/ and public/; a saved
+change writes the sources again and reloads the app (above). Around that:
+
+* **Checks at boot and on every change.** The language server's checks
+  (rusp_lsp: undefined methods and constants, wrong arity, unknown
+  columns, missing views, routes to missing actions, deprecated APIs) run
+  over the app in the background and their errors and warnings are printed
+  at once, before any request:
+
+  ```
+         error  app/controllers/blogs_controller.rb:12  undefined method 'ne' for class Blog (a model); did you mean 'new'?
+          warn  app/controllers/blogs_controller.rb:20  BlogsController#report has no view: app/views/blogs/report.html.erb doesn't exist, ...
+         check  1 error, 1 warning, found before any request reaches them (the page shows the errors too)
+  ```
+
+  They use the compiled server when `rusp lsp` has built it for this
+  version (about 0.2 s on a scaffolded app), else its sources on Ruby
+  (about a second). `RUSP_DEV_CHECK=0` turns them off.
+* **The error page.** In development, an HTML request that raises gets
+  the error page: the exception and its message, the app's file and line
+  with the code around it, the suggestion the checks made for that line,
+  and the backtrace with the app's frames marked (other clients, and JSON
+  or `curl` requests, get what they got before: the text, or production's
+  page). While the sources don't build (an unclosed `<%`, a bad route) or
+  the new code doesn't boot on a reload, the previous version keeps
+  serving and every page request gets that error instead, until a save
+  fixes it. A broken file never stops `rusp server`.
+* **Live reload.** Every HTML page gets a small script
+  (`/rusp/dev/live.js`, with the response's CSP nonce when the policy uses
+  one) that asks `/rusp/dev/live` twice a second. When the app has
+  reloaded after a change to Ruby, a view, the routes, the locales or the
+  config, the page reloads by itself and keeps its scroll position; a
+  change to stylesheets only swaps the page's stylesheets, without a
+  reload; when an error appears or is fixed, the page shows or clears it;
+  while the server is restarting, a small badge says so. What the checks
+  found shows in a panel at the bottom of the page (×  hides it). These
+  requests write no log line. `RUSP_LIVE_RELOAD=0` turns it off. Only
+  `rusp server`'s sources load it (lib/rusp/server/dev_loop.rb and
+  dev_reload.rb): a compiled build, release or `--dev`, has none of it.
+* **No restart for method edits.** An edit inside the methods of a
+  controller, helper, model, job or mailer (the file's other lines
+  unchanged, no method removed: the usual fix, like `Blog.ne` to
+  `Blog.new`) is checked with `ruby -c` and written to
+  build/dev_patch.rb, each method in its class; each worker loads it
+  before its next request (a worker forked later too), and the page puts
+  the body rendered again in place. Anything else in a Ruby file (a new
+  callback, an association, a new file, config/, the routes) reloads the
+  whole app, and that reload starts from the files as they are.
+* **No restart for templates and stylesheets.** A template edit writes
+  build/views.rb alone (`rusp build --views`, about 50 ms) and the running
+  workers load it before their next request; the page puts the body
+  rendered again in place, without a reload. A stylesheet under
+  app/assets is served from the disk in development, so an edit rebuilds
+  nothing and the page swaps its stylesheets. Measured from the save to
+  the change on screen, on a scaffolded app on a loaded machine: a
+  template 0.21 s, a stylesheet 0.26 s, a method edit 0.28 s, any other
+  Ruby change 2.4 s (writing the sources 0.75 s, the new code's boot check
+  about 0.9 s, the new workers and the page). `RUSP_HOT_VIEWS=0` reloads the whole app for every
+  change (templates, stylesheets and methods too).
+
+The state is in tmp/rusp_dev/ (`build.txt`, `boot.txt`, `check.txt`,
+`change.txt`), written by `rusp server` and by the reload's boot check.
 
 ### `rusp console`
 
@@ -1005,10 +1092,20 @@ app/controllers/notes_controller.rb:8: security/sql-interpolation: SQL built wit
 rusp lint: 1 error, 1 warning
 ```
 
+In an app (config/routes.rb or a one-file app.rb) it also runs the
+language server's checks (rusp_lsp's index and checks, plain Ruby the
+linter loads from the gem beside it), named by their code:
+`rusp/undefined-method` (`Blog.ne`: *did you mean 'new'?*),
+`rusp/undefined-constant`, `rusp/wrong-arity`, `rusp/unknown-column`,
+`rusp/unknown-route-helper`, `rusp/missing-template` and the others of
+[Editor support](#diagnostics), with their severity; `# rusp:disable
+CODE` works for them too.
+
 It reads app/, config/, lib/ (Ruby and `.rake`), db/migrate, test/ and
 the views; for commands, bin/, README.md, docs/ and
 `.github/workflows`. `rusp lint PATH...` reads only those files or
-folders. The exit status is 1 when there is an error (warnings alone
+folders; `--format` first writes them in the omakase style (the editor's
+Format Document, [Editor support](#completion-definition-hover-symbols)). The exit status is 1 when there is an error (warnings alone
 exit 0); `--json` prints `{"fixed": [...], "findings": [{file, line,
 rule, severity, message}]}`. A line ending in `# rusp:disable RULE`
 (several, comma-separated, or `all`; `<%# rusp:disable RULE %>` in a
@@ -1070,6 +1167,14 @@ What you see, described:
   gets a yellow underline: *@postz is never set by PostsController#index
   (nor its callbacks or the methods they call): it is nil here*, and *Change
   to @posts*.
+* **A misspelled method.** In a controller you type `@post = Post.ne`.
+  `ne` is underlined in red at once: *undefined method 'ne' for class Post
+  (a model); did you mean 'new'?*, and the light bulb offers *Change to
+  new*. The same for `@post.titel` after `@post = Post.find(params[:id])`
+  (in the controller or its views), `Pots.count` (*uninitialized constant
+  Pots; did you mean Post?*) and `Post.recent(1, 2)` against `def
+  self.recent(limit = 5)` (*wrong number of arguments ... (given 2,
+  expected 0..1)*): what Ruby raises only when a request reaches the line.
 * **Spinel's verdict on save.** `"about".lenght` in a controller is
   underlined a few seconds after you save (the whole-program analysis runs
   in the background): *undefined method 'lenght' for an instance of String
@@ -1093,12 +1198,23 @@ Rusp's own checks run on every keystroke, on the editor's unsaved text,
 from an index of the app (below). They know what Spinel can't: which
 templates, routes, columns and locale keys exist.
 
+The severity says what will happen: an **error** (red) fails when a
+request reaches the line or when the app is built (an undefined method or
+constant, the wrong number of arguments, an unknown column, a removed API
+Rusp doesn't have); a **warning** (yellow) is a missing page (a view, a
+partial, a layout, a route's action or controller, a route helper), a
+deprecated API that still works, a likely mistake, or something Rusp does
+another way; a **hint** is faded unused code. Deprecations carry
+DiagnosticTag.Deprecated (editors strike them through) and unused code
+DiagnosticTag.Unnecessary.
+
 | Code | Severity | What |
 |---|---|---|
-| `rusp/missing-template` | error | `render :edit` / `render "posts/show"` in a controller naming a template app/views doesn't have (fix: create it) |
-| `rusp/missing-partial` | error | `render "form"`, `render partial: "shared/nav"`, `render layout: "boxed"` in a template, helper or controller naming a partial that doesn't exist (fix: create it) |
-| `rusp/missing-layout` | error | `layout "admin"` or `render layout: "admin"` in a controller with no app/views/layouts/admin.html.erb (fix: the closest layout, or create it) |
-| `rusp/unknown-route-helper` | error | a `*_path` / `*_url` call that config/routes.rb doesn't define and no method of the app or Rusp is named (fix: the closest route helper) |
+| `rusp/missing-template` | warning | `render :edit` / `render "posts/show"` in a controller naming a template app/views doesn't have (fix: create it) |
+| `rusp/missing-partial` | warning | `render "form"`, `render partial: "shared/nav"`, `render layout: "boxed"` in a template, helper or controller naming a partial that doesn't exist (fix: create it) |
+| `rusp/missing-layout` | warning | `layout "admin"` or `render layout: "admin"` in a controller with no app/views/layouts/admin.html.erb (fix: the closest layout, or create it) |
+| `rusp/unknown-route-helper` | warning | a `*_path` / `*_url` call that config/routes.rb doesn't define and no method of the app or Rusp is named (fix: the closest route helper) |
+| `rusp/missing-view` | warning | a routed action with no template of its name (any format, in its controller's folder or an ancestor's) that doesn't render, redirect or head, itself, through the methods it calls or a callback (fix: create the view, as `rusp generate controller` writes it) |
 | `rusp/unrouted-action` | warning | a public controller method no route reaches (make it private if it isn't an action) |
 | `rusp/missing-action`, `rusp/missing-controller` | warning | a route (on its line in config/routes.rb) going to an action the controller doesn't define (and has no template for), or to a controller that doesn't exist; a `resources` line lists every missing action and suggests `only:` / `except:` |
 | `rusp/unknown-action` | warning | `only:` / `except:` of a `before_action` naming an action the controller doesn't have |
@@ -1108,6 +1224,12 @@ templates, routes, columns and locale keys exist.
 | `rusp/missing-translation` | warning | `t("key")` / `t(".key")` (lazy keys resolved like the build: `posts.index.key`) with a key no config/locales file has (only when the app has locale files; a call with `default:` isn't checked) (fix: the closest key) |
 | `rusp/unset-ivar` | warning | in a view, an instance variable that no action rendering it sets: the action named like the view, and actions that `render` it, with their `before_action`s and the methods they call (partials and layouts aren't checked) |
 | `rusp/unknown-helper` | error | in a template, a call (`name(...)` or `name arg`) that no helper, controller method, route, Rusp helper or local variable is named |
+| `rusp/undefined-method` | error | `Model.name` / `Klass.name` naming no class method of an app class (its own and inherited `def self.`, scopes, enums and what the build generates for them, the Active Record class API Rusp provides, its mixins'); `record.name` on a variable a method assigned one record (`@post = Post.find(...)`, `new`, `find_by`, `first`, `create`...; an instance variable every action assigns the same way counts in the controller's views too) naming no column, attribute, association, method or derived name (`title_changed?`, `build_author`) of the model nor Rusp's record API (fix: the closest name) |
+| `rusp/undefined-constant` | error | a constant nothing defines (the app's classes and constants, Rusp's, Ruby's) that is a likely typo of one that exists (fix: that one); a constant close to nothing known may be a gem's, and isn't reported |
+| `rusp/wrong-arity` | error | a call to a method the app defines (`Klass.name(...)`, `record.name(...)`, or a call with parentheses inside the class) with fewer or more arguments than its `def` takes |
+| `rusp/deprecated` | error / warning | an API Rails removed: an error, struck through, when Rusp doesn't have it either (`before_filter`, `update_attributes`, `render text:`, `Model.scoped`, `attr_accessible`, `find_all_by_*`, `Rails.application.secrets`), a warning, struck through, when it still works (`enum status: {...}`, `redirect_to :back`, `to_s(:db)`); the fix writes the replacement |
+| `rusp/different` | warning | what Rusp leaves out or does another way (`Rails.application.reloader` / `executor`, `ActiveSupport::Inflector.inflections`, `config.middleware`) |
+| `rusp/unused-method` | hint | a private method nothing in its class, its subclasses or their callbacks names: faded (DiagnosticTag.Unnecessary) |
 | `spinel` | error / warning | Spinel's whole-program analysis, on save: undefined methods and constants, type errors, constructs it refuses, syntax errors, at the name in the file and line they come from (templates too) |
 | `spinel/widened` | hint | a parameter or return Spinel widened to untyped (the boxed, slower path): shown faintly, not as a mistake |
 | `rusp/build` | error | what `rusp build` itself stops on (an unclosed `<%`, a bad route) |
@@ -1115,8 +1237,8 @@ templates, routes, columns and locale keys exist.
 | lint rules | as the rule | from `rusp lint --json` on the saved file, when the app's Gemfile has the `rusp_linter` gem: every rule of `rusp lint` (listed with the gem), not repeated here |
 
 `rusp lsp --check DIR` prints every file's diagnostics (the same checks, no
-editor needed) and exits 1 when there is an error; the example apps give
-none.
+editor needed) and exits 1 when there is an error (`--errors`: the errors
+only, as `rusp server` prints them); the example apps give none.
 
 ### Completion, definition, hover, symbols
 
@@ -1143,6 +1265,43 @@ none.
   at the cursor after a save; a Rusp method's signature.
 * **Document symbols**: classes and modules, methods, associations,
   validations, scopes and callbacks; every route of config/routes.rb.
+* **References and rename**: a method, a constant, a column (`.title`,
+  `:title`, `title:` across models, controllers and views), an instance
+  variable across a controller and its views, a local variable within its
+  method; rename edits every one of them (`prepareRename` says what will
+  be renamed), and renaming a column one table has also creates the
+  migration (`rename_column :posts, :title, :headline`). Type definition jumps from a variable holding a record
+  (`@post = Post.find(...)`) to its model; implementation is definition.
+* **Workspace symbols**: classes, modules, methods and route helpers of
+  the whole app, matched as you type (`pc` finds PostsController).
+* **Signature help** inside a call to a method the app or Rusp defines:
+  its parameters, the current one highlighted.
+* **Folding and selection ranges**: classes, methods, `do ... end` and
+  `if` blocks, comment runs, `<% ... do %> ... <% end %>` in views;
+  selection grows word, line, method, class.
+* **Document links**: `render "form"`, `partial:` and `layout "x"` open
+  their template; `to: "posts#show"` in the routes opens the controller.
+* **Code lenses**: above each action, the routes that reach it (`GET
+  /posts/:id`); above each test, *Run test* (`rusp test FILE:LINE` in a
+  terminal, in VS Code).
+* **Inlay hints**: Spinel's inferred type after each assigned variable,
+  once the analysis of a save is in (`count: Integer`).
+* **Semantic tokens**: constants, method definitions and instance
+  variables, for themes that colour them.
+* **Call hierarchy**: who calls a method of the app, and what it calls.
+* **Formatting** in the omakase style (rubocop-rails-omakase's
+  defaults): `"double quotes"` for a plain `'string'`, `[ :a, :b ]` and
+  `{ a: 1 }` / `{ |x| x }` with spaces inside, no trailing spaces, tabs
+  in the indentation as two spaces, one blank line at most, one final
+  newline; nothing that changes the program. `rusp lint --format` writes
+  the app's files the same way.
+* **The protocol**: incremental sync (`change: 2`), `$/cancelRequest`
+  (requests are answered at once, in order), the background analysis as
+  `window/workDoneProgress`, `workspace/didChangeConfiguration`
+  (`{"rusp": {"spinelAnalysis": false}}`) and
+  `workspace/didChangeWorkspaceFolders` (an added folder with an app
+  becomes the app when none is open). One app per server: a multi-root
+  workspace with several apps uses the app of the file opened last.
 
 ### How it works
 
@@ -1169,7 +1328,10 @@ none.
   its part of the index (VS Code sends the file events; other editors send
   saves).
 * **Every keystroke**: the changed file's checks run against the index
-  (`textDocument/didChange` with the whole text). On examples/campfire (15
+  (`textDocument/didChange` with the whole text; the edits already waiting
+  when the server reads are checked once, at the end of the burst). The
+  diagnostics carry the document's version, and their columns count UTF-16
+  units as editors do. On examples/campfire (15
   models, 34 controllers, 98 routes, 41 templates, 123 files) the slowest
   file takes under 10 ms of CPU (`rusp lsp --check examples/campfire
   --time`; test/lsp_feature_test.rb asserts under 50 ms), and indexing the
@@ -1210,13 +1372,21 @@ needed; nothing is installed globally):
 
 ```sh
 cd editors/vscode
-npm install                      # vscode-languageclient, into ./node_modules
-npx @vscode/vsce package         # -> rusp-0.1.0.vsix
-code --install-extension rusp-0.1.0.vsix
+npm install                      # vscode-languageclient and vsce, into ./node_modules
+npm run package                  # -> rusp.vsix
+code --install-extension rusp.vsix
 ```
 
-Settings: `rusp.path` (the rusp command; default `rusp`, e.g.
-`/path/to/rusp/bin/rusp` for a clone), `rusp.spinelAnalysis` (default on),
+The extension runs the app's own `bin/rusp lsp` (every Rusp app has
+one), so it starts even when VS Code was opened from the Dock or Finder
+and doesn't see the PATH a shell profile sets; when the server can't
+start, VS Code says why and the Output panel ("Rusp") has the details.
+Without an LSP client for Rusp (this extension, or the setups below) the
+editor shows no Rusp diagnostics at all: `rusp lint` and `rusp server`
+report the same checks in the terminal.
+
+Settings: `rusp.path` (the rusp command; default `rusp`: the app's
+bin/rusp, else `rusp` on PATH; e.g. `/path/to/rusp/bin/rusp` for a clone), `rusp.spinelAnalysis` (default on),
 `rusp.debounceMs` (400), `rusp.trace.server` (`messages` logs the
 protocol in the Output panel, "Rusp").
 
@@ -1295,6 +1465,27 @@ language-servers = ["rusp"]
 roots = ["config/routes.rb"]
 ```
 
+### Emacs
+
+Eglot (built into Emacs 29):
+
+```elisp
+(with-eval-after-load 'eglot
+  (add-to-list 'eglot-server-programs
+               '((ruby-mode ruby-ts-mode web-mode) . ("rusp" "lsp"))))
+(add-hook 'ruby-mode-hook #'eglot-ensure)
+```
+
+lsp-mode:
+
+```elisp
+(with-eval-after-load 'lsp-mode
+  (lsp-register-client
+   (make-lsp-client :new-connection (lsp-stdio-connection '("rusp" "lsp"))
+                    :major-modes '(ruby-mode ruby-ts-mode web-mode)
+                    :server-id 'rusp)))
+```
+
 ### Settings
 
 `RUSP_LSP_SPINEL=0` (no background Spinel analysis), `RUSP_LSP_DEBOUNCE_MS`
@@ -1306,12 +1497,14 @@ always logs to stderr, which editors show as the server's output). See
 
 * Classes and methods are found by indentation, as `rusp build` reads
   them: a `class` or `def` ends at the `end` in its column.
-* Receivers aren't typed by the pure checks: `@post.titel` is Spinel's to
-  report (on save); `Post.where(titel:)` and `validates :titel` are
-  checked while you type.
-* Positions are counted in characters; a line with characters outside the
-  Basic Multilingual Plane (emoji) before the mistake is off by one per
-  such character in editors that count UTF-16 units.
+* Receivers are typed only where the index can tell: a constant
+  (`Post.ne`), and a variable a method assigns one record of a model
+  (`@post = Post.find(...)`, the instance variables every action of a
+  controller assigns the same way). Any other receiver (`post.comments.first.bdy`)
+  is Spinel's to report, on save.
+* The undefined-method check stays quiet for a class whose superclass or
+  mixin comes from a gem, a reopened Ruby or Rusp class, a `Rusp::Model`,
+  and a line with `respond_to?`, `defined?` or `rescue`.
 
 ## Gems
 
@@ -2001,8 +2194,9 @@ Only apps with credentials (or that read them) load `rusp/credentials`.
 
 ## Logging, health check, .env
 
-* `RUSP_LOG_LEVEL=debug|info|warn|error` (default `info`, `warn` under
-  test). `Rusp.logger.info("...")` from app code.
+* `RUSP_LOG_LEVEL=debug|info|warn|error` (default `debug` in development,
+  `info` elsewhere, `warn` under test). `Rusp.logger.info("...")` from app
+  code.
 * `RUSP_LOG_FORMAT=json`: one JSON object per line
   (`time`, `level`, `pid`, `msg`; request lines add `request_id`, `method`,
   `path`, `query`, `status`, `duration_ms`, `user_agent`).
@@ -2010,6 +2204,110 @@ Only apps with credentials (or that read them) load `rusp/credentials`.
   request gets an id: the client's `X-Request-Id` if it is a short safe
   token (so a proxy's id carries through), else a new one; the response
   echoes it in `X-Request-Id`.
+
+### Request logs
+
+A logged request reads as it does in Rails' log
+(lib/rusp/support/request_log.rb). In development:
+
+```
+Started GET "/posts/1" for 127.0.0.1 at 2026-12-28 10:00:00 -0500
+Processing by PostsController#show as HTML
+  Parameters: {"id" => "1"}
+  Post Load (0.4ms)  SELECT "posts".* FROM "posts" WHERE "posts"."id" = ? LIMIT ?  [["id", 1], ["LIMIT", 1]]
+  ↳ app/controllers/posts_controller.rb:in 'PostsController#show'
+  CACHE Post Load (0.0ms)  SELECT "posts".* FROM "posts" WHERE "posts"."id" = ? LIMIT ?  [["id", 1], ["LIMIT", 1]]
+  ↳ app/controllers/posts_controller.rb:in 'PostsController#show'
+  Comment Count (0.1ms)  SELECT COUNT(*) FROM "comments" WHERE "comments"."post_id" = ?  [["post_id", 1]]
+  ↳ app/views/posts/_meta.html.erb
+  Rendered posts/_meta.html.erb (Duration: 0.3ms | GC: 0.0ms)
+  Rendered collection of comments/_comment.html.erb [3 times] (Duration: 0.6ms | GC: 0.0ms)
+  Rendered posts/show.html.erb within layouts/application (Duration: 1.9ms | GC: 0.0ms)
+  Rendered layout layouts/application.html.erb (Duration: 3.1ms | GC: 0.0ms)
+Completed 200 OK in 7ms (Views: 2.6ms | ActiveRecord: 0.5ms (3 queries, 1 cached) | GC: 0.0ms)
+```
+
+* **Levels.** Started, Processing, Parameters, `Redirected to`, Completed
+  and the error of a failed request (after its Completed line, as
+  `ArgumentError (message):` and the backtrace) are info lines; SQL,
+  template, partial, collection and fragment-cache lines are debug lines.
+  Development's level is `debug`, so it shows everything; production's
+  is `info`, so a production app with `RUSP_LOG=1` writes the info lines
+  only, each with the time, the process and the request id:
+  `10:00:00 [rusp 4242] [7f3a9c1e-2] Completed 200 OK in 3ms (...)`.
+  Requests are not logged in production unless `RUSP_LOG=1` (or
+  `config.log_requests = true`).
+* **One write per request.** A request's lines, with whatever the app
+  logged while it ran (`Rusp.logger.info`), go out together when it ends,
+  so concurrent requests never interleave. Static files are not logged
+  (as Rails keeps asset requests out of its log).
+* **SQL.** Each statement with its name (`Post Load`, `Post Count`,
+  `Post Exists?`, `Post Create`, `Post Update`, `Post Destroy`,
+  `TRANSACTION`, or `SQL`), its time, its bound values by column, and the
+  source it ran from: the action, or the template or partial rendering
+  when it ran. (A release build keeps no line table at run time, so the
+  source names the file and method, not the line.) Queries answered by
+  the query cache are `CACHE` lines and count as cached in the Completed
+  line. The framework's own tables (jobs, cache, schema migrations) are
+  timed and counted but not shown. `RUSP_LOG_SQL=0` turns SQL lines off in
+  development, `RUSP_LOG_SQL=1` on in any environment and at any level.
+* **Times.** Durations come from the monotonic clock; GC time from
+  Spinel's collector, which times every collection (under `rusp s`,
+  which interprets the app, GC time reads 0). Views is the time spent
+  rendering templates, less the queries they ran; ActiveRecord is the
+  time of the queries.
+* **Filtered parameters.** Parameters, and values bound to columns in SQL
+  lines, whose name contains `passw`, `email`, `secret`, `token`, `_key`,
+  `crypt`, `salt`, `certificate`, `otp`, `ssn`, `cvv` or `cvc` (Rails'
+  defaults) are logged as `[FILTERED]`. `config.filter_parameters +=
+  [:passw, :token]` (in `config/application.rb`, an environment's file or
+  an initializer, Rails' `filter_parameter_logging.rb` included) sets the
+  list instead (`RUSP_FILTER_PARAMETERS`, comma-separated). Free text
+  (`password=...` in a query string or a message) is filtered in every
+  log line as before.
+* **Color.** SQL lines are colored as Rails colors them when the log is
+  a terminal; `NO_COLOR` (any value) or `RUSP_LOG_COLOR=0`
+  (`config.colorize_logging = false`) turns colors off, `RUSP_LOG_COLOR=1`
+  on when the log is not a terminal.
+* **Jobs, mail, WebSockets.** `Enqueued GreetJob (Job ID: 7) to
+  Rusp(default) with arguments: {...}`, `[GreetJob] [7] Performing ...`
+  and `Performed GreetJob (Job ID: 7) from Rusp(default) in 3.21ms` (or
+  `Error performing ...`), `Delivered mail "Subject" (12.3ms)`, and the
+  Action Cable lines (`Started GET "/cable" [WebSocket]`, `RoomChannel is
+  transmitting the subscription confirmation`, `RoomChannel is streaming
+  from room_1`, `RoomChannel#speak`, `Finished "/cable" [WebSocket]`) are
+  written while requests are logged.
+* **JSON.** With `RUSP_LOG_FORMAT=json` a request stays one JSON object,
+  as above.
+* **Cost.** Off (production's default), each instrumentation point is one
+  global read: hello, the CRUD API and the room page run the same
+  instructions per request as before. On, a production request's three
+  info lines cost less than the single line they replace (one write, the
+  timestamps formatted once a second). See docs/production.md.
+
+### Instrumentation events
+
+Rusp publishes Rails' instrumentation events while something subscribes
+to them, whether requests are logged or not: `process_action.action_controller`
+(`controller`, `action`, `params`, `format`, `method`, `path`, `status`,
+`view_runtime`, `db_runtime`, `gc_runtime`, `queries_count`,
+`cached_queries_count`, `location`), `start_processing.action_controller`,
+`redirect_to.action_controller`, `sql.active_record` (`sql`, `name`,
+`binds`, `cached`), `render_template.action_view` (`identifier`, `layout`),
+`render_partial.action_view`, `render_collection.action_view`,
+`enqueue.active_job`, `perform.active_job` and `deliver.action_mailer`,
+each with its duration:
+
+```ruby
+Rusp.subscribe("process_action.action_controller") do |e|
+  Rusp.logger.info("#{e["controller"]}##{e["action"]} #{e["status"]} in #{e.duration_ms}ms (db #{e["db_runtime"]}ms)")
+end
+```
+
+A gem that calls `ActiveSupport::Notifications.subscribe` (lograge and
+the like) gets them through Rusp's ActiveSupport
+(lib/rusp/provided/active_support.rb), with the payload keyed by Symbols
+and, for a block of one parameter, an Event with `duration`.
 * `GET /up` answers `200 OK` once the app has booted, for load balancers
   and container health checks. `Rusp.health_check "/healthz", body: "ok"`
   in `config/application.rb` (or `health_check ...` inside `Rusp.routes`) changes
@@ -2091,8 +2389,10 @@ hosts (RUSP_HOSTS) = shop.example.com,.shop.example.com  -- config/environments/
 |---|---|---|
 | `log_level` | `RUSP_LOG_LEVEL` | `:debug`, `:info`, `:warn`, `:error` |
 | `log_format` | `RUSP_LOG_FORMAT` | `:json` or `:text` |
-| `log_requests` | `RUSP_LOG` | a line per request (on in development; `false` turns it off there) |
+| `log_requests` | `RUSP_LOG` | request logs (on in development; `false` turns them off there) |
 | `log_sql` | `RUSP_LOG_SQL` | |
+| `colorize_logging` | `RUSP_LOG_COLOR` | SQL lines in color on a terminal (`false`: never) |
+| `filter_parameters += [:passw, ...]` | `RUSP_FILTER_PARAMETERS` | parameters (and bound columns) logged as `[FILTERED]`; Rails' list by default |
 | `show_exceptions` (`consider_all_requests_local`) | `RUSP_SHOW_EXCEPTIONS` | exception details in error pages (on in development) |
 | `hosts = [...]`, `hosts << "x"` | `RUSP_HOSTS` | allowed Host headers; `.example.com` covers subdomains |
 | `force_ssl` | `RUSP_FORCE_SSL` | HSTS, Secure cookies |

@@ -1641,6 +1641,120 @@ loopback):
 | local: Go (pgx) | 4.02 ms | 33.4 ms | 74.3 ms | 11,641 |
 | local: Rust (sqlx) | 6.27 ms | 32.2 ms | 107.8 ms | 9,371 |
 
+## Part 10: a long request, PostgreSQL with the collection fix, the production mix (2026-12-27)
+
+All with the idle-collection fix (Part 9) and the database defaults
+(queries block on a database on this machine, one worker per core).
+Interleaved rounds, one server at a time, load average and the share of
+the server's instructions retired on efficiency cores with each number.
+The machine was never quiet: load 60-470.
+
+### A long request holds up its loop's other connections
+
+`bench/sup_run.rb`'s "cpu hog 1%": 64 keep-alive connections, 1% of the
+requests spin 50 ms of wall time in the handler, the p99 of the rest. A
+loop inside such a request answers none of its other connections, and
+on a machine with cores to spare nothing was shared (Part 8: only while
+a worker waits for a core). Now a pass of 10 ms or more has its worker
+share its connections for the next 5 s, and for that long the others
+count it as held up after a millisecond inside one pass (its slow word
+on the board, as `RUSP_SHARED_CONNECTIONS=eager` does for every worker)
+and look at it every millisecond.
+
+Load 99-102, five rounds (ok requests; E-core share 25-26% for all):
+
+| | ok req/s | p50 | p99 |
+|---|--:|--:|--:|
+| before (default) | 8,125 | 2.32 ms | 53.9 ms |
+| `RUSP_SHARED_CONNECTIONS=eager` | 8,641 | 2.67 ms | 54.1 ms |
+| after (default) | 7,932 | 2.94 ms | 51.7 ms |
+| Rust (axum, tokio) | 7,037 | 4.11 ms | 45.0 ms |
+
+With 64 connections Rusp answers 13-23% more requests than Rust, so it
+also runs 13-23% more hogs a second: more of its loops are inside one at
+any moment. At the same rate (Rusp with 52 connections, Rust with 64,
+three pairs, load 86-104):
+
+| | ok req/s | p99 |
+|---|--:|--:|
+| before | 7,388 / 7,118 / 5,421 | 48.9 / 52.0 / 62.6 ms |
+| after | 7,630 / 7,302 / 6,259 | 39.2 / 45.2 / 52.5 ms |
+| Rust | 7,242 / 6,612 / 5,934 | 40.4 / 44.4 / 50.8 ms |
+
+Level with Rust at the same rate, 7-10 ms better than before, and the
+eager setting alone did not do it at load 100 (at load 200 it gave 51
+against 59 ms; Rust 43). With no long requests (load 85-88, four rounds)
+nothing changes: 43,879 and 43,787 req/s, p50 0.62 and 0.58 ms, p99 18.7
+and 17.9 ms.
+
+### PostgreSQL, the room page, with the collection fix
+
+Five rounds, load 173-350 (Go and Rust with 24 connections each):
+
+| | req/s | p50 | p99 | p99.9 |
+|---|--:|--:|--:|--:|
+| Rusp (blocks, 8 workers) | 5,758 | 5.61 ms | 125.0 ms | 249.9 ms |
+| Go (pgx) | 2,986 | 10.10 ms | 131.6 ms | 195.7 ms |
+| Rust (sqlx) | 2,988 | 14.05 ms | 133.4 ms | 207.5 ms |
+
+Two more rounds at load 114-166 with the E-core probe: Rusp 8,559-9,240
+req/s, p99 72.5-83.2, p99.9 207-237 ms, 7-8% of its instructions on
+efficiency cores; Go 4,207-4,930, 86.7-98.5 and 133-154 ms, 22%; Rust
+3,898-4,289, 78.5-106.8 and 159-172 ms, 23-24%.
+
+Rusp leads p50, p99 and rate (twice either) and trails p99.9 by a
+quarter. The slowest 0.1% stall together (30 connections at a time, Go
+and Rust 38-42: the machine stops everyone), and Rusp's 8 database
+backends each run three times the queries of the others' 24, at twice
+the rate in all; likely cause (not proven): the busier a thread, the lower the priority the
+scheduler leaves it, and the longer it waits for a core once the machine
+is full.
+
+Whether the p99.9 follows the backends or the workers: the same build
+with 8 workers and one backend each, 8 workers whose reads take three
+connections in turn (24 backends, `RUSP_DB_POOL=3`), and 24 workers with
+one each (`RUSP_WORKERS=24`). Five rounds at load 217-441, then six more
+without the 24 workers at load 135-215 (medians):
+
+| | req/s | p50 | p99 | p99.9 |
+|---|--:|--:|--:|--:|
+| 8 workers, 8 backends | 6,795 / 7,351 | 5.60 / 5.82 ms | 107.4 / 127.6 ms | 220.2 / 245.5 ms |
+| 8 workers, 24 backends | 7,076 / 7,247 | 5.22 / 5.44 ms | 97.8 / 89.9 ms | 194.0 / 198.0 ms |
+| 24 workers, 24 backends | 9,113 / - | 2.82 / - ms | 101.7 / - ms | 287.5 / - ms |
+| Go (pgx, 24 connections) | 3,945 / 3,968 | 7.87 / 7.44 ms | 113.0 / 123.6 ms | 181.8 / 199.1 ms |
+| Rust (sqlx, 24 connections) | 4,431 / 3,877 | 10.53 / 12.23 ms | 93.5 / 155.8 ms | 173.4 / 275.4 ms |
+
+It follows the backends, as long as the workers stay at one per core:
+three connections per worker took 12-19% off the p99.9 and 9-30% off the
+p99, and the worst round's p99.9 from 379 to 262 ms over the eleven; 24
+workers were worse. So that is the default on this machine: while
+queries block, a worker's model loads outside a transaction take its
+three connections in turn (`DB.remote_turn`; writes, transactions,
+counts and raw SQL stay on the first, and raw SQL that changes the
+session, such as `SET search_path`, keeps every read there from then on;
+`RUSP_DB_POOL` decides when set). Rusp's p99.9 is then
+within 7% of Go's and 12% of Rust's in one run, level with Go's and
+ahead of Rust's in the other, at about twice their rate.
+
+### The production mix
+
+`bench/prod_run.rb`'s cell without its harness (the mix of page, JSON,
+write and health check, 64 connections, 10 s after 2 s of warm-up,
+PostgreSQL 24 connections for the others). The server TLS of that
+benchmark is not in this tree: Rusp runs without TLS, Go and Rust with
+it. Three rounds, load 60-150:
+
+| | req/s | p50 | p99 | p99.9 | E-core |
+|---|--:|--:|--:|--:|--:|
+| Rusp, JSON logs and metrics | 8,921 | 4.63 ms | 65.0 ms | 171.9 ms | 11% |
+| Rusp, no logs or metrics | 8,380 | 4.54 ms | 76.0 ms | 205.5 ms | 11% |
+| Rust (axum, sqlx, rustls) | 5,283 | 9.82 ms | 61.1 ms | 186.0 ms | 24% |
+| Go (net/http, pgx, crypto/tls) | 5,594 | 5.65 ms | 91.7 ms | 158.5 ms | 21% |
+
+Within the noise of Rust's p99 and between Go and Rust on p99.9, at 1.6
+times their rate and half Rust's p50 (before the collection fix and the
+database defaults, at load 25-80: p99 100-177 ms against Rust's 20-26).
+
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
 Two full `bench/run.rb` runs, both under the lock on a shared machine

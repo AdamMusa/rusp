@@ -396,6 +396,8 @@ module Rusp
     SH_STUCK_US = 2000 # inside one pass this long: held up
     SH_IDLE_US = 2000 # inside a wait this long, its connections' requests waiting: maybe held up
     SH_RUN_MIN = 50 # ... when it was runnable with no core for this share of the last tick (permille)
+    SH_LONG_US = 10_000 # a pass this long (one long request): its loop shares its connections ...
+    SH_LONG_MS = 5000 # ... for this long after
     SH_LOOK_US = 250 # at most one look at the other workers this often
     SH_SILENT_MS = 20 # ... or inside a wait this long after a tick with work (SH_LOAD_MIN permille)
     SH_LOAD_MIN = 5
@@ -411,6 +413,9 @@ module Rusp
 
     # WebSocket state (see "WebSockets" below)
     # @rbs @streams: Hash[String, Integer]
+    # @rbs @routes: Hash[String, Array[Rusp::Channel]]
+    # @rbs @route_q: Array[Array[Rusp::Channel]]
+    # @rbs @route_qi: Array[Hash[String, String]]
     # @rbs @idents: Hash[String, Rusp::CableIdent]
     # @rbs @heads: Hash[String, String]
 
@@ -460,7 +465,13 @@ module Rusp
       # a quiet server is the master alone; the next connection forks worker 0)
       @retire_at = slot >= 0 && slot < config.workers && config.threads == 1 ? config.worker0_idle_s : 0 if $rusp_eager_retire || ($rusp_on_demand && config.min_workers < 0)
       @retiring = false # left the board to stop (retire_check)
-      @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
+      # The footprint it is measured against: taken once it has served (the
+      # second its first requests ran in, tick), not right after the fork,
+      # when the pages it shares with the master are not yet its own.
+      # Measured from the fork, the first requests' copies of those pages
+      # (as a fresh fork makes them again: 1 MB to 17 MB with threads)
+      # counted as growth, and a worker was replaced at every quiet spell.
+      @base_kb = -1
       # This worker's heartbeat on the supervision board (a store per tick):
       # the master kills a worker whose loop stopped turning.
       @sv_slot = $rusp_sv_base != 0 && config.workers > 0 && slot >= 0 && slot < config.workers ? slot : -1
@@ -504,6 +515,14 @@ module Rusp
       @streams = { "" => 0 } # stream name -> its id on the C side, while subscribed here
       @streams.delete("")
       @stream_names = [""] # ... and back
+      # stream name -> the subscriptions that hear its broadcasts in Ruby
+      # (live views: Rusp.cable_route_deliver), which no list on the C side holds
+      @routes = { "" => [Channel.new] }
+      @routes.delete("")
+      @route_q = [[Channel.new]] # broadcasts heard so, for the end of the pass (route_drain): who hears each ...
+      @route_q.clear
+      @route_qi = [Params.table] # ... and its message
+      @route_qi.clear
       @drain_at = 0 # when a SIGTERM's drain delay (RUSP_DRAIN_DELAY_MS) ends
       @idents = CableIdent.table # identifier -> Rusp::CableIdent, while subscribed
       @idents_raw = CableIdent.table # the same by the identifier as JSON escapes it (CableIdent#raw)
@@ -604,14 +623,20 @@ module Rusp
       @fdbuf = IO::Buffer.new(64 * 4)
       @acc_buf = IO::Buffer.new(64 * 4) # fds from rusp_accept_batch
       # Descriptors passed to another worker (ws_hand_off, el_move), held
-      # open here until it has them (pass_release): the worker, and when.
+      # open here until it has them (pass_release): the worker, when, the
+      # datagram's number and what it was (0 a connection, 1 an upgrade).
       @passed_fd = [0]
       @passed_fd.pop
       @passed_to = [0]
       @passed_to.pop
       @passed_ns = [0]
       @passed_ns.pop
+      @passed_seq = [0]
+      @passed_seq.pop
+      @passed_kind = [0]
+      @passed_kind.pop
       @passed_head = 0
+      @reclaimed = [0] * 64 # per worker: the last datagram to it this worker took back
       # Shared connections (see "Shared connections" below).
       @sh = @el && SHARE && !Native::INTERPRETED
       @db_share = @sh && Rusp.db_blocks? # (sh_sharing?)
@@ -620,6 +645,8 @@ module Rusp
       @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) offered by rusp_sh_look
       @dup_n = 0 # duplicates of other workers' connections held (the table is in C: rusp_sh_add)
       @el_run = 0 # the share of the last tick this loop was runnable with no core (permille)
+      @sh_long_ms = -SH_LONG_MS # when this loop last had a pass of SH_LONG_US or more
+      @sh_long = false # ... less than SH_LONG_MS ago (sh_sharing?)
       @sh_n = 0 # shared connections this worker owns
       @sh_new = ConnList.new # connections to share at the end of this tick
       @sh_tmp = ConnList.new
@@ -846,6 +873,7 @@ module Rusp
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
         park_pass(now) if @park_n > 0
+        route_drain unless @route_q.empty?
         uncork if !@corked.empty? || (RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0)
         pass_release(false, false) if @passed_head < @passed_fd.size
         if @el_gated && now >= @el_gate_next
@@ -1578,6 +1606,9 @@ module Rusp
       @ch_free.clear
       @streams.each_value { |sid| WsNative.rusp_ws_stream_free(@ws, sid) }
       @streams.clear
+      @routes.clear
+      @route_q.clear
+      @route_qi.clear
       @stream_names.clear
       @stream_names << ""
       @idents.each_value { |id| WsNative.rusp_ws_ident_free(@ws, id.cid) }
@@ -1643,6 +1674,7 @@ module Rusp
         io_stats_log if IO_STATS
         @app.tick(sec) # once a second: maintenance mode (rusp/support/maintenance)
         @quiet_secs = @worked ? 0 : (now - @last_work_ms) / 1000
+        @base_kb = Memory.footprint_kb if @base_kb < 0 && @worked && @recycle_at > 0
         if @gc_idle_kb > 0 && @worked != @gc_busy
           @gc_busy = @worked
           Native.rusp_gc_floor_kb(@worked ? GC_BUSY_KB : @gc_idle_kb)
@@ -1763,6 +1795,7 @@ module Rusp
     # 100 ms tick back at once.
     #: () -> Integer
     def idle_wait_ms
+      return 0 unless @route_q.empty? # (broadcasts heard in Ruby outside a pass: route_drain)
       return 1 unless @corked.empty? # (output still to send: uncork)
       return 1 if RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0 # (paced fan-out)
       w = @wait_ms
@@ -1815,6 +1848,11 @@ module Rusp
       from = slots * k / TICKS_PER_SWEEP
       to = slots * (k + 1) / TICKS_PER_SWEEP
       doomed = nil
+      if @sh && Native.rusp_pass_max_us >= SH_LONG_US
+        @sh_long_ms = now
+        ElasticNative.rusp_el_set_slow($rusp_el_base, $rusp_hub_slot, SH_LONG_MS)
+      end
+      @sh_long = now - @sh_long_ms < SH_LONG_MS
       share = sh_sharing?
       i = from
       while i < to
@@ -1947,9 +1985,10 @@ module Rusp
     # the supervisor forks its replacement at once (see Config#recycle_mb).
     def recycle_check(now)
       return if @n_ws > 0 || @conns.size > (@hub ? 1 : 0) + (@inbox ? 1 : 0)
+      return if @base_kb < 0 # (it has served nothing yet)
       kb = Memory.footprint_kb
       return if kb < 0 || kb - @base_kb < @recycle_kb
-      Rusp.log("worker #{$rusp_hub_slot} recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@base_kb / 1024} MB at start; a fresh fork replaces it")
+      Rusp.log("worker #{$rusp_hub_slot} recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@base_kb / 1024} MB after its first requests; a fresh fork replaces it")
       $rusp_recycled = true
       @accepting = false
       el_leave if @el
@@ -2046,10 +2085,105 @@ module Rusp
         CableNative.rusp_hub_sub_add(hub, me, Hub.bit(name)) if hub != 0 && me >= 0 && me < $rusp_hub_workers
       end
       Telemetry.cable(5, stream) if $rusp_telemetry # telemetry hook: subscribers per stream
+      RequestLog.cable(5, stream, ch.class.name.to_s) if $rusp_rlog
       fd = conn.fd
       cid = ch.rusp_ident.cid
       WsNative.rusp_ws_stream_add(ws, fd, cid, sid)
       cable_stream_gone(sid) if WsNative.rusp_ws_stream_size(ws, sid) == 0
+    end
+
+    # The subscription of `ch` hears the broadcasts to `stream` in Ruby,
+    # and nothing goes to its socket: each broadcast's message
+    # (Rusp.cable_route_info: a live view's handle_info message) reaches
+    # Channel#rusp_heard at the end of the pass. Other workers' broadcasts
+    # on it reach this one as for stream_from.
+    #: (Rusp::Channel, String) -> void
+    def cable_route(ch, stream)
+      Telemetry.cable(5, stream) if $rusp_telemetry # telemetry hook: subscribers per stream
+      list = @routes[stream]
+      if list.nil?
+        list = [ch]
+        name = stream.frozen? ? stream : stream.dup.freeze
+        @routes[name] = list
+        hub = $rusp_hub_base
+        me = $rusp_hub_slot
+        CableNative.rusp_hub_sub_add(hub, me, Hub.bit(name)) if hub != 0 && me >= 0 && me < $rusp_hub_workers
+        return
+      end
+      list << ch
+    end
+
+    # A message for one subscription alone, at the end of the pass (as a
+    # broadcast it hears: Channel#rusp_heard).
+    #: (Rusp::Channel, Hash[String, String]) -> void
+    def cable_route_one(ch, info)
+      @route_q << [ch]
+      @route_qi << info
+    end
+
+    #: (Array[Rusp::Channel], String) -> void
+    def cable_route_queue(list, payload)
+      return if list.empty?
+      info = Rusp.cable_route_info(payload)
+      return if info.nil?
+      @route_q << list
+      @route_qi << info
+    end
+
+    # The end of a pass: each broadcast heard in Ruby reaches its
+    # subscriptions (one parse per broadcast, however many hear it). What
+    # they broadcast in turn waits for the next pass.
+    def route_drain
+      q = @route_q
+      qi = @route_qi
+      n = q.size
+      i = 0
+      while i < n
+        begin
+          list = q[i]
+          t = qi[i]
+          m = list.size
+          j = 0
+          while j < m && j < list.size
+            list[j].rusp_heard(t)
+            j += 1
+          end
+        rescue => e
+          Rusp.log_escape(e, "broadcast delivery")
+        end
+        i += 1
+      end
+      if q.size == n
+        q.clear
+        qi.clear
+        return
+      end
+      rest = q[n, q.size - n].to_a
+      resti = qi[n, qi.size - n].to_a
+      q.clear
+      qi.clear
+      q.concat(rest)
+      qi.concat(resti)
+    end
+
+    # ... and no longer.
+    #: (Rusp::Channel, String) -> void
+    def cable_unroute(ch, stream)
+      list = @routes[stream]
+      return if list.nil?
+      i = list.size - 1
+      while i >= 0
+        if list[i].equal?(ch)
+          last = list.pop
+          list[i] = last if i < list.size
+          break
+        end
+        i -= 1
+      end
+      Telemetry.cable(6, stream) if $rusp_telemetry # telemetry hook
+      return unless list.empty?
+      @routes.delete(stream)
+      @hub_filter_stale = true # rebuilt at the next tick
     end
 
     # The subscription of `ch` leaves every stream.
@@ -2062,6 +2196,7 @@ module Rusp
         sid = WsNative.rusp_ws_sub_stream_at(ws, fd, cid, 0)
         break if sid <= 0
         Telemetry.cable(6, sid < @stream_names.size ? @stream_names[sid] : "") if $rusp_telemetry # telemetry hook
+        RequestLog.cable(6, sid < @stream_names.size ? @stream_names[sid] : "", ch.class.name.to_s) if $rusp_rlog
         left = WsNative.rusp_ws_stream_del(ws, fd, cid, sid)
         break if left < 0
         cable_stream_gone(sid) if left == 0
@@ -2168,6 +2303,7 @@ module Rusp
     #: (String, Rusp::CableData) -> bool
     def cable_deliver_view(stream, data)
       return false unless data.rusp_view?
+      return false if !@routes.empty? && @routes.key?(stream) # (heard in Ruby: the payload is parsed)
       return false if @hub && CableNative.rusp_hub_targets($rusp_hub_base, $rusp_hub_slot, Hub.bit(stream)) != 0
       sid = cable_sid(stream)
       return true if sid <= 0
@@ -2234,6 +2370,10 @@ module Rusp
     #: (String, String) -> void
     def cable_deliver(stream, payload)
       Rusp.live_deliver(stream, payload) if $rusp_live # streaming actions subscribed to it (rusp/controller/streaming)
+      unless @routes.empty?
+        list = @routes[stream]
+        cable_route_queue(list, payload) unless list.nil?
+      end
       sid = cable_sid(stream)
       return if sid <= 0
       ws = @ws
@@ -2248,6 +2388,7 @@ module Rusp
     # for one it does).
     #: (String) -> bool
     def listened?(stream)
+      return true if !@routes.empty? && @routes.key?(stream)
       sid = cable_sid(stream)
       return true if sid > 0 && WsNative.rusp_ws_stream_size(@ws, sid) > 0
       return false if @hub.nil?
@@ -2335,6 +2476,7 @@ module Rusp
       return if base == 0 || me < 0 || me >= $rusp_hub_workers
       CableNative.rusp_hub_sub_begin
       @streams.each_key { |name| CableNative.rusp_hub_sub_stage(Hub.bit(name)) }
+      @routes.each_key { |name| CableNative.rusp_hub_sub_stage(Hub.bit(name)) }
       CableNative.rusp_hub_sub_commit(base, me)
     end
 
@@ -2606,6 +2748,7 @@ module Rusp
       # Counted as available from the start (the board's heartbeat).
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, 0, @n_ws, 0, @work)
       ElasticNative.rusp_el_set_accepting($rusp_el_base, $rusp_hub_slot, 1)
+      ElasticNative.rusp_el_set_me($rusp_el_base, $rusp_hub_slot) # (the sender of its datagrams)
       Native.rusp_wait_hist(ElasticNative.rusp_el_ph_addr($rusp_el_base, $rusp_hub_slot)) if $rusp_db_grow
       sh_join
       fd = ElasticNative.rusp_el_inbox($rusp_el_base, $rusp_hub_slot)
@@ -2824,6 +2967,7 @@ module Rusp
           k += 1
         end
         sent = interp ? ElasticNative.rusp_el_send_fds_c(base, targets[t], take) : ElasticNative.rusp_el_send_fds(base, targets[t], @fdbuf, take)
+        seq = ElasticNative.rusp_el_last_seq
         ElasticNative.rusp_el_fd_give(base, targets[t], take - sent) if sent < take
         ElasticNative.rusp_el_inflight_add(base, targets[t], sent) if sent > 0
         Rusp.log("elastic: worker #{me} passed #{sent} connection(s) to worker #{targets[t]}") if @el_verbose && sent > 0
@@ -2833,7 +2977,7 @@ module Rusp
           c = idle.at(i + k)
           @conns.remove(c.fd)
           @by_fd[c.fd] = nil
-          pass_hold(c.fd, targets[t], ns)
+          pass_hold(c.fd, targets[t], ns, seq, 0)
           k += 1
         end
         i += sent
@@ -2935,29 +3079,34 @@ module Rusp
       # Counted at once (the target publishes its own count at its next
       # tick), so the next upgrades see where this one went.
       ElasticNative.rusp_el_add_ws($rusp_el_base, t, 1)
-      pass_hold(fd, t, ElasticNative.rusp_el_now_ns)
+      pass_hold(fd, t, ElasticNative.rusp_el_now_ns, ElasticNative.rusp_el_last_seq, 1)
       true
     end
 
-    # A descriptor just passed to worker t: out of this loop's poller now,
-    # closed once t has it. Closing it at once, while it was still in
-    # flight, sometimes reset the connection (a client saw its welcome,
-    # then ECONNRESET: 2-3 of 12,000 upgrades handed over); the reference
-    # held here until then keeps the socket alive.
-    #: (Integer, Integer, Integer) -> void
-    def pass_hold(fd, t, ns)
+    # A descriptor just passed to worker t in datagram seq: out of this
+    # loop's poller now, closed once t has it. Closing it at once, while it
+    # was still in flight, sometimes reset the connection (a client saw its
+    # welcome, then ECONNRESET: 2-3 of 12,000 upgrades handed over); the
+    # reference held here until then keeps the socket alive.
+    #: (Integer, Integer, Integer, Integer, Integer) -> void
+    def pass_hold(fd, t, ns, seq, kind)
       Native.rusp_watch(@pfd, fd, 4)
       @passed_fd << fd
       @passed_to << t
       @passed_ns << ns
+      @passed_seq << seq
+      @passed_kind << kind
     end
 
-    # Closes the passed descriptors whose worker has them (it found its
-    # inbox empty after they were sent), oldest first; after PASS_HOLD_NS
-    # in any case (a worker that died: its successor takes the inbox).
-    # All of them when `all` (the loop ends). Looked at after every pass
-    # (a closed connection's FIN waits for the last copy to close), and
-    # from the tick with `poke`.
+    # Closes the passed descriptors their worker took (it settled their
+    # datagram on the board), oldest first. One it has not taken within
+    # PASS_RECLAIM_NS -- short of descriptors, stopped, starved -- is taken
+    # back (rusp_el_reclaim: it will drop the datagram unread when it reads
+    # it): a connection is served here again, an upgrade is refused with a
+    # 503 and closed. A client is answered either way; none waits on a
+    # datagram nobody reads. All of them closed when `all` (the loop ends).
+    # Looked at after every pass (a closed connection's FIN waits for the
+    # last copy to close), and from the tick.
     #: (bool, bool) -> void
     def pass_release(all, poke)
       fds = @passed_fd
@@ -2965,35 +3114,53 @@ module Rusp
       i = @passed_head
       if i < n
         base = $rusp_el_base
+        me = $rusp_hub_slot
         now = ElasticNative.rusp_el_now_ns
+        back = 0
         while i < n
-          ns = @passed_ns[i]
+          fd = fds[i]
           t = @passed_to[i]
-          unless all || now - ns > PASS_HOLD_NS || ElasticNative.rusp_el_received(base, t, ns) == 1
-            # It may have emptied its inbox in the moment between the send
-            # and the clock read here: an empty datagram has it look again
-            # (and publish a later time).
-            ElasticNative.rusp_el_poke(base, t) if poke
+          seq = @passed_seq[i]
+          if all || seq == 0
+            Native.rusp_close(fd)
+          elsif t < 64 && seq <= @reclaimed[t]
+            pass_take_back(fd, t, @passed_kind[i])
+            back += 1
+          elsif ElasticNative.rusp_el_resolved(base, t, me, seq) == 1
+            Native.rusp_close(fd)
+          elsif now - @passed_ns[i] < PASS_RECLAIM_NS
             break
+          elsif ElasticNative.rusp_el_reclaim(base, t, me, seq) == 1
+            @reclaimed[t] = seq if t < 64
+            pass_take_back(fd, t, @passed_kind[i])
+            back += 1
+          else
+            Native.rusp_close(fd) # (it took it in the meantime)
           end
-          Native.rusp_close(fds[i])
           i += 1
         end
+        Logging.write(Logging::WARN, "elastic: worker #{me} took back #{back} connection(s) another worker had not taken within #{PASS_RECLAIM_NS / 1_000_000} ms") if back > 0
       end
       if i >= n
         fds.clear
         @passed_to.clear
         @passed_ns.clear
+        @passed_seq.clear
+        @passed_kind.clear
         i = 0
       elsif i >= 1024 && i * 2 >= n
         # (the closed ones dropped, so the lists stay short under a steady flow)
         to = @passed_to
         nss = @passed_ns
+        sq = @passed_seq
+        kd = @passed_kind
         j = 0
         while i < n
           fds[j] = fds[i]
           to[j] = to[i]
           nss[j] = nss[i]
+          sq[j] = sq[i]
+          kd[j] = kd[i]
           i += 1
           j += 1
         end
@@ -3001,13 +3168,40 @@ module Rusp
           fds.pop
           to.pop
           nss.pop
+          sq.pop
+          kd.pop
         end
         i = 0
       end
       @passed_head = i
     end
 
-    PASS_HOLD_NS = 5_000_000_000
+    # A passed descriptor taken back (pass_release): a keep-alive
+    # connection is this loop's again; an upgrade, whose request went with
+    # it, is refused (503) and closed.
+    #: (Integer, Integer, Integer) -> void
+    def pass_take_back(fd, t, kind)
+      base = $rusp_el_base
+      if kind == 1
+        Native.rusp_write(fd, PASS_REFUSED, 0, PASS_REFUSED.bytesize)
+        Native.rusp_close(fd)
+        ElasticNative.rusp_el_add_ws(base, t, -1)
+        ElasticNative.rusp_el_inflight_add(base, t, -1)
+        return
+      end
+      c = Connection.new(fd, Native.rusp_now_ms)
+      track(c)
+      ElasticNative.rusp_el_inflight_add(base, t, -1) # (it never took it)
+      if Native.rusp_watch(@pfd, fd, 0) < 0
+        close(c)
+        return
+      end
+      ElasticNative.rusp_el_add_http(base, t, -1)
+      ElasticNative.rusp_el_add_http(base, $rusp_hub_slot, 1)
+    end
+
+    PASS_RECLAIM_NS = 200_000_000
+    PASS_REFUSED = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".freeze
 
     # The worker for the next WebSocket: the one of the first
     # Elastic.ws_workers holding the fewest (running, not full), -1 to keep
@@ -3080,7 +3274,11 @@ module Rusp
           break
         end
         rounds += 1
-        next if n < 0
+        if n < 0
+          d = ElasticNative.rusp_el_dropped
+          Rusp.log("elastic: worker #{$rusp_hub_slot} dropped #{d} datagram(s) unread: their sender took the connections back") if d > 0
+          next
+        end
         el_fd_lost if ElasticNative.rusp_el_lost > 0
         ElasticNative.rusp_el_inflight_add($rusp_el_base, $rusp_hub_slot, -n)
         if ElasticNative.rusp_el_shared_len > 0
@@ -3233,9 +3431,15 @@ module Rusp
     # its connection out of sharing first, sh_detach), nor are more than
     # SH_PER connections of one worker (thousands of connections keep every
     # loop busy anyway). Connections are shared only while the sharing
-    # worker waits for a core (SH_RUN_MIN of its last tick): on a quiet
-    # machine nothing of this runs. RUSP_SHARED_CONNECTIONS=1 shares
-    # always, =0 never.
+    # worker waits for a core (SH_RUN_MIN of its last tick), or for
+    # SH_LONG_MS after one of its passes took SH_LONG_US or more (one long
+    # request: a CPU-bound handler holds up the requests of every other
+    # connection of its loop); for that long the others also count it as
+    # held up after a millisecond inside one pass, as in
+    # RUSP_SHARED_CONNECTIONS=eager (its slow word on the board), and look
+    # at it every millisecond. On a quiet machine with short requests
+    # nothing of this runs. RUSP_SHARED_CONNECTIONS=1 shares always, =0
+    # never.
 
     # This worker's pass word on the board, its pid, and its standby poller.
     def sh_join
@@ -3260,9 +3464,10 @@ module Rusp
     # another worker holds, or for a held-up worker to show it has not run.
     #: (Integer) -> Integer
     def sh_wait_ms(t)
-      # (eager, with work this second: a millisecond, so a loop with nothing
-      # of its own to do looks at the others as often as one may be held up)
-      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 || (SHARE_EAGER && @dup_n > 0 && @worked) ? 1 : (@worked ? SH_WAIT_MS : t)
+      # (eager, or with a slow worker among the others (SH_LONG_US), with
+      # work this second: a millisecond, so a loop with nothing of its own to
+      # do looks at the others as often as one may be held up)
+      w = !@lent.empty? || ElasticNative.rusp_sh_soon == 1 || ((SHARE_EAGER || ElasticNative.rusp_sh_slow == 1) && @dup_n > 0 && @worked) ? 1 : (@worked ? SH_WAIT_MS : t)
       t < 0 || t > w ? w : t
     end
 
@@ -3317,11 +3522,13 @@ module Rusp
     # has SH_PARKED requests or more parked on its database connection
     # (the others then serve its ready ones on theirs: rusp_sh_stuck), or
     # its requests wait on a server database in place (Rusp.db_blocks?: a
-    # worker inside a query has the others serve its ready ones): on a quiet
-    # machine with nothing parked and no database waits nothing is shared.
+    # worker inside a query has the others serve its ready ones), or for
+    # SH_LONG_MS after a pass of SH_LONG_US or more (sweep_slice): on a
+    # quiet machine with short requests, nothing parked and no database
+    # waits nothing is shared.
     #: () -> bool
     def sh_sharing?
-      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @db_share || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
+      @sh && @accepting && @el_mine && @el_acc_n > 1 && @sh_n < SH_PER && (SHARE_ALWAYS || @db_share || @sh_long || @el_run >= SH_RUN_MIN || @park_n >= SH_PARKED)
     end
 
     # Nothing of the connection left in this process?
@@ -3623,6 +3830,7 @@ module Rusp
       ElasticNative.rusp_el_add_ws($rusp_el_base, $rusp_hub_slot, 1) if @el && !@ws_handed
       el_full if @el && @n_ws == Elastic::WS_FULL
       Telemetry.cable(1, req.path) if $rusp_telemetry # telemetry hook
+      RequestLog.cable(1, req.path, "") if $rusp_rlog
       closing = 0
       begin
         conn.connect
@@ -3807,6 +4015,7 @@ module Rusp
       sc = @scanner
       action = sc.action
       Telemetry.message_start(ch, action) if $rusp_telemetry # telemetry hook: message trace
+      RequestLog.cable(9, action, ch.class.name.to_s) if $rusp_rlog
       unless Native::INTERPRETED
         v = @cd_view
         v.rusp_view(b, sc.tok, @ws)
@@ -3930,6 +4139,7 @@ module Rusp
     #: (Rusp::Channel, String, Hash[String, untyped]) -> void
     def cable_perform(ch, action, data)
       Telemetry.message_start(ch, action) if $rusp_telemetry # telemetry hook: message trace
+      RequestLog.cable(9, action, ch.class.name.to_s) if $rusp_rlog
       ch.rusp_perform(action, data)
       Telemetry.message_stop(ch, action) if $rusp_telemetry # telemetry hook
     rescue => e
@@ -3968,6 +4178,10 @@ module Rusp
       rescue JSON::ParserError
         nil
       end
+      if msg.is_a?(Array)
+        cable_live_message(fd, conn, msg)
+        return
+      end
       return unless msg.is_a?(Hash)
       cmd = msg["command"].to_s
       ident = msg["identifier"].to_s
@@ -3994,6 +4208,26 @@ module Rusp
         cable_perform(ch, data["action"].to_s, data)
         cable_settle(fd, r, ch)
       end
+    end
+
+    # A live view's message in its short form, [n, data]: the data object
+    # of a "message" command for the subscription with identifier
+    # {"channel":"Live","n":n} (rusp.js sends its live events this way; the
+    # envelope would be most of a click's bytes).
+    #: (Integer, Rusp::CableConnection, Array[untyped]) -> void
+    def cable_live_message(fd, conn, msg)
+      return unless msg.size == 2 && msg[0].is_a?(Integer)
+      data = msg[1]
+      return unless data.is_a?(Hash)
+      id = @idents["{\"channel\":\"Live\",\"n\":" + msg[0].to_s + "}"]
+      return if id.nil?
+      obj = WsNative.rusp_ws_sub_find(@ws, fd, id.cid)
+      return if obj < 0
+      r = (obj << 32) | id.cid
+      ch = cable_channel(conn, r)
+      return if ch.nil?
+      cable_perform(ch, data["action"].to_s, data)
+      cable_settle(fd, r, ch)
     end
 
     #: (Integer, Rusp::CableConnection, String) -> void
@@ -4071,10 +4305,12 @@ module Rusp
         cable_obj_free(obj)
         ch.rusp_reset if shared
         cable_release_ident(id)
+        RequestLog.cable(8, "", ch.class.name.to_s) if $rusp_rlog
         ws_send_raw(fd, WS.frame(1, "{\"identifier\":" + id.quoted + ",\"type\":\"reject_subscription\"}"))
       else
         cable_settle(fd, (obj << 32) | cid, ch) if shared
         Telemetry.cable(3, ch.class.name.to_s) if $rusp_telemetry # telemetry hook
+        RequestLog.cable(3, "", ch.class.name.to_s) if $rusp_rlog
         f = id.confirm_frame
         n = f.bytesize
         WsNative.rusp_ws_confirm(ws, fd, cid, f, n)
@@ -4127,6 +4363,7 @@ module Rusp
     def cable_drop(fd, ch, obj, id)
       if ch
         Telemetry.cable(4, ch.class.name.to_s) if $rusp_telemetry # telemetry hook
+        RequestLog.cable(4, "", ch.class.name.to_s) if $rusp_rlog
         ch.stop_all_streams
         ch.rusp_subscription(Channel::SUB_END)
         begin
@@ -4167,6 +4404,7 @@ module Rusp
       cc[fd] = nil if fd < cc.size
       if conn
         Telemetry.cable(2, "") if $rusp_telemetry # telemetry hook
+        RequestLog.cable(2, "", "") if $rusp_rlog
         conn.rusp_close
         guard = WS_MAX_SUBSCRIPTIONS + 8
         while guard > 0
@@ -4627,7 +4865,9 @@ module Rusp
       # (RUSP_INTERPRETER): check and re-run "interpreter script" instead.
       interp = Native::INTERPRETED ? ENV["RUSP_INTERPRETER"].to_s : ""
       what = interp.empty? ? "SIGHUP" : "reload"
-      if SupervisionNative.rusp_sv_reexec_check(interp, bin) != 1
+      ok = SupervisionNative.rusp_sv_reexec_check(interp, bin) == 1
+      Rusp.dev_reload_checked(ok) unless interp.empty? # (development: rusp/server/dev_loop)
+      unless ok
         Rusp.log(interp.empty? ? "SIGHUP: #{bin} --check failed; not reloading (still serving the running version)" :
                                  "reload: the new code does not boot (see above); still serving the running version")
         return

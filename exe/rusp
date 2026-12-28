@@ -421,7 +421,41 @@ module RuspLauncher
       new = dev_gems_edit(new, v)
       edits << ["Gemfile", old, new] if new != old
     end
-    edits
+    edits + turbo_edits(v)
+  end
+
+  # Turbo, which new apps load from TURBO_SINCE on:
+  # moving an app there pins it in config/importmap.rb and imports it in
+  # app/javascript/application.js, if the app loads that import map in a
+  # layout and names Turbo nowhere. An app that mentions Turbo in either
+  # file (a pin, an import, a comment such as rusp new --skip-hotwire's) or
+  # loads it in a layout chose already and is left as it is; so is one
+  # without the import map. Going back needs no edit (every version serves
+  # the pin).
+  TURBO_SINCE = "0.1.0.alpha4"
+  TURBO_PIN = "pin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"          # Turbo 8, vendored with Rusp\n"
+
+  def self.turbo_edits(v)
+    return [] if Gem::Version.new(v) < Gem::Version.new(TURBO_SINCE)
+    map = "config/importmap.rb"
+    js = "app/javascript/application.js"
+    return [] unless File.file?(map) && File.file?(js)
+    old_map = File.read(map)
+    old_js = File.read(js)
+    return [] if old_map.match?(/turbo/i) || old_js.match?(/turbo/i)
+    layouts = Dir.glob("app/views/layouts/**/*.erb").map { |f| File.read(f) }.join("\n")
+    return [] unless layouts.include?("javascript_importmap_tags")
+    return [] if layouts.match?(/turbo/i)
+    app_pin = old_map.match(/^\s*pin\s+(["'])application\1[^\n]*\n?/)
+    return [] if app_pin.nil?
+    pin_line = app_pin[0].end_with?("\n") ? app_pin[0] : app_pin[0] + "\n"
+    new_map = old_map.sub(app_pin[0]) { pin_line + TURBO_PIN }
+    # the import first, after the file's leading comments
+    lines = old_js.lines
+    at = lines.index { |l| !(l.strip.empty? || l.lstrip.start_with?("//")) } || lines.size
+    lines[at - 1] = lines[at - 1] + "\n" if at > 0 && !lines[at - 1].end_with?("\n")
+    new_js = (lines[0, at] + ["import \"@hotwired/turbo-rails\"\n"] + lines[at..]).join
+    [[map, old_map, new_map], [js, old_js, new_js]]
   end
 
   # The development gems `rusp console` and `rusp lint` need in the
@@ -508,6 +542,7 @@ module RuspLauncher
       diff_lines(old, new).each { |l| say l }
       File.write(file, new) unless dry
     end
+    say "  #{paint("i", "cyan")} Turbo Drive, as new apps have it: links and forms load pages without a full reload (the pin and import above; docs/views-and-frontend.md)" if edits.any? { |f, _, _| f == "app/javascript/application.js" }
     say "  #{paint("i", "cyan")} not in an app: only installed; apps move with `rusp upgrade #{target}` in their folder" unless in_app
     log = inst.changelog(changelog_file(Gem::Version.new(target) > Gem::Version.new(current) ? target : current), current, target)
     log = [[target, tc["changelog"].to_s.strip]] if log.empty? && !tc["changelog"].to_s.strip.empty? # (not installed yet: the signed toolchain's entry)

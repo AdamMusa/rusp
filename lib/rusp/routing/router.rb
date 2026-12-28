@@ -60,6 +60,8 @@ module Rusp
     # `get "/old", to: redirect("/new/%{id}", status: 301)`
     attr_accessor :redirect_to #: String
     attr_accessor :redirect_status #: Integer
+    # `live "/search", SearchLive`: the live class the page mounts.
+    attr_accessor :live_class #: String
 
     #: (String, String, String, String, String) -> void
     def initialize(verb, pattern, controller_path, action, name)
@@ -111,6 +113,7 @@ module Rusp
       @req_constraints.pop
       @redirect_to = ""
       @redirect_status = 301
+      @live_class = ""
     end
 
     def to_s
@@ -438,6 +441,7 @@ module Rusp
       @spa_files = [""]
       @spa_files.pop
       @static_get = Router.index_table
+      @health_idx = -1 # the implicit GET /up's place in @routes (-1: none)
       @root = RouteNode.new
       @path_scope = []
       @module_scope = []
@@ -468,10 +472,15 @@ module Rusp
 
     # GET /up -> 200 "OK" unless the app routes that path itself or turned
     # it off (Rusp.health_check, in rusp/logging).
+    #
+    # Each draw ends here, and Rusp's own libraries draw their routes
+    # before the app's: an app route to the same path drawn later takes
+    # the implicit route's place (see add), so the path is listed once.
     def add_health_route
       hp = HEALTH[0].to_s
       return if hp.empty? || @static_get.key?(hp)
       add("GET", hp, "rusp/health#show", nil)
+      @health_idx = @routes.size - 1
     end
 
     # Inside Rusp.routes: health_check "/healthz" (or false).
@@ -543,6 +552,18 @@ module Rusp
     def put(path = nil, to: nil, as: nil, constraints: nil, **pair);    map_pair("PUT", path, to, as, constraints, pair); end
     def patch(path = nil, to: nil, as: nil, constraints: nil, **pair);  map_pair("PATCH", path, to, as, constraints, pair); end
     def delete(path = nil, to: nil, as: nil, constraints: nil, **pair); map_pair("DELETE", path, to, as, constraints, pair); end
+
+    # `live "/search", SearchLive`: a page holding the live view (the
+    # application layout around it); links between live routes
+    # (live_redirect, push_navigate) mount the next view over the same
+    # WebSocket instead of loading a page. The path's parameters and the
+    # query reach mount and handle_params.
+    def live(path, klass, as: nil)
+      name = klass.is_a?(String) ? klass : klass.name.to_s
+      route = add("GET", scoped_path(normalize(path.to_s)), "rusp/live_page#show", as.nil? ? "" : as.to_s)
+      route.live_class = name
+      route
+    end
 
     # `match "/x", to: "a#b", via: [:get, :post]` (via: :all for every verb;
     # also `match "/x" => "a#b", via: ...`)
@@ -976,7 +997,14 @@ module Rusp
       raise ArgumentError, "bad route target #{target.inspect}, expected \"controller#action\"" if hash.nil?
       route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
       apply_constraints(route, cons)
-      @routes << route
+      hi = @health_idx
+      if hi >= 0 && verb == "GET" && !route.req_constrained && pattern == @routes[hi].pattern
+        @routes[hi] = route # (the app's own route to the health check's path: in the implicit one's place)
+        @health_idx = -1
+      else
+        hi = -1
+        @routes << route
+      end
       if @c_trie > 0 # (a route added after the first match: the copy is rebuilt)
         RouteNative.rusp_rt_free(@c_trie)
         @c_trie = 0
@@ -1027,7 +1055,7 @@ module Rusp
             node = pc
           elsif s.start_with?("*")
             node.glob_name = "*"
-            node.glob_routes[verb] = route
+            node.glob_routes[verb] = route unless node.glob_routes.key?(verb) # (the first declared wins)
             return route
           else
             node = node.child!(s)
@@ -1038,19 +1066,24 @@ module Rusp
         if prev && (prev.constrained || prev.req_constrained || route.req_constrained)
           prev = prev.alt while prev.alt # first declared wins; this one is tried when the others' constraints fail
           prev.alt = route
-        else
+        elsif prev.nil?
           node.routes[verb] = route
-        end
+        end # (the same verb and pattern again: the first declared wins)
       else
-        idx = @routes.size - 1
+        idx = hi >= 0 ? hi : @routes.size - 1
         pi = @static[verb + " " + pattern]
-        if pi && (route.req_constrained || @routes[pi].req_constrained)
+        if pi && pi != idx && (route.req_constrained || @routes[pi].req_constrained)
           # the same path under another request constraint: an alternative
           prev = @routes[pi]
           prev = prev.alt while prev.alt
           prev.alt = route
           return route
         end
+        # The same verb and path drawn again (an app's own `get "/dashboard"`
+        # and a tool mounted there after it, `mount Rusp::Dashboard =>
+        # "/dashboard"`): the first declared wins, so the order
+        # of config/routes.rb decides.
+        return route if pi
         @static[verb + " " + pattern] = idx
         @static_get[pattern] = idx if verb == "GET"
         @static["HEAD " + pattern] = idx if verb == "GET" && !@static.key?("HEAD " + pattern)

@@ -10,7 +10,9 @@
 # methods (SCRAM-SHA-256, md5 and cleartext on PostgreSQL;
 # caching_sha2_password over TCP with the RSA exchange, over a Unix
 # socket and from the server's cache, and mysql_native_password on MySQL)
-# and reconnecting after the database server restarts. Then the whole
+# reconnecting after the database server restarts, and reads that take
+# a worker's connections in turn against session state (SET, an
+# advisory lock, a write on another connection). Then the whole
 # data-layer parity suite (test/active_record_parity_test.rb) runs
 # against both servers.
 #
@@ -488,7 +490,7 @@ class DatabaseAdaptersTest < Minitest::Test
       t0 = Time.now
       out, = app_cmd(kind, "db:migrate") # waits for the locker, then migrates
       assert_operator Time.now - t0, :>, 0.5
-      assert_match(/1 migration\(s\) applied/, out)
+      assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out) # (the one left)
     ensure
       Process.wait(holder) rescue nil
     end
@@ -509,7 +511,7 @@ class DatabaseAdaptersTest < Minitest::Test
       Process.wait(holder) rescue nil
     end
     out, = app_cmd(kind, "db:migrate")
-    assert_match(/1 migration\(s\) applied/, out)
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
   end
 
   def spawn_locker(kind, sql)
@@ -554,7 +556,7 @@ class DatabaseAdaptersTest < Minitest::Test
     out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=disable") }, ok: false)
     refute ok, out
     out, = app_cmd(:pg, "db:migrate", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=require") })
-    assert_match(/migration\(s\) applied/, out)
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
     out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=prefer") })
     assert_match(/up\s+20261223000300/, out)
     out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full&sslrootcert=#{ca}") })
@@ -598,7 +600,7 @@ class DatabaseAdaptersTest < Minitest::Test
     out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=DISABLED") }, ok: false)
     refute ok, out
     out, = app_cmd(:mysql, "db:migrate", env: { "DATABASE_URL" => url.call("ssl_mode=REQUIRED") })
-    assert_match(/migration\(s\) applied/, out)
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
     out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_CA&sslca=#{ca}") })
     assert_match(/up\s+20261223000300/, out)
     # the auto-generated certificate names no host
@@ -629,7 +631,7 @@ class DatabaseAdaptersTest < Minitest::Test
     end
     assert_equal(kind == :pg ? "t" : "1", has_index.call)
     out, = app_cmd(kind, "db:migrate:down", env: { "VERSION" => "20261223000250" })
-    assert_match(/rolled back 20261223000250/, out)
+    assert_match(/== 20261223000250 AddTitleIndexOnline: reverted/, out)
     assert_equal(kind == :pg ? "" : "0", has_index.call)
     app_cmd(kind, "db:migrate")
     assert_equal(kind == :pg ? "t" : "1", has_index.call)
@@ -795,6 +797,37 @@ class DatabaseAdaptersTest < Minitest::Test
   def test_mysql_parking
     need(:mysql)
     run_parking(:mysql, BASE + 5)
+  end
+
+  # Reads taking the worker's connections in turn (a database on this
+  # machine, queries blocking) against what lives in one session.
+  def run_turn(kind, port)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    s = AppServer.new(kind, port, workers: 1)
+    begin
+      r = s.check("turn")
+      assert_equal 3, r["size"], "three connections per worker on a database on this machine"
+      assert_equal [1] * 6, r["model"], "a model's committed write, read on every connection"
+      assert_equal [1] * 6, r["autocommit"], "a raw autocommitted INSERT, read on every connection"
+      assert_equal(kind == :pg ? %w[true true] : %w[1 1], r["lock"], "an advisory lock released on the connection that took it")
+      assert_operator r["before"], :>, 0
+      assert_equal [kind == :pg ? 0 : 1] * 6, r["hidden"], "session state set by raw SQL, seen by every read after it"
+      assert_equal [r["before"]] * 6, r["after"]
+      assert_equal 1, r["size_after"], "reads stay on the first connection once raw SQL changed its session"
+    ensure
+      s.stop
+    end
+  end
+
+  def test_postgresql_session_state
+    need(:pg)
+    run_turn(:pg, BASE + 8)
+  end
+
+  def test_mysql_session_state
+    need(:mysql)
+    run_turn(:mysql, BASE + 9)
   end
 
   def test_postgresql_reconnect

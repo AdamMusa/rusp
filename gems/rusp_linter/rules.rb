@@ -246,7 +246,73 @@ module RuspLint
       next unless paths.empty? || paths.any? { |p| f == p || f.start_with?(p.chomp("/") + "/") }
       add.call(f, 1, "rusp/ignored-file", nil, why)
     end
+    app_checks(root, paths).each do |x|
+      raw = File.file?(File.join(root, x.file)) ? File.readlines(File.join(root, x.file), encoding: "UTF-8")[x.line - 1] : nil
+      out << x unless raw && (disabled(raw) & [x.rule, "all"]).any?
+    end
     out.sort_by { |x| [x.file, x.line, x.rule] }
+  end
+
+  # ---- the language server's checks ---------------------------------------------------
+
+  # rusp_lsp's index and checks (gems/rusp_lsp/lsp: plain Ruby that Spinel
+  # also compiles), or "" when that gem isn't beside this one.
+  def self.lsp_dir
+    [ENV["RUSP_HOME"].to_s.empty? ? nil : File.join(ENV["RUSP_HOME"], "gems/rusp_lsp"), File.expand_path("../rusp_lsp", __dir__)].compact.each do |d|
+      return d if File.file?(File.join(d, "lsp/calls.rb"))
+    end
+    ""
+  end
+
+  LSP_FILES = %w[text outline routes schema locales index spans checks calls features].freeze
+
+  # `rusp lint --format`: the app's Ruby and views written in the omakase
+  # style by rusp_lsp's formatter (Format Document in the editor); the
+  # files it changed.
+  def self.format(root, paths)
+    dir = lsp_dir
+    abort "rusp lint --format needs the rusp_lsp gem beside rusp_linter" if dir.empty?
+    LSP_FILES.each { |f| require File.join(dir, "lsp", f) }
+    fs = files(root, paths)
+    done = []
+    (fs[:ruby] + fs[:erb]).each do |f|
+      next if f.start_with?("db/schema") || f.start_with?("vendor/")
+      p = File.join(root, f)
+      text = File.read(p, encoding: "UTF-8")
+      out = RuspLsp::Features.formatted(f, text)
+      next if out == text
+      File.write(p, out)
+      done << "#{f}: formatted"
+    end
+    done
+  end
+
+  # In an app (config/routes.rb or app.rb): what `rusp lsp` underlines while
+  # typing -- undefined methods and constants (`Blog.ne`), wrong argument
+  # counts, unknown columns, routes, helpers, templates and translations --
+  # as findings named by the diagnostic's code (rusp/undefined-method...).
+  def self.app_checks(root, paths)
+    out = []
+    return out unless File.exist?(File.join(root, "config/routes.rb")) || File.exist?(File.join(root, "app.rb"))
+    dir = lsp_dir
+    return out if dir.empty?
+    LSP_FILES.each { |f| require File.join(dir, "lsp", f) }
+    Encoding.default_external = Encoding::UTF_8 # (the index reads files with File.read)
+    home = File.expand_path("../..", dir)
+    index = RuspLsp::AppIndex.new(File.expand_path(root), home)
+    index.load_all
+    files = index.ruby_files + index.view_files
+    files << index.routes_file unless files.include?(index.routes_file)
+    files.each do |f|
+      next unless paths.empty? || paths.any? { |p| f == p || f.start_with?(p.chomp("/") + "/") }
+      RuspLsp::Checks.run(index, f, index.text(f)).each do |d|
+        next if d.severity > RuspLsp::Diag::WARNING
+        msg = d.message
+        msg += " (fix: #{d.fix_title})" unless d.fix_title.empty? || msg.include?("did you mean")
+        out << Finding.new(f, d.line + 1, d.code, d.severity == RuspLsp::Diag::ERROR ? "error" : "warning", msg)
+      end
+    end
+    out
   end
 
   # The per-line rules of one Ruby file, and the definitions of query or

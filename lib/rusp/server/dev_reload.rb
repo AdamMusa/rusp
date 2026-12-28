@@ -1,0 +1,76 @@
+# What `rusp server` changes in the running app without restarting it, on
+# the interpreter (Fluxpinel) only: `rusp build` loads this file into the
+# sources `rusp server` runs, never into a compiled build.
+#
+# * A template edit: `rusp server` writes build/views.rb alone (`rusp build
+#   --views`); each worker loads it again before its next request (the
+#   view methods are redefined in place).
+# * A method edit in a controller, helper, model, job or mailer (the file's
+#   shape unchanged, no method removed): `rusp server` writes the files'
+#   methods to build/dev_patch.rb, each in its class; each worker loads it
+#   before its next request, and a worker forked later loads it too.
+# * A stylesheet edit: stylesheets under app/assets are served from the
+#   disk (any digest in the URL), so nothing is rebuilt; the page swaps them.
+module Rusp
+  module DevReload
+    VIEWS = File.join(Dir.pwd, "build/views.rb")
+    $rusp_dev_views_mtime = File.exist?(VIEWS) ? File.mtime(VIEWS).to_f : 0.0
+
+    # Loads build/views.rb again when `rusp server` wrote it since.
+    #: () -> void
+    def self.views
+      return unless File.exist?(VIEWS)
+      t = File.mtime(VIEWS).to_f
+      return if t == $rusp_dev_views_mtime
+      $rusp_dev_views_mtime = t
+      begin
+        load VIEWS
+      rescue Exception => e # (a template that compiles but doesn't load: the previous views stay)
+        Rusp.log("reloading the views failed: #{e.class}: #{e.message}")
+      end
+    end
+
+    PATCH = File.join(Dir.pwd, "build/dev_patch.rb")
+    $rusp_dev_patch_mtime = File.exist?(PATCH) ? File.mtime(PATCH).to_f : 0.0
+
+    # Loads build/dev_patch.rb (the methods edited since the app booted:
+    # `rusp server` writes it) when it changed; a method that doesn't load
+    # leaves the previous ones and shows its error on the page.
+    #: () -> void
+    def self.methods
+      return unless File.exist?(PATCH)
+      t = File.mtime(PATCH).to_f
+      return if t == $rusp_dev_patch_mtime
+      $rusp_dev_patch_mtime = t
+      err = File.join(DevLoop::STATE, "boot.txt")
+      begin
+        load PATCH
+        File.delete(err) if File.exist?(err) && File.read(err).start_with?("reloading the edited methods")
+      rescue Exception => e
+        msg = "reloading the edited methods failed: #{e.class}: #{e.message}\n#{(e.backtrace || []).first(8).join("\n")}"
+        Rusp.log(msg)
+        File.write(err, msg) if Dir.exist?(DevLoop::STATE)
+      end
+    end
+
+    # /assets/name-<digest>.css (or /assets/name.css) -> app/assets/**/name.css, "" when none.
+    #: (String) -> String
+    def self.stylesheet(path)
+      m = path.match(%r{\A/assets/(.+?)(?:-[0-9a-f]{8,64})?\.css\z})
+      return "" if m.nil?
+      name = m[1].to_s
+      return "" if name.include?("..")
+      Dir.glob(File.join(Dir.pwd, "app/assets/**", name + ".css")).sort.first.to_s
+    end
+  end
+
+  def self.dev_hot(request)
+    DevReload.views
+    DevReload.methods
+    return nil unless request.request_method == "GET" && request.path.end_with?(".css")
+    file = DevReload.stylesheet(request.path)
+    return nil if file.empty?
+    r = DevLoop.response(200, "text/css; charset=utf-8", File.read(file))
+    r
+  end
+end

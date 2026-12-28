@@ -27,6 +27,15 @@ class HttpParserTest < Rusp::TestCase
     assert_equal " ", r.query_params["y"]
   end
 
+  # Turbo's hover prefetch (X-Sec-Purpose) and browsers' speculation rules
+  # (Sec-Purpose) mark a page fetched ahead of a click.
+  def test_prefetch_requests_are_identifiable
+    pr = parser
+    assert pr.parse(req("GET /a HTTP/1.1\r\nX-Sec-Purpose: prefetch\r\n\r\n"), 0).prefetch?
+    assert parser.parse(req("GET /a HTTP/1.1\r\nSec-Purpose: prefetch;prerender\r\n\r\n"), 0).prefetch?
+    refute parser.parse(req("GET /a HTTP/1.1\r\nAccept: text/html\r\n\r\n"), 0).prefetch?
+  end
+
   def test_post_with_content_length
     pr = parser
     data = req("POST /x HTTP/1.1\r\nContent-Length: 5\r\nContent-Type: application/x-www-form-urlencoded; charset=utf-8\r\n\r\nhello")

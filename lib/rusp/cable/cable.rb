@@ -574,6 +574,13 @@ module Rusp
       receive(data)
     end
 
+    # A broadcast this subscription hears in Ruby (EventLoop#cable_route),
+    # as a String => String table, at the end of the event loop's pass
+    # (rusp/view/live's channel runs the view's handle_info).
+    #: (Hash[String, String]) -> void
+    def rusp_heard(info)
+    end
+
     # Messages without a matching action land here.
     def receive(data)
       Rusp.log("#{self.class.name}: no action #{data["action"].inspect}")
@@ -815,6 +822,7 @@ module Rusp
     # (presence): one named by request data must not reach Rusp.hub_control.
     return nil if s.getbyte(0) == 0
     Telemetry.cable(7, s) if $rusp_telemetry # telemetry hook
+    RequestLog.cable(7, s, "") if $rusp_rlog
     l = $rusp_loop
     # No subscriber on any worker (and no streaming action or other server
     # to tell): nothing to encode or deliver.

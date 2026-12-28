@@ -297,6 +297,60 @@ class SupervisionTest < Minitest::Test
     socks.each(&:close)
   end
 
+  # A worker that does not take the connections passed to it in time: the
+  # sender takes them back after 200 ms and serves them itself, and the
+  # receiver drops that datagram unread when it reads it. Forced here with
+  # the descriptor limit: the receiver is full (no room, the other takes
+  # every new connection), then is given room and, before it can read
+  # what that room brings, is held inside one long request. Every request
+  # is answered, exactly once; no client waits on a datagram nobody reads.
+  def test_connections_a_worker_never_takes_are_taken_back
+    _pid, dir, port = start("takeback", BASE + 22, "RUSP_WORKERS" => "2", "RUSP_ELASTIC_ACTIVE" => "2", "RUSP_ELASTIC_LOG" => "1",
+                               # (a request answered by the worker that owns its connection)
+                               "RUSP_SHARED_CONNECTIONS" => "0")
+    once = lambda do |c, why, path = "/pid"|
+      st, body = Timeout.timeout(5) { c.get(path) }
+      assert_equal "200", st, why
+      sock = c.instance_variable_get(:@s)
+      assert_nil IO.select([sock], nil, nil, 0.02), "#{why}: one answer"
+      body.to_i
+    end
+    took = false
+    5.times do |attempt|
+      break if took
+      seen = {}
+      probes = []
+      20.times do
+        c = KeepAlive.new(port)
+        seen[once.call(c, "probe")] ||= c
+        probes << c
+        break if seen.size == 2
+      end
+      skip "only one worker answered" if seen.size < 2
+      full = seen.values.last
+      once.call(full, "no room", "/nofile?room=0") # (its next tick: off the listener, no room on the board)
+      sleep 0.3
+      fresh = Array.new(40) { KeepAlive.new(port) } # all to the other worker
+      fresh.each_with_index { |c, i| once.call(c, "attempt #{attempt}, connection #{i}") }
+      # Room again, on the board at once; and straight away its loop inside
+      # one request, so what that room brings waits unread.
+      once.call(full, "room again", "/nofile?room=200&publish=60")
+      t0 = Time.now
+      full.send_only("/stall?ms=2500")
+      while Time.now - t0 < 1.2
+        fresh.each_with_index { |c, i| once.call(c, "attempt #{attempt}, connection #{i}, while it is held") }
+      end
+      sock = full.instance_variable_get(:@s)
+      Timeout.timeout(5) { sock.readpartial(4096) } # (the long request answered too)
+      sleep 0.3
+      fresh.each_with_index { |c, i| once.call(c, "attempt #{attempt}, connection #{i}, once it is free") }
+      (fresh + probes).each(&:close)
+      took = log(dir).match?(/took back \d+ connection/)
+    end
+    assert took, "a connection passed to the held worker was taken back; log:\n#{log(dir)}"
+    assert_match(/dropped \d+ datagram\(s\) unread/, log(dir), "the held worker dropped what was taken back")
+  end
+
   def test_a_worker_past_its_memory_cap_is_replaced
     _pid, dir, port = start("memcap", BASE + 16, "RUSP_WORKER_MAX_MB" => "60")
     before = [running(dir, "worker.0"), running(dir, "worker.1")]

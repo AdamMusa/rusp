@@ -38,12 +38,12 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_ELASTIC` | on (off when the server terminates TLS: a TLS connection cannot move between workers) | `0`: start all workers at boot instead of as load grows; every worker accepts |
 | `RUSP_ELASTIC_ACTIVE` | `0` | workers pinned active regardless of load |
 | `RUSP_ELASTIC_LOG` | | `1`: log every worker start and stop |
-| `RUSP_SHARED_CONNECTIONS` | while short of cores | while a worker waits for a core (the kernel's runnable time, 5% of a tick or more), active workers hold duplicates of each other's idle keep-alive connections and serve the waiting requests of a worker that has lost its core; `1`: always; `0`: never; `eager`: always, and a worker that has been inside one pass for 1 ms counts as held up even while it makes progress (a worker on a slower core or in a long request, on a quiet machine too), off by default until it is measured there ([performance-http.md](performance-http.md), Parts 8 and 9) |
+| `RUSP_SHARED_CONNECTIONS` | while short of cores | while a worker waits for a core (the kernel's runnable time, 5% of a tick or more), active workers hold duplicates of each other's idle keep-alive connections and serve the waiting requests of a worker that has lost its core; the same for 5 s after one of a worker's passes took 10 ms or more (a long request), with that worker treated as in `eager` meanwhile; `1`: always; `0`: never; `eager`: always, and a worker that has been inside one pass for 1 ms counts as held up even while it makes progress (a worker on a slower core or in a long request, on a quiet machine too), off by default until it is measured there ([performance-http.md](performance-http.md), Parts 8 and 9) |
 | `RUSP_WORKER_HTTP` | `2048` | HTTP connections a worker holds before it stops accepting and the next worker takes new ones (the hard cap of the elastic controller) |
 | `RUSP_WORKER_SPREAD` | `512` | connections per active worker past which more workers take part in accepting, so a burst spreads as it arrives |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
 | `RUSP_WS_WORKERS` | `4` | WebSockets spread evenly over the first this-many workers at the upgrade (they all accept while sockets are open; a socket another worker accepted is passed to the one holding the fewest); `1` keeps every socket on the worker that accepted it ([performance-websockets.md](performance-websockets.md)) |
-| `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
+| `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its footprint after its first requests is replaced by a fresh fork; `0` = off |
 | `RUSP_WORKER_MAX_MB` | `0` (none) | a worker whose footprint passes this finishes its in-flight requests and is replaced ([fault-tolerance.md](fault-tolerance.md)) |
 | `RUSP_WORKER_STALL_MS` | `10000` | a worker whose loop has not ticked for this long is killed and replaced (`0` = off) |
 | `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | `50`, `10` | exceptions that may escape a connection's handling or the event loop within the window before the worker is retired and replaced (`0` = off); a request's own failure, answered 500, does not count |
@@ -74,10 +74,12 @@ their feature (for instance `Rusp.json_time_format = :db`,
 
 | Variable | Default | |
 |---|---|---|
-| `RUSP_LOG` | on in development | `1`: log every request |
-| `RUSP_LOG_LEVEL` | `info` (`warn` under test) | `debug`, `info`, `warn`, `error` |
+| `RUSP_LOG` | on in development | `1`: log every request, in Rails' shape ([tooling.md](tooling.md#request-logs)) |
+| `RUSP_LOG_LEVEL` | `debug` in development, `info` (`warn` under test) | `debug`, `info`, `warn`, `error` (SQL and template lines are debug lines) |
 | `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
-| `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement |
+| `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source) |
+| `RUSP_LOG_COLOR` | on when the log is a terminal | `0`: SQL lines never in color; `1`: in color even when the log is not a terminal (`NO_COLOR` wins) |
+| `RUSP_FILTER_PARAMETERS` | Rails' list (`passw,email,secret,token,_key,crypt,salt,certificate,otp,ssn,cvv,cvc`) | comma-separated: parameters and bound columns whose name contains one are logged as `[FILTERED]` (`config.filter_parameters`) ([tooling.md](tooling.md#request-logs)) |
 | `RUSP_TELEMETRY` | as `config/telemetry.rb` says | `1`/`0` forces telemetry on or off |
 | `RUSP_TELEMETRY_SAMPLE`, `RUSP_TELEMETRY_SLOW_MS` | | trace sample rate (0 to 1); requests slower than this are always traced |
 | `RUSP_TELEMETRY_CONSOLE` | | print a telemetry summary every N seconds (0 = off) |
@@ -141,7 +143,7 @@ has a `config.<tool>.*` setting that writes the variable.
 | `DATABASE_URL`, `DATABASE_PATH`, `<NAME>_DATABASE_URL` | `db/<env>.sqlite3` | the database (an entry of config/database.yml by name) |
 | `DATABASE_READONLY` | | `1`: open the database read-only |
 | `RUSP_APP_NAME` | `rusp` | PostgreSQL `application_name` |
-| `RUSP_DB_POOL` | `1` | connections per worker for PostgreSQL and MySQL |
+| `RUSP_DB_POOL` | `3` on this machine, `1` remote | connections per worker for PostgreSQL and MySQL: while queries block, a worker's model loads outside a transaction take them in turn (each backend runs a share of the worker's queries; writes, transactions, counts and raw SQL stay on the first, and once raw SQL changes its session -- `SET`, `RESET`, a temporary table, `LISTEN`, `set_config()` -- every read stays there; [performance-http.md](performance-http.md), Part 10); while they park, a parked read goes to the one with the fewest queries in flight (default 1 then) |
 | `RUSP_DB_WORKERS_PER_CORE` | 1 (database on this machine); up to 3, elastic (remote) | workers per core for a PostgreSQL or MySQL app. Unset: one per core when the database is on this machine (a Unix socket, localhost, a loopback address or one of its interfaces), as more only compete with its backends for the cores; with a remote database up to three per core, which the elastic controller starts at one per core and grows a core's worth at a time only while each step raises the rate by 10% without a worse p99. Set: that many per core, fixed. The boot log says which (`database on this machine: 8 workers, queries block`, `remote database: elastic 8-24 workers, queries parked and pipelined`) ([performance-http.md](performance-http.md), Part 9) |
 | `RUSP_DB_LOCAL` | from the address | `1`/`0`: the database is (is not) on this machine, when its address says otherwise (a local proxy or pooler in front of a remote database) |
 | `RUSP_DB_PARK`, `RUSP_PARK_WRITES` | where the database is; on | `RUSP_DB_PARK=1`/`0`: park requests waiting on a server database (PostgreSQL, MySQL) and pipeline their queries, or block the loop. Unset: queries block when the database is on this machine (`RUSP_DB_LOCAL`) and park when it is remote; the boot log says which; `RUSP_PARK_WRITES`: retry a SQLite write that meets another worker's lock parked ([performance-http.md](performance-http.md), Part 9) |
@@ -229,6 +231,9 @@ Read by `rusp build`, not by the app:
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
 | `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
+| `RUSP_LIVE_RELOAD` | `rusp server` sets it to `1`: development pages get the live-reload client (reload after each change, stylesheets swapped, errors shown and cleared without a refresh; [tooling.md](tooling.md#the-development-loop-in-the-browser)). `0` before `rusp server` turns it off. A release build has none of it |
+| `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet or method edit too, instead of loading the views and the edited methods in place and serving stylesheets from disk |
+| `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) at boot and on each change |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
 
@@ -292,6 +297,8 @@ default `tmp/release`: the pinned Spinel and the static libraries Fluxpinel
 links) and `RUSP_RELEASE_UNCHECKED` (`1`: the release scripts skip the
 check that the fork tags the pin, for an offline dry run) are read by the
 release scripts.
+`RUSP_DEV_CHECK_LOG` (set by `rusp server`): the file a reload's boot check
+writes its output to, which the development error page shows.
 `RUSP_GEMS_PROBE`, `RUSP_GEMS_PROBE_DIRS` and `RUSP_GEMS_PROBE_STDLIB` (`rusp gems:check` probing a gem
 with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
 `TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,

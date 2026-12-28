@@ -261,6 +261,42 @@ class GemsTest < Minitest::Test
     assert_match "initializer ran, hook ran on the controller base", out
   end
 
+  # The framework's instrumentation events (lib/rusp/support/request_log.rb)
+  # reach a gem's ActiveSupport::Notifications subscribers, by name or by
+  # Regexp, with the payload keyed by Symbols; a block of one parameter
+  # gets an Event.
+  def test_framework_events_reach_activesupport_subscribers
+    need_spinel
+    dir = app("logsubbuild", "gem \"logsub\"\n", %w[logsub-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      class PagesController < Rusp::Controller
+        def index
+          render plain: "ok"
+        end
+      end
+
+      Rusp.routes do
+        root "pages#index"
+      end
+
+      if ARGV[0] == "routes"
+        Rusp::RequestLog.publish("process_action.action_controller", { "controller" => "PagesController", "action" => "index", "status" => 200 }, 1500)
+        Rusp::RequestLog.publish("sql.active_record", { "sql" => "SELECT 1", "name" => "Post Load" }, 200)
+        Rusp::RequestLog.publish("render_template.action_view", { "identifier" => "app/views/pages/index.html.erb" }, 100)
+        puts Logsub.seen.join("|")
+      end
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "process_action.action_controller PagesController#index 200 true|sql.active_record Post Load true", out
+    refute_match "render_template", out, "no subscriber of that name"
+  end
+
   # A package whose integration.rusp `provides` a gem wins over a copy of
   # the gem itself (until the gem compiles with Rusp as it is): the Gemfile
   # line stays as written, nothing of the gem is resolved (its dependency

@@ -140,6 +140,31 @@ class FrameworkRulesTest < Minitest::Test
     assert_none missing, "require_relative of something that is not a file of lib/"
   end
 
+  # `rusp build` leaves templates, sessions and uploads out of an app that
+  # uses none (cli/rusp.rb, request_layers_used), unless the program loads
+  # a framework file outside the core every app loads (LAYER_CORE) and the
+  # quiet parts (LAYER_QUIET): then it keeps them all. A file the core
+  # itself requires must be in one of the two, or every app gets them (a
+  # plain hello grew by a fifth when lib/rusp/view/live_diff.rb was not).
+  def test_every_file_the_core_loads_counts_as_core
+    cli = File.read(File.join(ROOT, "cli/rusp.rb"), encoding: "UTF-8")
+    core = cli[/LAYER_CORE = %w\[(.*?)\]/m, 1].split
+    quiet = Regexp.new(cli[/LAYER_QUIET = %r\{(.*?)\}/, 1])
+    seen = {}
+    todo = [File.join(ROOT, "lib/rusp.rb")]
+    until todo.empty?
+      f = todo.shift
+      next if seen[f] || !File.file?(f)
+      seen[f] = true
+      File.read(f, encoding: "UTF-8").scrub.scan(/^\s*require_relative\s+["']([^"']+)["']/).each { |(r)| todo << File.expand_path(r + ".rb", File.dirname(f)) }
+    end
+    lib = File.join(ROOT, "lib/rusp") + "/"
+    outside = seen.keys.select { |f| f.start_with?(lib) }.reject do |f|
+      core.include?(f[lib.length..].sub(/\.rb\z/, "")) || f.match?(quiet)
+    end
+    assert_empty outside.map { |f| f.delete_prefix(ROOT + "/") }, "loaded by every app but not in cli/rusp.rb's LAYER_CORE (or LAYER_QUIET)"
+  end
+
   def test_only_the_vendored_sqlite_is_linked
     sqlite_ok = ->(l) { l[0] == "lib/rusp/record/adapters/sqlite.rb" && l[2].strip == 'ffi_lib "rusp_sqlite3"' }
     assert_none FrameworkSource.offenders(/\b(ffi_lib|ffi_cflags|ffi_ldflags|native_obj|native_func)\b/, allow: [sqlite_ok]),

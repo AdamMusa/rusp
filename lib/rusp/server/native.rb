@@ -162,7 +162,14 @@ module Rusp
       static _Thread_local uint64_t rusp_pass_t1 = 0;
       static _Thread_local int rusp_pass_had = 0;
       long rusp_wait_hist(long addr) { rusp_pass_hist = (uint32_t *)(intptr_t)addr; return 0; }
+      /* The longest pass (with events) since the last rusp_pass_max_us,
+         which answers it in microseconds and starts again: a loop that
+         spent long inside one request shares its connections
+         (EventLoop#sh_sharing?). */
+      static _Thread_local uint64_t rusp_pass_max_ns = 0;
+      long rusp_pass_max_us(void) { long r = (long)(rusp_pass_max_ns / 1000); rusp_pass_max_ns = 0; return r; }
       static void rusp_pass_count(uint64_t t0) {
+        if (rusp_pass_had && rusp_pass_t1 != 0 && t0 > rusp_pass_t1 && t0 - rusp_pass_t1 > rusp_pass_max_ns) rusp_pass_max_ns = t0 - rusp_pass_t1;
         if (!rusp_pass_hist || !rusp_pass_had || rusp_pass_t1 == 0 || t0 < rusp_pass_t1) return;
         uint64_t us = (t0 - rusp_pass_t1) / 1000;
         int b = 0;
@@ -1019,6 +1026,28 @@ module Rusp
         return (long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
       }
 
+      /* The collector's time so far, in microseconds: Spinel keeps one
+         clock pair per collection (sp_gc_stat_seconds), so the request
+         log reads a request's GC time, and each render's, as two reads.
+         0 where the runtime is not Spinel's compiled one. */
+      #ifdef SP_RUNTIME_H
+      extern double sp_gc_stat_seconds;
+      #endif
+      long rusp_gc_us(void) {
+      #ifdef SP_RUNTIME_H
+        return (long)(sp_gc_stat_seconds * 1000000.0);
+      #else
+        return 0;
+      #endif
+      }
+
+      /* Is the descriptor a terminal (log colors)? */
+      long rusp_isatty(long fd) { return isatty((int)fd) ? 1 : 0; }
+
+      /* The wall clock's second (the request log formats its timestamps
+         once a second). */
+      long rusp_wall_s(void) { return (long)time(0); }
+
       /* Signals, handled in C: TERM/INT ask for a graceful stop, HUP for a
          zero-downtime reload, PIPE is ignored. The handlers only set a
          flag the loops read. (A Ruby `trap` anywhere in the program makes
@@ -1062,6 +1091,9 @@ module Rusp
     ffi_func :rusp_wait_beat, [:long], :long
     ffi_func :rusp_wait_hist, [:long], :long
     ffi_func :rusp_getpid, [], :long
+    ffi_func :rusp_gc_us, [], :long
+    ffi_func :rusp_isatty, [:long], :long
+    ffi_func :rusp_wall_s, [], :long
     ffi_func :rusp_getppid, [], :long
     ffi_func :rusp_restore_priority, [], :long
     ffi_func :rusp_socketpair, [:ptr], :long
@@ -1087,6 +1119,7 @@ module Rusp
     ffi_func :rusp_now_ms, [], :long
     ffi_func :rusp_now_us, [], :long
     ffi_func :rusp_waited_us, [], :long
+    ffi_func :rusp_pass_max_us, [], :long
     ffi_func :rusp_malloc_release, [], :long
     ffi_func :rusp_signals_install, [], :long
     ffi_func :rusp_sig_stop, [], :long

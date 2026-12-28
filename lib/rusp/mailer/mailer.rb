@@ -348,6 +348,7 @@ module Rusp
 
     def self.deliver(msg)
       tm = $rusp_telemetry ? Telemetry.mail_start(msg.subject.to_s) : -2 # telemetry hook: mail span
+      mt = $rusp_rl_on ? Native.rusp_now_us : 0
       mode = ENV["RUSP_MAIL_DELIVERY"] || $rusp_mail_delivery
       case mode
       when "test"
@@ -367,6 +368,7 @@ module Rusp
         end
       end
       Telemetry.mail_stop(tm, msg.subject.to_s) if tm > -2 # telemetry hook
+      RequestLog.mail(msg.subject.to_s, mt) if $rusp_rl_on
     end
 
     def self.smtp(msg)

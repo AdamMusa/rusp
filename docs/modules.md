@@ -118,6 +118,11 @@ class RuspMailboxController < ApplicationController
 end
 ```
 
+**Override** one page with a route of your own above the mount line: as in
+Rails, the first route drawn for a verb and path wins, mounted tools
+included (`get "/dashboard", to: "dashboard#show"` above `mount
+Rusp::Dashboard => "/dashboard"` is your page; below it, the tool's).
+
 **Replace** it with another module (a gem's, or your own) mounted at the
 same path. Anything with a `self.rusp_mount(router, path)` can be
 mounted; `router` is the routes block's router, so it draws routes the

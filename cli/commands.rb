@@ -147,12 +147,13 @@ module RuspCLI
   $rusp_gen_no_model = false
   $rusp_gen_parent = ""
   $rusp_new_skip_js = false
+  $rusp_new_skip_hotwire = false   # rusp new --skip-hotwire: no Turbo, no Stimulus
   $rusp_new_skip_tools = [""].first(0) # rusp new --skip-auth, --skip-admin, --skip-dashboard, --skip-jobs, --skip-mailbox (cli/modules.rb)
 
   # Files of a new app that nothing in Rusp needs to skip: they are never
   # written (each part is compiled in only when the app uses it).
   NEW_NOTHING_TO_SKIP = %w[--skip-keeps --skip-action-mailer -M --skip-action-mailbox --skip-action-text --skip-active-job
-                           --skip-active-storage --skip-action-cable -C --skip-asset-pipeline -A --skip-hotwire --skip-jbuilder
+                           --skip-active-storage --skip-action-cable -C --skip-asset-pipeline -A --skip-jbuilder
                            --skip-system-test --skip-bootsnap --skip-dev-gems --skip-thruster --skip-rubocop --skip-brakeman
                            --skip-bundler-audit --skip-kamal --skip-solid --skip-bundle -B --skip-decrypted-diffs --minimal
                            --no-minimal --skip-devcontainer --no-devcontainer --no-api --skip-api -q --quiet -s --skip --no-rc]
@@ -203,6 +204,7 @@ module RuspCLI
       when "-J", "--skip-js", "--skip-javascript"
         $rusp_gen_skip << "app/javascript/" << "config/importmap.rb"
         $rusp_new_skip_js = true
+      when "--skip-hotwire" then $rusp_new_skip_hotwire = true
       when "-O", "--skip-active-record"
         $rusp_gen_skip << "app/models/" << "config/database.yml" << "Gemfile"
         $rusp_new_skip_tools << "auth" << "admin" << "jobs" << "mailbox" # (they keep their data in the database)
