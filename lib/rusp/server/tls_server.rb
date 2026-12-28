@@ -44,6 +44,8 @@ module Rusp
       long rusp_close(long fd);
       long rusp_accept(long lfd);
       long rusp_accept_batch(long lfd, long pfd, void *out, long max);
+      /* the WebSocket sockets' output and close (lib/rusp/cable/sockets.rb) */
+      long rusp_ws_set_io(long w, long c);
       /* the session of each descriptor (0: plain) */
       static void **rusp_tls_tab = 0;
       static long rusp_tls_cap = 0;
@@ -273,6 +275,15 @@ module Rusp
         if (rusp_tls_ready) for (long i = 0; i < n; i++) if (o[i] >= 0) rt_accept(o[i]);
         return n;
       }
+      /* The WebSocket sockets' writes and closes (the C side writes their
+         frames itself) go through OpenSSL as well. */
+      static long rt_ws_write(long fd, const char *p, long len) {
+        return RUSP_TLS_FD(fd) ? rt_write(fd, p, len) : rusp_write(fd, p, 0, len);
+      }
+      static long rt_ws_close(long fd) { return rusp_tls_cl(fd); }
+      long rusp_tls_ws_hooks(void) {
+        return rusp_ws_set_io((long)(intptr_t)&rt_ws_write, (long)(intptr_t)&rt_ws_close);
+      }
       /* The last error, or the library loaded. */
       const char *rusp_tls_error(void) { return rt_err; }
     C
@@ -283,6 +294,7 @@ module Rusp
     ffi_func :rusp_tls_wr, [:long, :str, :long, :long], :long
     ffi_func :rusp_tls_wv2, [:long, :str, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_tls_wr_all, [:ptr, :long, :str, :long, :ptr], :long
+    ffi_func :rusp_tls_ws_hooks, [], :long
     ffi_func :rusp_tls_cl, [:long], :long
     ffi_func :rusp_tls_acc, [:long], :long
     ffi_func :rusp_tls_acc_batch, [:long, :long, :ptr, :long], :long
@@ -306,6 +318,7 @@ module Rusp
       raise BootError, "TLS: #{TLSServer.rusp_tls_error}" if r != 0
       $rusp_tls_lib = TLSServer.rusp_tls_error.to_s
       $rusp_tls_server = true
+      TLSServer.rusp_tls_ws_hooks # (WebSocket frames, written on the C side)
       Rusp.log("TLS: connections are encrypted with #{cert} (OpenSSL from #{$rusp_tls_lib}); the address below is served as https")
       nil
     end
