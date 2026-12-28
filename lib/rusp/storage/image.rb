@@ -30,7 +30,7 @@ module Rusp
       #include <string.h>
 
       #define FI_MAX_DIM 16384
-      #define FI_MAX_PIXELS 50000000L
+      #define FI_MAX_PIXELS ((intptr_t)50000000)
 
       typedef struct { int w, h; uint8_t *px; } fi_img; /* RGBA, 8 bits per channel */
 
@@ -45,7 +45,7 @@ module Rusp
          with a large target box -- so the large buffers are charged against
          a per-call allowance (Image.max_memory, RUSP_IMAGE_MAX_MB, default
          512 MB) and a call that would pass it fails (no image). */
-      static intptr_t fi_budget_max = 512L * 1024 * 1024;
+      static intptr_t fi_budget_max = ((intptr_t)512) * 1024 * 1024;
       static FI_TLS intptr_t fi_budget_used = 0;
       static int fi_charge(size_t a, size_t b) {
         if (a > ((size_t)-1) / b) return 0;

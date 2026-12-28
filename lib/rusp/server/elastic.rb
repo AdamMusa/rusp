@@ -135,7 +135,7 @@ module Rusp
       /* A monotonic clock in nanoseconds, the same in every process. */
       intptr_t rusp_el_now_ns(void) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t);
-        return (intptr_t)t.tv_sec * 1000000000L + t.tv_nsec;
+        return (intptr_t)t.tv_sec * ((intptr_t)1000000000) + t.tv_nsec;
       }
       /* Descriptors passed to worker i before `ns` have reached it: it has
          since found its inbox empty. */
@@ -334,7 +334,7 @@ module Rusp
       intptr_t rusp_cpu_us(void) {
         struct rusage ru;
         if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
-        return (intptr_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000L + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
+        return (intptr_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * ((intptr_t)1000000) + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
       }
     C
 

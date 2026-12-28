@@ -924,7 +924,7 @@ module Rusp
           rusp_hub_cons *c = rusp_hub_c(base, j);
           if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) continue;
           if (bit >= 0 && !(__atomic_load_n(&c->bloom[(bit >> 6) & 3], __ATOMIC_SEQ_CST) & (1ULL << (bit & 63)))) continue;
-          m |= 1L << j;
+          m |= ((intptr_t)1) << j;
         }
         return m;
       }
@@ -1295,7 +1295,7 @@ module Rusp
         i++;
         while (i < len && s[i] >= '0' && s[i] <= '9' && nb < 10) { b = b * 10 + (s[i] - '0'); i++; nb++; }
         if (i >= len) return -1;
-        if (s[i] != 10 || nb == 0 || a >= (1L << 24) || b >= (1L << 32)) return -2;
+        if (s[i] != 10 || nb == 0 || a >= (((intptr_t)1) << 24) || b >= (((intptr_t)1) << 32)) return -2;
         i++;
         return ((i - off) << 56) | (a << 32) | b;
       }

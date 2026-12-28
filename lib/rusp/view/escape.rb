@@ -465,7 +465,7 @@ module Rusp
         sp_String *h = rusp_out_buffer(dst);
         if (!h) return -1;
         char tmp[24]; int k = 0;
-        uintptr_t u = v < 0 ? 0UL - (uintptr_t)v : (uintptr_t)v;
+        uintptr_t u = v < 0 ? ((uintptr_t)0) - (uintptr_t)v : (uintptr_t)v;
         do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
         if (v < 0) tmp[k++] = '-';
         int64_t at = h->len;

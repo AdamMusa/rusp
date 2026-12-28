@@ -41,7 +41,7 @@ module Rusp
          (rusp_ws_dead_pop) instead, so its descriptor is never reused while
          Ruby may still name it. */
 
-      #define WSK_MAX_MSG (1024L * 1024L)
+      #define WSK_MAX_MSG (((intptr_t)1024) * ((intptr_t)1024))
       #define WSK_MAX_FRAME (WSK_MAX_MSG + 14)
       #define WSK_CLOSING 1u
       #define WSK_WWAIT 2u

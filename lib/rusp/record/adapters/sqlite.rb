@@ -124,8 +124,8 @@ module Rusp
          1 ms, until the timeout (`arg`, in ms) has passed. */
       static int rusp_sq_busy_wait(void *arg, int count) {
         intptr_t limit = (intptr_t)(intptr_t)arg * 1000;
-        intptr_t spent = count < 6 ? 25L * ((1L << count) - 1) : 1575L + (intptr_t)(count - 6) * 1000L;
-        intptr_t d = count < 6 ? (25L << count) : 1000L;
+        intptr_t spent = count < 6 ? ((intptr_t)25) * ((((intptr_t)1) << count) - 1) : ((intptr_t)1575) + (intptr_t)(count - 6) * ((intptr_t)1000);
+        intptr_t d = count < 6 ? (((intptr_t)25) << count) : ((intptr_t)1000);
         if (spent >= limit) return 0;
         if (spent + d > limit) d = limit - spent;
         usleep((useconds_t)d);
@@ -240,7 +240,7 @@ module Rusp
         if (!q || t < 0) return -1;
         rusp_wq_del(rusp_wq_lost, &rusp_wq_nlost, t);
         if (!rusp_wq_del(rusp_wq_out, &rusp_wq_nout, t)) return 0; /* (served or lost already) */
-        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], -1L, __ATOMIC_RELEASE);
+        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], -((intptr_t)1), __ATOMIC_RELEASE);
         intptr_t sv = t;
         __atomic_compare_exchange_n(&q->serving, &sv, t + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         return 0;
@@ -286,7 +286,7 @@ module Rusp
              a new ticket when it runs again (rusp_sq_wturn: -1). */
           if (rusp_wq_nout > 0 && rusp_wq_del(rusp_wq_out, &rusp_wq_nout, sv)) {
             if (rusp_wq_nlost < RUSP_WQ_OUT) rusp_wq_lost[rusp_wq_nlost++] = sv;
-            __atomic_store_n(&q->pids[sv % RUSP_WQ_SLOTS], -1L, __ATOMIC_RELEASE);
+            __atomic_store_n(&q->pids[sv % RUSP_WQ_SLOTS], -((intptr_t)1), __ATOMIC_RELEASE);
             __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
             continue;
           }
@@ -403,12 +403,12 @@ module Rusp
         char *names; intptr_t nlen, ncap; /* MySQL: the column names last seen, each NUL-terminated */
         char *tmp; intptr_t tlen, tcap;
       } rusp_rr;
-      #define RUSP_RR(h) ((rusp_rr *)(intptr_t)((h) & ~1L))
+      #define RUSP_RR(h) ((rusp_rr *)(intptr_t)((h) & ~((intptr_t)1)))
       intptr_t rusp_rr_new(void) {
         rusp_rr *r = (rusp_rr *)calloc(1, sizeof *r);
         if (!r) return 0;
         r->row = -1;
-        return (intptr_t)(intptr_t)r | 1L;
+        return (intptr_t)(intptr_t)r | ((intptr_t)1);
       }
       intptr_t rusp_rr_free(intptr_t h) {
         rusp_rr *r = RUSP_RR(h);
@@ -460,7 +460,7 @@ module Rusp
       /* A cell of `len` bytes of type t: answers where to write them. */
       char *rusp_rr_bytes(intptr_t h, intptr_t len, int t) {
         rusp_rr *r = RUSP_RR(h);
-        if (!r || len < 0 || len > 0x7fffffffL) return NULL;
+        if (!r || len < 0 || len > ((intptr_t)0x7fffffff)) return NULL;
         if (r->dlen + len + 1 > r->dcap) {
           intptr_t m = r->dcap ? r->dcap : 4096;
           while (m < r->dlen + len + 1) m *= 2;
@@ -553,7 +553,7 @@ module Rusp
         if (!r || st == 0 || st == h) return -1;
         intptr_t n;
         rusp_rr *src = NULL;
-        if (st & 1L) {
+        if (st & ((intptr_t)1)) {
           src = RUSP_RR(st);
           if (src->row < 0 || src->row >= src->nrows) return -1;
           n = src->ncols;
@@ -683,7 +683,7 @@ module Rusp
         if (c->type == 3 && c->num == 0) { *p = RUSP_RR(st)->data + c->off; *n = c->len; return 3; }
         return 0;
       }
-      #define RUSP_SQ_REMOTE(st) (((st) & 1L) != 0 || (st) == 0)
+      #define RUSP_SQ_REMOTE(st) (((st) & ((intptr_t)1)) != 0 || (st) == 0)
       /* As Rusp.json_value_into(out, value(i)). */
       intptr_t rusp_sq_json_col(const char *dst, intptr_t st, intptr_t i) {
         if (RUSP_SQ_REMOTE(st)) {
@@ -784,7 +784,7 @@ module Rusp
                 } else {
                   if (!(w = rusp_out_need(h, w, 24))) return -1;
                   char tmp[24]; int k = 0;
-                  uintptr_t u = v < 0 ? 0UL - (uintptr_t)v : (uintptr_t)v;
+                  uintptr_t u = v < 0 ? ((uintptr_t)0) - (uintptr_t)v : (uintptr_t)v;
                   do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
                   if (v < 0) tmp[k++] = '-';
                   while (k) *w++ = tmp[--k];
@@ -918,7 +918,7 @@ module Rusp
           if (!(w = rusp_out_need(h, w, 24))) return NULL;
           intptr_t v = RUSP_SQ_REMOTE(st) ? iv : (intptr_t)sqlite3_column_int64(s, col);
           char tmp[24]; int k = 0;
-          uintptr_t u = v < 0 ? 0UL - (uintptr_t)v : (uintptr_t)v;
+          uintptr_t u = v < 0 ? ((uintptr_t)0) - (uintptr_t)v : (uintptr_t)v;
           do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
           if (v < 0) tmp[k++] = '-';
           while (k) *w++ = tmp[--k];

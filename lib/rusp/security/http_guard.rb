@@ -58,14 +58,14 @@ module Rusp
          CRLF that ends it (Native.rusp_head_end), so s[e .. e + 3] are in
          bounds and every read below stays below s + e + 2.
          1 yes, 0 malformed, -1 more than max_fields field lines. */
-      long rusp_head_valid(const char *s, long off, long e, long max_fields) {
+      intptr_t rusp_head_valid(const char *s, intptr_t off, intptr_t e, intptr_t max_fields) {
         const unsigned char *p = (const unsigned char *)s + off;
         const unsigned char *end = (const unsigned char *)s + e + 2;
         /* the request line: no control bytes (SP separates its parts) */
         p = rusp_ctl(p, end);
         if (p >= end || *p != 13 || p[1] != 10) return 0;
         p += 2;
-        long fields = 0;
+        intptr_t fields = 0;
         while (p < end) {
           if (++fields > max_fields) return -1;
           const unsigned char *name = p;
@@ -93,28 +93,28 @@ module Rusp
          before the head's end has arrived.
          Answers the offset of the ending CRLF CRLF, or -1 more bytes are
          needed, -2 malformed (400), -3 more than max_fields lines (431). */
-      static _Thread_local long rusp_hp_info = -1; /* per event loop: RUSP_THREADS */
-      long rusp_head_parse(const char *s, long off, long len, long max_fields) {
+      static _Thread_local intptr_t rusp_hp_info = -1; /* per event loop: RUSP_THREADS */
+      intptr_t rusp_head_parse(const char *s, intptr_t off, intptr_t len, intptr_t max_fields) {
         const unsigned char *b = (const unsigned char *)s + off;
         const unsigned char *end = (const unsigned char *)s + len;
         /* the request line: no control bytes (SP separates its parts) */
         const unsigned char *p = rusp_ctl(b, end);
         if (p + 1 >= end) return -1;
         if (*p != 13 || p[1] != 10) return 0 - 2;
-        long none = 0xFFFFF, le = (long)(p - b), sp1 = none, sp2 = none;
+        intptr_t none = 0xFFFFF, le = (intptr_t)(p - b), sp1 = none, sp2 = none;
         const unsigned char *a = memchr(b, ' ', (size_t)le);
         if (a) {
-          sp1 = (long)(a - b);
+          sp1 = (intptr_t)(a - b);
           const unsigned char *c = memchr(a + 1, ' ', (size_t)(p - a - 1));
-          if (c) sp2 = (long)(c - b);
+          if (c) sp2 = (intptr_t)(c - b);
         }
         p += 2;
-        long fields = 0, framing = 0;
+        intptr_t fields = 0, framing = 0;
         for (;;) {
           if (p + 1 >= end) return -1;
           if (*p == 13) {
             if (p[1] != 10) return 0 - 2;
-            long e = (long)(p - 2 - (const unsigned char *)s);
+            intptr_t e = (intptr_t)(p - 2 - (const unsigned char *)s);
             rusp_hp_info = e - off >= 0xFFFFF ? -1 : (le | (sp1 << 20) | (sp2 << 40) | (framing << 60));
             return e;
           }
