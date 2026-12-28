@@ -438,6 +438,7 @@ module Rusp
       @spa_files = [""]
       @spa_files.pop
       @static_get = Router.index_table
+      @health_idx = -1 # the implicit GET /up's place in @routes (-1: none)
       @root = RouteNode.new
       @path_scope = []
       @module_scope = []
@@ -468,10 +469,15 @@ module Rusp
 
     # GET /up -> 200 "OK" unless the app routes that path itself or turned
     # it off (Rusp.health_check, in rusp/logging).
+    #
+    # Each draw ends here, and Rusp's own libraries draw their routes
+    # before the app's: an app route to the same path drawn later takes
+    # the implicit route's place (see add), so the path is listed once.
     def add_health_route
       hp = HEALTH[0].to_s
       return if hp.empty? || @static_get.key?(hp)
       add("GET", hp, "rusp/health#show", nil)
+      @health_idx = @routes.size - 1
     end
 
     # Inside Rusp.routes: health_check "/healthz" (or false).
@@ -976,7 +982,14 @@ module Rusp
       raise ArgumentError, "bad route target #{target.inspect}, expected \"controller#action\"" if hash.nil?
       route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
       apply_constraints(route, cons)
-      @routes << route
+      hi = @health_idx
+      if hi >= 0 && verb == "GET" && !route.req_constrained && pattern == @routes[hi].pattern
+        @routes[hi] = route # (the app's own route to the health check's path: in the implicit one's place)
+        @health_idx = -1
+      else
+        hi = -1
+        @routes << route
+      end
       if @c_trie > 0 # (a route added after the first match: the copy is rebuilt)
         RouteNative.rusp_rt_free(@c_trie)
         @c_trie = 0
@@ -1042,9 +1055,9 @@ module Rusp
           node.routes[verb] = route
         end
       else
-        idx = @routes.size - 1
+        idx = hi >= 0 ? hi : @routes.size - 1
         pi = @static[verb + " " + pattern]
-        if pi && (route.req_constrained || @routes[pi].req_constrained)
+        if pi && pi != idx && (route.req_constrained || @routes[pi].req_constrained)
           # the same path under another request constraint: an alternative
           prev = @routes[pi]
           prev = prev.alt while prev.alt

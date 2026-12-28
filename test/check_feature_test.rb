@@ -100,6 +100,27 @@ class CheckTest < Minitest::Test
     built.each_key { |rel| FileUtils.rm_f(File.join(APP, rel)) }
   end
 
+  # --fix (which `rusp upgrade` runs) gives an app Rusp's error pages: a
+  # missing one is written, one still as an older `rusp new` wrote it is
+  # replaced, one the app edited is kept.
+  def test_a_c_fix_adds_the_error_pages
+    legacy = "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" \
+             "  <title>The page you were looking for doesn't exist (404)</title>\n  <style>body{font:16px/1.5 system-ui,sans-serif;max-width:600px;margin:80px auto;padding:0 20px;color:#1d1d1f}</style>\n" \
+             "</head>\n<body>\n  <h1>The page you were looking for doesn't exist</h1>\n  <p>You may have mistyped the address or the page may have moved.</p>\n</body>\n</html>\n"
+    write("public/404.html", legacy)
+    write("public/500.html", "<p>our own 500</p>\n")
+    FileUtils.rm_f(File.join(APP, "public/422.html"))
+    out, st = rusp("check", "--fix")
+    assert st.success?, out
+    assert_match "error pages: wrote public/404.html, public/422.html", out
+    assert_match "<span class=\"title\">Page not found</span>", File.read(File.join(APP, "public/404.html")), "the old page, replaced"
+    assert_match "<span class=\"title\">The change you wanted was rejected</span>", File.read(File.join(APP, "public/422.html")), "the missing page, written"
+    assert_equal "<p>our own 500</p>\n", File.read(File.join(APP, "public/500.html")), "an edited page is kept"
+    out, st = rusp("check", "--fix")
+    assert st.success?, out
+    refute_match "error pages:", out, "nothing more to write"
+  end
+
   def test_b_a_spinel_compilable_gem_passes
     vendor_gem("tinyfmt", "0.1.0", "lib/tinyfmt.rb" => "module Tinyfmt\n  def self.money(cents)\n    format(\"$%d.%02d\", cents / 100, cents % 100)\n  end\nend\n")
     write("Gemfile", "source \"https://rubygems.org\"\ngem \"rusp_sqlite\"\ngem \"tinyfmt\"\n")

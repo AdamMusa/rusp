@@ -212,7 +212,8 @@ module Rusp
         out << "</td></tr>"
       end
       out << "</table>"
-      out << "<p class=\"muted\">No queues yet.</p>" if stats.empty?
+      out << "<p class=\"muted\">No jobs yet. Enqueue one with <code>bin/rusp generate job Cleanup</code>, then " \
+             "<code>CleanupJob.perform_later</code>: its queue appears here.</p>" if stats.empty?
       # states
       out << "<div class=\"tabs\">"
       labels = { "ready" => totals[0], "scheduled" => totals[1], "running" => totals[2], "failed" => totals[3], "done" => totals[4] }

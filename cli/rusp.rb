@@ -25,6 +25,7 @@ require_relative "../lib/rusp/crypto/digest"
 require_relative "../lib/rusp/server/native"
 require_relative "../lib/rusp/crypto/credentials"
 require_relative "../lib/rusp/telemetry/events"
+require_relative "../lib/rusp/support/error_pages" # public/404.html and the rest (rusp new, rusp check --fix)
 require_relative "ui" # how every command prints: status lines, colour, errors
 
 module RuspCLI
@@ -4740,12 +4741,14 @@ module RuspCLI
 
   # The welcome page (lib/rusp/support/welcome.rb), loaded after the app's
   # routes: a development build routes GET / to it while config/routes.rb
-  # has no root route. Release builds never load it.
+  # has no root route. With it, development's error pages for a browser
+  # (lib/rusp/support/dev_errors.rb). Release builds load neither.
   #: (String) -> String
   def self.welcome_code(lib)
     spinel = lock_spinel(Dir.pwd)
     spinel = pinned_spinel if spinel.empty?
-    "require_relative #{File.join(lib, "rusp/support/welcome").dump}\n" \
+    "require_relative #{File.join(lib, "rusp/support/dev_errors").dump}\n" \
+      "require_relative #{File.join(lib, "rusp/support/welcome").dump}\n" \
       "Rusp::Welcome.mount!(#{camelize(app_name).dump}, #{spinel.dump}, #{welcome_database.dump})\n"
   end
 

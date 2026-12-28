@@ -616,6 +616,7 @@ module RuspCLI
       end
     end
     fix_adapter_hook(done) # the database adapter's gem line (cli/gems.rb)
+    fix_error_pages(done) # public/404.html and the rest (cli/environments.rb)
     text = File.exist?(LOCK_FILE) ? File.read(LOCK_FILE) : ""
     check_fix_gems if File.exist?("Gemfile") && !text.empty?
     if File.exist?(LOCK_FILE) && File.read(LOCK_FILE) != text

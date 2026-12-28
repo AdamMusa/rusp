@@ -159,7 +159,8 @@ module Rusp
         o << "</td></tr>"
       end
       o << "</table>"
-      o << "<p class=\"muted\">No queues yet: jobs appear here once something is enqueued.</p>" if stats.empty?
+      o << "<p class=\"muted\">No jobs yet. Enqueue one with <code>bin/rusp generate job Cleanup</code>, then " \
+           "<code>CleanupJob.perform_later</code>: its queue appears here.</p>" if stats.empty?
       o << "<nav class=\"tabs\">"
       Jobs::STATES.each do |s|
         n = s == "ready" ? t[0] : s == "scheduled" ? t[1] : s == "running" ? t[2] : s == "failed" ? t[3] : t[4]

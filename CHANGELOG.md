@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.1.0.alpha4 (unreleased)
+
+### Fixed
+
+- **`/admin`, `/dashboard` and `/jobs` on a new app's first run.** In 0.1.0.alpha3 they answered a bare "Not Found": the dashboard lived at `/rusp/dashboard`, the job monitor had no page and the admin panel needed `rusp generate admin` first. A new app's `config/routes.rb` now mounts all three (`mount Rusp::Admin => "/admin"`, and so on). Signed out, each sends you to the admin's login page, which says how to make the first admin (`bin/rusp admin:create you@example.com`); with no data yet each shows an empty state that says what to do next ("No jobs yet. Enqueue one with `bin/rusp generate job Cleanup`, then `CleanupJob.perform_later`"). In production they stay behind the admin login.
+- **Error pages.** A new app's `public/400.html`, `404.html`, `422.html` and `500.html` are plain, centered pages: the status beside a short title ("404 | Page not found", "500 | Something went wrong"), one line of explanation and a link home, in light and dark, each a self-contained file (no external assets). `rusp check --fix`, which `rusp upgrade` runs, adds the pages an app lacks and replaces those still as an older `rusp new` wrote them; a page you edited is kept.
+- **Development's error pages.** In development a browser no longer gets a bare "Not Found" or a text backtrace. An unknown path shows the 404 page with the request and the app's routes (at `/admin`, `/dashboard`, `/jobs` or `/mail`, also the line that mounts that tool); an exception shows the 500 page with the exception and its backtrace, to this machine only. API clients still get JSON and other clients plain text.
+
+### Changed
+
+- **The welcome page** groups its links like a framework's start page: the scaffold command, then Documentation (the Rails Guides, Rusp's guides, what is different, deploying), the built-in tools the routes mount, and Rusp's source code and changelog.
+
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).
