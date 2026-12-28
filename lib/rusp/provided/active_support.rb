@@ -313,11 +313,11 @@ module ActiveSupport
     end
 
     def self.pluralize(word)
-      Rusp::Router.pluralize(word.to_s)
+      Rusp::Inflect.pluralize(word.to_s)
     end
 
     def self.singularize(word)
-      Rusp::Router.singularize(word.to_s)
+      Rusp::Inflect.singularize(word.to_s)
     end
 
     def self.tableize(class_name)
