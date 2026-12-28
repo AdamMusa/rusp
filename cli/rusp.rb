@@ -26,6 +26,7 @@ require_relative "../lib/rusp/server/native"
 require_relative "../lib/rusp/crypto/credentials"
 require_relative "../lib/rusp/telemetry/events"
 require_relative "ui" # how every command prints: status lines, colour, errors
+require_relative "devloop" # rusp server: the browser's error page and live reload, the checks on each change
 
 module RuspCLI
   CONTENT_TYPES = {
@@ -4529,6 +4530,8 @@ module RuspCLI
     m << "Rusp.health_check(false)\n" if health_check_off?
     # development builds: their detailed error pages answer only this machine (lib/rusp/server/peer.rb)
     m << "require_relative #{File.join(lib, "rusp/server/peer").dump}\n" if dev
+    # and their error page, the live-reload client and /rusp/dev/live (rusp server: cli/devloop.rb)
+    m << "require_relative #{File.join(lib, "rusp/server/dev_loop").dump}\n" if dev
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)
@@ -6986,15 +6989,18 @@ module RuspCLI
   # serving. `rusp build` still compiles the release binary.
   def self.dev_server_interpreted(cli, interp)
     interpreter_env(interp)
+    dev_loop_env # cli/devloop.rb: live reload, the error page, the checks
     main = File.join(Dir.pwd, "build/main.rb")
     stamp = dev_stamp
     pid = 0
-    pid = Process.spawn(interp, main) if system(cli, "build", "--sources")
+    pid = Process.spawn(interp, main) if dev_build_sources(cli)
+    dev_check_start
     status("watching", "app/ config/ db/ lib/ public/ -- interpreted, reloads on save (Ctrl-C to stop)")
     while true
       sleep 0.1
       dev_stop_if_asked(pid)
       dev_frontend_supervise
+      dev_check_poll
       if pid > 0
         done = Process.wait(pid, Process::WNOHANG)
         unless done.nil?
@@ -7005,12 +7011,15 @@ module RuspCLI
       now = dev_stamp
       next if now == stamp
       sleep 0.05 # an editor saving several files at once: one reload
+      before = stamp
       stamp = dev_stamp
       t0 = Time.now
-      unless system(cli, "build", "--sources")
-        status("failed", "still serving the previous version; fix the error above and save")
+      dev_check_start
+      unless dev_build_sources(cli)
+        status("failed", "still serving the previous version; fix the error above and save (the browser shows it too)")
         next
       end
+      dev_note_change(dev_change_kind(before, stamp))
       if pid > 0
         Process.kill("HUP", pid)
         status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms)")
@@ -7171,6 +7180,7 @@ module RuspCLI
     say "\n    stopping  the app#{$rusp_cli_vite_pid > 0 ? " and the frontend's dev server" : ""}"
     stop_group($rusp_cli_vite_pid)
     stop_child(app_pid)
+    stop_child($rusp_cli_dev_check_pid) # (cli/devloop.rb)
     exit(0)
   end
 

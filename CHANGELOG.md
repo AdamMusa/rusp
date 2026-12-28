@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Mistakes underlined while you type, like a compiler's.** `rusp lsp` now reports what Ruby only raises when a request reaches the line: an undefined method on a model or another class of the app (`Blog.ne`: *undefined method 'ne' for class Blog (a model); did you mean 'new'?*, with the quick fix), on a record the action loaded (`@blog.titel`, in the controller and its views), an undefined constant close to one that exists (`Blgo`), and the wrong number of arguments to a method the app defines. Edits are checked once per burst of keystrokes, and diagnostics carry the document version and UTF-16 columns as editors expect.
+- **`rusp lint` runs the language server's checks too** in an app (`rusp/undefined-method`, `rusp/undefined-constant`, `rusp/wrong-arity`, unknown columns, routes, helpers, templates), so the terminal and CI see what the editor underlines.
+- **`rusp server` checks the app at boot and after each change** and prints the errors (file:line, the message, the suggestion) at once, without waiting for a request.
+- **The development error page and live reload.** An HTML request that raises in development gets an error page with the file, the line and the code around it, the suggestion and the backtrace, instead of a text dump; while a change doesn't build or doesn't boot, pages show that error and the previous version keeps serving. Pages reload by themselves after each change (keeping their scroll position), swap stylesheets without a reload when only CSS changed, and show or clear errors without a refresh. Development only: a release build has none of it (`RUSP_LIVE_RELOAD=0` turns it off).
+
+### Fixed
+
+- **The VS Code extension starts the server from the Dock or Finder.** It runs the app's own `bin/rusp lsp`, which works without the shell's PATH, and says why when the server can't start instead of showing nothing.
+
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).

@@ -4,8 +4,11 @@
 # stdin/stdout.
 #
 #   rusp-lsp [--cli RUSP] [--spinel SPINEL] [--home RUSP_HOME] [--version V]
-#   rusp-lsp --check DIR [--time]   every file's diagnostics, as rusp lsp
+#   rusp-lsp --check DIR [--time] [--errors]
+#                                   every file's diagnostics, as rusp lsp
 #                                   sends them, one per line; exit 1 on errors
+#                                   (--errors: the errors only, as `rusp server`
+#                                   shows them at boot and on each reload)
 # (Rusp's lib/ is on the require path: `spinel lsp.rb -I <rusp>/lib`.)
 unless defined?(RUSP_LSP_INTERPRETED)
   require "rusp/server/native"
@@ -34,8 +37,8 @@ module RuspLsp
   end
 
   # `--check DIR`: the pure checks over every file of the app at DIR.
-  #: (String, String, bool) -> Integer
-  def self.check_command(dir, home, time)
+  #: (String, String, bool, bool) -> Integer
+  def self.check_command(dir, home, time, errors_only)
     root = Server.app_root(File.expand_path(dir))
     if root.empty?
       STDERR.puts "rusp lsp --check: no Rusp app at #{dir} (no config/routes.rb or app.rb)"
@@ -67,6 +70,7 @@ module RuspLsp
         slow_file = f
       end
       list.each do |d|
+        next if errors_only && d.severity != Diag::ERROR
         count += 1
         errors += 1 if d.severity == Diag::ERROR
         sev = d.severity == Diag::ERROR ? "error" : "warning"
@@ -91,6 +95,7 @@ module RuspLsp
     home = File.expand_path("../..", __dir__)
     check = ""
     time = false
+    errors_only = false
     i = 0
     while i < argv.length
       a = argv[i].to_s
@@ -101,10 +106,11 @@ module RuspLsp
       when "--version" then VERSION_BOX[0] = argv[i += 1].to_s
       when "--check" then check = argv[i += 1].to_s
       when "--time" then time = true
+      when "--errors" then errors_only = true
       end
       i += 1
     end
-    exit(check_command(check, home, time)) unless check.empty?
+    exit(check_command(check, home, time, errors_only)) unless check.empty?
     STDOUT.sync = true
     Server.new(cli, spinel, home).run
   end
