@@ -1999,7 +1999,7 @@ module RuspCLI
         METAPROGRAMMING.each do |pat|
           next unless pat[0].match?(code)
           # (compiled as tables of the program's names in app/ files: cli/runtime_names.rb)
-          next if f.start_with?("app/") && RT_REWRITTEN.include?(pat[1].to_s)
+          next if app_roots.any? { |r| f.start_with?(r + "/") } && RT_REWRITTEN.include?(pat[1].to_s) # (any app folder's: rewritten as app/'s)
           next if code.match?(/\A\s*class\s*<<\s*self\b/) # class methods: plain Ruby, compiled
           errs << "#{f}:#{i + 1}: #{pat[1]} is runtime metaprogramming, which Spinel cannot compile " \
                   "(see docs/data-layer.md, \"Limits of the data layer\")"
