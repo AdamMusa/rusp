@@ -55,16 +55,22 @@ module RuspCLI
       RUBY
       write("app/models/user.rb", AUTH_USER_MODEL)
     end
-    write_migration(migration_version, "create_sessions", <<~RUBY)
-      create_table :sessions do |t|
-        t.references :user
-        t.string :token, null: false
-        t.string :ip_address
-        t.string :user_agent
-        t.timestamps
-      end
-      add_index :sessions, :token, unique: true
-    RUBY
+    # (again, as after `rusp new`, which adds authentication: one sessions table)
+    sessions = Dir.glob("db/migrate/*_create_sessions.rb").first
+    if sessions
+      say "        skip  #{sessions} (exists)"
+    else
+      write_migration(migration_version, "create_sessions", <<~RUBY)
+        create_table :sessions do |t|
+          t.references :user
+          t.string :token, null: false
+          t.string :ip_address
+          t.string :user_agent
+          t.timestamps
+        end
+        add_index :sessions, :token, unique: true
+      RUBY
+    end
     write("app/models/session.rb", <<~'RUBY')
       # A signed-in browser. The cookie holds a signed random token; deleting
       # the row signs that browser out.
