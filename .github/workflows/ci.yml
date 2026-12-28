@@ -1,4 +1,4 @@
-# On every push and pull request: the rules checked on the source, then,
+# On every push to main and every pull request: the rules checked on the source, then,
 # on macOS and Linux, the framework's unit tests and a fast subset of the
 # feature suites with Spinel at the pin (built once per pin and cached).
 # The full suites are test/run_all.sh; the release path is release.yml.
@@ -6,7 +6,7 @@ name: ci
 
 on:
   push:
-    branches: [master]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
