@@ -46,7 +46,7 @@ What changes in production:
 | | development | production |
 |---|---|---|
 | request logs | every request | off; `RUSP_LOG=1` turns them on (one write per request) |
-| error pages | exception, message and backtrace | `Internal Server Error` (details in the log) |
+| error pages | for a browser, Rusp's error page with the details (the routes for a 404, the exception and backtrace for a 500); otherwise the text | `public/404.html`, `500.html`... (details in the log); `Internal Server Error` without them |
 | `.env` | loaded | ignored |
 | `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it the server refuses to start (exit status 78), since a secret made at boot would break sessions and CSRF tokens at every restart; `SECRET_KEY_BASE_DUMMY=1` allows that for CI and benchmarks; see docs/security.md |
 | database | `db/development.sqlite3` | `db/production.sqlite3` (or `DATABASE_PATH`) |

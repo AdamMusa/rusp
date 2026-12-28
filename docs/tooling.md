@@ -301,8 +301,10 @@ conventional layout and what `rusp new` does with it.
 * **The welcome page.** A new app's `config/routes.rb` has no root route,
   so `rusp server` shows Rusp's welcome page at `/`: the versions in use
   (Rusp, the Spinel of `rusp.lock`, Ruby), the environment, port and
-  database, the scaffold command, the guides, and links to the built-in
-  tools the routes mount (admin, dashboard, jobs, mail). It disappears as
+  database, the scaffold command, then the documentation (the Rails
+  Guides, Rusp's guides, what is different, deploying), the built-in
+  tools the routes mount (admin, dashboard, jobs, mail), and Rusp's
+  source code and changelog. It disappears as
   soon as `/` has a route (`root "posts#index"`, or a `get "/"`). It lives
   in `lib/rusp/support/welcome.rb`, which only development builds load
   (`rusp server`, `rusp build --dev`), and only in the development
@@ -378,8 +380,21 @@ conventional layout and what `rusp new` does with it.
   template, else 204); `view_assigns` answers the instance variables the
   action set, by name, and `view_context` is the controller (views are its
   methods).
-* **public/404.html, 422.html, 500.html** are the error pages outside
-  development (a JSON client still gets JSON).
+* **public/400.html, 404.html, 422.html, 500.html** are the error pages
+  outside development (a JSON client still gets JSON): plain, centered
+  pages with the status, a short title ("Page not found", "Something went
+  wrong", "The change you wanted was rejected") and one line, in light and
+  dark, each one self-contained file (inline CSS, nothing to fetch). They
+  are the app's own files: edit them freely. `rusp check --fix` (which
+  `rusp upgrade` runs) adds any the app lacks and replaces one still as an
+  older `rusp new` wrote it; a page the app changed is left alone.
+* **Development's error pages.** While the app shows errors (development,
+  `config.show_exceptions`), a browser gets Rusp's error page with the
+  details: for a 404 the request and the app's routes (and, at `/admin`,
+  `/dashboard`, `/jobs` or `/mail`, the line that mounts that tool), for a
+  500 the exception and its backtrace (to this machine only; other clients
+  get `public/500.html`). API clients still get JSON and other clients the
+  plain text. Development builds only (`lib/rusp/support/dev_errors.rb`).
 * **test/application_system_test_case.rb** is loaded after
   `test/test_helper.rb`; system tests subclass `ApplicationSystemTestCase`.
   `require "test_helper"` lines are dropped as before.

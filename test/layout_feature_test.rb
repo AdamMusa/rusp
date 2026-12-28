@@ -171,7 +171,7 @@ class LayoutTest < Minitest::Test
       assert_equal "public, max-age=31556952", css["cache-control"], "config.public_file_server.headers"
       missing = get("/nowhere")
       assert_equal "404", missing.code
-      assert_match "The page you were looking for doesn't exist", missing.body, "public/404.html"
+      assert_match "Page not found", missing.body, "public/404.html"
     end
   end
 

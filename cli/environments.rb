@@ -783,11 +783,49 @@ module RuspCLI
   # A 1x1 blue PNG (base64), the app's icon until it has its own.
   ICON_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNgaPj/HwAEdAJ9kxRfRgAAAABJRU5ErkJggg=="
 
+  # public/400.html, 404.html, 422.html and 500.html: Rusp's error pages
+  # (lib/rusp/support/error_pages.rb), the app's own files to edit.
+  #: () -> void
+  def self.write_error_pages
+    Rusp::ErrorPages::PAGES.each { |p| write("public/#{p[0]}.html", Rusp::ErrorPages.public_page(p[0].to_s)) }
+  end
+
+  # The page `rusp new` wrote before 0.1.0.alpha4 (`rusp check --fix`
+  # replaces one left as it was).
   #: (Integer, String, String) -> String
-  def self.error_page(status, title, text)
+  def self.legacy_error_page(status, title, text)
     "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n" \
     "  <title>#{title} (#{status})</title>\n  <style>body{font:16px/1.5 system-ui,sans-serif;max-width:600px;margin:80px auto;padding:0 20px;color:#1d1d1f}</style>\n" \
     "</head>\n<body>\n  <h1>#{title}</h1>\n  <p>#{text}</p>\n</body>\n</html>\n"
+  end
+
+  LEGACY_ERROR_PAGES = [["400", "The server cannot process the request due to a client error", "Please check the request and try again."],
+                        ["404", "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."],
+                        ["422", "The change you wanted was rejected", "Maybe you tried to change something you didn't have access to."],
+                        ["500", "We're sorry, but something went wrong", "The error has been logged; please try again later."]]
+
+  # `rusp check --fix` in an app: each of Rusp's error pages the app lacks
+  # is added, and one still as an older `rusp new` wrote it is replaced;
+  # a page the app changed is left alone.
+  #: (Array[String]) -> void
+  def self.fix_error_pages(done)
+    added = [""].first(0)
+    Rusp::ErrorPages::PAGES.each do |p|
+      code = p[0].to_s
+      path = "public/#{code}.html"
+      page = Rusp::ErrorPages.public_page(code)
+      if File.exist?(path)
+        old = File.read(path)
+        next if old == page
+        was = ""
+        LEGACY_ERROR_PAGES.each { |l| was = legacy_error_page(code.to_i, l[1].to_s, l[2].to_s) if l[0] == code }
+        next if old != was
+      end
+      mkdir_p("public")
+      File.write(path, page)
+      added << path
+    end
+    done << "error pages: wrote #{added.join(", ")} (Rusp's look; edit them freely)" unless added.empty?
   end
 
   # What every new app gets, API or not: the folders and files Rusp reads
@@ -806,10 +844,7 @@ module RuspCLI
     write("Gemfile", "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n" \
                      "\n# Tools for development, never in the release binary: rusp lint, reload on\n# save in rusp server, rusp console, rusp lsp (editors)." + NEW_APP_DEV_GROUP)
     write("config/database.yml", gems_database_yml(family, name)) unless family == "sqlite3"
-    write("public/400.html", error_page(400, "The server cannot process the request due to a client error", "Please check the request and try again."))
-    write("public/404.html", error_page(404, "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."))
-    write("public/422.html", error_page(422, "The change you wanted was rejected", "Maybe you tried to change something you didn't have access to."))
-    write("public/500.html", error_page(500, "We're sorry, but something went wrong", "The error has been logged; please try again later."))
+    write_error_pages
     write("public/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0b5cad\"/></svg>\n") unless api
     write("README.md", "# #{camelize(name)}\n\n```sh\nbin/setup        # check the toolchain, create the database\nbin/dev          # http://localhost:3000, rebuilt on every change\nbin/rusp test    # the tests in test/\nbin/rusp build   # #{release_binary_path}: the whole app, one file to deploy\n```\n")
     write(".gitignore", "/build/\n/#{release_binary_path}\n/db/*.sqlite3*\n/log/\n/storage/\n/tmp/\n.env\n/config/master.key\n")

@@ -117,6 +117,25 @@ class RouterTest < Rusp::TestCase
     assert_equal "mine#up", find(r2, "GET", "/up")[0], "an app's own /up wins"
   end
 
+  # Rusp's own libraries draw their routes before the app's, and each draw
+  # adds the implicit /up: the app's /up, drawn later, takes its place, so
+  # the path is listed (and answered) once.
+  def test_an_apps_health_route_after_an_earlier_draw_is_listed_once
+    r = Rusp::Router.new
+    r.draw { get "/rusp/thing", to: "rusp/thing#index" }
+    r.draw do
+      get "/up", to: "mine#up"
+      get "/about", to: "pages#about"
+    end
+    ups = r.routes.select { |x| x.verb == "GET" && x.pattern == "/up" }
+    assert_equal 1, ups.size, "GET /up once"
+    assert_equal "mine#up", ups[0].controller_path + "#" + ups[0].action
+    assert_equal "mine#up", find(r, "GET", "/up")[0]
+    assert_equal "pages#about", find(r, "GET", "/about")[0], "the routes after it keep their places"
+    assert_equal "rusp/thing#index", find(r, "GET", "/rusp/thing")[0]
+    assert_equal 3, r.routes.size
+  end
+
   def test_route_table_lists_every_route
     t = router.routes.map(&:to_s).join("\n")
     assert_match "GET     /posts/:id", t
