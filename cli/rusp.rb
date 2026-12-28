@@ -6435,7 +6435,12 @@ module RuspCLI
         status("failed", "still serving the previous version; fix the error above and save")
         next
       end
-      if pid > 0
+      if pid > 0 && windows_host?
+        # (Windows has no SIGHUP to send: the interpreter starts again with the new sources)
+        stop_child(pid)
+        pid = Process.spawn(interp, main)
+        status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms, restarted)")
+      elsif pid > 0
         Process.kill("HUP", pid)
         status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms)")
       else
@@ -6704,6 +6709,7 @@ module RuspCLI
     sq = sqlite_dir
     ENV["DYLD_LIBRARY_PATH"] = sq
     ENV["LD_LIBRARY_PATH"] = sq
+    ENV["PATH"] = sq + ";" + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
     ENV["RUSP_INTERPRETER"] = interp
     if ENV["FLUXPINEL_CACHE"].to_s.empty?
       key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s

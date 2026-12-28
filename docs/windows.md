@@ -17,14 +17,17 @@ runner, MSYS2 UCRT64: MinGW-w64 gcc against the UCRT).
 | what | native Windows |
 |---|---|
 | Spinel (`make deps && make`) | builds (Spinel's own Windows port: `lib/win32`, `win32.mk`) |
-| Fluxpinel, the interpreter of `rusp server` | does not build yet (its compile and link do not take Spinel's Windows layer: `pwd.h`, `-ldl`, `-rdynamic`); until it does, the development commands run a compiled development build (below) |
+| Fluxpinel, the interpreter of `rusp server` | builds and runs a program with an `ffi_source` function (linked statically, its `ffi_source` C compiled to DLLs); without it the development commands run a compiled development build (below) |
 | the `rusp` command (`cli/build.sh`) | builds |
 | `rusp build`, an app's `.exe` | builds (`bin\myapp.exe`, `build\myapp-dev.exe`) |
 | serving | one process, its event loops on threads, under a supervisor that restarts it (below) |
 | worker processes, elastic workers, zero-downtime reload | not yet (the design is below) |
 | `windows-x86_64` release assets | `script/release_windows.sh` (Spinel and SQLite; checked to load only Windows' own DLLs) |
 
-`rusp server` without Fluxpinel (Windows only): the app is compiled as a
+`rusp server` on Fluxpinel works as on POSIX, except that a reload
+restarts the interpreter (Windows has no `SIGHUP` to send it), and
+Rusp's SQLite DLL is found through `PATH`. Without Fluxpinel (Windows
+only): the app is compiled as a
 development build (`rusp build --dev`, incremental) and run; a saved
 change rebuilds it and the new binary replaces the running one, and a
 change that does not build leaves the previous one serving. `rusp
@@ -64,9 +67,10 @@ moves the TEB's stack bounds with the registers (`sp_win32_ctx.c`), and
 `fork` answering `ENOSYS`. Programs link statically: a built `.exe` needs
 no MinGW DLL beside it.
 
-Rusp's Windows changes to Spinel live on the fork, branch
-`rusp-0.1-windows` (on top of `rusp-0.1-portable`, the alpha3 line), and
-`SPINEL_VERSION` pins its head:
+Rusp's Windows changes to Spinel live on the fork: branch
+`rusp-0.1-windows` (on top of `rusp-0.1-portable`, the alpha3 line),
+`rusp-0.1-windows-flux` (Fluxpinel), and `rusp-0.1-console-windows`, all
+of it on top of `rusp-0.1-console`, which `SPINEL_VERSION` pins:
 
 - Fluxpinel's `tools/fetch_libs.rb` runs `tar` on relative names (MSYS2's
   tar took a Windows Ruby's `D:/...` path for a remote archive).
@@ -78,6 +82,12 @@ Rusp's Windows changes to Spinel live on the fork, branch
   so `:long` crosses as `long long` there (and Fluxpinel passes `long` and
   `size_t` as wide as `intptr_t` and `size_t`). macOS and Linux compile
   exactly as before.
+- Fluxpinel builds on Windows: Spinel's Windows flags, `-lffi
+  -Wl,--export-all-symbols` for `-ldl -rdynamic`, linked statically, a
+  program's `ffi_source` compiled to a DLL, drive paths absolute, lists
+  separated by `;`.
+- A `--debug` build exports its symbols, where MinGW's gcc has no
+  `-rdynamic`.
 
 ### Integers: Rusp's C is `intptr_t`
 
