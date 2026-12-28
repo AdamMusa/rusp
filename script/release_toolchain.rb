@@ -177,7 +177,7 @@ unless opts["no-spinel"]
       keep << [rel, path]
     end
   end
-  [exe("spinel"), WINDOWS ? "spinel" : nil, "LICENSE", "AUTHORS", exe("bin/spinel"), exe("bin/fluxpinel"), "include", "builtins", "packages",
+  [exe("spinel"), WINDOWS ? "spinel" : nil, WINDOWS ? "bin/libfluxpinel.a" : nil, "LICENSE", "AUTHORS", exe("bin/spinel"), exe("bin/fluxpinel"), "include", "builtins", "packages",
    "fluxpinel/build", "fluxpinel/lib", "fluxpinel/deps/libs"].compact.uniq.each { |r| add.call(r) }
   Dir.children(File.join(spinel_dir, "lib")).each do |c|
     next if c == "emscripten" || c == "pch" || c.include?("_mt") || c.include?("cext")

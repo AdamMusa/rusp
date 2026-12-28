@@ -17,10 +17,12 @@ runner, MSYS2 UCRT64: MinGW-w64 gcc against the UCRT).
 | what | native Windows |
 |---|---|
 | Spinel (`make deps && make`) | builds (Spinel's own Windows port: `lib/win32`, `win32.mk`) |
-| Fluxpinel, the interpreter of `rusp server` | builds and runs a program with an `ffi_source` function (linked statically, its `ffi_source` C compiled to DLLs); without it the development commands run a compiled development build (below) |
+| Fluxpinel, the interpreter of `rusp server` | builds and runs a program with an `ffi_source` function (linked statically; a program's `ffi_source` C compiled to a DLL that links against the interpreter's import library, so the POSIX layer it calls is the interpreter's own); without it the development commands run a compiled development build (below) |
 | the `rusp` command (`cli/build.sh`) | builds |
 | `rusp build`, an app's `.exe` | builds (`bin\myapp.exe`, `build\myapp-dev.exe`) |
-| serving | one process, its event loops on threads, under a supervisor that restarts it (below) |
+| serving | one process, its event loops on threads, under a supervisor that restarts it (below). examples/hello serves `/`, `/json`, `/users/7` and a burst of 50 connections |
+| the framework's unit tests (`test/unit_framework_test.rb`) | pass (220) |
+| requests a second, hello, a 4-core runner (for information) | 37.9k with one event loop, 39.7k by default, against 46.3k and 46.6k on the Linux runner, from a Ruby client on the same machine (`windows.yml`, input `bench`) |
 | worker processes, elastic workers, zero-downtime reload | not yet (the design is below) |
 | `windows-x86_64` release assets | `script/release_windows.sh` (Spinel and SQLite; checked to load only Windows' own DLLs) |
 
@@ -33,6 +35,22 @@ change rebuilds it and the new binary replaces the running one, and a
 change that does not build leaves the previous one serving. `rusp
 db:migrate` and the other commands that run the app use the same build.
 Slower per change than the interpreter, the same app.
+
+### Before 0.1.0.alpha4
+
+- `rusp server` and the `db:` commands on Fluxpinel: the DLL Fluxpinel
+  compiles from Rusp's C now links (against the interpreter's import
+  library and the DLLs `ffi_lib` opened); loading the second one still
+  fails with "the specified module could not be found" (`windows.yml`
+  lists what it imports when that happens).
+- The install test on Windows (`release.yml`'s `install-test-windows`,
+  `script/install_test.sh` in MSYS2 UCRT64) waits for the plain-Ruby
+  `rusp` command: the launcher of 0.1.0.alpha3 compiles the command with
+  Spinel, which the plain command replaces.
+- The C coroutine engine's Windows x64 switch (Win64's callee-saved
+  registers, xmm6-xmm15 and the TEB's stack bounds; stacks committed whole)
+  is written against the engine of the next release and tested on macOS;
+  it has not run on Windows yet.
 
 ### The server process and its supervisor
 

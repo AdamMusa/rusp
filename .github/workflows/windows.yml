@@ -364,6 +364,8 @@ jobs:
             tail -80 "$LOGS/app.log"
             # Fluxpinel's compile of an ffi_source, when one failed
             for f in $(find ../../build/fluxpinel -name '*.log' 2>/dev/null); do echo "== $f"; tail -60 "$f"; done
+            # and what each DLL compiled from them loads (a missing one: "not found")
+            for f in $(find ../../build/fluxpinel -name '*.dll' 2>/dev/null); do echo "== $f"; objdump -p "$f" | grep 'DLL Name'; ldd "$f" || true; done
             exit 1; }
           ls -la bin
           PORT=3996 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" bin/demo > "$LOGS/demo-serve.log" 2>&1 &
