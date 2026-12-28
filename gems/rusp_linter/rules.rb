@@ -101,7 +101,6 @@ module RuspLint
     "security/open-redirect" => ["error", "redirect_to a request parameter with allow_other_host: anyone can send users to another site with your URL; drop allow_other_host (other hosts are refused), or check the host against a list"],
     "security/mass-assignment" => ["error", "a record built from params without permit: a request can set any column (admin, user_id); use params.require(:x).permit(:a, :b)"],
     "rusp/rails-command" => ["warning", "a rails or rake command: Rusp's is rusp (bin/rusp); rusp lint --fix rewrites it"],
-    "rusp/migration-version" => ["warning", "a Migration[x.y] version tag: Rusp ignores it (migrations run the same way in every version); rusp lint --fix drops it"],
     "rusp/ignored-file" => ["warning", "a file Rusp does not read"]
   }.freeze
 
@@ -195,8 +194,6 @@ module RuspLint
     COMMAND_REWRITES.reduce(line) { |l, (re, to)| l.gsub(re, to) }
   end
 
-  MIGRATION_TAG = /\b(ActiveRecord::Migration|Rusp::Migration)\[\d+(\.\d+)?\]/
-
   # A line's `# rusp:disable rule, rule` (or `all`): the rules not checked on it.
   def self.disabled(raw)
     m = raw.match(/rusp:disable\s+([\w\/, -]+)/)
@@ -227,9 +224,6 @@ module RuspLint
     fs[:ruby].each do |f|
       src = File.read(File.join(root, f), encoding: "UTF-8")
       ruby_file(f, src, add)
-      if f.start_with?("db/migrate/")
-        src.each_line.with_index(1) { |l, n| add.call(f, n, "rusp/migration-version", l) if l.match?(MIGRATION_TAG) }
-      end
     end
     fs[:erb].each do |f|
       File.read(File.join(root, f), encoding: "UTF-8").each_line.with_index(1) do |l, n|
@@ -337,8 +331,8 @@ module RuspLint
     end
   end
 
-  # --fix: the safe mechanical rewrites (migration version tags, rails and
-  # rake commands). Answers the files it changed.
+  # --fix: the safe mechanical rewrites (rails and rake commands). Answers
+  # the files it changed.
   def self.fix(root, paths = [])
     changed = []
     fs = files(root, paths)
@@ -350,9 +344,6 @@ module RuspLint
       next if new == src
       File.write(path, new)
       changed << f
-    end
-    fs[:ruby].select { |f| f.start_with?("db/migrate/") }.each do |f|
-      rewrite.call(f) { |_f, l| (disabled(l) & ["rusp/migration-version"]).any? ? l : l.gsub(MIGRATION_TAG) { $1 } }
     end
     fs[:command].each do |f|
       rewrite.call(f) { |_f, l| (disabled(l) & ["rusp/rails-command"]).any? ? l : rewrite_commands(l) }

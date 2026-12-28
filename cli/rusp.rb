@@ -7008,8 +7008,8 @@ module RuspCLI
               "development group): constructs Spinel cannot compile, method names that\n" \
               "widen Spinel's dispatch, SQL or HTML built from user input, Rails leftovers.\n" \
               "Prints FILE:LINE: RULE: message and exits 1 when it finds an error.\n" \
-              "--fix applies the safe mechanical fixes (migration version tags, rails ->\n" \
-              "rusp commands); --json prints the findings as JSON. A line ending in\n" \
+              "--fix applies the safe mechanical fixes (rails -> rusp commands);\n" \
+              "--json prints the findings as JSON. A line ending in\n" \
               "`# rusp:disable RULE` is not checked for RULE. See docs/tooling.md.",
     "lsp" => "rusp lsp [--build | --check DIR [--time]]\n\nThe Rusp language server (the rusp_lsp development gem): editors start it and\n" \
              "speak LSP over stdin/stdout. Diagnostics while you type (views, partials,\n" \
