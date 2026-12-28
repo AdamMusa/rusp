@@ -78,13 +78,22 @@ TMP="$ROOT/.build-$$"
 trap 'rm -rf "$TMP"' EXIT INT TERM
 stage clone
 echo "rusp: fetching Spinel $REV from $REPO" >&2
-if [ -n "$RUSP_STAGES" ]; then
-  git clone --progress "$REPO" "$TMP"
+# git's progress when someone watches (the launcher's stages, a terminal):
+# the repository's whole history is large, so a quiet clone looked hung
+PROGRESS=--quiet
+if [ -n "$RUSP_STAGES" ] || [ -t 2 ]; then PROGRESS=--progress; fi
+# a full commit hash: that commit alone (no history; it is all the build
+# needs); else, or where the server refuses it, the whole repository
+mkdir -p "$TMP"
+if [ "${#REV}" -eq 40 ] && git -C "$TMP" init --quiet && git -C "$TMP" remote add origin "$REPO" &&
+   git -C "$TMP" fetch $PROGRESS --depth 1 origin "$REV" >&2; then
+  git -C "$TMP" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
 else
-  git clone --quiet "$REPO" "$TMP"
+  rm -rf "$TMP"
+  git clone $PROGRESS "$REPO" "$TMP"
+  git -C "$TMP" -c advice.detachedHead=false checkout --quiet "$REV"
 fi
 cd "$TMP"
-git -c advice.detachedHead=false checkout --quiet "$REV"
 FULL="$(git rev-parse HEAD)"
 if [ -f "$REPO/Makefile" ]; then
   for dep in prism rbs; do
