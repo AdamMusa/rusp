@@ -592,8 +592,9 @@ module Rusp
       best
     end
 
-    # Reads outside a transaction while queries block (no parking): the
-    # worker's turn_size connections in turn, so each server backend runs a
+    # Model loads outside a transaction while queries block (no parking;
+    # counts and raw SQL stay on the first): the worker's turn_size
+    # connections in turn, so each server backend runs a
     # share of the worker's queries. On this machine the backends share the
     # cores with the workers, and the scheduler likely leaves a busy thread
     # less of them once the machine is full: one backend per worker, busy with
@@ -606,7 +607,8 @@ module Rusp
     @@turn_n = -1
 
     # RUSP_DB_POOL when set; else TURN_LOCAL on a database on this
-    # machine, 1 on a remote one (asked once a process).
+    # machine, 1 on a remote one (asked once a process); 1 from the moment
+    # raw SQL changed the first connection's session (turn_note).
     #: () -> Integer
     def self.turn_size
       n = @@turn_n
@@ -638,6 +640,27 @@ module Rusp
       return r if @@turn == 0 || @@turn > @@pool.size
       x = @@pool[@@turn - 1]
       x.usable? ? x : r
+    end
+
+    # Raw SQL (connection.execute, select_value, ...) runs on the first
+    # connection. One that leaves state in its session -- SET (search_path,
+    # time zone, ...), RESET, a temporary table, a cursor, a prepared
+    # statement, LISTEN, USE, set_config() -- would not be seen by reads on
+    # the others, so from then on this process's reads stay on the first
+    # (the others' connect-time settings, database.yml's variables and
+    # schema_search_path, are the same on every connection). Advisory
+    # locks, currval() and LAST_INSERT_ID() are raw SQL too: they stay on
+    # the first connection whatever this says.
+    #: (String) -> void
+    def self.turn_note(sql)
+      return nil if @@turn_n == 1
+      head = sql.lstrip[0, 32].to_s.upcase
+      sticky = head.start_with?("SET ") || head.start_with?("RESET") || head.start_with?("DECLARE") ||
+               head.start_with?("PREPARE") || head.start_with?("LISTEN") || head.start_with?("USE ") ||
+               head.start_with?("DISCARD") || head.start_with?("LOCK") ||
+               (head.start_with?("CREATE") && head.include?("TEMP")) || sql.downcase.include?("set_config")
+      @@turn_n = 1 if sticky
+      nil
     end
 
     # A pooled connection failed: forgotten (the next read opens another).
