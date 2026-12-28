@@ -33,9 +33,10 @@
 #     stops once it has been quiet for 5 s (all the time with
 #     RUSP_CHECKPOINTER=process).
 #
-# Only for a compiled program whose tree is the fixed one: `rusp build`
-# passes -D RUSP_LEAN_MASTER=false to an app with its own children, and the
-# program as an interpreter runs it has no constructor. RUSP_LEAN_MASTER=0, RUSP_WORKERS=0, RUSP_THREADS other
+# Only for a compiled program whose tree is the fixed one and whose
+# telemetry is off: `rusp build` passes -D RUSP_LEAN_MASTER=false to an app
+# with its own children or telemetry on, and the program as an interpreter
+# runs it has no constructor. RUSP_LEAN_MASTER=0, RUSP_WORKERS=0, RUSP_THREADS other
 # than 1 and RUSP_TEXT_RELEASE=1 keep the master in Ruby, and so does a
 # first child that finds telemetry on, several event loops configured or
 # more than 64 workers: the master then runs the program again without the
@@ -798,6 +799,8 @@ module Rusp
         if (v && *v && strtol(v, NULL, 10) != 1) return;
         v = getenv("RUSP_TEXT_RELEASE");
         if (v && strcmp(v, "1") == 0) return;
+        v = getenv("RUSP_TELEMETRY");
+        if (v && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0)) return;
         /* 4 GB of address space holds the hub of 64 workers; a larger shared
            mapping makes each fork dearer (64 GB doubled it: 2.0 M instructions
            against 1.1 M). */
