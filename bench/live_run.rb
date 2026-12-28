@@ -8,6 +8,10 @@
 #   rows-stream  the same as a stream: the event inserts the changed row again
 #   form     a form validated on each change (an error appears, then goes)
 #
+# Rusp alone (the rival app has no such view): a broadcast, BCAST views
+# subscribed to one topic (bench/live-rusp's /ticker); per view and
+# broadcast, the bytes down and up and the server's instructions.
+#
 # Per view: bytes on the wire per update (the reply's WebSocket payload, and
 # the event's), the server's instructions and the round trip per event
 # (EVENTS sequential events over one socket; instructions of every server
@@ -38,6 +42,7 @@ EVENTS = (ENV["EVENTS"] || "2000").to_i
 ROUNDS = (ENV["ROUNDS"] || "3").to_i
 CONNS = (ENV["CONNS"] || "10000").to_i
 MOUNTS = (ENV["MOUNTS"] || "15").to_i
+BCAST = (ENV["BCAST"] || "100").to_i
 VIEWS = (ENV["VIEWS"] || "counter,rows,rows-stream,form").split(",")
 PB = (ENV["PORT_BASE"] || "8940").to_i
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
@@ -181,6 +186,26 @@ class RuspClient
   end
 
   def close = @ws.close
+
+  # The ticker view: [bytes down, bytes up] until this view holds its next
+  # count (pushed; a server that sends the broadcast itself gets it handed
+  # back, as rusp.js of an earlier version did).
+  def ticked
+    down = 0
+    up = 0
+    loop do
+      f = @ws.read_text
+      down += f.bytesize
+      next if f.start_with?('{"type"')
+      m = JSON.parse(f)["message"]
+      if m.is_a?(Hash) && m["rusp_info"]
+        up += msg({ action: "i", info: m["rusp_info"] })
+        next
+      end
+      m = m[0] if m.is_a?(Array)
+      return [down, up] if m.is_a?(Hash) && m["0"]
+    end
+  end
 end
 
 class PhoenixClient
@@ -253,6 +278,24 @@ end
 
 def rss_kb(pids)
   `ps -o rss= -p #{pids.join(",")}`.split.map(&:to_i).sum
+end
+
+# What the processes hold privately, compressed pages included: macOS's
+# phys_footprint (footprint(1)), Linux's Pss. RSS leaves out what the
+# system compressed (on a loaded macOS an idle BEAM's pages, most of its
+# memory) and counts the pages forked workers share once per process.
+FOOTPRINT = RUBY_PLATFORM.include?("darwin") ? !`command -v footprint`.strip.empty? : File.exist?("/proc/self/smaps_rollup")
+def footprint_kb(pids)
+  pids.sum do |q|
+    if RUBY_PLATFORM.include?("darwin")
+      m = `footprint #{q} 2>/dev/null`.match(/Footprint: ([\d.]+) (KB|MB|GB)/)
+      m ? (m[1].to_f * { "KB" => 1, "MB" => 1024, "GB" => 1_048_576 }[m[2]]).round : 0
+    else
+      File.read("/proc/#{q}/smaps_rollup")[/^Pss:\s+(\d+)/, 1].to_i
+    end
+  rescue StandardError
+    0
+  end
 end
 
 def start(s)
@@ -332,12 +375,59 @@ def cell(s, pid, view)
     ins: (i1 - i0) / EVENTS, p50: median(lat), p99: pct(lat, 0.99) }
 end
 
-# CONNS counters joined at once -> server memory per connected view: the
-# growth from CONNS/2 to CONNS connections, so what a server allocates once
-# (per worker, per pool) on its first connections is not counted per view.
+# BCAST ticker views and one more that broadcasts: per view and broadcast,
+# the bytes down and up and the server's instructions.
+def broadcast(s, pid)
+  page = RuspClient.page(s[:port], "/ticker")
+  views = (0...BCAST).map do
+    c = RuspClient.new(s[:port], page)
+    c.join
+    c
+  end
+  b = RuspClient.new(s[:port], page)
+  b.join
+  round = lambda do
+    b.event("bump") # (its reply; its own count comes as every view's does)
+    b.ticked
+    views.map(&:ticked)
+  end
+  3.times { round.call }
+  n = [EVENTS / 20, 20].max
+  i0 = instructions(tree(pid))
+  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  got = (0...n).map { round.call }
+  t = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+  i1 = instructions(tree(pid))
+  views.each(&:close)
+  b.close
+  per = got.flatten(1)
+  { down: per.sum { |x| x[0] }.fdiv(per.size).round, up: per.sum { |x| x[1] }.fdiv(per.size).round,
+    ins: (i1 - i0) / (n * (BCAST + 1)), ms: t * 1000 / n }
+end
+
+# The server's memory once it has settled: a fresh VM gives back what its
+# boot used over several seconds (the BEAM: from 150 MB to 13 MB in ten).
+def settled_rss(pid)
+  last = rss_kb(tree(pid))
+  20.times do |i|
+    sleep 1
+    now = rss_kb(tree(pid))
+    return now if i >= 2 && (now - last).abs * 50 <= last
+    last = now
+  end
+  last
+end
+
+# CONNS counters joined at once -> server memory per connected view, cold
+# (from the settled server before the first connection to CONNS, every
+# worker the connections woke included) and as the growth from CONNS/2 to
+# CONNS connections (what a server allocates once, per worker or pool, on
+# its first connections left out).
 def memory(s, pid)
   klass = CLIENTS[s[:name]]
   page = klass.page(s[:port], "/counter")
+  base = settled_rss(pid)
+  fbase = FOOTPRINT ? footprint_kb(tree(pid)) : 0
   conns = []
   half = CONNS / 2
   half.times do
@@ -347,6 +437,7 @@ def memory(s, pid)
   end
   sleep 2
   mid = rss_kb(tree(pid))
+  fmid = FOOTPRINT ? footprint_kb(tree(pid)) : 0
   (CONNS - half).times do
     c = klass.new(s[:port], page)
     c.join
@@ -354,8 +445,10 @@ def memory(s, pid)
   end
   sleep 2
   full = rss_kb(tree(pid))
+  ffull = FOOTPRINT ? footprint_kb(tree(pid)) : 0
   conns.each(&:close)
-  ((full - mid) * 1024.0 / (CONNS - half)).round
+  { growth: ((full - mid) * 1024.0 / (CONNS - half)).round, cold: ((full - base) * 1024.0 / CONNS).round,
+    fgrowth: ((ffull - fmid) * 1024.0 / (CONNS - half)).round, fcold: ((ffull - fbase) * 1024.0 / CONNS).round }
 end
 
 results = Hash.new { |h, k| h[k] = Hash.new { |h2, k2| h2[k2] = [] } }
@@ -366,6 +459,7 @@ ROUNDS.times do |r|
     VIEWS.each do |view|
       results[[s[:name], view]][:runs] << cell(s, pid, view)
     end
+    results[[s[:name], "broadcast"]][:runs] << broadcast(s, pid) if BCAST > 0 && s[:name] == "Rusp"
     stop(pid)
     if CONNS > 0
       # on a fresh server: memory the views above freed would be reused
@@ -391,11 +485,16 @@ VIEWS.each do |view|
            "#{format("%.2f", med(runs, :mount_ms))} | #{med(runs, :ins)} | #{med(runs, :p50).round} | #{med(runs, :p99).round} |\n"
   end
 end
+bc = results[["Rusp", "broadcast"]][:runs]
+unless bc.empty?
+  out << "\n| Broadcast to #{BCAST} views | bytes down per view | bytes up per view | instructions per view | ms per broadcast |\n|---|---:|---:|---:|---:|\n"
+  out << "| Rusp | #{med(bc, :down)} | #{med(bc, :up)} | #{med(bc, :ins)} | #{format("%.2f", med(bc, :ms))} |\n"
+end
 if CONNS > 0
-  out << "\n| Server | memory per connected view (#{CONNS} counters) |\n|---|---:|\n"
+  out << "\n| Server | memory per view, cold (0 to #{CONNS} counters): footprint | RSS | growth (#{CONNS / 2} to #{CONNS}): footprint | RSS |\n|---|---:|---:|---:|---:|\n"
   SERVERS.each do |s|
     runs = results[[s[:name], "memory"]][:runs]
-    out << "| #{s[:name]} | #{median(runs)} bytes |\n" unless runs.empty?
+    out << "| #{s[:name]} | #{med(runs, :fcold)} | #{med(runs, :cold)} | #{med(runs, :fgrowth)} | #{med(runs, :growth)} |\n" unless runs.empty?
   end
 end
 puts out

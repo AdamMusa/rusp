@@ -1022,7 +1022,7 @@ module RuspCLI
               "  # topic's presence until its socket closes; joins and leaves reach handle_info\n" \
               "  # as { presence: \"diff\" } (read presence_list(topic) again).\n" \
               "  def track_presence(topic, key, meta = {})\n    ch = @rusp_channel\n    return nil if ch.nil?\n" \
-              "    ch.stream_from(topic.to_s)\n    Rusp::Presence.track(topic.to_s, key.to_s, meta, ch)\n  end\n\n" \
+              "    ch.rusp_listen(topic.to_s)\n    Rusp::Presence.track(topic.to_s, key.to_s, meta, ch)\n  end\n\n" \
               "  def presence_list(topic)\n    Rusp::Presence.list(topic.to_s)\n  end\nend\n"
     end
     File.write("build/live.rb", code)

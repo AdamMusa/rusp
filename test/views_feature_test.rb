@@ -823,9 +823,12 @@ class LiveTest < Minitest::Test
     token = b.token("/live")
     r = b.post("/live/bump", "authenticity_token" => token, "by" => "100")
     assert_equal "204", r.code
-    info = ws.message
-    assert_equal({ "by" => "100" }, info["message"]["rusp_info"], "broadcast arrives (any worker)")
-    assert_equal({ "0" => "110" }, ws.live(id, action: "i", info: info["message"]["rusp_info"])) # what rusp.js does
+    m = ws.message
+    assert_equal([{ "0" => "110" }], m["message"], "handle_info ran on the server (any worker); only the diff is pushed")
+    assert_operator ws.last_frame_size, :<=, 72, "a pushed counter update stays small on the wire (the reply's size and the array)"
+    assert_equal({ "0" => "111" }, ws.live(id, action: "i", info: { by: "1" }), "rusp.js of an earlier version hands the message back")
+    b.post("/live/bump", "authenticity_token" => token, "by" => "0")
+    assert_equal({ "0" => "112" }, ws.live(id, action: "e", e: "inc"), "a handle_info that changed nothing pushes nothing")
     ws.close
   end
 

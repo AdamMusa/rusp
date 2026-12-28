@@ -488,6 +488,13 @@ module Rusp
       nil
     end
 
+    # The open node was rendered before (not in full): a slot whose inputs
+    # did not change since may be left out (cli/live.rb, live_scalar_ivars).
+    #: () -> bool
+    def kept?
+      @st_full[@d - 1] == 0
+    end
+
     # A `<%= %>` slot whose output starts at `s` in the scratch buffer.
     #: (Integer, Integer) -> void
     def slot(k, s)
