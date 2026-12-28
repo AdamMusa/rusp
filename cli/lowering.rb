@@ -327,6 +327,7 @@ module RuspCLI
         blocks = lower_guarded_requires(blocks, roots) if blocks.include?("if defined?(")
         blocks = lower_named_methods(blocks) unless $rusp_cli_named_classes.empty?
         blocks = lower_eval_methods(blocks, found) if blocks.include?("class_eval <<")
+        blocks = lower_param_sends(blocks) if blocks.match?(/\bsend\("[^"]*\#\{/)
         # (`include Rails.application.routes.url_helpers` in a controller: the
         # app's route helpers are already every controller's methods)
         blocks = blocks.gsub(/^(\s*)include\s+Rails\.application\.routes\.(url_helpers|mounted_helpers)\s*$/) { "#{$1}nil # (the app's route helpers: Rusp::Controller's own)" } if blocks.include?("application.routes.")
@@ -575,6 +576,45 @@ module RuspCLI
       eol = out.index("\n", fin) || out.length
       out = out[0, m.end(0)].to_s + nbody + out[fin...eol].to_s + "\n" + stamp + out[(eol + 1)..].to_s
       pos = m.end(0) + nbody.length + (eol - fin) + stamp.length
+    end
+    out
+  end
+
+  # `send("_#{kind}")` in `def run(kind, ...)`, every call of `run` in the
+  # program passing a literal (`run(:after_set_user, ...)`): the send names
+  # one of the methods those literals spell, chosen by a `case` on the
+  # parameter. Spinel calls methods by names it knows at build time.
+  # (A value no call spells: as written.)
+  #: (String) -> String
+  def self.lower_param_sends(src)
+    out = +""
+    meth = ""
+    params = [""].first(0)
+    src.each_line do |l|
+      d = l.match(/^\s*def\s+(?:self\.)?(\w+[?!]?)\s*\(([^)]*)\)/)
+      if d
+        meth = d[1].to_s
+        params = d[2].to_s.split(",").map { |x| x.strip.sub(/\A[*&]+/, "").sub(/\s*=.*\z/, "") }
+      end
+      m = l.match(/(?<![\w.])send\("(\w*)\#\{([a-z_]\w*)\}(\w*[?!]?)"((?:\s*,[^()]*)?)\)/)
+      if m.nil? || meth.empty? || !params.include?(m[2].to_s)
+        out << l
+        next
+      end
+      values = [""].first(0)
+      $rusp_cli_program_text.scan(Regexp.new("\\b" + Regexp.escape(meth) + "\\s*\\(?\\s*:(\\w+)")).each { |x| values << x[0].to_s unless values.include?(x[0].to_s) }
+      if values.empty?
+        out << l
+        next
+      end
+      pre = m[1].to_s
+      v = m[2].to_s
+      suf = m[3].to_s
+      args = m[4].to_s.sub(/\A\s*,\s*/, "")
+      call = "(case #{v}.to_s"
+      values.each { |x| call << " when #{x.dump} then #{pre}#{x}#{suf}#{args.empty? ? "" : "(#{args})"}" }
+      call << " else raise NoMethodError, \"undefined method '#{pre}\#{#{v}}#{suf}'\" end)"
+      out << l.sub(m[0].to_s, call)
     end
     out
   end
