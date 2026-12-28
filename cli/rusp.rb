@@ -6061,7 +6061,7 @@ module RuspCLI
                   server/native server/memory server/params controller/uploads crypto/aes_gcm server/request server/response
                   routing/router controller/controller controller/web view/form_builder cable/cable controller/api
                   controller/middleware controller/app server/server support/logging support/maintenance
-                  routing/redirect_controller view/i18n view/helpers view/turbo view/live telemetry/telemetry view/escape
+                  routing/redirect_controller view/i18n view/helpers view/turbo view/live view/live_diff telemetry/telemetry view/escape
                   security/http_guard server/stream security/csp routing/constraints controller/signed_urls security/origin
                   security/rate_limit server/elastic server/supervision server/park server/supervision_tree telemetry/events
                   telemetry/native server/cable_hub support/events controller/page_cache]
