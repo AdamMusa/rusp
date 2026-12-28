@@ -365,7 +365,7 @@ jobs:
             kill "$pid" 2>/dev/null || true
             sleep 2
           done
-      - name: "rusp new, scaffold, db:migrate, build, serve (/, /up, /posts)"
+      - name: "rusp new, scaffold, db:migrate, build, serve (/up, /posts; / is a 404)"
         if: ${{ !inputs.spinel_only }}
         id: app
         continue-on-error: true
@@ -392,9 +392,12 @@ jobs:
             sleep 1
           done
           [ -n "$ok" ] || { echo "== no answer on /up; the log:"; cat "$LOGS/demo-serve.log"; tasklist | grep -i demo || true; }
-          for path in / /up /posts; do
+          for path in /up /posts; do
             printf '%s -> ' "$path"; { curl -sS -m 10 -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:3996$path" || true; } | tee -a "$LOGS/demo-codes.txt"
           done
+          # (a release build has no welcome page: / is a 404 without a root route)
+          root="$(curl -sS -m 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:3996/ || true)"
+          echo "/ -> $root"; [ "$root" = 404 ] || echo "$root" >> "$LOGS/demo-codes.txt"
           # the supervisor restarts a server process that dies
           winpid="$(cat /proc/$pid/winpid)"
           child="$(powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter 'ParentProcessId=$winpid').ProcessId" | tr -d '\r' | head -1)"
