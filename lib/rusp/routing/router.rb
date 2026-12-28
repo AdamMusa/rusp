@@ -1027,7 +1027,7 @@ module Rusp
             node = pc
           elsif s.start_with?("*")
             node.glob_name = "*"
-            node.glob_routes[verb] = route
+            node.glob_routes[verb] = route unless node.glob_routes.key?(verb) # (the first declared wins)
             return route
           else
             node = node.child!(s)
@@ -1038,9 +1038,9 @@ module Rusp
         if prev && (prev.constrained || prev.req_constrained || route.req_constrained)
           prev = prev.alt while prev.alt # first declared wins; this one is tried when the others' constraints fail
           prev.alt = route
-        else
+        elsif prev.nil?
           node.routes[verb] = route
-        end
+        end # (the same verb and pattern again: the first declared wins, as in Rails)
       else
         idx = @routes.size - 1
         pi = @static[verb + " " + pattern]
@@ -1051,6 +1051,11 @@ module Rusp
           prev.alt = route
           return route
         end
+        # The same verb and path drawn again (an app's own `get "/dashboard"`
+        # and a tool mounted there after it, `mount Rusp::Dashboard =>
+        # "/dashboard"`): the first declared wins, as in Rails, so the order
+        # of config/routes.rb decides.
+        return route if pi
         @static[verb + " " + pattern] = idx
         @static_get[pattern] = idx if verb == "GET"
         @static["HEAD " + pattern] = idx if verb == "GET" && !@static.key?("HEAD " + pattern)
