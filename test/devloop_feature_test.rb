@@ -98,10 +98,10 @@ class DevLoopTest < Minitest::Test
     assert_match "text/html", r["content-type"]
     b = r.body
     assert_match "NoMethodError", b
-    assert_match "undefined method &#39;ne&#39; for class Blog", b
+    assert_match "undefined method 'ne' for class Blog", b
     assert_match "app/controllers/blogs_controller.rb:12", b
     assert_match "@blog = Blog.ne", b # the code around the line
-    assert_match "did you mean &#39;new&#39;?", b # the checks' suggestion
+    assert_match "did you mean 'new'?", b # the checks' suggestion
     assert_match "Backtrace", b
     assert_match "/rusp/dev/live.js", b
     t = get("/blogs/new", "*/*")

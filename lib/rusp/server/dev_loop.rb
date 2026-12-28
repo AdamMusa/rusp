@@ -132,8 +132,8 @@ module Rusp
 
     # The development error page: title, message, the app's file and line
     # with its code, the suggestion, and the backtrace (or the raw output of
-    # a failed build). Its look is plain on purpose; the live client keeps
-    # it current.
+    # a failed build), as Rusp::DevErrors.debug_page draws development's
+    # error pages; the live client (add_client) keeps it current.
     #: (String, String, Array[String], String, String) -> String
     def self.error_html(title, message, trace, suggestion, trace_label)
       where = ""
@@ -146,27 +146,7 @@ module Rusp
         suggestion = problem_at(f[0], f[1].to_i) if suggestion.empty?
         break
       end
-      s = +"<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>#{Escape.html_copy(title)}</title>\n<style>"
-      s << "body{font:15px/1.45 system-ui,sans-serif;margin:0;color:#1f2328;background:#fff}header{background:#b42318;color:#fff;padding:18px 28px}"
-      s << "h1{font-size:20px;margin:0 0 6px}header p{margin:0;font-family:ui-monospace,monospace;white-space:pre-wrap}main{padding:18px 28px}"
-      s << "pre{background:#f6f8fa;border:1px solid #d0d7de;border-radius:6px;padding:10px 0;overflow:auto;font:13px/1.5 ui-monospace,monospace}"
-      s << ".l{display:block;padding:0 14px}.l b{color:#8c959f;font-weight:normal}.here{background:#ffebe9}.tip{background:#ddf4ff;border:1px solid #54aeff;"
-      s << "border-radius:6px;padding:10px 14px;margin:0 0 14px}.f{color:#57606a}.app{color:#1f2328;font-weight:600}h2{font-size:15px;margin:18px 0 6px}</style></head>\n<body>\n"
-      s << "<header><h1>#{Escape.html_copy(title)}</h1><p>#{Escape.html_copy(message)}</p></header>\n<main>\n"
-      s << "<p class=\"tip\">#{Escape.html_copy(suggestion)}</p>\n" unless suggestion.empty?
-      unless where.empty?
-        s << "<h2>#{Escape.html_copy(where)}</h2>\n<pre>#{code}</pre>\n"
-      end
-      unless trace.empty?
-        s << "<h2>#{trace_label}</h2>\n<pre>"
-        trace.each do |t|
-          app = !app_frame(t).empty?
-          s << "<span class=\"l #{app ? "app" : "f"}\">#{Escape.html_copy(t.gsub(Dir.pwd + "/", ""))}</span>"
-        end
-        s << "</pre>\n"
-      end
-      s << "</main>\n</body></html>\n"
-      s
+      Rusp::DevErrors.debug_page(title, message, where, code, suggestion, trace.map { |t| t.gsub(Dir.pwd + "/", "") }, trace_label)
     end
 
     # The page for an exception's message as App#error_response gets it
