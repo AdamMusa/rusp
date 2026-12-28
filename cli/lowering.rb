@@ -281,6 +281,21 @@ module RuspCLI
   def self.lower_gems(found)
     $rusp_cli_hook_mixins = [""].first(0)
     $rusp_cli_gem_current = [""].first(0)
+    # the top-level names each file of the program declares (a guarded
+    # require's constant: lower_guarded_requires)
+    $rusp_cli_decl_files = [["", ""]].first(0)
+    decl_sources = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      g.require_paths.each { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")).each { |f| decl_sources << f } }
+    end
+    Dir.glob("{app,lib,config}/**/*.rb").each { |f| decl_sources << f }
+    Dir.glob(File.join(RUSP_HOME, "lib", "**/*.rb")).each { |f| decl_sources << f } # (Rusp's own, the API names it declares)
+    Dir.glob("*.rb").each { |f| decl_sources << f }
+    decl_sources.each do |f|
+      next unless File.file?(f)
+      File.read(f).scan(/^(?:module|class)\s+(?:::)?([A-Z]\w*)/).each { |m| $rusp_cli_decl_files << [m[0].to_s, File.expand_path(f)] }
+    end
     found.each do |g|
       next if g.bundled || g.dir.empty?
       roots = g.require_paths.map { |p| File.join(g.dir, p) }.select { |r| Dir.exist?(r) }
@@ -298,6 +313,7 @@ module RuspCLI
         blocks = lower_mattr(blocks) if blocks.match?(/^\s*(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_openssl(blocks) if ossl
         blocks = lower_class_settings(blocks)
+        blocks = lower_guarded_requires(blocks, roots) if blocks.include?("if defined?(")
         # (`Mod.send(:autoload, name, path)`: the public method called by name.
         # A send naming autoload makes Spinel take every autoload call of the
         # program as possibly the program's own method, and refuse it)
@@ -459,6 +475,30 @@ module RuspCLI
       end
     end
     $rusp_cli_class_settings = out
+  end
+
+  # `require "x/adapters/data_mapper" if defined?(DataMapper::Resource)`:
+  # the require stays only when something other than the required file
+  # declares the constant's top-level name -- the file itself declaring it
+  # would make Spinel's defined? true (it never folds a constant a reachable
+  # require defines), where at run time the guard is false.
+  $rusp_cli_decl_files = [["", ""]].first(0)
+
+  #: (String, Array[String]) -> String
+  def self.lower_guarded_requires(src, roots)
+    src.lines.map do |l|
+      m = gen_strip_comment(l.chomp).match(/\A(\s*)require\s*\(?\s*["']([\w\/.-]+)["']\s*\)?\s+if\s+defined\?\(\s*(?:::)?([A-Z]\w*)(?:::\w+)*\s*\)\s*\z/)
+      next l if m.nil?
+      target = ""
+      roots.each do |r|
+        f = File.expand_path(File.join(r, m[2].to_s + ".rb"))
+        target = f if target.empty? && File.file?(f)
+      end
+      next l if target.empty?
+      top = m[3].to_s
+      elsewhere = $rusp_cli_decl_files.any? { |d| d[0] == top && d[1] != target }
+      elsewhere ? l : "#{m[1]}nil # (#{l.strip}: nothing else in the program declares #{top})\n"
+    end.join
   end
 
   # The superclass of each `class X < Mod.setting.constantize` line, named.
