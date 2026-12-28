@@ -422,7 +422,8 @@ module RuspCLI
   # `default:`) in a module or class body: on the same line, the class
   # variables and their readers and writers -- on the module and, unless
   # `instance_reader: false` / `instance_writer: false` (or instance_accessor:
-  # false), on its instances. ActiveSupport defines them by name at run time.
+  # false), on its instances (defined by name at run time, they would be
+  # define_method calls Spinel cannot follow).
   #: (String) -> String
   def self.lower_mattr(src)
     out = +""
