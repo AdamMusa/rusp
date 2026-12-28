@@ -4467,6 +4467,11 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)
+    # (the authentication gem's model macro, once the Gemfile's gems are known: cli/features.rb)
+    Dir.glob("build/models/**/*.rb").each do |f|
+      ms = File.read(f)
+      File.write(f, expand_auth_macro(ms)) if ms.match?(/^\s*devise[\s(]+:/)
+    end
     entry = gems_rusp_entry(File.join(root, "build")) # (Digest/SecureRandom left to a gem's library)
     m = m.sub("require_relative #{File.join(lib, "rusp").dump}\n", "require_relative #{entry.dump}\n") unless entry == File.join(lib, "rusp")
     # while_preventing_writes in the app or its gems: the write path's check compiled in

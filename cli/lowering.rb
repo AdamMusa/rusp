@@ -595,12 +595,12 @@ module RuspCLI
   #: (String) -> String
   def self.lower_config_calls(src)
     out = src
-    $rusp_cli_program_text.scan(/^([ \t]*)def self\.(\w+)\(([a-z_]\w*),\s*\*([a-z_]\w*)\)[^\n]*\n(.*?)^\1end\b/m).each do |d|
+    $rusp_cli_program_text.scan(/^([ \t]*)def self\.(\w+)\(([a-z_]\w*),\s*\*([a-z_]\w*)\)[^\n]*\n([\s\S]*?)^\1end\b/).each do |d|
       name = d[1].to_s
       mod = d[2].to_s
       list = d[3].to_s
       body = d[4].to_s
-      h = body.match(Regexp.new(list + "\\.each do \\|(\\w+)\\|\\s*\\n\\s*" + mod + "\\.class_eval\\s+<<[-~]([A-Z_]+)[^\\n]*\\n(.*?)^[ \\t]*\\2[ \\t]*\\n", Regexp::MULTILINE))
+      h = body.match(Regexp.new(list + "\\.each do \\|(\\w+)\\|\\s*\\n\\s*" + mod + "\\.class_eval\\s+<<[-~]([A-Z_]+)[^\\n]*\\n([\\s\\S]*?)^[ \\t]*\\2[ \\t]*\\n"))
       next if h.nil?
       setting = body.match(Regexp.new("class << " + mod + "; attr_accessor :(\\w+); end"))
       out = out.gsub(Regexp.new("^([ \\t]*)(?:[A-Z][\\w:]*\\.)?" + name + "\\(self,\\s*(:\\w+(?:,\\s*:\\w+)*)\\)[ \\t]*$")) do
