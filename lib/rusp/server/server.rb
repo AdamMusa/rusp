@@ -413,6 +413,9 @@ module Rusp
 
     # WebSocket state (see "WebSockets" below)
     # @rbs @streams: Hash[String, Integer]
+    # @rbs @routes: Hash[String, Array[Rusp::Channel]]
+    # @rbs @route_q: Array[Array[Rusp::Channel]]
+    # @rbs @route_qi: Array[Hash[String, String]]
     # @rbs @idents: Hash[String, Rusp::CableIdent]
     # @rbs @heads: Hash[String, String]
 
@@ -506,6 +509,14 @@ module Rusp
       @streams = { "" => 0 } # stream name -> its id on the C side, while subscribed here
       @streams.delete("")
       @stream_names = [""] # ... and back
+      # stream name -> the subscriptions that hear its broadcasts in Ruby
+      # (live views: Rusp.cable_route_deliver), which no list on the C side holds
+      @routes = { "" => [Channel.new] }
+      @routes.delete("")
+      @route_q = [[Channel.new]] # broadcasts heard so, for the end of the pass (route_drain): who hears each ...
+      @route_q.clear
+      @route_qi = [Params.table] # ... and its message
+      @route_qi.clear
       @drain_at = 0 # when a SIGTERM's drain delay (RUSP_DRAIN_DELAY_MS) ends
       @idents = CableIdent.table # identifier -> Rusp::CableIdent, while subscribed
       @idents_raw = CableIdent.table # the same by the identifier as JSON escapes it (CableIdent#raw)
@@ -856,6 +867,7 @@ module Rusp
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
         park_pass(now) if @park_n > 0
+        route_drain unless @route_q.empty?
         uncork if !@corked.empty? || (RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0)
         pass_release(false, false) if @passed_head < @passed_fd.size
         if @el_gated && now >= @el_gate_next
@@ -1588,6 +1600,9 @@ module Rusp
       @ch_free.clear
       @streams.each_value { |sid| WsNative.rusp_ws_stream_free(@ws, sid) }
       @streams.clear
+      @routes.clear
+      @route_q.clear
+      @route_qi.clear
       @stream_names.clear
       @stream_names << ""
       @idents.each_value { |id| WsNative.rusp_ws_ident_free(@ws, id.cid) }
@@ -1773,6 +1788,7 @@ module Rusp
     # 100 ms tick back at once.
     #: () -> Integer
     def idle_wait_ms
+      return 0 unless @route_q.empty? # (broadcasts heard in Ruby outside a pass: route_drain)
       return 1 unless @corked.empty? # (output still to send: uncork)
       return 1 if RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0 # (paced fan-out)
       w = @wait_ms
@@ -2068,6 +2084,100 @@ module Rusp
       cable_stream_gone(sid) if WsNative.rusp_ws_stream_size(ws, sid) == 0
     end
 
+    # The subscription of `ch` hears the broadcasts to `stream` in Ruby,
+    # and nothing goes to its socket: each broadcast's message
+    # (Rusp.cable_route_info: a live view's handle_info message) reaches
+    # Channel#rusp_heard at the end of the pass. Other workers' broadcasts
+    # on it reach this one as for stream_from.
+    #: (Rusp::Channel, String) -> void
+    def cable_route(ch, stream)
+      Telemetry.cable(5, stream) if $rusp_telemetry # telemetry hook: subscribers per stream
+      list = @routes[stream]
+      if list.nil?
+        list = [ch]
+        name = stream.frozen? ? stream : stream.dup.freeze
+        @routes[name] = list
+        hub = $rusp_hub_base
+        me = $rusp_hub_slot
+        CableNative.rusp_hub_sub_add(hub, me, Hub.bit(name)) if hub != 0 && me >= 0 && me < $rusp_hub_workers
+        return
+      end
+      list << ch
+    end
+
+    # A message for one subscription alone, at the end of the pass (as a
+    # broadcast it hears: Channel#rusp_heard).
+    #: (Rusp::Channel, Hash[String, String]) -> void
+    def cable_route_one(ch, info)
+      @route_q << [ch]
+      @route_qi << info
+    end
+
+    #: (Array[Rusp::Channel], String) -> void
+    def cable_route_queue(list, payload)
+      return if list.empty?
+      info = Rusp.cable_route_info(payload)
+      return if info.nil?
+      @route_q << list
+      @route_qi << info
+    end
+
+    # The end of a pass: each broadcast heard in Ruby reaches its
+    # subscriptions (one parse per broadcast, however many hear it). What
+    # they broadcast in turn waits for the next pass.
+    def route_drain
+      q = @route_q
+      qi = @route_qi
+      n = q.size
+      i = 0
+      while i < n
+        begin
+          list = q[i]
+          t = qi[i]
+          m = list.size
+          j = 0
+          while j < m && j < list.size
+            list[j].rusp_heard(t)
+            j += 1
+          end
+        rescue => e
+          Rusp.log_escape(e, "broadcast delivery")
+        end
+        i += 1
+      end
+      if q.size == n
+        q.clear
+        qi.clear
+        return
+      end
+      rest = q[n, q.size - n].to_a
+      resti = qi[n, qi.size - n].to_a
+      q.clear
+      qi.clear
+      q.concat(rest)
+      qi.concat(resti)
+    end
+
+    # ... and no longer.
+    #: (Rusp::Channel, String) -> void
+    def cable_unroute(ch, stream)
+      list = @routes[stream]
+      return if list.nil?
+      i = list.size - 1
+      while i >= 0
+        if list[i].equal?(ch)
+          last = list.pop
+          list[i] = last if i < list.size
+          break
+        end
+        i -= 1
+      end
+      Telemetry.cable(6, stream) if $rusp_telemetry # telemetry hook
+      return unless list.empty?
+      @routes.delete(stream)
+      @hub_filter_stale = true # rebuilt at the next tick
+    end
+
     # The subscription of `ch` leaves every stream.
     #: (Rusp::Channel) -> void
     def cable_stop_streams(ch)
@@ -2185,6 +2295,7 @@ module Rusp
     #: (String, Rusp::CableData) -> bool
     def cable_deliver_view(stream, data)
       return false unless data.rusp_view?
+      return false if !@routes.empty? && @routes.key?(stream) # (heard in Ruby: the payload is parsed)
       return false if @hub && CableNative.rusp_hub_targets($rusp_hub_base, $rusp_hub_slot, Hub.bit(stream)) != 0
       sid = cable_sid(stream)
       return true if sid <= 0
@@ -2251,6 +2362,10 @@ module Rusp
     #: (String, String) -> void
     def cable_deliver(stream, payload)
       Rusp.live_deliver(stream, payload) if $rusp_live # streaming actions subscribed to it (rusp/controller/streaming)
+      unless @routes.empty?
+        list = @routes[stream]
+        cable_route_queue(list, payload) unless list.nil?
+      end
       sid = cable_sid(stream)
       return if sid <= 0
       ws = @ws
@@ -2265,6 +2380,7 @@ module Rusp
     # for one it does).
     #: (String) -> bool
     def listened?(stream)
+      return true if !@routes.empty? && @routes.key?(stream)
       sid = cable_sid(stream)
       return true if sid > 0 && WsNative.rusp_ws_stream_size(@ws, sid) > 0
       return false if @hub.nil?
@@ -2352,6 +2468,7 @@ module Rusp
       return if base == 0 || me < 0 || me >= $rusp_hub_workers
       CableNative.rusp_hub_sub_begin
       @streams.each_key { |name| CableNative.rusp_hub_sub_stage(Hub.bit(name)) }
+      @routes.each_key { |name| CableNative.rusp_hub_sub_stage(Hub.bit(name)) }
       CableNative.rusp_hub_sub_commit(base, me)
     end
 

@@ -468,6 +468,19 @@ render, inside the page) and into its *static parts* and *dynamic slots*.
   `{"k":{"8":7}}`), new items in full and the new length (`{"n":999}`).
 * Block helpers (`form_with ... do`, `content_tag ... do`) are one slot
   each; inside a loop body, branches and inner loops are one slot each.
+* A slot outside loops that reads only instance variables (`<%= @count %>`,
+  `<%= @n == 1 ? "item" : "items" %>`, `<%= @total.round %>`: literals,
+  operators and a few pure methods such as `to_s`, `round`, `zero?`) is
+  not even rendered when each of those variables holds an Integer, Float,
+  Symbol, true, false or nil equal to its value at the last render.
+  Anything else (Strings, records, collections, helpers) renders and is
+  compared by its hash.
+
+A loop renders every item on every render of its view: the server keeps
+no copy of the collection, so a change made in place (`@rows[3].n += 1`)
+is found by hashing each item's output. That is fast for hundreds of
+items; for long lists use a stream (below), whose render sends only the
+items given to `stream_insert` and keeps nothing.
 
 The browser keeps a copy of the template (statics and slots), merges each
 diff into it, renders it back to HTML and morphs the DOM: unchanged nodes
@@ -706,10 +719,31 @@ Hooks added later go in `Rusp.hooks.Name = {...}`.
 ### Server pushes and presence
 
 `Rusp::Live.broadcast(topic, hash)` reaches `handle_info` of every view
-that called `subscribe(topic)`, in every worker (the browser hands the
-message back to its own view, so the change happens in the worker that
-owns the view). `every ms, :event` runs a timer in the browser while the
-socket is up.
+that called `subscribe(topic)`, in every worker. `handle_info` runs on
+the server, in the worker that holds the view: the broadcast is parsed
+once per worker, each view's `handle_info` runs at the end of the event
+loop's pass, and only the resulting diff travels, pushed as
+`[{"0":"11"}]` (a one-element array: it answers no client message). A
+`handle_info` that changes nothing sends nothing. `every ms, :event` runs
+a timer in the browser while the socket is up.
+
+`send_info(message)` hands a message to the view's own `handle_info` the
+same way, which is how work started from an event comes back to the view:
+
+```ruby
+def export(params)
+  me = self
+  filter = @filter
+  Rusp.spawn { me.send_info({ "done" => Report.build(filter).id }) }   # on a coroutine of its own
+end
+
+def handle_info(message)
+  @report_id = message[:done].to_i if message[:done]
+end
+```
+
+`send_info` answers false (and the message is dropped) once the view is
+gone: its socket closed, or a live navigation mounted another view.
 
 ```ruby
 def mount(params)
@@ -747,7 +781,9 @@ routes to that subscription: the join `[1,{"action":"j","t":token,"u":url}]`,
 then events such as `[1,{"action":"e","e":"inc"}]` (28 bytes for a click).
 The cable's own `message` command works too, and so does a client of the
 first protocol (the token in the identifier). A reply is the diff inside
-the cable envelope: a counter's update, `{"0":"11"}`, is 67 bytes.
+the cable envelope: a counter's update, `{"0":"11"}`, is 67 bytes. A diff
+that `handle_info` caused answers no message and comes as a one-element
+array, `[{"0":"11"}]`.
 
 `bench/live_run.rb` compares Rusp with Phoenix LiveView on the same views
 (a counter; 1,000 table rows of which each event changes one, as a loop
@@ -755,20 +791,29 @@ and as a stream; a form validated on each change):
 
 | view | server | update bytes | event bytes | mount bytes | instructions/event | p50 µs |
 |---|---|---:|---:|---:|---:|---:|
-| counter | Rusp | 67 | 28 | 240 | 101k | 110 |
-| counter | Phoenix LiveView | 93 | 85 | 300 | 379k | 281 |
-| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.76M | 473 |
-| rows (loop) | Phoenix LiveView | 121 | 94 | 49,846 | 6.37M | 1,946 |
-| rows (stream) | Rusp | 123 | 44 | 35,919 | 110k | 98 |
-| rows (stream) | Phoenix LiveView | 204 | 94 | 88,769 | 422k | 246 |
-| form | Rusp | 89 | 82 | 360 | 227k | 167 |
-| form | Phoenix LiveView | 318 | 166 | 479 | 538k | 330 |
+| counter | Rusp | 67 | 28 | 240 | 92k | 89 |
+| counter | Phoenix LiveView | 93 | 85 | 300 | 378k | 202 |
+| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.76M | 472 |
+| rows (loop) | Phoenix LiveView | 121 | 94 | 49,846 | 6.32M | 2,420 |
+| rows (stream) | Rusp | 123 | 44 | 35,919 | 112k | 86 |
+| rows (stream) | Phoenix LiveView | 204 | 94 | 88,769 | 430k | 321 |
+| form | Rusp | 89 | 82 | 360 | 221k | 158 |
+| form | Phoenix LiveView | 318 | 166 | 479 | 613k | 497 |
 
-Server memory per connected counter, measured as the growth from 5,000 to
-10,000 connected views: Rusp 1,340 bytes, Phoenix LiveView 7,373 bytes.
-A view holds its assigns, a hash per slot of its last render and the set
-of statics its client has; the statics themselves are constants of the
-program, and the socket's upgrade request is rebuilt only when the view
+A `Rusp::Live.broadcast` to 100 subscribed views costs each view 70 bytes
+down, none up and 36k server instructions (150 bytes down, 36 up and 112k
+instructions when the browser handed the message back to the server).
+
+Server memory per connected counter, from the server before its first
+connection to 10,000 connected views (every worker the connections woke
+included), as phys_footprint (what the processes hold privately,
+compressed pages included): Rusp 3,344 bytes, Phoenix LiveView 31,038
+bytes; as the growth from 5,000 to 10,000 views, 1,989 and 16,568 bytes.
+RSS says less for both (1,833 and 5,335 bytes cold) because it leaves out
+what the system compressed, most of an idle BEAM's memory on a loaded
+machine. A view holds its assigns, a hash per slot of its last render and
+the set of statics its client has; the statics themselves are constants of
+the program, and the socket's upgrade request is rebuilt only when the view
 asks for it.
 
 A loop re-renders all its items to find the ones that changed (one hash

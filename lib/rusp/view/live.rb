@@ -255,10 +255,24 @@ module Rusp
       @rusp_live_id = id
     end
 
-    # Receives Rusp::Live.broadcast(topic, ...) in handle_info.
+    # Receives Rusp::Live.broadcast(topic, ...) in handle_info, on the
+    # server: the browser gets only the diff.
     def subscribe(topic)
       ch = @rusp_channel
-      ch.stream_from("rusp_live:" + topic.to_s) if ch
+      ch.rusp_listen("rusp_live:" + topic.to_s) if ch
+    end
+
+    # handle_info(message) on this view at the end of the event loop's
+    # pass, and the diff pushed to the browser: how a Rusp.spawn block (or
+    # anything else on this worker) hands a result back to the view that
+    # started it. False when the view is no longer connected.
+    #   me = self
+    #   Rusp.spawn { me.send_info({ "report" => build_report.id }) }
+    def send_info(message)
+      ch = @rusp_channel
+      return false if ch.nil? || !ch.rusp_live?(self)
+      ch.rusp_send_info(LiveView.table_of(JSON.parse(JSON.generate(message))))
+      true
     end
 
     # The URL changes (history.pushState) and handle_params runs; the view
@@ -375,6 +389,26 @@ module Rusp
     def self.broadcast(topic, message)
       Rusp.broadcast("rusp_live:" + topic.to_s, { "rusp_info" => message })
     end
+  end
+
+  # A broadcast heard by live views (EventLoop#cable_route) -> the message
+  # their handle_info gets: Rusp::Live.broadcast's {"rusp_info": {...}},
+  # or a presence diff ({ presence: "diff" }); nil for anything else.
+  # Parsed once per broadcast, however many views hear it.
+  #: (String) -> Hash[String, String]?
+  def self.cable_route_info(payload)
+    h = begin
+      JSON.parse(payload)
+    rescue JSON::ParserError
+      nil
+    end
+    return nil unless h.is_a?(Hash)
+    i = h["rusp_info"]
+    return LiveView.table_of(i) unless i.nil?
+    return nil unless h["type"] == "presence_diff"
+    t = Params.table
+    t["presence"] = "diff"
+    t
   end
 
   # A stateful component inside a live view:
@@ -503,15 +537,15 @@ module Rusp
 
   # A view's streams by name: `@streams[:rows]` in its template.
   class LiveStreams
-    # @rbs @list: Array[Rusp::LiveStream]
+    # @rbs @list: Array[Rusp::LiveViewStream]
 
     def initialize
-      l = [LiveStream.new("")]
+      l = [LiveViewStream.new("")]
       l.clear
       @list = l
     end
 
-    #: (untyped) -> Rusp::LiveStream
+    #: (untyped) -> Rusp::LiveViewStream
     def [](name)
       n = name.to_s
       l = @list
@@ -520,7 +554,7 @@ module Rusp
         return l[i] if l[i].name == n
         i += 1
       end
-      s = LiveStream.new(n)
+      s = LiveViewStream.new(n)
       @list << s
       s
     end
@@ -740,6 +774,8 @@ module Rusp
   end
 
   $rusp_live_msg = +""
+  $rusp_live_push = false # handle_info's render: its diff is pushed (LiveChannel#rusp_send)
+  $rusp_live_pushed = +""
   $rusp_live_parts = +""
   $rusp_live_no_params = Params.wrap(Params.table) # the params of an event without values
 
@@ -859,16 +895,19 @@ module Rusp
   #   {"action":"e","e":name,"v":{...}}       an event ("c": a live component's id)
   #   {"action":"p","u":url}                  a live patch: handle_params
   #   {"action":"nav","u":url}                a live navigation: mount another live route
-  #   {"action":"i","info":{...}}             a broadcast handed back (handle_info)
+  #   {"action":"i","info":{...}}             handle_info (rusp.js of an earlier version)
   # Replies: the diff ({"0":"11"}), with "c" (live components' diffs by
   # id), "t" (statics the client lacks), "p"/"pr" (pushState/replaceState),
   # "nav" + "tok" (another view mounted), "navr", "redirect", "title", "e"
   # (DOM events) and, in development, "err" (an exception's message).
+  # A diff that handle_info caused (a broadcast, Live#send_info) is pushed
+  # as a one-element array, [{"0":"11"}]: it answers no client message.
   class LiveChannel < Channel
     # @rbs @live: Rusp::Live?
     # @rbs @diff: Rusp::LiveDiff
     # @rbs @url: String
     # @rbs @comps: Rusp::LiveComponents?
+    # @rbs @topics: Array[String]?
 
     def initialize
       super
@@ -876,6 +915,68 @@ module Rusp
       @diff = LiveDiff.new
       @url = ""
       @comps = nil # its live components, once it has some
+      @topics = nil # the streams it hears (subscribe, track_presence), once it has some
+    end
+
+    #: (Rusp::Live) -> bool
+    def rusp_live?(view)
+      l = @live
+      !l.nil? && l.equal?(view)
+    end
+
+    # Broadcasts to `stream` reach the view's handle_info, on this worker
+    # (EventLoop#cable_route): nothing goes to the browser but the diff.
+    #: (String) -> void
+    def rusp_listen(stream)
+      ts = @topics
+      if ts.nil?
+        ts = [""]
+        ts.clear
+        @topics = ts
+      end
+      return if ts.include?(stream)
+      c = connection
+      return if c.rusp_closed?
+      ts << stream
+      c.rusp_loop.cable_route(self, stream)
+    end
+
+    # ... no longer, from any stream (a live navigation, the end of the
+    # subscription).
+    def rusp_unlisten
+      ts = @topics
+      return if ts.nil?
+      @topics = nil
+      l = connection.rusp_loop
+      ts.each { |s| l.cable_unroute(self, s) }
+    end
+
+    def unsubscribed
+      rusp_unlisten
+      @live = nil # (a Rusp.spawn block holding the view: its send_info is dropped)
+    end
+
+    #: (Hash[String, String]) -> void
+    def rusp_send_info(info)
+      connection.rusp_loop.cable_route_one(self, info)
+    end
+
+    # A broadcast the view hears, or its send_info: handle_info, then the
+    # diff pushed (nothing when nothing changed).
+    #: (Hash[String, String]) -> void
+    def rusp_heard(info)
+      live = @live
+      return if live.nil? || connection.rusp_closed?
+      $rusp_live_push = true
+      begin
+        live.handle_info(Params.wrap(info))
+      rescue => e
+        rusp_fail(e, "#{live.class.name}#handle_info")
+        $rusp_live_push = false
+        return
+      end
+      rusp_reply(nil)
+      $rusp_live_push = false
     end
 
     #: () -> Rusp::LiveComponents
@@ -1082,6 +1183,7 @@ module Rusp
       cur = @live
       id = cur.nil? ? "live-" + Record.underscore(name).tr("/_", "--") : cur.live_id
       stop_all_streams
+      rusp_unlisten
       @diff.reset
       @comps = nil
       @url = url
@@ -1186,7 +1288,24 @@ module Rusp
       end
       rusp_tail(msg, w, parts, live.rusp_take_ops)
       msg << "}"
-      transmit(msg)
+      rusp_send(msg)
+    end
+
+    # A reply, or (handle_info's diff) a push: [diff], and none when the
+    # diff is empty.
+    #: (String) -> void
+    def rusp_send(msg)
+      unless $rusp_live_push
+        transmit(msg)
+        return
+      end
+      return if msg.bytesize <= 2
+      b = $rusp_live_pushed
+      LiveNative.trunc(b, 0)
+      b << "["
+      LiveNative.append(b, msg, 0, msg.bytesize)
+      b << "]"
+      transmit(b)
     end
 
     # The components' diffs, the pushes and the statics, after the view's
@@ -1246,7 +1365,7 @@ module Rusp
 
     #: (String) -> void
     def rusp_error(message)
-      transmit(Rusp.env.development? ? "{\"err\":" + JSON.generate(message) + "}" : "{}")
+      rusp_send(Rusp.env.development? ? "{\"err\":" + JSON.generate(message) + "}" : "{}")
     end
 
     # A handler raised: logged, and the client told (with the message in
@@ -1257,9 +1376,9 @@ module Rusp
       if Rusp.env.development?
         bt = (e.backtrace || []).first(8)
         line = bt.empty? ? "" : "\n" + bt.join("\n")
-        transmit("{\"err\":" + JSON.generate("#{e.class.name} in #{where}: #{e.message}#{line}") + "}")
+        rusp_send("{\"err\":" + JSON.generate("#{e.class.name} in #{where}: #{e.message}#{line}") + "}")
       else
-        transmit("{}")
+        rusp_send("{}")
       end
     end
   end

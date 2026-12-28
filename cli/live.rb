@@ -12,6 +12,12 @@
 #
 # Inside a loop's body, branches and inner loops are one slot each. A
 # template whose blocks the parser cannot follow is one slot.
+#
+# A slot outside loops whose expression reads only instance variables
+# (with literals, operators and a few pure methods: live_scalar_ivars) is
+# skipped when each of them holds an immediate (Integer, Float, Symbol,
+# true, false, nil) equal to its value at the last render: a copy of it
+# (@rusp_was_<name>) is kept on the view after each render.
 module RuspCLI
   class LiveTok
     attr_accessor :kind #: String
@@ -57,6 +63,81 @@ module RuspCLI
 
   # Statics of the app's live templates by number (0 and 1 are Rusp's own).
   LIVE_TIDS = ["[\"\"]", "[\"\",\"\"]"]
+
+  # The instance variables a template's skippable slots read (copied after
+  # each render: compile_live_diff).
+  LIVE_KEPT = [""]
+  LIVE_KEPT.clear
+
+  # Methods whose result depends only on the immediate they are called on.
+  LIVE_PURE = %w[to_s to_i to_f round floor ceil abs zero? positive? negative? even? odd? nil? succ pred inspect]
+  LIVE_WORDS = %w[nil true false and or not]
+
+  # The instance variables a slot's expression reads when it reads nothing
+  # else -- literals (strings without interpolation, numbers, symbols),
+  # operators and LIVE_PURE methods are allowed; anything else (a helper,
+  # a local, a constant, a block, an index) answers none.
+  #: (String) -> Array[String]
+  def self.live_scalar_ivars(code)
+    none = [""].first(0)
+    ivars = [""].first(0)
+    i = 0
+    n = code.length
+    dot = false
+    while i < n
+      c = code[i].to_s
+      if c == "'" || c == "\""
+        j = i + 1
+        while j < n && code[j].to_s != c
+          return none if code[j].to_s == "\\" || (c == "\"" && code[j].to_s == "#")
+          j += 1
+        end
+        return none if j >= n
+        i = j + 1
+        dot = false
+      elsif c == "@"
+        j = i + 1
+        j += 1 while j < n && code[j].to_s.match?(/\w/)
+        name = code[i + 1, j - i - 1].to_s
+        return none if name.empty? || !name.match?(/\A[a-z_]/)
+        ivars << name unless ivars.include?(name)
+        i = j
+        dot = false
+      elsif c.match?(/[0-9]/)
+        j = i
+        j += 1 while j < n && code[j].to_s.match?(/[0-9_]/)
+        if j + 1 < n && code[j].to_s == "." && code[j + 1].to_s.match?(/[0-9]/)
+          j += 1
+          j += 1 while j < n && code[j].to_s.match?(/[0-9_]/)
+        end
+        i = j
+        dot = false
+      elsif c == ":" && i + 1 < n && code[i + 1].to_s.match?(/[a-z_]/i) && (i == 0 || code[i - 1].to_s != ":")
+        j = i + 1
+        j += 1 while j < n && code[j].to_s.match?(/\w/)
+        i = j
+        dot = false
+      elsif c.match?(/[a-zA-Z_]/)
+        j = i
+        j += 1 while j < n && code[j].to_s.match?(/\w/)
+        j += 1 if dot && j < n && code[j].to_s == "?"
+        w = code[i, j - i].to_s
+        return none unless dot ? LIVE_PURE.include?(w) : LIVE_WORDS.include?(w)
+        i = j
+        dot = false
+      elsif c == "."
+        return none if dot || (i + 1 < n && code[i + 1].to_s == ".")
+        dot = true
+        i += 1
+      elsif " \t+-*/%=!<>?:(),&|".include?(c)
+        return none if dot
+        i += 1
+      else
+        return none
+      end
+    end
+    ivars
+  end
 
   #: (Array[String]) -> Integer
   def self.live_tid(statics)
@@ -286,7 +367,17 @@ module RuspCLI
       when "code"
         code << "    #{rewrite_code(nd.code, "live", scope, [""].first(0))}\n"
       when "out", "region"
-        code << live_slot_code(nd, k, path, scope)
+        kept = nd.kind == "out" ? live_scalar_ivars(nd.code) : [""].first(0)
+        if kept.empty?
+          code << live_slot_code(nd, k, path, scope)
+        else
+          same = kept.map do |v|
+            "(@#{v}.is_a?(Integer) || @#{v}.is_a?(Float) || @#{v}.is_a?(Symbol) || @#{v}.is_a?(TrueClass) || " \
+              "@#{v}.is_a?(FalseClass) || @#{v}.nil?) && @#{v}.eql?(@rusp_was_#{v})"
+          end
+          code << "    unless __d.kept? && #{same.join(" && ")}\n" << live_slot_code(nd, k, path, scope) << "    end\n"
+          kept.each { |v| LIVE_KEPT << v unless LIVE_KEPT.include?(v) }
+        end
         statics << ""
         k += 1
       when "loop"
@@ -361,6 +452,7 @@ module RuspCLI
   # The template -> `def rusp_diff_template(__d)`.
   #: (String, String, String) -> String
   def self.compile_live_diff(src, path, scope)
+    LIVE_KEPT.clear
     toks = live_tokens(src, path)
     nodes = [LiveTNode.new("", "", "")].first(0)
     stop = live_parse(src, toks, 0, nodes)
@@ -372,7 +464,9 @@ module RuspCLI
     tree = [""].first(0)
     ns = live_gen_tree(nodes, path, scope, tree)
     tid = live_tid(tree[1, tree.size - 1].to_a)
-    "  def rusp_diff_template(__d)\n    __o = __d.buf\n    __d.open_root(#{tid}, #{ns})\n#{tree[0]}    __d.close_root\n  end\n"
+    keep = +""
+    LIVE_KEPT.each { |v| keep << "    @rusp_was_#{v} = @#{v}\n" }
+    "  def rusp_diff_template(__d)\n    __o = __d.buf\n    __d.open_root(#{tid}, #{ns})\n#{tree[0]}    __d.close_root\n#{keep}  end\n"
   end
 
   # `temporary_assign :name, value` lines of a live class -> the reset
