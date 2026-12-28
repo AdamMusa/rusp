@@ -555,7 +555,7 @@ module Rusp
       out << card("Workers", TelemetryReport.int(head, 1).to_s)
       out << card("Requests", num(TelemetryReport.total(procs, TelemetryReport::P_REQ)))
       out << card("Memory (all)", bytes(TelemetryReport.total(procs, TelemetryReport::P_RSS)))
-      out << card("Binary", bytes(size))
+      out << card("Binary", bytes(size)) unless Native::INTERPRETED # (no binary under `rusp server`)
       out << card("OS", "#{TelemetryReport.str(head, 4)} #{TelemetryReport.str(head, 5)}")
       out << card("Arch / CPUs", "#{TelemetryReport.str(head, 6)} / #{TelemetryReport.str(head, 10)}")
       out << card("Load", "#{TelemetryReport.str(head, 7)} #{TelemetryReport.str(head, 8)} #{TelemetryReport.str(head, 9)}")
@@ -1018,8 +1018,11 @@ module Rusp
       "memory (per process)"
     end
 
+    # The app's name: its binary's (bin/<app>, named after the app's folder),
+    # or under `rusp server` (an interpreter running build/main.rb) the
+    # folder's.
     def self.app_name
-      n = File.basename($0)
+      n = Native::INTERPRETED ? File.basename(Dir.pwd) : File.basename($0)
       n.empty? ? "Rusp" : n
     end
 
