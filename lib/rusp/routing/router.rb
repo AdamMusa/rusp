@@ -1040,7 +1040,7 @@ module Rusp
           prev.alt = route
         elsif prev.nil?
           node.routes[verb] = route
-        end # (the same verb and pattern again: the first declared wins, as in Rails)
+        end # (the same verb and pattern again: the first declared wins)
       else
         idx = @routes.size - 1
         pi = @static[verb + " " + pattern]
@@ -1053,7 +1053,7 @@ module Rusp
         end
         # The same verb and path drawn again (an app's own `get "/dashboard"`
         # and a tool mounted there after it, `mount Rusp::Dashboard =>
-        # "/dashboard"`): the first declared wins, as in Rails, so the order
+        # "/dashboard"`): the first declared wins, so the order
         # of config/routes.rb decides.
         return route if pi
         @static[verb + " " + pattern] = idx
