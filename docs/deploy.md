@@ -45,7 +45,7 @@ What changes in production:
 
 | | development | production |
 |---|---|---|
-| request logs | every request | off; `RUSP_LOG=1` turns them on (one write per request) |
+| request logs | every request, Rails' development log: SQL with its source, templates and partials, times ([tooling.md](tooling.md#request-logs)) | off; `RUSP_LOG=1` turns on the info lines (Started, Processing, Parameters, Completed; one write per request) |
 | error pages | exception, message and backtrace | `Internal Server Error` (details in the log) |
 | `.env` | loaded | ignored |
 | `SECRET_KEY_BASE` | a random secret kept in `tmp/development_secret.txt` | **required** (or `credentials[:secret_key_base]`): without it the server refuses to start (exit status 78), since a secret made at boot would break sessions and CSRF tokens at every restart; `SECRET_KEY_BASE_DUMMY=1` allows that for CI and benchmarks; see docs/security.md |

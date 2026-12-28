@@ -695,14 +695,22 @@ module Rusp
     def render_template_into(name, layout, out, inner)
       raise Error, "missing template #{name} (looked for app/views/#{name}.html.erb)" unless rusp_view?(name)
       tm = $rusp_telemetry ? Telemetry.render_start(name) : -1 # telemetry hook: render span
+      rl = $rusp_rl
+      RequestLog.view_begin(rl, name) unless rl.nil?
       @rendering_view = true
       lname = layout.nil? ? current_layout : (layout == false ? "" : layout.to_s)
       if !lname.empty? && rusp_layout?(lname)
         content = inner.nil? ? +"" : inner.clear
         rusp_view(name, content)
+        RequestLog.view_mid(rl, name, lname) unless rl.nil?
         rusp_layout(lname, out, content)
+        RequestLog.view_end(rl, lname) unless rl.nil?
       else
         rusp_view(name, out)
+        unless rl.nil?
+          RequestLog.view_mid(rl, name, "")
+          RequestLog.view_end(rl, "")
+        end
       end
       @rendering_view = false
       Telemetry.render_stop(tm, name) if tm >= 0 # telemetry hook
@@ -763,6 +771,7 @@ module Rusp
         flash[:notice] = notice unless notice.nil?
         flash[:alert] = alert unless alert.nil?
       end
+      RequestLog.redirect(target, request, Response.code_for(status)) unless $rusp_rl.nil?
       head(status, location: target)
     end
 

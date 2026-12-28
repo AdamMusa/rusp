@@ -2046,6 +2046,7 @@ module Rusp
         CableNative.rusp_hub_sub_add(hub, me, Hub.bit(name)) if hub != 0 && me >= 0 && me < $rusp_hub_workers
       end
       Telemetry.cable(5, stream) if $rusp_telemetry # telemetry hook: subscribers per stream
+      RequestLog.cable(5, stream, ch.class.name.to_s) if $rusp_rlog
       fd = conn.fd
       cid = ch.rusp_ident.cid
       WsNative.rusp_ws_stream_add(ws, fd, cid, sid)
@@ -2062,6 +2063,7 @@ module Rusp
         sid = WsNative.rusp_ws_sub_stream_at(ws, fd, cid, 0)
         break if sid <= 0
         Telemetry.cable(6, sid < @stream_names.size ? @stream_names[sid] : "") if $rusp_telemetry # telemetry hook
+        RequestLog.cable(6, sid < @stream_names.size ? @stream_names[sid] : "", ch.class.name.to_s) if $rusp_rlog
         left = WsNative.rusp_ws_stream_del(ws, fd, cid, sid)
         break if left < 0
         cable_stream_gone(sid) if left == 0
@@ -3623,6 +3625,7 @@ module Rusp
       ElasticNative.rusp_el_add_ws($rusp_el_base, $rusp_hub_slot, 1) if @el && !@ws_handed
       el_full if @el && @n_ws == Elastic::WS_FULL
       Telemetry.cable(1, req.path) if $rusp_telemetry # telemetry hook
+      RequestLog.cable(1, req.path, "") if $rusp_rlog
       closing = 0
       begin
         conn.connect
@@ -3807,6 +3810,7 @@ module Rusp
       sc = @scanner
       action = sc.action
       Telemetry.message_start(ch, action) if $rusp_telemetry # telemetry hook: message trace
+      RequestLog.cable(9, action, ch.class.name.to_s) if $rusp_rlog
       unless Native::INTERPRETED
         v = @cd_view
         v.rusp_view(b, sc.tok, @ws)
@@ -3930,6 +3934,7 @@ module Rusp
     #: (Rusp::Channel, String, Hash[String, untyped]) -> void
     def cable_perform(ch, action, data)
       Telemetry.message_start(ch, action) if $rusp_telemetry # telemetry hook: message trace
+      RequestLog.cable(9, action, ch.class.name.to_s) if $rusp_rlog
       ch.rusp_perform(action, data)
       Telemetry.message_stop(ch, action) if $rusp_telemetry # telemetry hook
     rescue => e
@@ -4071,10 +4076,12 @@ module Rusp
         cable_obj_free(obj)
         ch.rusp_reset if shared
         cable_release_ident(id)
+        RequestLog.cable(8, "", ch.class.name.to_s) if $rusp_rlog
         ws_send_raw(fd, WS.frame(1, "{\"identifier\":" + id.quoted + ",\"type\":\"reject_subscription\"}"))
       else
         cable_settle(fd, (obj << 32) | cid, ch) if shared
         Telemetry.cable(3, ch.class.name.to_s) if $rusp_telemetry # telemetry hook
+        RequestLog.cable(3, "", ch.class.name.to_s) if $rusp_rlog
         f = id.confirm_frame
         n = f.bytesize
         WsNative.rusp_ws_confirm(ws, fd, cid, f, n)
@@ -4127,6 +4134,7 @@ module Rusp
     def cable_drop(fd, ch, obj, id)
       if ch
         Telemetry.cable(4, ch.class.name.to_s) if $rusp_telemetry # telemetry hook
+        RequestLog.cable(4, "", ch.class.name.to_s) if $rusp_rlog
         ch.stop_all_streams
         ch.rusp_subscription(Channel::SUB_END)
         begin
@@ -4167,6 +4175,7 @@ module Rusp
       cc[fd] = nil if fd < cc.size
       if conn
         Telemetry.cable(2, "") if $rusp_telemetry # telemetry hook
+        RequestLog.cable(2, "", "") if $rusp_rlog
         conn.rusp_close
         guard = WS_MAX_SUBSCRIPTIONS + 8
         while guard > 0

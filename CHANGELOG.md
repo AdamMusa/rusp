@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Request logs in Rails' shape.** A logged request now reads as it does in a Rails development log: `Started GET "/posts" for 127.0.0.1 at ...`, `Processing by PostsController#index as HTML`, the parameters (filtered), each SQL statement with its name (`Post Load`, `Post Count`, `CACHE Post Load` for the query cache), its time, its bound values and the action, template or partial it ran from, `Rendered posts/_post.html.erb`, `Rendered collection of ... [3 times]`, `Rendered posts/index.html.erb within layouts/application` and `Rendered layout ...` with their duration and GC time, `Redirected to ...`, and `Completed 200 OK in 7ms (Views: 3.4ms | ActiveRecord: 0.6ms (1 query, 0 cached) | GC: 0.5ms)`, with a failed request's error after its Completed line. Jobs (`Enqueued`, `Performing`, `Performed ... in 3.21ms`), mail (`Delivered mail`), fragment caching (`Read fragment`, `Write fragment`) and Action Cable have their lines too. Development shows everything (its log level is now `debug`); production with `RUSP_LOG=1` writes the info lines (Started, Processing, Parameters, Redirected to, Completed), each with the time, the process and the request id. A request's lines, the app's own among them, go out in one write when it ends. SQL lines are colored on a terminal (`NO_COLOR` and `config.colorize_logging = false` turn that off). JSON logs (`RUSP_LOG_FORMAT=json`) are unchanged. See docs/tooling.md, "Request logs".
+- **`config.filter_parameters`.** `config.filter_parameters += [:passw, :token]` (Rails' `filter_parameter_logging.rb` initializer included, which `rusp convert` now keeps) sets the names whose values are logged as `[FILTERED]`, in parameters and in the values bound to columns in SQL lines; Rails' list is the default.
+- **Rails' instrumentation events.** `process_action.action_controller`, `start_processing.action_controller`, `redirect_to.action_controller`, `sql.active_record`, `render_template.action_view`, `render_partial.action_view`, `render_collection.action_view`, `enqueue.active_job`, `perform.active_job` and `deliver.action_mailer` are published while something subscribes, with Rails' payload keys, through `Rusp.subscribe` and, for gems such as lograge, `ActiveSupport::Notifications.subscribe`.
+
+### Performance
+
+- With request logs off (production's default), every instrumentation point is one global read: hello, the CRUD API and the room page run the same number of instructions per request as before (hello 51.5k either way; docs/production.md). With `RUSP_LOG=1`, a request's info lines cost less than the single line they replace (hello 119k instructions a request against 124k): one write per request, timestamps formatted once a second.
+
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).

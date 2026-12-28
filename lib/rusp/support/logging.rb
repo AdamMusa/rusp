@@ -1,10 +1,14 @@
 # Operations: log levels and formats, request logs with request ids, the
 # built-in health check. (.env loading: rusp/support/environment.)
 #
-#   RUSP_LOG_LEVEL=debug|info|warn|error   (default info; warn under test)
+#   RUSP_LOG_LEVEL=debug|info|warn|error   (default debug in development,
+#                                           info elsewhere, warn under test)
 #   RUSP_LOG_FORMAT=json                   one JSON object per line
 #   RUSP_LOG=1                             log every request (always on
 #                                           in development)
+#
+# A request's own lines (Started, Processing, SQL, Rendered, Completed)
+# are rusp/support/request_log's; lines written while it runs join them.
 #
 # A logged request carries a request id: the client's X-Request-Id when it
 # is a sane token (a proxy's, so ids line up end to end), else a new one;
@@ -37,7 +41,9 @@ module Rusp
     def self.default_level
       v = ENV["RUSP_LOG_LEVEL"].to_s
       return level_from(v) unless v.empty?
-      ENV["RUSP_ENV"] == "test" ? WARN : INFO
+      e = ENV["RUSP_ENV"]
+      return DEBUG if e == "development"
+      e == "test" ? WARN : INFO
     end
 
     $rusp_log_level = Logging.default_level
@@ -81,6 +87,14 @@ module Rusp
     #: (Integer, String) -> void
     def self.write(lvl, msg)
       return if lvl < $rusp_log_level
+      # (a request being logged keeps the line with its own, in order)
+      return if !$rusp_rl.nil? && RequestLog.capture(lvl, msg)
+      write_always(lvl, msg)
+    end
+
+    # A line whatever the level (SQL lines asked for with RUSP_LOG_SQL=1).
+    #: (Integer, String) -> void
+    def self.write_always(lvl, msg)
       # Telemetry: the line also goes to the shared log ring (the
       # dashboard's Logs page), and carries the current request id.
       rid = ""

@@ -5360,9 +5360,14 @@ module RuspCLI
     end
     if used.include?("events")
       listeners = classes.select { |c| descends_from?(supers, c[0], "Rusp::Listener") && !c[0].start_with?("Rusp::") }.map { |c| c[0] }.uniq
-      code << "module Rusp\n  def self.rusp_listener_handle(name, event)\n    case name\n"
-      listeners.each { |l| code << "    when #{l.dump} then #{l}.new.handle(event)\n" }
-      code << "    else raise Error, \"unknown listener \#{name}\"\n    end\n  end\nend\n\n"
+      code << "module Rusp\n  def self.rusp_listener_handle(name, event)\n"
+      if listeners.empty? # (Rusp.subscribe blocks only: no case without a when)
+        code << "    raise Error, \"unknown listener \#{name}\"\n  end\nend\n\n"
+      else
+        code << "    case name\n"
+        listeners.each { |l| code << "    when #{l.dump} then #{l}.new.handle(event)\n" }
+        code << "    else raise Error, \"unknown listener \#{name}\"\n    end\n  end\nend\n\n"
+      end
     end
     if used.include?("policy")
       policies = classes.select { |c| descends_from?(supers, c[0], "Rusp::Policy") && !c[0].start_with?("Rusp::") }.map { |c| c[0] }.uniq

@@ -1922,8 +1922,9 @@ Only apps with credentials (or that read them) load `rusp/credentials`.
 
 ## Logging, health check, .env
 
-* `RUSP_LOG_LEVEL=debug|info|warn|error` (default `info`, `warn` under
-  test). `Rusp.logger.info("...")` from app code.
+* `RUSP_LOG_LEVEL=debug|info|warn|error` (default `debug` in development,
+  `info` elsewhere, `warn` under test). `Rusp.logger.info("...")` from app
+  code.
 * `RUSP_LOG_FORMAT=json`: one JSON object per line
   (`time`, `level`, `pid`, `msg`; request lines add `request_id`, `method`,
   `path`, `query`, `status`, `duration_ms`, `user_agent`).
@@ -1931,6 +1932,110 @@ Only apps with credentials (or that read them) load `rusp/credentials`.
   request gets an id: the client's `X-Request-Id` if it is a short safe
   token (so a proxy's id carries through), else a new one; the response
   echoes it in `X-Request-Id`.
+
+### Request logs
+
+A logged request reads as it does in Rails' log
+(lib/rusp/support/request_log.rb). In development:
+
+```
+Started GET "/posts/1" for 127.0.0.1 at 2026-12-28 10:00:00 -0500
+Processing by PostsController#show as HTML
+  Parameters: {"id" => "1"}
+  Post Load (0.4ms)  SELECT "posts".* FROM "posts" WHERE "posts"."id" = ? LIMIT ?  [["id", 1], ["LIMIT", 1]]
+  ↳ app/controllers/posts_controller.rb:in 'PostsController#show'
+  CACHE Post Load (0.0ms)  SELECT "posts".* FROM "posts" WHERE "posts"."id" = ? LIMIT ?  [["id", 1], ["LIMIT", 1]]
+  ↳ app/controllers/posts_controller.rb:in 'PostsController#show'
+  Comment Count (0.1ms)  SELECT COUNT(*) FROM "comments" WHERE "comments"."post_id" = ?  [["post_id", 1]]
+  ↳ app/views/posts/_meta.html.erb
+  Rendered posts/_meta.html.erb (Duration: 0.3ms | GC: 0.0ms)
+  Rendered collection of comments/_comment.html.erb [3 times] (Duration: 0.6ms | GC: 0.0ms)
+  Rendered posts/show.html.erb within layouts/application (Duration: 1.9ms | GC: 0.0ms)
+  Rendered layout layouts/application.html.erb (Duration: 3.1ms | GC: 0.0ms)
+Completed 200 OK in 7ms (Views: 2.6ms | ActiveRecord: 0.5ms (3 queries, 1 cached) | GC: 0.0ms)
+```
+
+* **Levels.** Started, Processing, Parameters, `Redirected to`, Completed
+  and the error of a failed request (after its Completed line, as
+  `ArgumentError (message):` and the backtrace) are info lines; SQL,
+  template, partial, collection and fragment-cache lines are debug lines.
+  Development's level is `debug`, so it shows everything; production's
+  is `info`, so a production app with `RUSP_LOG=1` writes the info lines
+  only, each with the time, the process and the request id:
+  `10:00:00 [rusp 4242] [7f3a9c1e-2] Completed 200 OK in 3ms (...)`.
+  Requests are not logged in production unless `RUSP_LOG=1` (or
+  `config.log_requests = true`).
+* **One write per request.** A request's lines, with whatever the app
+  logged while it ran (`Rusp.logger.info`), go out together when it ends,
+  so concurrent requests never interleave. Static files are not logged
+  (as Rails keeps asset requests out of its log).
+* **SQL.** Each statement with its name (`Post Load`, `Post Count`,
+  `Post Exists?`, `Post Create`, `Post Update`, `Post Destroy`,
+  `TRANSACTION`, or `SQL`), its time, its bound values by column, and the
+  source it ran from: the action, or the template or partial rendering
+  when it ran. (A release build keeps no line table at run time, so the
+  source names the file and method, not the line.) Queries answered by
+  the query cache are `CACHE` lines and count as cached in the Completed
+  line. The framework's own tables (jobs, cache, schema migrations) are
+  timed and counted but not shown. `RUSP_LOG_SQL=0` turns SQL lines off in
+  development, `RUSP_LOG_SQL=1` on in any environment and at any level.
+* **Times.** Durations come from the monotonic clock; GC time from
+  Spinel's collector, which times every collection (under `rusp s`,
+  which interprets the app, GC time reads 0). Views is the time spent
+  rendering templates, less the queries they ran; ActiveRecord is the
+  time of the queries.
+* **Filtered parameters.** Parameters, and values bound to columns in SQL
+  lines, whose name contains `passw`, `email`, `secret`, `token`, `_key`,
+  `crypt`, `salt`, `certificate`, `otp`, `ssn`, `cvv` or `cvc` (Rails'
+  defaults) are logged as `[FILTERED]`. `config.filter_parameters +=
+  [:passw, :token]` (in `config/application.rb`, an environment's file or
+  an initializer, Rails' `filter_parameter_logging.rb` included) sets the
+  list instead (`RUSP_FILTER_PARAMETERS`, comma-separated). Free text
+  (`password=...` in a query string or a message) is filtered in every
+  log line as before.
+* **Color.** SQL lines are colored as Rails colors them when the log is
+  a terminal; `NO_COLOR` (any value) or `RUSP_LOG_COLOR=0`
+  (`config.colorize_logging = false`) turns colors off, `RUSP_LOG_COLOR=1`
+  on when the log is not a terminal.
+* **Jobs, mail, WebSockets.** `Enqueued GreetJob (Job ID: 7) to
+  Rusp(default) with arguments: {...}`, `[GreetJob] [7] Performing ...`
+  and `Performed GreetJob (Job ID: 7) from Rusp(default) in 3.21ms` (or
+  `Error performing ...`), `Delivered mail "Subject" (12.3ms)`, and the
+  Action Cable lines (`Started GET "/cable" [WebSocket]`, `RoomChannel is
+  transmitting the subscription confirmation`, `RoomChannel is streaming
+  from room_1`, `RoomChannel#speak`, `Finished "/cable" [WebSocket]`) are
+  written while requests are logged.
+* **JSON.** With `RUSP_LOG_FORMAT=json` a request stays one JSON object,
+  as above.
+* **Cost.** Off (production's default), each instrumentation point is one
+  global read: hello, the CRUD API and the room page run the same
+  instructions per request as before. On, a production request's three
+  info lines cost less than the single line they replace (one write, the
+  timestamps formatted once a second). See docs/production.md.
+
+### Instrumentation events
+
+Rusp publishes Rails' instrumentation events while something subscribes
+to them, whether requests are logged or not: `process_action.action_controller`
+(`controller`, `action`, `params`, `format`, `method`, `path`, `status`,
+`view_runtime`, `db_runtime`, `gc_runtime`, `queries_count`,
+`cached_queries_count`, `location`), `start_processing.action_controller`,
+`redirect_to.action_controller`, `sql.active_record` (`sql`, `name`,
+`binds`, `cached`), `render_template.action_view` (`identifier`, `layout`),
+`render_partial.action_view`, `render_collection.action_view`,
+`enqueue.active_job`, `perform.active_job` and `deliver.action_mailer`,
+each with its duration:
+
+```ruby
+Rusp.subscribe("process_action.action_controller") do |e|
+  Rusp.logger.info("#{e["controller"]}##{e["action"]} #{e["status"]} in #{e.duration_ms}ms (db #{e["db_runtime"]}ms)")
+end
+```
+
+A gem that calls `ActiveSupport::Notifications.subscribe` (lograge and
+the like) gets them through Rusp's ActiveSupport
+(lib/rusp/provided/active_support.rb), with the payload keyed by Symbols
+and, for a block of one parameter, an Event with `duration`.
 * `GET /up` answers `200 OK` once the app has booted, for load balancers
   and container health checks. `Rusp.health_check "/healthz", body: "ok"`
   in `config/application.rb` (or `health_check ...` inside `Rusp.routes`) changes
@@ -2012,8 +2117,10 @@ hosts (RUSP_HOSTS) = shop.example.com,.shop.example.com  -- config/environments/
 |---|---|---|
 | `log_level` | `RUSP_LOG_LEVEL` | `:debug`, `:info`, `:warn`, `:error` |
 | `log_format` | `RUSP_LOG_FORMAT` | `:json` or `:text` |
-| `log_requests` | `RUSP_LOG` | a line per request (on in development; `false` turns it off there) |
+| `log_requests` | `RUSP_LOG` | request logs (on in development; `false` turns them off there) |
 | `log_sql` | `RUSP_LOG_SQL` | |
+| `colorize_logging` | `RUSP_LOG_COLOR` | SQL lines in color on a terminal (`false`: never) |
+| `filter_parameters += [:passw, ...]` | `RUSP_FILTER_PARAMETERS` | parameters (and bound columns) logged as `[FILTERED]`; Rails' list by default |
 | `show_exceptions` (`consider_all_requests_local`) | `RUSP_SHOW_EXCEPTIONS` | exception details in error pages (on in development) |
 | `hosts = [...]`, `hosts << "x"` | `RUSP_HOSTS` | allowed Host headers; `.example.com` covers subdomains |
 | `force_ssl` | `RUSP_FORCE_SSL` | HSTS, Secure cookies |

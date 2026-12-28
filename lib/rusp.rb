@@ -23,6 +23,7 @@ require_relative "rusp/controller/middleware"
 require_relative "rusp/controller/app"
 require_relative "rusp/server/server"
 require_relative "rusp/support/logging"
+require_relative "rusp/support/request_log" # request logs (Started ... Completed), the instrumentation events gems subscribe to (before rusp/support/events, which redefines its event-bus hooks)
 require_relative "rusp/support/maintenance"
 require_relative "rusp/routing/redirect_controller"
 require_relative "rusp/view/i18n"
@@ -349,14 +350,22 @@ module Rusp
   # the event loop: logged, and counted against the worker's error budget.
   def self.log_escape(e, context)
     $rusp_escapes += 1
+    RequestLog.abandon unless $rusp_rl.nil? # (the request it escaped from logs what it had)
     log_error(e, context)
   end
 
   def self.log_error(e, context)
-    $rusp_errors += 1
-    Telemetry.error_seen(e, context) if $rusp_telemetry # telemetry hook: grouped errors, failed trace
+    count_error(e, context)
     bt = (e.backtrace || []).first(5).join("\n    ")
     Logging.write(Logging::ERROR, "#{context}: #{e.class}: #{e.message}\n    #{bt}")
+  end
+
+  # An error counted (the worker's error count, telemetry) without a log
+  # line of its own: a logged request writes it after its Completed line.
+  def self.count_error(e, context)
+    $rusp_errors += 1
+    Telemetry.error_seen(e, context) if $rusp_telemetry # telemetry hook: grouped errors, failed trace
+    nil
   end
 
   # Boots the app and serves until SIGTERM/SIGINT.
@@ -470,6 +479,7 @@ module Rusp
     # RUSP_LOG / RUSP_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default
     APP.log_requests = ENV["RUSP_LOG"] == "1" || (dev && ENV["RUSP_LOG"] != "0")
     APP.show_exceptions = ENV["RUSP_SHOW_EXCEPTIONS"] == "1" || (dev && ENV["RUSP_SHOW_EXCEPTIONS"] != "0")
+    RequestLog.boot(APP.log_requests, dev) # what a request logs, and how
     Rusp.credentials_boot_check # config.require_master_key: no key, no boot
     APP.boot!
     if !RUSP_WEBSOCKETS && APP.cable_enabled

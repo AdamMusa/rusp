@@ -117,11 +117,11 @@ class LayoutTest < Minitest::Test
 
   def test_c_the_build_warns_about_settings_it_does_not_use
     %w[config.load_defaults config.autoload_lib config.generators config.enable_reloading config.eager_load
-       config.active_job.queue_adapter config.action_mailer.raise_delivery_errors config.filter_parameters].each do |s|
+       config.active_job.queue_adapter config.action_mailer.raise_delivery_errors].each do |s|
       assert_match s, BUILD_OUTPUT
     end
     warned = BUILD_OUTPUT.lines.grep(/settings Rusp does not use/).join
-    %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage].each { |s| refute_match s, warned }
+    %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage config.filter_parameters].each { |s| refute_match s, warned }
     built = File.read(File.join(APP, "build/application.rb"))
     assert_match "# (rusp build) require \"rails/all\"", built
     assert_equal File.read(File.join(APP, "config/application.rb")).lines.size, built.lines.size, "line for line"

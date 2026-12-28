@@ -54,3 +54,6 @@ test/gems_feature_test.rb  /.*/  -- the gems test's fixtures and expectations na
 test/fixtures/gems/**/*  /.*/  -- fixture gems written against that API
 cli/lowering.rb  /ActiveSupport::CurrentAttributes(\.instance)?|ActiveSupport\.on_load(\(:\w+\))?|\bRails\.rusp_boot\b|\bActionController::Base(\.\w+)?/  -- the hook API gems call and the boot call the lowering targets
 **/*  /\bRack\b(::\w+)*|\brack\.\w+(\.\w+)*|\bRack middleware\b/  -- Rack is the name of the middleware interface (env, call, [status, headers, body]) Rusp's compiled chain implements; it cannot be described without it
+
+# ---- the request log (lib/rusp/support/request_log.rb)
+lib/rusp/support/request_log.rb  /ActiveRecord: [\d.]+ms|ActiveSupport::Notifications\.subscribe/  -- the Completed line's own text, and the subscribe call gems make that receives the log's events (lib/rusp/provided/active_support.rb)

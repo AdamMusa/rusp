@@ -191,12 +191,16 @@ value = Rusp.instrument("payment.charge", amount: 5) { gateway.charge }
   propagate.
 * Built-in events, published only while someone listens:
   `"http.request"` (method, path, status, duration_ms) and `"sql.query"`
-  (sql, duration_ms). A failing subscriber of these is logged, never
-  breaks the request or query.
-* `Rusp::LogSubscriber.attach(sql: true, requests: false)` logs them. SQL
-  is logged by default in development (`RUSP_LOG_SQL=0` turns it off,
-  `RUSP_LOG_SQL=1` on in any environment); the framework's own tables
-  (`rusp_jobs`, ...) are not logged.
+  (sql, duration_ms), and Rails' instrumentation events
+  (`"process_action.action_controller"`, `"sql.active_record"`,
+  `"render_template.action_view"`, ...: [tooling.md](tooling.md#instrumentation-events)).
+  A failing subscriber of these is logged, never breaks the request or
+  query.
+* `Rusp::LogSubscriber.attach(sql: true, requests: false)` logs them as
+  one line each. SQL is logged by default in development, inside the
+  request's log lines ([tooling.md](tooling.md#request-logs);
+  `RUSP_LOG_SQL=0` turns it off, `RUSP_LOG_SQL=1` on in any environment);
+  the framework's own tables (`rusp_jobs`, ...) are not logged.
 
 ## Notifications
 
