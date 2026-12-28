@@ -220,7 +220,7 @@ class AdminFeatureTest < Minitest::Test
 
   def test_no_runtime_metaprogramming_in_the_admin
     files = Dir.glob(File.join(ROOT, "lib/rusp/admin/*.rb"))
-    assert_equal 3, files.size
+    assert_equal 4, files.size # admin, access (login, groups), controller, views
     files.each do |f|
       refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f)
       refute_match(/\b(Thread|Mutex|Monitor|Queue)\b|Process\.pid/, File.read(f, encoding: "UTF-8"), f)
