@@ -41,6 +41,7 @@ STAMP="$CC $FLAGS $(cksum < "$SRC")"
 if [ "$1" = "shared" ]; then
   case "$(uname -s)" in
     Darwin) SO="$OUT/librusp_sqlite3.dylib"; SOFLAGS="-dynamiclib -install_name @rpath/librusp_sqlite3.dylib" ;;
+    MINGW*|MSYS*) SO="$OUT/librusp_sqlite3.dll"; SOFLAGS="-shared" ;;
     *) SO="$OUT/librusp_sqlite3.so"; SOFLAGS="-shared -fPIC" ;;
   esac
   if [ -f "$SO" ] && [ "$(cat "$OUT/stamp.shared" 2>/dev/null)" = "$STAMP" ]; then

@@ -44,22 +44,24 @@ require "zlib"
 module RuspInstaller
   class Error < StandardError; end
 
-  PLATFORMS = %w[darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64].freeze
+  PLATFORMS = %w[darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64 windows-x86_64].freeze
 
-  # darwin-arm64, linux-x86_64, ... ("" for a machine there are no assets
-  # for: the Linux assets are built for glibc, so a musl system such as
-  # Alpine builds Spinel and the rusp command from source).
+  # darwin-arm64, linux-x86_64, windows-x86_64, ... ("" for a machine there
+  # are no assets for: the Linux assets are built for glibc, so a musl
+  # system such as Alpine builds Spinel and the rusp command from source;
+  # windows is a Windows Ruby, RubyInstaller's or MSYS2's, not Cygwin's).
   def self.platform
     os = RbConfig::CONFIG["host_os"].to_s
     cpu = RbConfig::CONFIG["host_cpu"].to_s
     os = if os.include?("darwin") then "darwin"
          elsif os.include?("musl") then ""
          elsif os.include?("linux") then "linux"
+         elsif os.include?("mingw") || os.include?("mswin") then "windows"
          else ""
          end
     cpu = case cpu
           when "arm64", "aarch64" then "arm64"
-          when "x86_64", "amd64" then "x86_64"
+          when "x86_64", "amd64", "x64" then "x86_64"
           else ""
           end
     os.empty? || cpu.empty? ? "" : "#{os}-#{cpu}"

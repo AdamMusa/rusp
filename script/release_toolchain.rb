@@ -67,13 +67,17 @@ end
 ReleaseChecks.spinel_pin!(ROOT, VERSION, "release_toolchain")
 PLATFORM = RuspInstaller.platform
 abort "release_toolchain: no assets for this platform (#{RUBY_PLATFORM})" if PLATFORM.empty?
+# Windows: programs are .exe, and the archive holds no links (making one
+# there needs a privilege a user may not have): each is the file it names.
+WINDOWS = PLATFORM.start_with?("windows")
+def exe(name) = WINDOWS ? "#{name}.exe" : name
 OUT = File.expand_path(opts["out"])
 FileUtils.mkdir_p(OUT)
 spinel_dir = opts["spinel"].to_s.empty? ? "" : File.expand_path(opts["spinel"])
 need_spinel = !opts["no-spinel"] || !opts["no-cli"]
 if need_spinel
-  abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless File.executable?(File.join(spinel_dir, "spinel"))
-  have = `#{File.join(spinel_dir, "spinel")} -v`[/\(([0-9a-f]+)\)/, 1].to_s
+  abort "release_toolchain: --spinel DIR (a built Spinel checkout) is needed" unless File.executable?(File.join(spinel_dir, exe("spinel")))
+  have = IO.popen([File.join(spinel_dir, exe("spinel")), "-v"], &:read).to_s[/\(([0-9a-f]+)\)/, 1].to_s
   abort "release_toolchain: #{spinel_dir} is Spinel #{have}, not #{REV[0, 12]} (SPINEL_VERSION)" unless REV.start_with?(have) && !have.empty?
   origin = IO.popen(["git", "-C", spinel_dir, "remote", "get-url", "origin"], err: File::NULL, &:read).to_s.strip
   key = ->(u) { u.sub(%r{/+\z}, "").sub(/\.git\z/, "").downcase }
@@ -95,13 +99,13 @@ def tarball(out, entries)
           tar.add_symlink(name, path[1], 0o777)
           next
         end
-        st = File.lstat(path)
+        st = WINDOWS ? File.stat(path) : File.lstat(path)
         if st.symlink?
           tar.add_symlink(name, File.readlink(path), 0o777)
         elsif st.directory?
           tar.mkdir(name, 0o755)
         else
-          mode = (st.mode & 0o111).zero? ? 0o644 : 0o755
+          mode = (st.mode & 0o111).zero? && !name.end_with?(".exe") ? 0o644 : 0o755
           tar.add_file_simple(name, mode, st.size) { |io| File.open(path, "rb") { |src| IO.copy_stream(src, io) } }
         end
       end
@@ -171,7 +175,8 @@ unless opts["no-spinel"]
       keep << [rel, path]
     end
   end
-  %w[spinel LICENSE AUTHORS bin/spinel bin/fluxpinel include builtins packages fluxpinel/build fluxpinel/lib fluxpinel/deps/libs].each { |r| add.call(r) }
+  [exe("spinel"), "LICENSE", "AUTHORS", exe("bin/spinel"), exe("bin/fluxpinel"), "include", "builtins", "packages",
+   "fluxpinel/build", "fluxpinel/lib", "fluxpinel/deps/libs"].each { |r| add.call(r) }
   Dir.children(File.join(spinel_dir, "lib")).each do |c|
     next if c == "emscripten" || c == "pch" || c.include?("_mt") || c.include?("cext")
     add.call("lib/#{c}")
@@ -182,10 +187,16 @@ unless opts["no-spinel"]
   repo_file = File.join(repo_dir, ".rusp-repository")
   File.write(repo_file, "#{REPO}\n")
   keep << [".rusp-repository", repo_file] # where this Spinel is from (rusp check compares it with the pin)
-  if keep.none? { |n, _| n == "bin/fluxpinel" } && File.executable?(File.join(spinel_dir, "fluxpinel/build/fluxpinel"))
-    keep << ["bin/fluxpinel", [:link, "../fluxpinel/build/fluxpinel"]] # where Rusp and the installer look for it
+  flux = File.join(spinel_dir, exe("fluxpinel/build/fluxpinel"))
+  if keep.none? { |n, _| n == exe("bin/fluxpinel") } && File.executable?(flux)
+    # where Rusp and the installer look for it
+    keep << [exe("bin/fluxpinel"), WINDOWS ? flux : [:link, "../fluxpinel/build/fluxpinel"]]
   end
-  abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" unless keep.any? { |n, _| n == "bin/fluxpinel" }
+  if keep.none? { |n, _| n == exe("bin/fluxpinel") }
+    # (Windows: Fluxpinel is not ported yet; the development commands run a compiled build there)
+    abort "release_toolchain: #{spinel_dir} has no Fluxpinel (make fluxpinel)" unless WINDOWS
+    warn "release_toolchain: no Fluxpinel in #{spinel_dir}: the Windows Spinel goes without it"
+  end
   sp = tarball(File.join(OUT, "spinel-#{REV}-#{PLATFORM}.tar.gz"), keep)
   FileUtils.rm_rf(repo_dir)
   built << ["spinel", PLATFORM, record(sp)]
