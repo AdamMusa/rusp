@@ -27,11 +27,11 @@ end
 SKIP_REASON = File.executable?(RUSP) ? nil : "bin/rusp is not built (cli/build.sh)"
 
 if SKIP_REASON.nil?
-  out, st = rusp("new", "envapp", dir: WORK)
+  # No database (and so no authentication or admin, which keep their data
+  # in it): a smaller, faster build.
+  out, st = rusp("new", "envapp", "--skip-active-record", dir: WORK)
   raise "rusp new failed:\n#{out}" unless st.success?
   NEW_OUTPUT = out
-  # No database: a smaller, faster build.
-  FileUtils.rm_rf(File.join(APP, "app/models"))
   File.write(File.join(APP, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/env\", to: \"pages#env\"\nend\n")
   File.write(File.join(APP, "app/controllers/pages_controller.rb"), <<~RUBY)
     class PagesController < ApplicationController
