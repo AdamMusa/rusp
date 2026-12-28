@@ -220,13 +220,16 @@ module Rusp
 
     attr_accessor :status #: Integer
     attr_accessor :content_type #: String
+
     # @rbs @body: String
     # @rbs @scratch: bool
+
     # A body produced while it is written (lib/rusp/server/stream.rb): a
     # large file, a streaming action. nil for every other response.
     attr_accessor :stream #: Rusp::BodyStream?
     # @rbs @headers: Hash[String, String]?
     # @rbs @set_cookies: Array[String]?
+    # @rbs @rusp_body_apart: bool
 
     #: () -> void
     def initialize
@@ -237,6 +240,7 @@ module Rusp
       @headers = nil
       @set_cookies = nil
       @stream = nil
+      @rusp_body_apart = false
     end
 
     # The body. One rendered into the event loop's scratch buffer becomes a
@@ -399,7 +403,8 @@ module Rusp
       n = b.bytesize
       Escape.int_into(out, n)
       out << "\r\n\r\n"
-      out << b
+      out << b unless @rusp_body_apart
+      @rusp_body_apart = false
       true
     end
 
@@ -407,6 +412,18 @@ module Rusp
     def self.head_blocks(date)
       sec = $rusp_security_headers
       [CT_PLAIN, CT_JSON, CT_HTML].map { |t| "HTTP/1.1 200 OK\r\n" + date + sec + "Content-Type: " + t + "\r\nContent-Length: " }
+    end
+
+    # Leaves a large body out of the output buffer: the event loop sends it
+    # from its own bytes after the head (EventLoop#flush_apart), instead of
+    # copying it behind the head. Only for a response that has a body to
+    # send (not HEAD, not 204/304/1xx); true when the body is left out.
+    #: (Integer, bool) -> bool
+    def rusp_body_apart(min, head_only)
+      code = @status
+      return false if head_only || code == 204 || code == 304 || code < 200 || @body.bytesize < min
+      @rusp_body_apart = true
+      true
     end
 
     # Serializes the response straight onto the connection's output buffer:
@@ -454,7 +471,9 @@ module Rusp
         out << "Connection: close\r\n" unless keep_alive
         out << "\r\n"
       end
-      out << @body unless head_only || bodyless
+      apart = @rusp_body_apart
+      @rusp_body_apart = false # (once: a response written again carries its body)
+      out << @body unless head_only || bodyless || apart
       out
     end
 

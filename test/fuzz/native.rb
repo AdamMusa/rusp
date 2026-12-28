@@ -9,9 +9,14 @@
 #   pg      PGNative.rusp_pg_rows + the rusp_rr_* result store
 #           (a hostile PostgreSQL server or proxy)
 #   mysql   MyNative.rusp_my_cols / rusp_my_rows + rusp_rr_* (MySQL)
+#   ws      WsNative's frame parser and tables (WebSocket input, the
+#           subscriptions and streams it drives)
 #   escape  Escape's in-place writers (html, JSON strings, Escape.int_into)
 #   rsa     RSA's private operation (rusp_rsa_private: CRT, blinding, the
 #           check) on mutated keys, messages and blinding pairs
+#   params  ParamsNative.rusp_pa_build and the arena readers (request
+#           bodies and query strings decoded for Params)
+#   route   RouteNative.rusp_rt_match (request paths against a route trie)
 #
 #   ruby test/fuzz/native.rb                        # every target, FUZZ_NATIVE_ITERS each
 #   FUZZ_NATIVE_ITERS=5000000 FUZZ_SEED=7 ruby test/fuzz/native.rb pg mysql
@@ -26,8 +31,10 @@ DIR = File.join(ROOT, "build/fuzz/native")
 ITERS = (ENV["FUZZ_NATIVE_ITERS"] || 300_000).to_i
 # (each RSA input is a few private-key operations under ASan)
 RSA_ITERS = (ENV["FUZZ_NATIVE_RSA_ITERS"] || 1500).to_i
+# (each WebSocket input is a socket's whole life in chunks, up to 70 KB of frames)
+WS_ITERS = (ENV["FUZZ_NATIVE_WS_ITERS"] || 100_000).to_i
 SEED = (ENV["FUZZ_SEED"] || rand(1 << 30)).to_i
-TARGETS = ARGV.empty? ? %w[head cable pg mysql escape rsa] : ARGV.dup
+TARGETS = ARGV.empty? ? %w[head cable ws pg mysql escape rsa params route] : ARGV.dup
 $stdout.sync = true
 FileUtils.mkdir_p(DIR)
 
@@ -53,11 +60,19 @@ write_frag("frag_pg.c", fragment("gems/rusp_pg/postgresql.rb", "module PGNative"
 write_frag("frag_my.c", fragment("gems/rusp_mysql/mysql.rb", "module MyNative"))
 write_frag("frag_escape.c", fragment("lib/rusp/view/escape.rb"))
 write_frag("frag_rsa.c", fragment("lib/rusp/crypto/rsa.rb", "module RSA"))
+write_frag("frag_ws.c", fragment("lib/rusp/cable/sockets.rb", "module WsNative"))
+write_frag("frag_params.c", fragment("lib/rusp/server/params.rb", "module ParamsNative"))
+write_frag("frag_route.c", fragment("lib/rusp/routing/router.rb", "module RouteNative"))
 # The result store only (the rest of the SQLite binding needs sqlite3).
 sq = fragment("lib/rusp/record/adapters/sqlite.rb", "module SQLite")
 a = sq.index("typedef struct { int64_t v; int64_t off;") or abort("native fuzz: no rusp_rr_cell in sqlite.rb")
 b = sq.index("/* Cells appended straight to an output buffer") or abort("native fuzz: no end of rusp_rr_* in sqlite.rb")
-write_frag("frag_rr.c", "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\n" + sq[a...b])
+rr = sq[a...b]
+# (rusp_rr_capture copies a SQLite statement's row into a store: it needs
+# sqlite3, so the fragment leaves it out)
+c0 = rr.index("/* The query cache's rows (Record.rusp_rows_of)") or abort("native fuzz: no rusp_rr_capture in sqlite.rb")
+c1 = rr.index("/* Reads the store from its first row again") or abort("native fuzz: no rusp_rr_rewind in sqlite.rb")
+write_frag("frag_rr.c", "#include <stdint.h>\n#include <string.h>\n#include <stdlib.h>\n" + rr[0...c0] + rr[c1..])
 FileUtils.cp(File.join(__dir__, "native_harness.c"), DIR)
 
 # ---- seeds ---------------------------------------------------------------------
@@ -74,6 +89,26 @@ SEEDS["head"] = [
   "GET / HTTP/1.1\r\nX: a\nY: b\r\n\r\n", "GET / HTTP/1.1\r\nX: a\rY: b\r\n\r\n", "GET  /  HTTP/1.1 \r\nx:\r\n\r\n",
   "GET / HTTP/1.1\r\n" + (1..120).map { |i| "X-#{i}: #{i}\r\n" }.join + "\r\n",
   "GET /ws HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+]
+
+# byte 0: the body kind (0 none, 1 urlencoded, 2 JSON); byte 1: where the
+# body ends and the query string begins (a fraction of the rest)
+SEEDS["params"] = [
+  "\x02\xff{\"article\":{\"title\":\"Hi \\u00e9\\n\",\"body\":\"x\",\"author_id\":1,\"published\":true}}",
+  "\x02\xc0{\"a\":{\"b\":{\"c\":[1,2,{\"d\":null}]},\"e\":-0,\"f\":1.5e10,\"g\":\"\\ud83d\\ude00\"},\"a[b]\":2} /* c */page=3&q=a+b",
+  "\x02\xff{\"p\":{\"t\":1,\"x]\":2},\"p[t]\":3,\"\":{\"k\":\"v\"},\"d\":1,\"d\":2}",
+  "\x02\xff{\"a\":1,\"a\":{\"b\":1},\"n\":12345678901234567890123,\"s\":\"\\u0000null\"} // x",
+  "\x01\x80post%5Btitle%5D=Hi&post%5Btags%5D%5B%5D=1&post%5Btags%5D%5B%5D=2&x=%00null&&=&y=%E2%9C%93a=1&b=%zz&c",
+  "\x01\xffa=%ff&b=%C0%80&c=%ED%A0%80&d=%F4%90%80%80&e=+%2B+",
+  "\x00\x00page=3&per=20&sort[by]=name&sort[dir]=asc",
+  " application/json ; charset=utf-8",
+  "\x02\xff" + "{\"a\":" * 120 + "1" + "}" * 120
+]
+
+# byte 0: the verb; the rest: the path
+SEEDS["route"] = [
+  "\x00/posts/42", "\x00/posts/42/comments/7", "\x03/posts/42", "\x01/x", "\x00/files/a/b/c.txt", "\x00/a/1/b/2/c/3",
+  "\x05/posts/42/", "\x00//posts", "\x00/" + "a/" * 200, "\x07/posts/1", "\x08/posts/1"
 ]
 
 SEEDS["cable"] = [
@@ -165,6 +200,31 @@ SEEDS["mysql"] = [
   mys.([mycol("x", 253)], [bin_row(["\xfe".b + [0x7fff_ffff_ffff_fff0].pack("q<") + "12"])])
 ]
 
+# Client frames (masked), as a stock client sends them: messages, fragments,
+# control frames, the three length forms; then a few broken ones.
+def wsf(op, payload, fin: true, mask: true, key: [1, 2, 3, 4])
+  p = payload.b
+  n = p.bytesize
+  h = [(fin ? 0x80 : 0) | op].pack("C")
+  m = mask ? 0x80 : 0
+  h << (n < 126 ? [m | n].pack("C") : n < 65_536 ? [m | 126, n].pack("Cn") : [m | 127, n].pack("CQ>"))
+  return h + p unless mask
+  h + key.pack("C4") + p.bytes.each_with_index.map { |b, i| b ^ key[i % 4] }.pack("C*")
+end
+WS_MSG = "{\"command\":\"message\",\"identifier\":\"{\\\"channel\\\":\\\"A\\\"}\",\"data\":\"{\\\"action\\\":\\\"echo\\\",\\\"n\\\":1}\"}"
+SEEDS["ws"] = [
+  wsf(1, WS_MSG) * 3,
+  wsf(1, "x" * 200) + wsf(1, "y" * 70_000),
+  wsf(1, "{\"a\":", fin: false) + wsf(9, "ping") + wsf(0, "1}", fin: true) + wsf(10, ""),
+  wsf(2, "\x00\x01binary") + wsf(8, "\x03\xE8bye"),
+  wsf(1, "unmasked", mask: false),
+  wsf(0, "orphan continuation"),
+  wsf(9, "p" * 126),
+  wsf(1, "a", fin: false) + wsf(1, "b"),
+  "\x81\xFF\x00\x00\x00\x01\x00\x00\x00\x00".b,
+  wsf(1, "\xFF\xFE invalid utf-8".b) + wsf(1, "") + wsf(1, "z" * 125) + wsf(1, "q" * 126)
+]
+
 SEEDS["escape"] = [
   "plain ascii text without specials, long enough for the 16-byte loop",
   "<script>alert('x')</script> & \"quoted\" \u2028 line \u2029 sep",
@@ -208,7 +268,7 @@ FileUtils.rm_f(Dir.glob(File.join(DIR, "fail-*.bin")))
 TARGETS.each_with_index do |t, i|
   tlog = File.join(DIR, "#{t}.log")
   t0 = Time.now
-  ok = system(env, "./native_harness", t, (t == "rsa" ? RSA_ITERS : ITERS).to_s, (SEED + i * 7919).to_s, *Dir.glob("seeds/#{t}/*").sort, out: tlog, err: tlog)
+  ok = system(env, "./native_harness", t, (t == "rsa" ? RSA_ITERS : t == "ws" ? WS_ITERS : ITERS).to_s, (SEED + i * 7919).to_s, *Dir.glob("seeds/#{t}/*").sort, out: tlog, err: tlog)
   lines = File.read(tlog).lines
   puts "  #{lines.last.to_s.strip} (#{(Time.now - t0).round(1)}s)"
   bad = lines.grep(/ERROR|runtime error|FAILED CHECK|SUMMARY/)

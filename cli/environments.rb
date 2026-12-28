@@ -116,7 +116,7 @@ module RuspCLI
       i = j + 1
     end
     unless ignored.empty?
-      $stderr.puts "rusp: #{file}: settings Rusp does not use, commented out in the build: #{ignored.map { |x| x.split(" (").first }.uniq.join(", ")}"
+      warn_msg "#{file}: settings Rusp does not use, commented out in the build: #{ignored.map { |x| x.split(" (").first }.uniq.join(", ")}"
     end
     [out, moved]
   end
@@ -238,7 +238,7 @@ module RuspCLI
       svc = cfg["service"].to_s
       kind = { "Disk" => "disk", "S3" => "s3", "GCS" => "gcs", "AzureStorage" => "azure" }[svc]
       if kind.nil?
-        $stderr.puts "rusp: config/storage.yml: #{name}: service #{svc} is not one Rusp has (Disk, S3, GCS, AzureStorage); ignored"
+        warn_msg "config/storage.yml: #{name}: service #{svc} is not one Rusp has (Disk, S3, GCS, AzureStorage); ignored"
         next
       end
       vars = [""]
@@ -282,7 +282,7 @@ module RuspCLI
           when "async", "test", ""
             nil
           else
-            $stderr.puts "rusp: config/cable.yml: #{env}: adapter #{a} is not one Rusp has (async, redis, solid_cable); ignored"
+            warn_msg "config/cable.yml: #{env}: adapter #{a} is not one Rusp has (async, redis, solid_cable); ignored"
           end
         end
       end
@@ -606,7 +606,8 @@ module RuspCLI
     write("app/models/application_record.rb", "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
     # the database adapter gem (rusp new --database=postgresql|mysql; SQLite by default)
     family = gems_new_database_family
-    write("Gemfile", "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n")
+    write("Gemfile", "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n" \
+                     "\n# Tools for development, never in the release binary: rusp lint, reload on\n# save in rusp server, rusp console, rusp lsp (editors)." + NEW_APP_DEV_GROUP)
     write("config/database.yml", gems_database_yml(family, name)) unless family == "sqlite3"
     write("public/400.html", error_page(400, "The server cannot process the request due to a client error", "Please check the request and try again."))
     write("public/404.html", error_page(404, "The page you were looking for doesn't exist", "You may have mistyped the address or the page may have moved."))
@@ -620,7 +621,7 @@ module RuspCLI
     # encrypted credentials with a secret_key_base, as `rusp credentials:edit` makes them
     key = credentials_key(true)
     File.write("config/credentials.yml.enc", Rusp::Credentials.encrypt(CREDENTIALS_TEMPLATE + "secret_key_base: #{Rusp::Credentials.generate_key}#{Rusp::Credentials.generate_key}\n", key) + "\n")
-    say "      create  config/credentials.yml.enc"
+    status("create", "config/credentials.yml.enc")
     write_deploy_files(name)
   end
 

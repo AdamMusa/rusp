@@ -1,8 +1,9 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# Prepares a release of the rusp gem and of the database adapter gems
-# (gems/rusp_sqlite, rusp_pg, rusp_mysql) into pkg/. It never publishes: it prints the
+# Prepares a release of the rusp gem, the database adapter gems
+# (gems/rusp_sqlite, rusp_pg, rusp_mysql) and the development gems
+# (gems/rusp_lsp, rusp_linter, rusp_console) into pkg/. It never publishes: it prints the
 # commands to run by hand (they need the RubyGems account and its MFA device).
 #
 #   ruby script/release_gem.rb [VERSION] [--toolchain FILE] [--test]
@@ -18,7 +19,8 @@
 #          (installs it in a scratch GEM_HOME; needs Spinel).
 #
 # Also builds the first-party gems (gems/rusp_sqlite, rusp_pg, rusp_mysql,
-# rusp_lsp), versioned with rusp, into pkg/.
+# rusp_lsp, rusp_linter, rusp_console), versioned with
+# rusp, into pkg/.
 #
 # The gem is built from committed files only (rusp.gemspec lists them with
 # git ls-files), so the working tree must have no changes to tracked files.
@@ -111,9 +113,10 @@ end
 files = IO.popen(["tar", "-xOf", gem, "data.tar.gz"]) { |io| IO.popen(%w[tar -tzf -], in: io, &:read) }.lines.size
 puts "built      #{gem} (#{files} files, #{(File.size(gem) / 1024.0 / 1024).round(1)} MB)"
 
-# The first-party gems (gems/rusp_*: the database adapters and the language
-# server), versioned with rusp itself; rusp_hello is the example, not released.
-RELEASED_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql rusp_lsp]
+# The first-party gems (gems/rusp_*: the database adapters, the language
+# server and the development gems), versioned with rusp itself; rusp_hello
+# is the example, not released.
+RELEASED_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql rusp_lsp rusp_linter rusp_console]
 gems = [gem]
 RELEASED_GEMS.each do |g|
   out = File.expand_path("pkg/#{g}-#{version}.gem")

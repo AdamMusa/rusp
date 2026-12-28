@@ -1,0 +1,6 @@
+# rusp_linter: a development tool, used by the rusp command (cli/), not compiled into
+# the app: no `use` or `file` lines. `gem "rusp_linter"` in the Gemfile's development
+# group turns it on (cli/gems.rb gems_dev_tool).
+name linter
+summary rusp lint: problems found before a compile (Spinel, security, Rusp conventions)
+database no

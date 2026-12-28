@@ -13,6 +13,7 @@ module Rusp
       #include <sys/types.h>
       #include <sys/socket.h>
       #include <sys/ioctl.h>
+      #include <sys/uio.h>
       #include <netinet/in.h>
       #include <netinet/tcp.h>
       #include <arpa/inet.h>
@@ -131,7 +132,7 @@ module Rusp
 
       /* Nanoseconds this thread has spent waiting in rusp_wait: a loop's
          load is the rest of the wall clock (Rusp::Elastic). */
-      static uint64_t rusp_waited_ns = 0;
+      static _Thread_local uint64_t rusp_waited_ns = 0;
       static uint64_t rusp_mono_ns(void) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
@@ -296,6 +297,31 @@ module Rusp
         if (w >= 0) return (long)w;
         /* -3: the kernel is out of network buffers (mbufs) -- with 100,000+
            sockets busy on one machine it is; transient, so not an error. */
+        if (errno == ENOBUFS || errno == ENOMEM) return -3;
+        return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
+      }
+
+      /* Two byte runs with one call: a[aoff, alen) then b[boff, blen) (a
+         response's head in the output buffer, then its body from its own
+         String). Answers as rusp_write: bytes written, -1 try again later,
+         -3 out of network buffers, -2 error. */
+      long rusp_writev2(long fd, const char *a, long aoff, long alen, const char *b, long boff, long blen) {
+        if (aoff < 0 || alen < 0 || boff < 0 || blen < 0) return -2;
+        struct iovec v[2];
+        int n = 0;
+        if (alen > 0) { v[n].iov_base = (void *)(a + aoff); v[n].iov_len = (size_t)alen; n++; }
+        if (blen > 0) { v[n].iov_base = (void *)(b + boff); v[n].iov_len = (size_t)blen; n++; }
+        if (n == 0) return 0;
+      #ifdef MSG_NOSIGNAL
+        struct msghdr m;
+        memset(&m, 0, sizeof m);
+        m.msg_iov = v;
+        m.msg_iovlen = n;
+        ssize_t w = sendmsg((int)fd, &m, MSG_NOSIGNAL);
+      #else
+        ssize_t w = writev((int)fd, v, n);
+      #endif
+        if (w >= 0) return (long)w;
         if (errno == ENOBUFS || errno == ENOMEM) return -3;
         return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
       }
@@ -533,14 +559,24 @@ module Rusp
          made due and asked of the program's next safe point (a loop's
          back-edge), the way Spinel asks for one an allocation could not run
          -- never from inside this C call, where the caller's values are not
-         all rooted. */
+         all rooted.
+         sp_gc_bytes counts the whole heap, survivors included, and the
+         threshold is the survivors plus the room after them: "due" is the
+         share of that room used since the last collection
+         (rusp_gc_base: the heap right after it, kept by rusp_gc_retune).
+         Read against the whole heap, any worker whose survivors outweigh
+         the room was always half due, and collected at every idle moment
+         (with 20,000 parked requests, a 38 MB mark per request). */
       #ifdef SP_RUNTIME_H
       extern size_t sp_gc_bytes, sp_gc_threshold;
       extern volatile int sp_gc_poll_due, sp_sig_pending_flag;
       #endif
+      static size_t rusp_gc_base;
       long rusp_gc_due(long pct) {
       #ifdef SP_RUNTIME_H
-        return sp_gc_threshold > 0 && sp_gc_bytes * 100 >= sp_gc_threshold * (size_t)pct;
+        size_t base = rusp_gc_base < sp_gc_threshold ? rusp_gc_base : 0;
+        size_t used = sp_gc_bytes > base ? sp_gc_bytes - base : 0;
+        return sp_gc_threshold > 0 && used * 100 >= (sp_gc_threshold - base) * (size_t)pct;
       #else
         return 0;
       #endif
@@ -592,6 +628,7 @@ module Rusp
       static void rusp_gc_retune(size_t before) {
         if (rusp_gc_prev_retune) rusp_gc_prev_retune(before);
         size_t live = sp_gc_bytes;
+        rusp_gc_base = live;
         size_t room = live / 100 * rusp_gc_pct;
         if (room < rusp_gc_head_bytes) room = rusp_gc_head_bytes;
         size_t cap = live + room;
@@ -721,6 +758,13 @@ module Rusp
         return (long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
       }
 
+      /* Microseconds of the monotonic clock: statement timings (DB.sql_ran)
+         without a Time object per statement. */
+      long rusp_now_us(void) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (long)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
+      }
+
       /* Signals, handled in C: TERM/INT ask for a graceful stop, HUP for a
          zero-downtime reload, PIPE is ignored. The handlers only set a
          flag the loops read. (A Ruby `trap` anywhere in the program makes
@@ -751,6 +795,7 @@ module Rusp
     ffi_func :rusp_accept_batch, [:long, :long, :ptr, :long], :long
     ffi_func :rusp_read, [:long, :ptr, :long], :long
     ffi_func :rusp_write, [:long, :str, :long, :long], :long
+    ffi_func :rusp_writev2, [:long, :str, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
     ffi_func :rusp_unsent, [:long], :long
@@ -774,6 +819,7 @@ module Rusp
     ffi_func :rusp_text_open, [], :long
     ffi_func :rusp_text_release, [], :long
     ffi_func :rusp_now_ms, [], :long
+    ffi_func :rusp_now_us, [], :long
     ffi_func :rusp_waited_us, [], :long
     ffi_func :rusp_malloc_release, [], :long
     ffi_func :rusp_signals_install, [], :long

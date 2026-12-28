@@ -308,41 +308,35 @@ module Rusp
       transmit({ "type" => "presence_state", "state" => Presence.list(stream) })
     end
 
-    # The server calls rusp_setup, then subscribed, then rejected?; and
-    # rusp_perform for actions. Presence.track called meanwhile belongs
-    # to this subscription.
-    alias rusp_setup_without_presence rusp_setup
-    #: (Rusp::CableConnection, Rusp::CableIdent) -> void
-    def rusp_setup(connection, ident)
-      rusp_setup_without_presence(connection, ident)
-      $rusp_presence_channel = self
+    # Presence.track called while `subscribed` runs, or an action, belongs
+    # to this subscription; its entries are untracked when the
+    # subscription ends. The cable calls rusp_subscription once per
+    # subscription step (Channel::SUB_SETUP, SUB_READY, SUB_END), never per
+    # message; an action is rusp_perform, cable.rb's wrapper around the
+    # channel's generated rusp_perform_action, redefined here so the
+    # per-message path of an app without presence stays as it is.
+    #: (Integer) -> void
+    def rusp_subscription(step)
+      if step == SUB_SETUP
+        $rusp_presence_channel = self
+      elsif step == SUB_READY
+        $rusp_presence_channel = nil
+      else
+        refs = @rusp_presence_refs
+        return if refs.nil? || refs.empty?
+        @rusp_presence_refs = nil
+        refs.each { |ref| Presence.untrack_ref(ref) }
+      end
     end
 
-    alias rusp_rejected_without_presence rejected?
-    #: () -> bool
-    def rejected?
-      $rusp_presence_channel = nil
-      rusp_rejected_without_presence
-    end
-
-    alias rusp_perform_without_presence rusp_perform
     #: (String, Hash[String, untyped]) -> void
     def rusp_perform(action, data)
       $rusp_presence_channel = self
       begin
-        rusp_perform_without_presence(action, data)
+        rusp_perform_action(action, data)
       ensure
         $rusp_presence_channel = nil
       end
-    end
-
-    alias rusp_stop_streams_without_presence stop_all_streams
-    def stop_all_streams
-      rusp_stop_streams_without_presence
-      refs = @rusp_presence_refs
-      return if refs.nil? || refs.empty?
-      @rusp_presence_refs = nil
-      refs.each { |ref| Presence.untrack_ref(ref) }
     end
   end
 end

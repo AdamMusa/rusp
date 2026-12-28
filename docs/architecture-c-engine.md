@@ -309,6 +309,28 @@ effort × risk.
 | 7 | Event loop and HTTP framing in C: `readable`/`process`/`flush`/`tick`, `Parser#parse`, `Response#write_to`; Request and Response stay Ruby objects that C fills | ≈ -140 KB (≈210 KB of Ruby becomes ≈60-70 KB of C, at `d9716aa`'s ratio) | 0 to -1 | hello `/users/42` ≈ -2.5k to -3.5k of 17-19k (≈ -15 to -20%: the loop and HTTP Ruby code is ≈24%, and C is not free); page and CRUD ≈ -2 to -5% | L | H |
 | 8 | The rest of the supervisor (fork, placement, reexec) after `d9716aa` | ≈ -50 to -70 KB | 0 | 0 per request | M | M |
 
+**Moves 2-5 landed** (2026-12-26, measured as above: worker instructions
+per request, median of 5 × 1,000, each pair run back to back; objects from
+the allocation report):
+
+| Move | Route | instructions/req before → after | objects/req before → after |
+|---|---|--:|--:|
+| 2 | CRUD `POST /articles` (depth 1) | 675,663 → 624,464 (-7.6%) | 299.5 → 154.0 |
+| 2 + 3 | CRUD `GET /articles?page=3` (depth 16) | 237,479 → 227,754 (-4.1%) | 24.3 → 21.2 |
+| 3 | CRUD `GET /articles/42` (depth 16) | 71,317 → 61,350 (-14.0%) | 31.3 → 31.2 |
+| 3 | page `/rooms/1` (depth 16) | 345,438 → 330,583 (-4.3%) | 34.2 → 34.2 |
+| 4 | page `/rooms/1` (depth 1, median of 3 runs) | 399,729 → 392,940 (-1.7%) | 34.2 → 34.2 |
+| 4 | page `/rooms/1` (depth 16) | 333,827 → 332,371 (-0.4%) | 34.2 → 34.2 |
+| 5 | hello `/users/42` (depth 16, median of 3 runs) | 19,418 → 18,649 (-4.0%) | 11.3 → 9.2 |
+| 5 | page `/rooms/1` (depth 16) | 332,613 → 328,506 (-1.2%) | 34.2 → 32.2 |
+
+Move 4's copy is cheap in instructions (a vectorized `memmove`); what the
+profile showed as 6% is memory traffic, which the instruction counter does
+not see. Pipelined, only the last body of a pass's output goes out apart.
+The binaries grew: hello 2,575,112 → 2,624,728 bytes, page 7,275,176 →
+7,357,880 (the Ruby decoder stays, for `to_h`, iteration and the inputs C
+declines; the 8-part split moves these by tens of KB from build to build).
+
 Already C or not on these paths, so no move is listed for them: gzip
 (compressed once per cached page), telemetry counters (one predicted
 branch when off), timers (in the loop's `tick`), WebSocket frame scanning,
@@ -341,6 +363,38 @@ today, and it scales with the number of models. Risk: record semantics
 SQLite, PostgreSQL and MySQL). The data-layer owner should do it with the
 parity suites.
 
+**Done.** Record's inherited class methods (`find`, `find_one`,
+`load_records`, `load_rows`, `create`, `create!`, `update`, `update!`,
+`destroy`, `columns_hash`, `table_info`) now hand `self` to one method of
+Record (`rusp_find_in`, `rusp_load_records_of`, `rusp_rows_of`,
+`rusp_read_rows`, ...), so the row loop is compiled once; per model
+there remain `rusp_blank`, `rusp_new` and the generated `rusp_fill_cols`,
+and `TableInfo` is the per-class table the loop reads. A class value's own `new` is never called from the
+shared code: Spinel dispatches it over every class of the program, which
+doubled the binary in a first attempt. An INSERT ... RETURNING fills the
+saved record itself. The query cache keeps its rows in the C row store
+(`rusp_rr_capture`), and a cached answer is read by the same loop. With
+the typing fixes that followed (typed constant tables, class-valued
+returns), measured the same way as above, before -> after:
+
+| | page | CRUD | hello |
+|---|--:|--:|--:|
+| binary | 7,275,208 -> 6,895,272 | 7,258,616 -> 6,944,808 | 2,641,768 (unchanged) |
+| `__text` | 6,427,860 -> 6,067,120 | 6,400,764 -> 6,110,380 | |
+
+| Route | instructions/req | objects/req |
+|---|--:|--:|
+| page `/rooms/1` (depth 16) | 371k -> 365k | 34.2 -> 31.2 |
+| page `/rooms/1/messages.json` | 366k -> 362k | 40.3 -> 37.2 |
+| CRUD `GET /articles/42` | 98.9k -> 95.5k | 31.4 -> 28.2 |
+| CRUD `GET /articles?page=3` | 265k -> 253k | 24.3 -> 24.2 |
+| CRUD `POST /articles` (depth 1) | 909k -> 873k | 299.8 -> 293.1 |
+
+Typing the return of `Record.all` as a Relation was tried and left out:
+it lets the C compiler inline the Relation methods into each of the ~60
+class-side delegators (`where`, `order`, ...), 116 KB more `__text` in
+CRUD for no measurable gain.
+
 ### 2. `Params` decoded in C
 
 `POST /articles` makes 299 objects. The attributed part: `Params.flatten_json`
@@ -363,6 +417,18 @@ Gain: about 100-150 objects and ≈7% of a JSON write. Every form post and
 query string benefits too: CRUD index's `parse_query` makes 2 objects per
 request.
 
+*Done:* `Rusp::ParamsNative` (`server/params.rb`) decodes the body and the
+query string into an arena (a binary String the `Params` owns) on the
+first read; `[]`, `key?`, `fetch`, `require`, `permit` and `expect` read
+single values out of it, and `require` is a view under a prefix. Anything
+that needs the whole table builds it with the Ruby decoder, as before. C
+declines (and Ruby decodes) whatever it does not decode exactly as Ruby
+does: malformed JSON, an object member repeated with an object value, a
+top-level value that is not an object, invalid UTF-8 in a form field, or
+more than `RUSP_MAX_PARAMS` entries. Fuzzed by `params` (ASan, in
+`native.rb`) and by `params-json` / `params-form` in `parsers.rb`, which
+compare every value and every `require` table with the Ruby decoder's.
+
 ### 3. One read transaction per pass
 
 C and Rust run each request's statements under one lock. Rusp's SQLite
@@ -375,6 +441,14 @@ it. This is C (the fragment in `record/adapters/sqlite.rb`) and Ruby glue
 in the loop's pass hooks (`$rusp_in_pass`, which the group commit already
 uses).
 
+*Done:* the per-request snapshot of a GET (`DB.request_begin`) now
+outlives the request inside an event loop's pass (`$rusp_read_pass`,
+single-threaded workers): the loop ends it (`Rusp.read_end`) before it
+reads a socket (`EventLoop#before_read`) and when the pass ends, so
+pipelined requests from one read share it and no request runs on a
+snapshot older than its own arrival. Writes, transactions and `execute`
+end it first, as they did.
+
 ### 4. No copy of the body
 
 The page's 22.5 KB body goes from the template's scratch String into the
@@ -383,6 +457,12 @@ the response is the only one in a pass's output (unpipelined, or the last
 one), `rusp_write_all` can take two pieces, head and body, and `writev`
 them. The network agent owns this.
 
+*Done:* a body of 8 KB or more is left out of the output buffer
+(`Response#rusp_body_apart`) and `EventLoop#flush_apart` writes head and
+body with one `writev` (`Native.rusp_writev2`). Another answer behind it,
+held answers (group commit) or a socket that stops taking bytes copy what
+is left into the buffer, as before.
+
 ### 5. Route matching from C
 
 Matching is 4.7 KB of code and ≈5% of hello `/users/42`, but each dynamic
@@ -390,6 +470,13 @@ route allocates the value Array, the params Hash and its copy. A C trie
 over the path bytes can return segment offsets, so that `params[:id]`
 slices only what is read. The DSL that builds the trie stays Ruby, and the
 trie is built at boot as it is now.
+
+*Done:* `Rusp::RouteNative` (`routing/router.rb`) holds a copy of the trie
+(built at the first dynamic match) and answers the leaf and the segments'
+offsets; the request keeps up to two of them and `Request#rusp_path_param`
+slices one when it is read. Routes with segment constraints, more than two
+segments or request constraints get the Hash as before. Fuzzed by `route`
+(ASan) and, against `Router#walk`, by `route` in `parsers.rb`.
 
 ### 6. One record's JSON from the row
 
@@ -609,10 +696,9 @@ returning typed values. Today's glue that is too thick for that:
   * `rusp_waited_ns` (`server/native.rb:127`; its comment says "this
     thread").
 
-  Threads are opt-in, and the default is one loop per process. These
-  should become `_Thread_local` (or per handle) before anyone relies on
-  `RUSP_THREADS`. They are reported here, not changed, because those files
-  are other agents' areas now.
+  Threads are opt-in, and the default is one loop per process. All three
+  are `_Thread_local` now (with the rest of telemetry's per-request trace
+  state and its result buffer).
 
 ### Fuzzing and tests
 
@@ -622,7 +708,7 @@ returning typed values. Today's glue that is too thick for that:
   `.rb`, compiles it alone with ASan and UBSan, and copies every input
   into a heap buffer of exactly its size, so a one-byte over-read is
   caught. Inside the server, that over-read would land in a larger Spinel
-  buffer and go unnoticed. Today's targets: `head`, `cable`, `pg`,
+  buffer and go unnoticed. Today's targets: `head`, `cable`, `ws`, `pg`, `params`, `route`,
   `mysql`, `escape`, `rsa` (and `test/fuzz/image.rb` for the image codec).
 * **Each target checks results, not only crashes:**
   * against the Ruby or reference implementation it replaces (`head`
