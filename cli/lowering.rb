@@ -295,6 +295,7 @@ module RuspCLI
         src = File.read(f)
         blocks = lower_controller_blocks(src, cb_key(f)) # a concern's callbacks given as blocks
         blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
+        blocks = lower_mattr(blocks) if blocks.match?(/^\s*(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_openssl(blocks) if ossl
         next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || src.include?("initializer") || blocks != src
         if defined.empty?
@@ -417,6 +418,49 @@ module RuspCLI
   # instance: ActiveSupport::CurrentAttributes.instance). Adds the class to
   # `classes`.
   #: (String, Array[String]) -> String
+  # `mattr_accessor :a, :b` (and mattr_reader / mattr_writer, cattr_*, with
+  # `default:`) in a module or class body: on the same line, the class
+  # variables and their readers and writers -- on the module and, unless
+  # `instance_reader: false` / `instance_writer: false` (or instance_accessor:
+  # false), on its instances. ActiveSupport defines them by name at run time.
+  #: (String) -> String
+  def self.lower_mattr(src)
+    out = +""
+    src.each_line do |raw|
+      code = gen_strip_comment(raw.chomp)
+      m = code.match(/\A(\s*)(mattr|cattr)_(accessor|reader|writer)\s*\(?\s*(.*?)\)?\s*\z/)
+      if m.nil? || code.include?(" do") || code.include?("{")
+        out << raw
+        next
+      end
+      ind = m[1].to_s
+      kind = m[3].to_s
+      args = m[4].to_s
+      names = args.scan(/(?:\A|,)\s*:(\w+)/).map { |x| x[0].to_s }
+      if names.empty?
+        out << raw
+        next
+      end
+      default = args[/\bdefault:\s*(.+?)\s*(?:,\s*\w+:|\z)/, 1]
+      no_ir = args.match?(/\binstance_(reader|accessor):\s*false/)
+      no_iw = args.match?(/\binstance_(writer|accessor):\s*false/)
+      parts = [""].first(0)
+      names.each do |n|
+        parts << "@@#{n} = #{default.nil? ? "nil" : default}"
+        if kind != "writer"
+          parts << "def self.#{n} = @@#{n}"
+          parts << "def #{n} = @@#{n}" unless no_ir
+        end
+        if kind != "reader"
+          parts << "def self.#{n}=(v); @@#{n} = v; end"
+          parts << "def #{n}=(v); @@#{n} = v; end" unless no_iw
+        end
+      end
+      out << ind << parts.join("; ") << "\n"
+    end
+    out
+  end
+
   def self.lower_current_attributes(src, classes)
     lines = src.lines
     nest = lower_nesting(lines)

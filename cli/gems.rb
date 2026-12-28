@@ -1349,6 +1349,12 @@ module RuspCLI
           next if def_indent >= 0 && fd[1].start_with?("include/prepend/extend of a module named by an expression")
           # `base.include M` in a module's included/extended/inherited hook: Spinel places it where the hook fires
           next if def_indent >= 0 && GEMS_MIXIN_HOOKS.include?(def_name) && fd[1].match?(/\A(include\/prepend on a class held in a variable|extend on an object)/)
+          if def_indent >= 0 && fd[0] == "refused" && fd[1].match?(/\A(Class\.new with a superclass only the run time knows|include\/prepend on a class held in a variable)/)
+            # (in a method body: Spinel refuses it only where a call may run
+            # it -- a gem's helper the app never calls compiles)
+            owner.checks << "#{rel}:#{n}  #{fd[1].sub(/ \(the ancestor chain.*\z/, "")} in a method body: Spinel refuses it where a call may run it"
+            next
+          end
           if def_indent >= 0 && fd[0] == "refused" && fd[1].match?(/\A(require|require_relative|load|autoload) of a path computed at run time/)
             owner.checks << "#{rel}:#{n}  #{fd[1].sub(/: Rusp refuses.*\z/, "")} in a method body: compiles; the call raises LoadError where it runs"
             next
@@ -1437,7 +1443,7 @@ module RuspCLI
         next
       end
       if g.origin == "provided"
-        why = GEMS_RUSP_OWN.find { |r| r[0] == g.name }.to_a[1].to_s
+        why = GEMS_RUSP_PROVIDED.find { |r| r[0] == g.name }.to_a[1].to_s
         say "  ok       #{g.name}#{grp}#{via}: provided by Rusp (its #{g.version} API): #{why}; the gem itself is not compiled"
         next
       end
