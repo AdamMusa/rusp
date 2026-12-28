@@ -684,14 +684,21 @@ and as a stream; a form validated on each change):
 
 | view | server | update bytes | event bytes | mount bytes | instructions/event | p50 µs |
 |---|---|---:|---:|---:|---:|---:|
-| counter | Rusp | 67 | 28 | 240 | 86k | 94 |
-| counter | Phoenix LiveView | 93 | 85 | 300 | 223k | 140 |
-| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.8M | 496 |
-| rows (loop) | Phoenix LiveView | 121 | 94 | 49,846 | 6.4M | 1,455 |
-| rows (stream) | Rusp | 123 | 44 | 35,919 | 112k | 109 |
-| rows (stream) | Phoenix LiveView | 204 | 94 | 88,769 | 494k | 248 |
-| form | Rusp | 89 | 82 | 360 | 234k | 224 |
-| form | Phoenix LiveView | 318 | 166 | 479 | 685k | 323 |
+| counter | Rusp | 67 | 28 | 240 | 101k | 110 |
+| counter | Phoenix LiveView | 93 | 85 | 300 | 379k | 281 |
+| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.76M | 473 |
+| rows (loop) | Phoenix LiveView | 121 | 94 | 49,846 | 6.37M | 1,946 |
+| rows (stream) | Rusp | 123 | 44 | 35,919 | 110k | 98 |
+| rows (stream) | Phoenix LiveView | 204 | 94 | 88,769 | 422k | 246 |
+| form | Rusp | 89 | 82 | 360 | 227k | 167 |
+| form | Phoenix LiveView | 318 | 166 | 479 | 538k | 330 |
+
+Server memory per connected counter, measured as the growth from 5,000 to
+10,000 connected views: Rusp 1,340 bytes, Phoenix LiveView 7,373 bytes.
+A view holds its assigns, a hash per slot of its last render and the set
+of statics its client has; the statics themselves are constants of the
+program, and the socket's upgrade request is rebuilt only when the view
+asks for it.
 
 A loop re-renders all its items to find the ones that changed (one hash
 per item; an unchanged item costs no more); a stream renders only what

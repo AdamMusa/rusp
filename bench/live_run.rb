@@ -332,14 +332,22 @@ def cell(s, pid, view)
     ins: (i1 - i0) / EVENTS, p50: median(lat), p99: pct(lat, 0.99) }
 end
 
-# CONNS counters joined at once -> server memory per connected view.
+# CONNS counters joined at once -> server memory per connected view: the
+# growth from CONNS/2 to CONNS connections, so what a server allocates once
+# (per worker, per pool) on its first connections is not counted per view.
 def memory(s, pid)
   klass = CLIENTS[s[:name]]
   page = klass.page(s[:port], "/counter")
-  sleep 1
-  base = rss_kb(tree(pid))
   conns = []
-  CONNS.times do
+  half = CONNS / 2
+  half.times do
+    c = klass.new(s[:port], page)
+    c.join
+    conns << c
+  end
+  sleep 2
+  mid = rss_kb(tree(pid))
+  (CONNS - half).times do
     c = klass.new(s[:port], page)
     c.join
     conns << c
@@ -347,7 +355,7 @@ def memory(s, pid)
   sleep 2
   full = rss_kb(tree(pid))
   conns.each(&:close)
-  ((full - base) * 1024.0 / CONNS).round
+  ((full - mid) * 1024.0 / (CONNS - half)).round
 end
 
 results = Hash.new { |h, k| h[k] = Hash.new { |h2, k2| h2[k2] = [] } }
@@ -358,8 +366,13 @@ ROUNDS.times do |r|
     VIEWS.each do |view|
       results[[s[:name], view]][:runs] << cell(s, pid, view)
     end
-    results[[s[:name], "memory"]][:runs] << memory(s, pid) if CONNS > 0
     stop(pid)
+    if CONNS > 0
+      # on a fresh server: memory the views above freed would be reused
+      pid = start(s)
+      results[[s[:name], "memory"]][:runs] << memory(s, pid)
+      stop(pid)
+    end
     $stderr.puts "round #{r + 1}: #{s[:name]} done"
   end
 end
