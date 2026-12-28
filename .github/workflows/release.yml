@@ -30,8 +30,6 @@ permissions:
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
-  # TEMPORARY, for dry runs before the fork tags the pin; removed before the release
-  RUSP_RELEASE_UNCHECKED: "1"
 
 jobs:
   assets:
