@@ -5931,6 +5931,12 @@ module RuspCLI
     # (Release builds only: an incremental build compiles its units with
     # -c, where clang warns that the linker flag is unused.)
     argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
+    # Linux before glibc 2.34 (AlmaLinux 8 has 2.28) keeps pthread_create,
+    # pthread_once and the rest in libpthread, which Spinel links only with
+    # its threaded runtime; Rusp's own C calls them in an app without
+    # threads too (the gzip CRC table, bcrypt's hashing threads). On a
+    # later glibc the library is an empty stub.
+    argv << "--link" << "-lpthread" if linux? && !$rusp_cli_check
     # (what detection turned off, for rusp build --report)
     $rusp_cli_folded = [""].first(0)
     argv.each { |a| $rusp_cli_folded << a.delete_suffix("=false") if a.start_with?("RUSP_") && a.end_with?("=false") }
@@ -5958,6 +5964,10 @@ module RuspCLI
 
   def self.darwin?
     capture(["uname", "-s"]).strip == "Darwin"
+  end
+
+  def self.linux?
+    capture(["uname", "-s"]).strip == "Linux"
   end
 
   # Does any file the program loads register a WebSocket endpoint? Asks
