@@ -1072,10 +1072,22 @@ same run: startup 12.5 / 46.2 ms (Rust 8.0 / 11.2), idle 3.5 / 3.4 MB
 (Rust 2.8), 15 s after the load 1.3 / 1.3 MB (Rust 4.1 / 4.5). The first
 request after 8 s of quiet: median 4.5 ms (Ruby master 5.6 ms).
 
-Next on the list, each 0.1-0.2 M of the first child's top-level code:
-the built-in English translations stored one by one into the I18n table
-(93 entries), and the status-code tables built as hashes at load
-(`STATUS_CODES`, `REASONS`), which `case` expressions would make free.
+The status-code tables are `case` expressions now (`Rusp.status_code`,
+`Rusp.reason_phrase`): two hashes of ~47 entries were built at each
+process's load.
+
+**The milliseconds before the first answer** (wall-clock marks in a
+probe build, under a load average of ~80): the first child handed off,
+then waited while the master read the hand-off, applied the environment,
+built the tree, launched worker 0 and logged: 10.5 and 18 ms of two traced
+starts. It waited only for a "go" the master sends once that is done;
+without a database step to run first nothing is decided there, so the
+first child now goes on as soon as it has handed off. The listener is
+open (and the kernel queues connections) from before the hand-off; what
+remains on the way to the first answer is the fork, then the boot in the
+first child. Time to the first 200 (a C client spawning the binary and
+retrying at once; 32 starts each, interleaved, load average ~190): Rusp
+median 12.7 ms (p25 9.4), Rust 9.2 ms (p25 6.9).
 
 ### Spinel proposal: one body for an inherited class method that calls an override
 
