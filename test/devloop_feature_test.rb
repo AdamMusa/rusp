@@ -112,7 +112,7 @@ class DevLoopTest < Minitest::Test
   def test_c_pages_carry_the_client_and_the_endpoint_is_quiet
     r = get("/blogs")
     assert_equal "200", r.code
-    assert_match(%r{<script src="/rusp/dev/live.js"[^>]* data-boot="[^"]+"}, r.body)
+    assert_match(%r{<script id="rusp-live" data-turbo-permanent src="/rusp/dev/live.js"[^>]* data-boot="[^"]+"}, r.body)
     before = File.read(LOG).scan("/rusp/dev/live").size
     s = live
     assert s["boot"].is_a?(String) && !s["boot"].empty?
@@ -197,7 +197,7 @@ class DevLoopTest < Minitest::Test
     csp = r["content-security-policy"].to_s
     nonce = csp[/'nonce-([^']+)'/, 1]
     assert nonce, csp
-    assert_match(%r{<script src="/rusp/dev/live.js" nonce="#{Regexp.escape(nonce)}"}, r.body)
+    assert_match(%r{<script id="rusp-live" data-turbo-permanent src="/rusp/dev/live.js" nonce="#{Regexp.escape(nonce)}"}, r.body)
   ensure
     File.delete(init) if init && File.exist?(init)
   end
@@ -216,5 +216,22 @@ class DevLoopTest < Minitest::Test
     File.write(CONTROLLER, GOOD)
     wait_for("the method restored", 30) { !get("/blogs/new").body.include?("patched in place") }
   end
-end
 
+  # In a browser: a Turbo visit keeps one live-reload client (its script
+  # is kept by the visit), and an edit of the template on screen after
+  # the visit still reaches the page (test/browser/live_reload.mjs).
+  def test_j_live_reload_after_a_turbo_visit
+    node = `command -v node`.strip
+    skip "no node" if node.empty?
+    edit = File.join(APP, "app/views/blogs/new.html.erb")
+    original = File.read(edit)
+    out, st = Open3.capture2e(node, File.join(ROOT, "test/browser/live_reload.mjs"), "--url", "http://127.0.0.1:#{PORT}",
+                              "--from", "/blogs", "--link", "a[href=\"/blogs/new\"]", "--to", "/blogs/new", "--edit", edit)
+    out = out.force_encoding(Encoding::UTF_8).scrub
+    skip out.strip if st.exitstatus == 2
+    assert st.success?, out
+    assert_match "PASS", out
+  ensure
+    File.write(edit, original) if edit && original
+  end
+end

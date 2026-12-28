@@ -186,6 +186,11 @@ module Rusp
 
     CLIENT_JS = <<~JS
       (function () {
+        // One client per tab: a Turbo visit keeps this script's element
+        // (data-turbo-permanent), and a page that runs it again (a visit
+        // without Turbo's permanence, a morph) finds the loop running.
+        if (window.RuspLive) return;
+        window.RuspLive = { loops: 1 };
         var me = document.currentScript, d = me ? me.dataset : {};
         var boot = d.boot || "", state = d.state || "", change = d.change || "";
         var key = "rusp-live-scroll:" + location.pathname + location.search;
@@ -294,7 +299,7 @@ module Rusp
         nonce = SecureRandom.base64(16)
         r.headers[$rusp_csp_header] = $rusp_csp_nonce_policy.gsub("{{nonce}}", "nonce-" + nonce)
       end
-      "<script src=\"/rusp/dev/live.js\"#{nonce.empty? ? "" : " nonce=\"#{nonce}\""} data-boot=\"#{BOOT}\" " \
+      "<script id=\"rusp-live\" data-turbo-permanent src=\"/rusp/dev/live.js\"#{nonce.empty? ? "" : " nonce=\"#{nonce}\""} data-boot=\"#{BOOT}\" " \
         "data-state=\"#{Escape.html_copy(state)}\" data-change=\"#{Escape.html_copy(change)}\"></script>"
     end
 
