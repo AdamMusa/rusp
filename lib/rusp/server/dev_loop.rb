@@ -1,6 +1,6 @@
-# The development loop in the browser, for development builds only
-# (`rusp build` loads this file with peer.rb into `rusp server`'s sources and
-# `rusp build --dev`; a release build has none of it):
+# The development loop in the browser, under `rusp server` only (`rusp
+# build` loads this file with peer.rb into the sources `rusp server` runs on
+# the interpreter; a compiled build, release or `--dev`, has none of it):
 #
 # * An HTML request that raises gets the development error page: the
 #   exception, the app's file and line with the code around it, the
@@ -11,11 +11,13 @@
 #   gets that error on the same page, until the next change fixes it.
 # * With RUSP_LIVE_RELOAD=1 (what `rusp server` sets), every HTML page gets
 #   a small script (/rusp/dev/live.js, with the response's CSP nonce) that
-#   asks /rusp/dev/live twice a second and reloads the page, keeping its
-#   scroll position, when the app reloaded after a change, or when an
-#   error appeared or went away; a stylesheet-only change swaps the
-#   stylesheets without a reload; what the checks found (`Blog.ne`) shows
-#   in a small panel. Neither path writes a request log line.
+#   asks /rusp/dev/live several times a second and reloads the page,
+#   keeping its scroll position, when the app reloaded after a change, or
+#   when an error appeared or went away; a template edit puts the page
+#   rendered again in place and a stylesheet edit swaps the stylesheets,
+#   both without a reload or a restart (rusp/server/dev_reload); what the
+#   checks found (`Blog.ne`) shows in a small panel. Neither path writes a
+#   request log line.
 #
 # The state comes from tmp/rusp_dev/, written by `rusp server`
 # (cli/devloop.rb) and by the reload's boot check (Rusp.dev_reload_checked).
@@ -253,19 +255,28 @@ module Rusp
             el.appendChild(row);
           });
         }
-        function swapStyles() {
-          fetch(location.href, { cache: "no-store", credentials: "same-origin" }).then(function (r) { return r.text(); }).then(function (html) {
-            var doc = new DOMParser().parseFromString(html, "text/html");
-            var fresh = doc.querySelectorAll('link[rel="stylesheet"]');
-            var old = document.querySelectorAll('link[rel="stylesheet"]');
-            if (fresh.length !== old.length) return reload();
-            old.forEach(function (l, i) {
-              var n = document.createElement("link");
-              n.rel = "stylesheet"; n.href = fresh[i].href + (fresh[i].href.indexOf("?") < 0 ? "?" : "&") + "rusp_live=" + Date.now();
-              n.onload = function () { l.remove(); };
-              l.parentNode.insertBefore(n, l.nextSibling);
-            });
-          }).catch(reload);
+        // a stylesheet edit: the same stylesheets again (served from disk), no reload
+        function bumpStyles() {
+          document.querySelectorAll('link[rel="stylesheet"]').forEach(function (l) {
+            var u = new URL(l.href, location.href);
+            if (u.origin !== location.origin) return;
+            u.searchParams.set("rusp_live", Date.now());
+            var n = l.cloneNode(); n.href = u.toString();
+            n.onload = function () { l.remove(); };
+            l.parentNode.insertBefore(n, l.nextSibling);
+          });
+        }
+        // a template edit: the page rendered again and its body put in place
+        function morph() {
+          var x = window.scrollX, y = window.scrollY;
+          fetch(location.href, { cache: "no-store", credentials: "same-origin", headers: { Accept: "text/html" } })
+            .then(function (r) { if (!r.ok) throw r; return r.text(); })
+            .then(function (html) {
+              var doc = new DOMParser().parseFromString(html, "text/html");
+              if (doc.title) document.title = doc.title;
+              document.body.replaceWith(document.adoptNode(doc.body));
+              window.scrollTo(x, y);
+            }).catch(reload);
         }
         var down = false;
         function poll() {
@@ -274,13 +285,13 @@ module Rusp
             .then(function (s) {
               if (down) { down = false; badge(""); }
               if (s.state !== state) return reload();
-              if (s.boot !== boot) {
-                var css = / css$/.test(s.change) && s.change !== change;
-                boot = s.boot; change = s.change;
-                if (css) swapStyles(); else return reload();
-              }
+              var fresh = s.change !== change, kind = s.change.split(" ")[1] || "";
+              if (s.boot !== boot && !(fresh && (kind === "css" || kind === "view"))) return reload();
+              boot = s.boot; change = s.change;
+              if (fresh && kind === "css") bumpStyles();
+              if (fresh && kind === "view") morph();
               problems(s.problems || []);
-              setTimeout(poll, document.hidden ? 2000 : 500);
+              setTimeout(poll, document.hidden ? 2000 : 150);
             })
             .catch(function () {
               down = true; badge("Rusp: waiting for the server...");
@@ -349,11 +360,23 @@ module Rusp
     end
   end
 
+  # Under `rusp server` (the interpreter): edited templates loaded and
+  # stylesheets served from disk (rusp/server/dev_reload redefines it); a
+  # compiled development build answers nothing here.
+  #: (Rusp::Request) -> Rusp::Response?
+  def self.dev_hot(request)
+    nil
+  end
+
   class App
     alias_method :rusp_call_before_dev_loop, :call_unwatched
 
     def call_unwatched(request)
       path = request.path
+      if DevLoop.live?
+        hot = Rusp.dev_hot(request)
+        return hot unless hot.nil?
+      end
       if path.start_with?("/rusp/dev/") && Rusp.dev_client?(request)
         return DevLoop.response(200, "application/json", DevLoop.status_json) if path == "/rusp/dev/live"
         return DevLoop.response(200, "text/javascript; charset=utf-8", DevLoop::CLIENT_JS) if path == "/rusp/dev/live.js"

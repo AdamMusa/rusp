@@ -5,8 +5,9 @@
 #                            previous version keeps serving)
 #   tmp/rusp_dev/boot.txt    the new code did not boot on a reload (written by
 #                            the app: lib/rusp/server/dev_loop.rb)
-#   tmp/rusp_dev/check.txt   what the language server's checks find (Blog.ne:
-#                            did you mean 'new'?), one per line
+#   tmp/rusp_dev/check.txt   the errors the language server's checks find
+#                            (Blog.ne: did you mean 'new'?), one per line;
+#                            warnings.txt their warnings (the terminal only)
 #   tmp/rusp_dev/change.txt  "<n> css" or "<n> full": the last change, so a
 #                            stylesheet-only edit swaps stylesheets in the page
 #
@@ -42,7 +43,7 @@ module RuspCLI
     ENV["RUSP_LIVE_RELOAD"] = "1" unless ENV["RUSP_LIVE_RELOAD"].to_s == "0"
     mkdir_p(DEV_STATE)
     ENV["RUSP_DEV_CHECK_LOG"] = dev_state_path("boot.log")
-    %w[build.txt boot.txt check.txt boot.log].each { |f| dev_state_clear(f) }
+    %w[build.txt boot.txt check.txt warnings.txt boot.log].each { |f| dev_state_clear(f) }
   end
 
   # `rusp build --sources`, its output shown as it was printed; on failure
@@ -66,18 +67,57 @@ module RuspCLI
   end
 
   # What changed between two dev_stamp values: "css" when only stylesheets
-  # did (the page swaps them), else "full".
+  # under app/assets were edited (the app serves them from disk in
+  # development: nothing to rebuild, the page swaps them), "view" when only
+  # existing templates were (the views are written again and the running
+  # app loads them: no restart), else "full" (rebuild and reload the app).
   #: (String, String) -> String
   def self.dev_change_kind(before, after)
     a = before.split("\n")
     b = after.split("\n")
     changed = (a - b) + (b - a)
     return "full" if changed.empty?
+    files_a = a.map { |l| l.split(" ")[0].to_s }
+    files_b = b.map { |l| l.split(" ")[0].to_s }
+    css = true
+    view = true
     changed.each do |l|
       f = l.split(" ")[0].to_s
-      return "full" unless f.end_with?(".css") || f.end_with?(".scss")
+      return "full" unless files_a.include?(f) && files_b.include?(f) # a new or deleted file
+      css = false unless f.start_with?("app/assets/") && f.end_with?(".css")
+      view = false unless f.start_with?("app/views/") && f.end_with?(".erb")
     end
-    "css"
+    return "css" if css
+    return "view" if view
+    "full"
+  end
+
+  # A stylesheet or template edit, answered without restarting the app;
+  # true when done (also when the templates don't compile: the page shows
+  # that error), false for a change that needs the whole reload.
+  #: (String, String, String) -> bool
+  def self.dev_fast_reload(cli, before, after)
+    kind = dev_change_kind(before, after)
+    return false if kind == "full" || ENV["RUSP_HOT_VIEWS"].to_s == "0"
+    t0 = Time.now
+    if kind == "view"
+      mkdir_p(DEV_STATE)
+      log = dev_state_path("build.log")
+      pid = Process.spawn(cli, "build", "--views", out: log, err: [:child, :out])
+      _, st = Process.wait2(pid)
+      out = File.exist?(log) ? File.read(log) : ""
+      unless st.success?
+        print out
+        dev_state_write("build.txt", out.empty? ? "rusp build --views failed" : out)
+        status("failed", "the views don't compile: still serving the previous ones; fix the error above and save (the browser shows it too)")
+        return true
+      end
+      dev_state_clear("build.txt")
+      dev_check_start
+    end
+    dev_note_change(kind)
+    status("reloaded", "#{kind == "css" ? "stylesheets (served from disk)" : "views (no restart)"} in #{((Time.now - t0) * 1000).round} ms")
+    true
   end
 
   #: (String) -> void
@@ -98,11 +138,11 @@ module RuspCLI
     bin = File.join(RUSP_CACHE_DIR, "lsp", "rusp-lsp")
     stamp = bin + ".stamp"
     if File.exist?(bin) && File.exist?(stamp) && File.read(stamp) == lsp_stamp(dir)
-      return [bin, "--check", Dir.pwd, "--errors", "--home", RUSP_HOME]
+      return [bin, "--check", Dir.pwd, "--warnings", "--home", RUSP_HOME]
     end
     return [""].first(0) unless command_exists?("ruby")
     ["ruby", "-E", "UTF-8:UTF-8", "-e", "RUSP_LSP_INTERPRETED = true; load ARGV.shift", File.join(dir, "lsp.rb"),
-     "--check", Dir.pwd, "--errors", "--home", RUSP_HOME]
+     "--check", Dir.pwd, "--warnings", "--home", RUSP_HOME]
   end
 
   # Starts the checks in the background (one at a time: a newer change
@@ -126,24 +166,33 @@ module RuspCLI
     return if Process.wait(pid, Process::WNOHANG).nil?
     $rusp_cli_dev_check_pid = 0
     out = File.exist?(dev_state_path("check.out")) ? File.read(dev_state_path("check.out")) : ""
-    found = [""].first(0)
+    found = [""].first(0) # errors: the terminal and the page
+    warned = [""].first(0) # warnings (a missing view, a deprecated API): the terminal
     out.each_line do |l|
-      m = l.chomp.match(/\A(.+?):(\d+):(\d+): error: (.*) \[([\w\/.-]+)\]\z/)
-      found << "#{m[1]}:#{m[2]}:#{m[3]}: #{m[4]} [#{m[5]}]" unless m.nil?
+      m = l.chomp.match(/\A(.+?):(\d+):(\d+): (error|warning): (.*) \[([\w\/.-]+)\]\z/)
+      next if m.nil?
+      (m[4] == "error" ? found : warned) << "#{m[1]}:#{m[2]}:#{m[3]}: #{m[5]} [#{m[6]}]"
     end
     before = File.exist?(dev_state_path("check.txt")) ? File.read(dev_state_path("check.txt")) : ""
+    before_w = File.exist?(dev_state_path("warnings.txt")) ? File.read(dev_state_path("warnings.txt")) : ""
     text = found.empty? ? "" : found.join("\n") + "\n"
-    return if text == before
-    if found.empty?
-      dev_state_clear("check.txt")
-      status("check", "no problems left") unless before.empty?
+    text_w = warned.empty? ? "" : warned.join("\n") + "\n"
+    return if text == before && text_w == before_w
+    found.empty? ? dev_state_clear("check.txt") : dev_state_write("check.txt", text)
+    warned.empty? ? dev_state_clear("warnings.txt") : dev_state_write("warnings.txt", text_w)
+    if found.empty? && warned.empty?
+      status("check", "no problems left")
       return
     end
-    dev_state_write("check.txt", text)
     found.each do |f|
       m = f.match(/\A(.+?):(\d+):\d+: (.*) \[[^\]]+\]\z/)
       status("error", m.nil? ? f : "#{m[1]}:#{m[2]}  #{m[3]}")
     end
-    status("check", "#{found.size} problem#{found.size == 1 ? "" : "s"} found before any request reaches #{found.size == 1 ? "it" : "them"} (the page shows #{found.size == 1 ? "it" : "them"} too)")
+    warned.each do |f|
+      m = f.match(/\A(.+?):(\d+):\d+: (.*) \[[^\]]+\]\z/)
+      status("warn", m.nil? ? f : "#{m[1]}:#{m[2]}  #{m[3]}")
+    end
+    n = found.size + warned.size
+    status("check", "#{found.size} error#{found.size == 1 ? "" : "s"}, #{warned.size} warning#{warned.size == 1 ? "" : "s"}, found before any request reaches #{n == 1 ? "it" : "them"}#{found.empty? ? "" : " (the page shows the errors too)"}")
   end
 end

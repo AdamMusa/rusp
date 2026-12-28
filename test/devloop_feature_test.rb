@@ -148,12 +148,50 @@ class DevLoopTest < Minitest::Test
     assert_equal "200", get("/blogs").code
   end
 
-  def test_f_a_stylesheet_change_is_a_css_change
+  # A stylesheet edit rebuilds nothing: the app serves it from disk at
+  # its (old) digested URL; no restart.
+  def test_f_a_stylesheet_edit_needs_no_restart
     css = Dir.glob(File.join(APP, "app/assets/stylesheets/*.css")).first
     skip "no stylesheet" if css.nil?
-    n = live["change"].to_i
+    s = live
     File.write(css, File.read(css) + "\n.rusp-devloop-test { color: red; }\n")
-    wait_for("the css change") { live["change"].to_i > n }
+    wait_for("the css change") { live["change"].to_i > s["change"].to_i }
     assert_match(/\A\d+ css\z/, live["change"])
+    assert_equal s["boot"], live["boot"], "no restart"
+    href = get("/blogs").body[%r{href="(/assets/[^"]+\.css)"}, 1]
+    assert_match ".rusp-devloop-test", get(href, "text/css").body
+  end
+
+  # A template edit: build/views.rb alone, loaded by the running app.
+  def test_h_a_template_edit_needs_no_restart
+    view = File.join(APP, "app/views/blogs/index.html.erb")
+    good = File.read(view)
+    sleep 1 # (the previous test's last change settles)
+    s = wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
+    t = Time.now
+    File.write(view, good + "\n<p id=\"hot\">hot view</p>\n")
+    wait_for("the view change") { live["change"].to_i > s["change"].to_i }
+    assert_match(/\A\d+ view\z/, live["change"])
+    assert_equal s["boot"], live["boot"], "no restart"
+    wait_for("the new view served", 30) { get("/blogs").body.include?("hot view") }
+    puts "\n  template edit to new page: #{((Time.now - t) * 1000).round} ms"
+    File.write(view, good)
+  end
+
+  # A nonce-based Content-Security-Policy: the client's tag carries the
+  # nonce the response's policy names.
+  def test_g_the_client_carries_the_csp_nonce
+    init = File.join(APP, "config/initializers/csp.rb")
+    FileUtils.mkdir_p(File.dirname(init))
+    boot = live["boot"]
+    File.write(init, "Rusp.content_security_policy do |p|\n  p.default_src :self\n  p.script_src :self, :nonce\nend\n")
+    wait_for("the reload") { live["boot"] != boot }
+    r = get("/blogs")
+    csp = r["content-security-policy"].to_s
+    nonce = csp[/'nonce-([^']+)'/, 1]
+    assert nonce, csp
+    assert_match(%r{<script src="/rusp/dev/live.js" nonce="#{Regexp.escape(nonce)}"}, r.body)
+  ensure
+    File.delete(init) if init && File.exist?(init)
   end
 end

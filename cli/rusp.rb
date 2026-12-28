@@ -4530,8 +4530,10 @@ module RuspCLI
     m << "Rusp.health_check(false)\n" if health_check_off?
     # development builds: their detailed error pages answer only this machine (lib/rusp/server/peer.rb)
     m << "require_relative #{File.join(lib, "rusp/server/peer").dump}\n" if dev
-    # and their error page, the live-reload client and /rusp/dev/live (rusp server: cli/devloop.rb)
-    m << "require_relative #{File.join(lib, "rusp/server/dev_loop").dump}\n" if dev
+    # `rusp server`'s sources: the error page, the live-reload client, /rusp/dev/live and
+    # the views and stylesheets reloaded in place (cli/devloop.rb); not compiled builds
+    m << "require_relative #{File.join(lib, "rusp/server/dev_loop").dump}\n" if dev && !compile
+    m << "require_relative #{File.join(lib, "rusp/server/dev_reload").dump}\n" if dev && !compile
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) # Gemfile: check, -I roots, requires (cli/gems.rb)
@@ -6997,7 +6999,7 @@ module RuspCLI
     dev_check_start
     status("watching", "app/ config/ db/ lib/ public/ -- interpreted, reloads on save (Ctrl-C to stop)")
     while true
-      sleep 0.1
+      sleep 0.05
       dev_stop_if_asked(pid)
       dev_frontend_supervise
       dev_check_poll
@@ -7010,9 +7012,10 @@ module RuspCLI
       end
       now = dev_stamp
       next if now == stamp
-      sleep 0.05 # an editor saving several files at once: one reload
+      sleep 0.03 # an editor saving several files at once: one reload
       before = stamp
       stamp = dev_stamp
+      next if dev_fast_reload(cli, before, stamp) # a stylesheet or a template: no restart (cli/devloop.rb)
       t0 = Time.now
       dev_check_start
       unless dev_build_sources(cli)
@@ -7413,6 +7416,8 @@ module RuspCLI
         build("app", true) # a compiled development build
       elsif argv[1].to_s == "--sources"
         build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
+      elsif argv[1].to_s == "--views"
+        compile_views # rusp server after a template edit: build/views.rb alone (cli/devloop.rb)
       elsif argv[1].to_s == "--check"
         $rusp_cli_check = true # what `rusp check` runs: the build's steps, then with --deep spinel -c (cli/check.rb)
         $rusp_cli_check_deep = argv.include?("--deep")
