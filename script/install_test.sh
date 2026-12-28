@@ -47,7 +47,16 @@ mkdir -p "$HOME"
 step() { printf '\n== %s\n' "$*"; }
 PID=""
 DEV=""
-cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; [ -n "$DEV" ] && kill "$DEV" 2>/dev/null; true; }
+# stop PID: the process and, on Windows (MSYS2), the processes it started
+# (the interpreter rusp server runs, the server under a supervisor), which
+# a kill there leaves running with the scratch directory's files open
+stop() {
+  case "$(uname -s)" in
+    MINGW*|MSYS*) [ -r "/proc/$1/winpid" ] && { taskkill //F //T //PID "$(cat "/proc/$1/winpid")" > /dev/null 2>&1 || true; } ;;
+  esac
+  kill "$1" 2>/dev/null || true
+}
+cleanup() { [ -n "$PID" ] && stop "$PID"; [ -n "$DEV" ] && stop "$DEV"; true; }
 elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
 fail() { echo "FAIL: $*"; exit 1; }
 trap cleanup EXIT
@@ -184,7 +193,7 @@ until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q edited-
   sleep 1
 done
 elapsed "the edited view served" "$START"
-kill "$DEV"
+stop "$DEV"
 wait "$DEV" 2>/dev/null || true
 DEV=""
 tail -20 "$WORK/dev.log"
@@ -213,7 +222,7 @@ done
 c="$(code /)"; [ "$c" = 404 ] || { cat "$WORK/server.log"; fail "GET / answered $c: without a root route a release build answers 404"; }
 curl -fsS -m 30 "http://127.0.0.1:$PORT/posts" | grep -q Posts || { cat "$WORK/server.log"; fail "GET /posts (answered $(code /posts))"; }
 echo "GET /up and GET /posts: 200, GET / (no root route): 404"
-kill "$PID"
+stop "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
 
@@ -276,7 +285,7 @@ while [ "$j" -lt 16 ]; do
 done
 curl -fsS -m 30 "http://127.0.0.1:$PORT/posts" | grep -q Posts || { cat "$WORK/threads.log"; fail "GET /posts (the threaded build)"; }
 echo "GET /threads/many, 16 at once: sum=10 queued=6; GET /posts: 200"
-kill "$PID"
+stop "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
 
