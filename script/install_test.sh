@@ -1,17 +1,25 @@
 #!/bin/sh
-# What a tester does, on a clean machine: the gem installed, then
-#   rusp check --fix, rusp new demo, rusp generate scaffold Post title:string,
-#   rusp db:migrate, rusp server (on PORT + 1: / and /posts fetched, a view
-#   edited and the edit served), rusp build, the binary started, / and
-#   /posts fetched.
+# What a tester does, on a clean machine: the gem installed, then only what
+# each step needs downloaded, the first time it needs it:
+#   rusp --version                        nothing
+#   rusp new pgapp --database postgresql  the rusp_pg gem, nothing else
+#   rusp new myapp --database mysql       the rusp_mysql gem, nothing else
+#   rusp new demo                         SQLite, nothing else
+#   rusp generate scaffold Post title:string   nothing
+#   rusp db:migrate                       Spinel with Fluxpinel
+# then rusp server (on PORT + 1: / and /posts fetched, a view edited and the
+# edit served), rusp build (no SQLite compiled), the binary started, / and
+# /posts fetched; and the PostgreSQL app scaffolded and built, linking Rusp's
+# SQLite stand-in (no SQLite downloaded or compiled).
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
 #
 #   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT]
 #
-# ASSETS_DIR: the release assets (rusp check --fix --from DIR); without it
-# they are downloaded from the URLs in the gem's toolchain.json (or
-# RUSP_TOOLCHAIN_URL). Release CI runs it on each platform before the draft
-# release exists; script/release_gem.rb's dry run runs it on this machine.
+# ASSETS_DIR: the release's assets and gems (RUSP_TOOLCHAIN_URL=file://DIR:
+# rusp_pg and rusp_mysql are installed from the .gem files there, before
+# they are on RubyGems); without it they are downloaded from the URLs in the
+# gem's toolchain.json (or RUSP_TOOLCHAIN_URL) and from RubyGems. Release CI
+# runs it on each platform before the draft release exists.
 set -eu
 GEM="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
 ASSETS="${2:-}"
@@ -21,13 +29,15 @@ WORK="$(mktemp -d "${TMPDIR:-/tmp}/rusp-install.XXXXXX")"
 RUBY_BIN="$(dirname "$(command -v ruby)")"
 export HOME="$WORK/home" GEM_HOME="$WORK/gems" GEM_PATH="$WORK/gems"
 export PATH="$WORK/gems/bin:$RUBY_BIN:/usr/bin:/bin:/usr/sbin:/sbin"
-unset SPINEL RUSP_CACHE_DIR RUSP_SPINEL_CACHE XDG_CACHE_HOME RUBYOPT RUBYLIB BUNDLE_GEMFILE 2>/dev/null || true
+unset SPINEL RUSP_CACHE_DIR RUSP_SPINEL_CACHE XDG_CACHE_HOME RUBYOPT RUBYLIB BUNDLE_GEMFILE RUSP_GEM_PATH 2>/dev/null || true
+[ -n "$ASSETS" ] && export RUSP_TOOLCHAIN_URL="file://$ASSETS"
 mkdir -p "$HOME"
 step() { printf '\n== %s\n' "$*"; }
 PID=""
 DEV=""
 cleanup() { [ -n "$PID" ] && kill "$PID" 2>/dev/null; [ -n "$DEV" ] && kill "$DEV" 2>/dev/null; true; }
 elapsed() { echo "($1 in $(( $(date +%s) - $2 ))s)"; }
+fail() { echo "FAIL: $*"; exit 1; }
 trap cleanup EXIT
 
 step "gem install $(basename "$GEM") (scratch HOME $HOME)"
@@ -35,22 +45,64 @@ step "gem install $(basename "$GEM") (scratch HOME $HOME)"
 # installs into ~/.local/share/gem (--user-install), openSUSE's names the
 # command after the Ruby (rusp.ruby4.0; docs/installation.md)
 gem install --local --no-document --no-user-install --no-format-executable "$GEM"
-command -v rusp >/dev/null || { ls -la "$WORK/gems/bin" || true; echo "FAIL: gem install made no rusp command"; exit 1; }
-rusp --version
+command -v rusp >/dev/null || { ls -la "$WORK/gems/bin" || true; fail "gem install made no rusp command"; }
+ls -la "$GEM"
 
-step "rusp check --fix${ASSETS:+ --from $ASSETS}"
+# What is downloaded where: Spinel, SQLite, the adapter gems.
+V="$(rusp --version 2>/dev/null | sed -n 's/^Rusp \([^ ]*\) .*/\1/p')"
+[ -n "$V" ] || fail "rusp --version printed no version"
+CACHE="$HOME/.cache/rusp"
+spinel_there() { [ -n "$(ls -d "$CACHE"/spinel/*/spinel 2>/dev/null)" ]; }
+sqlite_there() { [ -f "$CACHE/$V/sqlite/librusp_sqlite3.a" ]; }
+gem_there() { [ -d "$GEM_HOME/gems/$1-$V" ]; }
+expect() { # expect WHAT yes|no
+  case "$1" in
+    spinel) if spinel_there; then got=yes; else got=no; fi ;;
+    sqlite) if sqlite_there; then got=yes; else got=no; fi ;;
+    *) if gem_there "$1"; then got=yes; else got=no; fi ;;
+  esac
+  [ "$got" = "$2" ] || { ls -laR "$CACHE" 2>/dev/null | head -40; ls "$GEM_HOME/gems"; fail "$1 downloaded: $got, expected $2 ($STEP)"; }
+  echo "  ok: $1 $( [ "$2" = yes ] && echo installed || echo "not downloaded")"
+}
+
+STEP="rusp --version"
+step "$STEP: downloads nothing"
 START=$(date +%s)
-if [ -n "$ASSETS" ]; then rusp check --fix --from "$ASSETS"; else rusp check --fix; fi
-echo "(set up in $(( $(date +%s) - START ))s)"
+rusp --version
+elapsed "--version" "$START"
+expect spinel no; expect sqlite no; expect rusp_pg no; expect rusp_mysql no
 
 cd "$WORK"
-step "rusp new demo"
-rusp new demo
+STEP="rusp new pgapp --database postgresql"
+step "$STEP: the rusp_pg gem only"
+rusp new pgapp --database postgresql > "$WORK/new-pg.log" 2>&1 || { cat "$WORK/new-pg.log"; fail "$STEP"; }
+grep -v '^ *create ' "$WORK/new-pg.log"
+expect rusp_pg yes; expect sqlite no; expect spinel no; expect rusp_mysql no
+
+STEP="rusp new myapp --database mysql"
+step "$STEP: the rusp_mysql gem only"
+rusp new myapp --database mysql > "$WORK/new-my.log" 2>&1 || { cat "$WORK/new-my.log"; fail "$STEP"; }
+grep -v '^ *create ' "$WORK/new-my.log"
+expect rusp_mysql yes; expect sqlite no; expect spinel no
+
+STEP="rusp new demo"
+step "$STEP: SQLite only"
+rusp new demo > "$WORK/new.log" 2>&1 || { cat "$WORK/new.log"; fail "$STEP"; }
+grep -v '^ *create ' "$WORK/new.log"
+grep -q "Downloading SQLite" "$WORK/new.log" || fail "rusp new did not say it downloads SQLite"
+expect sqlite yes; expect spinel no
+
 cd demo
-step "rusp generate scaffold Post title:string"
+STEP="rusp generate scaffold Post title:string"
+step "$STEP: downloads nothing"
 rusp generate scaffold Post title:string
-step "rusp db:migrate"
-rusp db:migrate
+expect spinel no
+STEP="rusp db:migrate"
+step "$STEP: Spinel, the first command that runs the app"
+rusp db:migrate 2>&1 | tee "$WORK/migrate.log"
+grep -q "Downloading Spinel" "$WORK/migrate.log" || fail "rusp db:migrate did not say it downloads Spinel"
+grep -q "^done in " "$WORK/migrate.log" || fail "rusp db:migrate did not say how long it took"
+expect spinel yes
 
 DEV_PORT=$((PORT + 1))
 step "rusp server -p $DEV_PORT"
@@ -62,18 +114,19 @@ until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q Posts; 
   i=$((i + 1))
   if [ "$i" -gt 300 ] || ! kill -0 "$DEV" 2>/dev/null; then
     curl -sS -o /dev/null -w 'GET /posts: %{http_code}\n' "http://127.0.0.1:$DEV_PORT/posts" || true
-    tail -100 "$WORK/dev.log"; echo "FAIL: rusp server did not answer"; exit 1
+    tail -100 "$WORK/dev.log"; fail "rusp server did not answer"
   fi
   sleep 1
 done
-curl -fsS -o /dev/null "http://127.0.0.1:$DEV_PORT/" || { tail -100 "$WORK/dev.log"; echo "FAIL: rusp server: GET /"; exit 1; }
+curl -fsS -o /dev/null "http://127.0.0.1:$DEV_PORT/" || { tail -100 "$WORK/dev.log"; fail "rusp server: GET /"; }
 elapsed "GET / and GET /posts from rusp server: 200" "$START"
+grep -q "^ready in " "$WORK/dev.log" || { tail -40 "$WORK/dev.log"; fail "rusp server did not say when it was ready"; }
 START=$(date +%s)
 printf '<p>edited-while-serving</p>\n' >> app/views/posts/index.html.erb
 i=0
 until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q edited-while-serving; do
   i=$((i + 1))
-  if [ "$i" -gt 120 ]; then tail -100 "$WORK/dev.log"; echo "FAIL: rusp server did not serve the edited view"; exit 1; fi
+  if [ "$i" -gt 120 ]; then tail -100 "$WORK/dev.log"; fail "rusp server did not serve the edited view"; fi
   sleep 1
 done
 elapsed "the edited view served" "$START"
@@ -84,9 +137,9 @@ tail -20 "$WORK/dev.log"
 
 step "rusp build"
 START=$(date +%s)
-rusp build > "$WORK/build.log" 2>&1 || { cat "$WORK/build.log"; echo "FAIL: rusp build"; exit 1; }
+rusp build > "$WORK/build.log" 2>&1 || { cat "$WORK/build.log"; fail "rusp build"; }
 cat "$WORK/build.log"
-if grep -q "compiling SQLite" "$WORK/build.log"; then echo "FAIL: rusp build compiled SQLite (the prebuilt one was not used)"; exit 1; fi
+if grep -q "compiling SQLite" "$WORK/build.log"; then fail "rusp build compiled SQLite (the prebuilt one was not used)"; fi
 echo "(built in $(( $(date +%s) - START ))s)"
 
 step "bin/demo on port $PORT"
@@ -96,7 +149,7 @@ PID=$!
 i=0
 until curl -fsS -o /dev/null "http://127.0.0.1:$PORT/" 2>/dev/null; do
   i=$((i + 1))
-  if [ "$i" -gt 120 ]; then cat "$WORK/server.log"; echo "FAIL: the app did not answer"; exit 1; fi
+  if [ "$i" -gt 120 ]; then cat "$WORK/server.log"; fail "the app did not answer"; fi
   sleep 1
 done
 curl -fsS "http://127.0.0.1:$PORT/" > /dev/null
@@ -105,5 +158,19 @@ echo "GET / and GET /posts: 200"
 kill "$PID"
 wait "$PID" 2>/dev/null || true
 PID=""
-step "ok: gem install, rusp check --fix, new, scaffold, db:migrate, rusp server, build, serve"
+
+step "the PostgreSQL app: scaffolded and built, with Rusp's SQLite stand-in"
+cd "$WORK/pgapp"
+rm -rf "$CACHE/$V/sqlite"
+rusp generate scaffold Post title:string > /dev/null
+START=$(date +%s)
+rusp build > "$WORK/build-pg.log" 2>&1 || { cat "$WORK/build-pg.log"; fail "rusp build (PostgreSQL)"; }
+cat "$WORK/build-pg.log"
+if grep -q "Downloading SQLite\|compiling SQLite" "$WORK/build-pg.log"; then fail "the PostgreSQL app downloaded or compiled SQLite"; fi
+[ -f "$CACHE/$V/sqlite/stub/librusp_sqlite3.a" ] || fail "the PostgreSQL app did not link the SQLite stand-in"
+sqlite_there && fail "the PostgreSQL app installed SQLite"
+[ -x bin/pgapp ] || fail "no bin/pgapp"
+echo "(built in $(( $(date +%s) - START ))s)"
+
+step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp server, build, serve, the PostgreSQL build"
 rm -rf "$WORK"

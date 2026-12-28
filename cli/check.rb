@@ -778,6 +778,7 @@ module RuspCLI
   #: (Array[String]) -> void
   def self.check_command(args)
     $rusp_check_all = args.include?("--all")
+    $rusp_build_spinel = args.include?("--build-spinel") # (no download: Spinel from source)
     i = args.index("--from")
     $rusp_toolchain_from = File.expand_path(args[i + 1].to_s) if i && !args[i + 1].to_s.empty?
     json = args.include?("--json")

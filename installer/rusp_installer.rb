@@ -264,7 +264,7 @@ module RuspInstaller
   class Transient < StandardError; end
 
   TRANSIENT = [Errno::ECONNRESET, Errno::ECONNREFUSED, Errno::ECONNABORTED, Errno::ETIMEDOUT, Errno::EPIPE,
-               Errno::EHOSTUNREACH, Errno::ENETUNREACH, EOFError, Timeout::Error, Net::OpenTimeout, Net::ReadTimeout,
+               Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::EADDRNOTAVAIL, EOFError, Timeout::Error, Net::OpenTimeout, Net::ReadTimeout,
                SocketError, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : EOFError)].freeze
 
   # download, up to ATTEMPTS times, each one resuming where the last stopped.

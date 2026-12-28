@@ -1,8 +1,11 @@
-# The gem launcher (exe/rusp) and its per-user cache, which holds the
-# program it runs: a cache directory another user can write to, or one
-# reached through a symbolic link, must never be used as it is. Runs the
-# launcher from this checkout with a stand-in Spinel (a script that only
-# records that it ran), so nothing is compiled.
+# The gem launcher (exe/rusp) and its per-user cache, which holds programs
+# Rusp runs: a cache directory another user can write to, or one reached
+# through a symbolic link, must never be used as it is. Runs the launcher
+# from this checkout with a stand-in Spinel (a script that only records
+# that it ran): `rusp new` compiles nothing (the command is Ruby, loaded in
+# the launcher's process). Also: `--version`
+# answers without loading the CLI, and every command says how long it took
+# on standard error, unless another rusp command runs it (RUSP_NESTED).
 #
 #   ruby test/launcher_feature_test.rb
 require "minitest/autorun"
@@ -25,19 +28,20 @@ class LauncherTest < Minitest::Test
     FileUtils.rm_rf(@dir)
   end
 
-  def launch(cache)
-    Open3.capture2e({ "SPINEL" => @spinel, "RUSP_CACHE_DIR" => cache, "XDG_CACHE_HOME" => nil },
-                    RbConfig.ruby, File.join(ROOT, "exe/rusp"), "new", "x", chdir: @dir)
+  def launch(cache, *args)
+    args = %w[new x] if args.empty?
+    Open3.capture3({ "SPINEL" => @spinel, "RUSP_CACHE_DIR" => cache, "XDG_CACHE_HOME" => nil, "RUSP_NESTED" => nil },
+                   RbConfig.ruby, File.join(ROOT, "exe/rusp"), *args, chdir: @dir)
   end
 
   def test_a_world_writable_cache_is_made_private
     cache = File.join(@dir, "shared-cache")
     Dir.mkdir(cache)
     File.chmod(0o777, cache)
-    _out, = launch(cache)
-    assert File.exist?(@mark), "the stand-in Spinel was run"
+    out, err, st = launch(cache)
+    assert st.success?, out + err
     assert_equal 0o700, File.stat(cache).mode & 0o777, "the cache is tightened to 0700"
-    Dir.glob(File.join(cache, "cli-*")).each { |d| assert_equal 0o700, File.stat(d).mode & 0o777 }
+    refute Dir.exist?(File.join(cache, "cli")), "nothing compiled for the command"
   end
 
   def test_b_a_symlinked_cache_is_refused
@@ -45,16 +49,34 @@ class LauncherTest < Minitest::Test
     Dir.mkdir(real)
     link = File.join(@dir, "linked-cache")
     File.symlink(real, link)
-    out, st = launch(link)
+    _out, err, st = launch(link)
     refute st.success?
-    assert_match(/symbolic link; refusing/, out)
-    refute File.exist?(@mark), "nothing was compiled into it"
+    assert_match(/symbolic link; refusing/, err)
+    refute File.exist?(File.join(@dir, "x")), "no command ran"
   end
 
   def test_c_a_new_cache_is_private
     cache = File.join(@dir, "a", "b", "cache")
     launch(cache)
     assert_equal 0o700, File.stat(cache).mode & 0o777
+  end
+
+  def test_e_every_command_says_how_long_it_took
+    cache = File.join(@dir, "cache")
+    out, err, st = launch(cache, "--version")
+    assert st.success?
+    assert_match(/\ARusp \S+ \(verified with Spinel \h{12}\)\n\z/, out, "stdout carries the answer alone")
+    assert_match(/\Adone in \d+ms\n\z/, err)
+    out, err, st = launch(cache, "new", "timed")
+    assert st.success?, err
+    refute_match(/done in/, out)
+    assert_match(/^done in \d+(ms|\.\d+s)$/, err)
+    _out, err, st = launch(cache, "nosuchcommand")
+    refute st.success?
+    assert_match(/^failed after \d+(ms|\.\d+s)$/, err)
+    out, err, _st = Open3.capture3({ "SPINEL" => @spinel, "RUSP_CACHE_DIR" => cache, "RUSP_NESTED" => "1" },
+                                   RbConfig.ruby, File.join(ROOT, "exe/rusp"), "help", chdir: @dir)
+    refute_match(/done in/, out + err, "a command run by another rusp says nothing of its time")
   end
 
   # `rusp upgrade` to a version whose framework ships the development gems
@@ -66,7 +88,7 @@ class LauncherTest < Minitest::Test
     File.write(File.join(@dir, "Gemfile"), text)
     script = <<~'RUBY'
       launcher = ARGV[0]
-      src = File.read(launcher, encoding: "UTF-8").sub(/^RuspLauncher\.main\(ARGV\)\s*\z/, "")
+      src = File.read(launcher, encoding: "UTF-8").sub(/^RuspLauncher\.main\(ARGV(\.dup)?\)\s*\z/, "")
       eval(src, TOPLEVEL_BINDING, launcher)
       e = RuspLauncher.upgrade_edits(ARGV[1], "0" * 40, "").find { |f, _, _| f == "Gemfile" }
       print(e ? e[2] : File.read("Gemfile"))

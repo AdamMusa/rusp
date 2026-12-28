@@ -285,7 +285,7 @@ module RuspLauncher
   def self.install_gem(name, v, why)
     say "#{paint("Installing", "bold")} #{name} #{v} from RubyGems: #{why}"
     require "rubygems/dependency_installer"
-    inst = Gem::DependencyInstaller.new(user_install: !File.writable?(Gem.dir), document: [], prerelease: Gem::Version.new(v).prerelease?)
+    inst = Gem::DependencyInstaller.new(user_install: !File.writable?(File.exist?(Gem.dir) ? Gem.dir : File.dirname(Gem.dir)), document: [], prerelease: Gem::Version.new(v).prerelease?)
     inst.install(name, Gem::Requirement.new("= #{v}"))
     Gem::Specification.reset
   rescue Gem::Exception, SystemCallError, SocketError => e

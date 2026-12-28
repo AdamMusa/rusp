@@ -63,7 +63,7 @@ module RuspCLI
     return unless tc # a clone: the Spinel cli/build.sh found
     setup = toolchain_installer::Setup
     full, asset = tc.spinel_asset(rev, toolchain_installer.platform)
-    if asset && have.empty?
+    if asset && have.empty? && !$rusp_build_spinel
       die("Spinel #{rev[0, 12]} is not installed, and RUSP_OFFLINE=1 refuses the download (#{why} needs it)") if toolchain_offline?
       loop do
         begin
@@ -77,6 +77,8 @@ module RuspCLI
         end
       end
       toolchain_spinel_loads(rev)
+    elsif have.empty? && $rusp_build_spinel
+      toolchain_build_spinel(rev) # rusp check --fix --build-spinel
     elsif have.empty?
       unless $stdin.tty? && $stdout.tty?
         die("Spinel #{rev[0, 12]} is not installed, and there is no prebuilt one for this machine " \
@@ -96,9 +98,11 @@ module RuspCLI
   # Spinel `rev` built from source into the cache, with the staged progress.
   #: (String) -> void
   def self.toolchain_build_spinel(rev)
-    toolchain_installer::Setup.build_spinel_staged(rev, File.join(RUSP_HOME, "cli/spinel_install.sh"), spinel_cache_root,
-                                                   spinel_repo, wanted_spinel_repo)
+    setup = toolchain_installer::Setup
+    setup.build_spinel_staged(rev, File.join(RUSP_HOME, "cli/spinel_install.sh"), spinel_cache_root, spinel_repo, wanted_spinel_repo)
+    setup.item "ok", "Spinel #{rev[0, 12]} with Fluxpinel: built from source in #{spinel_cache_root}"
   end
+  $rusp_build_spinel = false
 
   # Each program of a downloaded Spinel run once: does it load here? (A
   # missing system library is named with the package that provides it.)
@@ -169,15 +173,41 @@ module RuspCLI
   # The adapter gem of each database family the app uses (or `families`),
   # installed from RubyGems at Rusp's version when it is not there yet:
   # one line each, what and why. Answers false when an install failed.
-  #: (Array[String]) -> bool
-  def self.need_adapter_gems(families)
+  #: (Array[String], String) -> bool
+  def self.need_adapter_gems(families, whose = "the app's")
     ok = true
     ADAPTER_GEM_FOR.each do |fam, gem, label|
       next unless families.include?(fam)
       next if first_party_gem_present?(gem)
-      ok = false unless install_first_party_gem(gem, "the app's database is #{label}")
+      ok = false unless install_first_party_gem(gem, "#{whose} database is #{label}")
     end
     ok
+  end
+
+  # Can gems be installed into `dir` (it, or the first of its parents that
+  # exists, is writable)?
+  #: (String) -> bool
+  def self.gem_dir_writable?(dir)
+    d = dir
+    d = File.dirname(d) until File.exist?(d) || File.dirname(d) == d
+    File.writable?(d)
+  end
+
+  # The release's NAME-VERSION.gem in a directory the assets come from
+  # (`rusp check --fix --from DIR`, RUSP_TOOLCHAIN_URL=file:///dir: offline
+  # installs, and the release's own install test before the gems are
+  # published), "" when there is none: then RubyGems.
+  #: (String) -> String
+  def self.local_gem_file(name)
+    dirs = [$rusp_toolchain_from]
+    url = ENV["RUSP_TOOLCHAIN_URL"].to_s
+    dirs << url.delete_prefix("file://").gsub("{version}", RUSP_VERSION) if url.start_with?("file://")
+    dirs.each do |d|
+      next if d.to_s.empty?
+      f = File.join(d, "#{name}-#{RUSP_VERSION}.gem")
+      return f if File.file?(f)
+    end
+    ""
   end
 
   # `gem install NAME -v RUSP_VERSION`, through this Ruby's RubyGems (into
@@ -190,12 +220,14 @@ module RuspCLI
     end
     setup = toolchain_installer::Setup
     t0 = setup.now
-    say "#{paint("Installing", "bold")} #{name} #{RUSP_VERSION} from RubyGems: #{why}"
+    local = local_gem_file(name)
+    say "#{paint("Installing", "bold")} #{name} #{RUSP_VERSION} from #{local.empty? ? "RubyGems" : rel_path(local)}: #{why}"
     begin
       require "rubygems/dependency_installer"
-      user = !File.writable?(Gem.dir)
-      inst = Gem::DependencyInstaller.new(user_install: user, document: [], prerelease: Gem::Version.new(RUSP_VERSION).prerelease?)
-      inst.install(name, Gem::Requirement.new("= #{RUSP_VERSION}"))
+      user = !gem_dir_writable?(Gem.dir)
+      inst = Gem::DependencyInstaller.new(user_install: user, document: [], prerelease: Gem::Version.new(RUSP_VERSION).prerelease?,
+                                          domain: local.empty? ? :both : :local)
+      inst.install(local.empty? ? name : local, Gem::Requirement.new("= #{RUSP_VERSION}"))
       spec = inst.installed_gems.find { |s| s.name == name }
       Gem::Specification.reset
       $rusp_cli_gem_rubygems_read = false # read again: the new gem's directory
@@ -229,7 +261,7 @@ module RuspCLI
   def self.need_database(fams, why)
     ok = true
     ok = need_sqlite(why) && ok if fams.include?("sqlite3")
-    need_adapter_gems(fams) && ok
+    need_adapter_gems(fams, why.start_with?("the new app") ? "the new app's" : "the app's") && ok
   end
 
   # `rusp new`: the new app's database adapter, once per Rusp version --
