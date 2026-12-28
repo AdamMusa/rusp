@@ -21,6 +21,7 @@ module RuspCLI
   $rusp_cli_dev_texts = { "" => "" } # the app's Ruby files as the running app loaded them
   $rusp_cli_dev_texts.delete("")
   $rusp_cli_dev_patched = [""].first(0) # files whose methods build/dev_patch.rb redefines
+  $rusp_cli_dev_views_failed = false # build.txt holds the views' error (`rusp build --views`), not the sources'
 
   # Folders whose classes a method edit can patch in place.
   DEV_PATCHABLE = %w[app/controllers/ app/helpers/ app/models/ app/jobs/ app/mailers/ app/channels/ app/components/].freeze
@@ -155,6 +156,7 @@ module RuspCLI
     out = File.exist?(log) ? File.read(log) : ""
     print out
     $stdout.flush
+    $rusp_cli_dev_views_failed = false
     if ok
       dev_state_clear("build.txt")
     else
@@ -202,6 +204,13 @@ module RuspCLI
   def self.dev_fast_reload(cli, before, after)
     kind = dev_change_kind(before, after)
     return false if kind == "full" || ENV["RUSP_HOT_VIEWS"].to_s == "0"
+    # After a whole reload that failed (the sources did not build, or the new
+    # code did not boot) the running process predates it: only a whole
+    # reload brings in every change since, and its boot check clears the
+    # error. (A template error of the fast path leaves the running process
+    # current: the next template edit takes the fast path again.)
+    return false if File.exist?(dev_state_path("boot.txt"))
+    return false if File.exist?(dev_state_path("build.txt")) && !$rusp_cli_dev_views_failed
     t0 = Time.now
     if kind == "view"
       mkdir_p(DEV_STATE)
@@ -212,10 +221,12 @@ module RuspCLI
       unless st.success?
         print out
         dev_state_write("build.txt", out.empty? ? "rusp build --views failed" : out)
+        $rusp_cli_dev_views_failed = true
         status("failed", "the views don't compile: still serving the previous ones; fix the error above and save (the browser shows it too)")
         return true
       end
       dev_state_clear("build.txt")
+      $rusp_cli_dev_views_failed = false
       dev_check_start
     elsif kind == "code"
       files = dev_changed_files(before, after)
