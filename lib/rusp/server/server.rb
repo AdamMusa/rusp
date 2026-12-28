@@ -1395,7 +1395,8 @@ module Rusp
     def error_to(out, code)
       r = Response.new
       r.status = code
-      r.body = (REASONS[code] || "Error") + "\n"
+      why = Rusp.reason_phrase(code)
+      r.body = (why.empty? ? "Error" : why) + "\n"
       r.write_to(out, @date, false, false)
     end
 

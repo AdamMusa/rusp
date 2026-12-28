@@ -587,8 +587,8 @@ module Rusp
       when :error then st >= 500
       when Integer then st == expected
       else
-        code = STATUS_CODES[expected]
-        !code.nil? && code == st
+        code = Rusp.status_code(expected)
+        code >= 0 && code == st
       end
     end
 
