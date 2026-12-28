@@ -40,7 +40,6 @@ class LintTest < Minitest::Test
     "security/open-redirect" => [["app/controllers/a.rb", "redirect_to params[:to], allow_other_host: true\n"], ["app/controllers/a.rb", "redirect_to params[:to]\n"]],
     "security/mass-assignment" => [["app/controllers/a.rb", "Note.create(params[:note])\nNote.new(params.permit!)\n"], ["app/controllers/a.rb", "Note.create(params.require(:note).permit(:title))\n"]],
     "rusp/rails-command" => [["bin/setup", "bin/rails db:prepare\nbundle exec rake db:migrate\n"], ["bin/setup", "bin/rusp db:prepare\necho 'rails are made of steel'\n"]],
-    "rusp/migration-version" => [["db/migrate/20260101000000_a.rb", "class A < ActiveRecord::Migration[8.0]\nend\n"], ["db/migrate/20260101000000_a.rb", "class A < ActiveRecord::Migration\nend\n"]],
     "rusp/ignored-file" => [["config/puma.rb", "port 3000\n"], ["config/app.rb", "Rusp.configure { }\n"]]
   }.freeze
 
@@ -84,7 +83,7 @@ class LintTest < Minitest::Test
     assert_empty rules([["app/views/a/b.html.erb", "<%= raw params[:q] %> <%# rusp:disable security/html-safe %>\n"]])
   end
 
-  def test_fix_rewrites_migration_tags_and_commands_only
+  def test_fix_rewrites_commands_only
     dir = app([["db/migrate/20260101000000_a.rb", "class A < ActiveRecord::Migration[7.1]\nend\n"],
                ["bin/setup", "#!/bin/sh\nbin/rails db:prepare\nbundle exec rails server\nrake db:seed\n"],
                ["README.md", "Run `bin/rails test`. Rails is a word here. rails new keeps\n"],
@@ -93,13 +92,14 @@ class LintTest < Minitest::Test
     assert_equal 1, st.exitstatus, out # spinel/send is an error --fix leaves to you
     assert_match "fixed  README.md", out
     assert_match "fixed  bin/setup", out
-    assert_match "fixed  db/migrate/20260101000000_a.rb", out
-    assert_equal "class A < ActiveRecord::Migration\nend\n", File.read(File.join(dir, "db/migrate/20260101000000_a.rb"))
+    # a Migration[x.y] tag is kept (Rusp accepts it)
+    refute_match "db/migrate", out
+    assert_equal "class A < ActiveRecord::Migration[7.1]\nend\n", File.read(File.join(dir, "db/migrate/20260101000000_a.rb"))
     assert_equal "#!/bin/sh\nbin/rusp db:prepare\nrusp server\nrusp db:seed\n", File.read(File.join(dir, "bin/setup"))
     assert_equal "Run `bin/rusp test`. Rails is a word here. rusp new keeps\n", File.read(File.join(dir, "README.md"))
     assert_equal "x.send(name)\n", File.read(File.join(dir, "app/models/a.rb"))
     out, = Open3.capture2e("ruby", LINT, chdir: dir)
-    refute_match(/rails-command|migration-version/, out)
+    refute_match(/rails-command|db\/migrate/, out)
   end
 
   def test_json_exit_status_and_paths
@@ -175,5 +175,21 @@ class LintTest < Minitest::Test
     out, st = Open3.capture2e(env, RUSP, "lint", chdir: with)
     assert_equal 1, st.exitstatus, out
     assert_match "app/models/a.rb:1: spinel/send: ", out
+  end
+
+  # What rusp new and the generators write lints clean (their migrations
+  # carry a Migration[8.1] tag).
+  def test_a_new_app_and_its_scaffold_lint_clean
+    need_cli
+    env = { "RUSP_SKIP_SPINEL_CHECK" => "1" }
+    out, st = Open3.capture2e(env, RUSP, "new", "demo", chdir: WORK)
+    assert st.success?, out
+    dir = File.join(WORK, "demo")
+    out, st = Open3.capture2e(env, RUSP, "generate", "scaffold", "Post", "title:string", "body:text", chdir: dir)
+    assert st.success?, out
+    assert_match "ActiveRecord::Migration[8.1]", File.read(Dir.glob(File.join(dir, "db/migrate/*_create_posts.rb")).first)
+    out, st = Open3.capture2e(env, RUSP, "lint", chdir: dir)
+    assert st.success?, out
+    assert_match "rusp lint: no problems", out
   end
 end

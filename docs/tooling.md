@@ -1131,7 +1131,6 @@ mechanical fixes marked below, then reports the rest.
 | `security/open-redirect` | error | `redirect_to params[...]` with `allow_other_host:` | other hosts are refused without it |
 | `security/mass-assignment` | error | `new`, `create`, `update`, ... with `params` or `params[:x]` unpermitted, `permit!` | a request can set any column |
 | `rusp/rails-command` | warning | `bin/rails`, `bundle exec rails`, `rails db:migrate`, `rake ...` in bin/, docs, workflows | **--fix**: rewritten to `bin/rusp` / `rusp` |
-| `rusp/migration-version` | warning | `Migration[x.y]` in db/migrate | Rusp ignores the tag; **--fix** drops it |
 | `rusp/ignored-file` | warning | config.ru, config/puma.rb, config/boot.rb, config/environment.rb, bin/rails, bin/rake, Rakefile, ... | files Rusp does not read |
 
 The rules live in gems/rusp_linter/rules.rb; test/framework_rules_feature_test.rb

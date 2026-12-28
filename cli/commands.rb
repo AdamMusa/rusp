@@ -234,7 +234,27 @@ module RuspCLI
       status("note", "nothing to skip for #{nothing.join(", ")}: a fresh Rusp app has none of those files (each part is compiled in when the app uses it)")
     end
     return ["new"] if name.empty?
+    why = new_app_name_problem(name)
+    die("rusp new: #{name.inspect} is not a valid app name: #{why}\nusage: rusp new NAME [--api] [--database=sqlite3|postgresql|mysql]") unless why.empty?
     ["new", name] + out
+  end
+
+  # Names rusp new refuses: they are commands, or the app's module
+  # (config/application.rb) would be a constant Ruby or Rusp defines.
+  NEW_RESERVED_NAMES = %w[application destroy plugin runner test rusp rails active_record active_model active_support
+                          active_job action_controller action_dispatch action_view action_mailer action_cable
+                          abstract_controller rack turbo i18n minitest zeitwerk]
+
+  # Why NAME cannot be an app's name ("" when it can): letters, digits, _
+  # and -, starting with a letter, and not a reserved name.
+  #: (String) -> String
+  def self.new_app_name_problem(name)
+    return "use only letters, digits, _ and - (options go after the name, as separate words)" unless name.match?(/\A[A-Za-z0-9_-]+\z/)
+    return "it must start with a letter" unless name.match?(/\A[A-Za-z]/)
+    mod = camelize(name.tr("-", "_").downcase)
+    return "it is a reserved name" if NEW_RESERVED_NAMES.include?(name.tr("-", "_").downcase)
+    return "its module, #{mod}, is a constant Ruby already defines" if Object.const_defined?(mod, false) && Object.const_get(mod).is_a?(Module)
+    ""
   end
 
   # After rusp new: --skip-javascript also takes the import map tag out of

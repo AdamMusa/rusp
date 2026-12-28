@@ -59,7 +59,6 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    | `config/application.rb` | `require` lines (boot, `rails/all`, `Bundler.require`) removed; `< Rails::Application` becomes `< Rusp::Application`; settings Rusp has kept, the others removed (with the comment lines above them) and listed |
    | `config/environments/*.rb` | `Rails.application.configure do` becomes `Rusp.configure do \|config\|`; same filtering (the `tmp/caching-dev.txt` toggle goes too); where `rusp new` wrote the environment's file, its settings are added for those the app's file does not make |
    | `config/initializers/*.rb` | same filtering; an initializer is left out (and named under "Needs a human") when nothing is left, when it uses a hook Rusp has no counterpart for (`ActiveSupport.on_load`, `to_prepare`, `after_initialize`, `Dir[...]` requires), configures Active Storage's or Action Text's classes, or configures a gem the Gemfile no longer has |
-   | `db/migrate/*.rb`, `db/schema.rb` | `ActiveRecord::Migration[x.y]` / `Schema[x.y]` lose the version tag |
    | `config/routes.rb` | the `rails/health#show` route is commented out (`GET /up` is built in) |
    | `config/database.yml` | the databases of Solid Cache, Queue and Cable are removed |
    | `config/importmap.rb` | a pin to a file that is not in `app/javascript` or `vendor/javascript` is vendored from the gem of the local install that ships it (stimulus, turbo, actioncable); otherwise the pin is commented out and listed |
@@ -84,7 +83,10 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    Spinel probe: kept when Spinel compiles it, commented out with the
    reason otherwise (not installed, a C extension, a plugin that depends
    on a part of Rails, a `git:` source, a Spinel refusal). Group blocks
-   left empty go, and so do `ruby` and `git_source` lines.
+   left empty go, and so do `ruby` and `git_source` lines. Rusp's
+   development gems (`rusp_linter`, `rusp_console`, `rusp_lsp`: `rusp lint`,
+   `rusp console`, `rusp lsp`) go in the `group :development` block, which
+   is added when none is left, as `rusp new` writes it.
 6. **The check.** `rusp build` runs on the result (`--no-check` skips it).
    Its problems, and what the conversion found in the code (calls into the
    gems that were commented out, `.haml` / `.slim` templates, scripts that

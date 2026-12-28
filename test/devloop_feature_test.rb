@@ -136,8 +136,9 @@ class DevLoopTest < Minitest::Test
     File.write(CONTROLLER, GOOD.sub("class BlogsController < ApplicationController\n", "class BlogsController < ApplicationController\n  # a comment line\n  before_action :noop_hook\n  def noop_hook\n  end\n"))
     wait_for("the full reload") { live["boot"] != s["boot"] }
     assert_match(/\A\d+ full\z/, live["change"])
-    File.write(CONTROLLER, GOOD)
-    wait_for("the reload back") { get("/blogs/new").code == "200" && !live["change"].end_with?(" full") || live["boot"] != s["boot"] }
+    shaped = live["boot"]
+    File.write(CONTROLLER, GOOD) # (the shape changes back: a whole reload too, done before the next test edits)
+    wait_for("the reload back") { live["boot"] != shaped && get("/blogs/new").code == "200" }
   end
 
   def test_e_a_view_that_does_not_build
@@ -160,7 +161,7 @@ class DevLoopTest < Minitest::Test
   def test_f_a_stylesheet_edit_needs_no_restart
     css = Dir.glob(File.join(APP, "app/assets/stylesheets/*.css")).first
     skip "no stylesheet" if css.nil?
-    s = live
+    s = wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
     File.write(css, File.read(css) + "\n.rusp-devloop-test { color: red; }\n")
     wait_for("the css change") { live["change"].to_i > s["change"].to_i }
     assert_match(/\A\d+ css\z/, live["change"])
@@ -233,5 +234,23 @@ class DevLoopTest < Minitest::Test
     assert_match "PASS", out
   ensure
     File.write(edit, original) if edit && original
+  end
+
+  # Code that does not boot (a syntax error in a method), then its fix: the
+  # fix is a whole reload, not a method patch of the process that predates
+  # the failed reload, and the pages serve again with no error file left.
+  def test_k_a_fix_after_code_that_does_not_boot
+    sleep 1
+    wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
+    File.write(CONTROLLER, GOOD.sub("@blog = Blog.new\n", "@blog = Blog.new\n    def qa_marker(\n")) # (in a method body: the file keeps its shape)
+    wait_for("the boot error") { live["state"].include?("boot.txt") }
+    assert_equal "500", get("/blogs").code
+    File.write(CONTROLLER, GOOD)
+    wait_for("the boot error cleared") { live["state"].empty? }
+    r = get("/blogs")
+    assert_equal "200", r.code
+    assert_match "text/html", r["content-type"]
+    refute File.exist?(File.join(APP, "tmp/rusp_dev/boot.txt"))
+    refute File.exist?(File.join(APP, "tmp/rusp_dev/build.txt"))
   end
 end

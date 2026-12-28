@@ -8,3 +8,7 @@ gem "stimulus-rails"
 gem "inertia_rails", "~> 3.22"
 # Vite builds the React frontend
 gem "vite_rails", "~> 3.11"
+
+group :development do
+  gem "whenever"
+end
