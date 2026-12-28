@@ -533,19 +533,22 @@ module Rusp
          while the WAL grows a checkpointer process runs (RUSP_CHECKPOINTER=process's
          loop), and once it has not changed for 5 s that process stops. A
          quiet server has none. */
+      static void lm_wal_look(long long *size, long long *mtime) {
+        struct stat sb;
+        *size = -1; *mtime = -1;
+        if (stat(lm_wal, &sb) != 0) return;
+        *size = (long long)sb.st_size;
+      #if defined(__APPLE__)
+        *mtime = (long long)sb.st_mtimespec.tv_sec * 1000000000LL + sb.st_mtimespec.tv_nsec;
+      #else
+        *mtime = (long long)sb.st_mtim.tv_sec * 1000000000LL + sb.st_mtim.tv_nsec;
+      #endif
+      }
       static void lm_checkpoint_tick(long now) {
         if (now < lm_ckpt_next || !lm_wal[0]) return;
         lm_ckpt_next = now + (lm_ckpt_ms > 0 ? lm_ckpt_ms : 200);
-        struct stat sb;
-        long long size = -1, mtime = -1;
-        if (stat(lm_wal, &sb) == 0) {
-          size = (long long)sb.st_size;
-      #if defined(__APPLE__)
-          mtime = (long long)sb.st_mtimespec.tv_sec * 1000000000LL + sb.st_mtimespec.tv_nsec;
-      #else
-          mtime = (long long)sb.st_mtim.tv_sec * 1000000000LL + sb.st_mtim.tv_nsec;
-      #endif
-        }
+        long long size, mtime;
+        lm_wal_look(&size, &mtime);
         if (size != lm_wal_size || mtime != lm_wal_mtime) {
           lm_wal_size = size; lm_wal_mtime = mtime;
           lm_ckpt_quiet_at = now + 5000;
@@ -727,6 +730,9 @@ module Rusp
         if (rusp_lm_sv(LS_WARN)[0]) lm_log(1, rusp_lm_sv(LS_WARN));
         lm_log(1, rusp_lm_sv(LS_BOOT));
         lm_retire_previous_generation();
+        /* (what the boot wrote -- migrations -- waits for the next change or the
+           last connection's close: no checkpointer just for the start) */
+        if (lm_ckpt == 1 && lm_wal[0]) lm_wal_look(&lm_wal_size, &lm_wal_mtime);
         /* Until every child has stopped after SIGTERM/SIGINT. */
         for (;;) {
           if (lm_sig_stop) lm_stopping = 1;
