@@ -8,9 +8,9 @@ Not published. Build it locally (Node needed, nothing global):
 
 ```sh
 cd editors/vscode
-npm install                      # vscode-languageclient into ./node_modules
-npx @vscode/vsce package         # -> rusp-0.1.0.vsix
-code --install-extension rusp-0.1.0.vsix
+npm install                      # vscode-languageclient and vsce into ./node_modules
+npm run package                  # -> rusp.vsix
+code --install-extension rusp.vsix
 ```
 
 The extension runs the app's own `bin/rusp lsp` (every Rusp app has one;

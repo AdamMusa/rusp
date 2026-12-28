@@ -826,6 +826,15 @@ class LspTest < Minitest::Test
     edit = timed("textDocument/rename", { "textDocument" => td(ctrl), "position" => { "line" => l, "character" => c + 2 }, "newName" => "article" })
     assert edit["changes"][uri("app/views/posts/show.html.erb")], edit["changes"].keys.inspect
     assert(edit["changes"][uri(ctrl)].all? { |e| e["newText"] == "@article" })
+    # renaming a column: every use, and a migration that renames it
+    l, c = pos_of(ctext, ":title")
+    edit = timed("textDocument/rename", { "textDocument" => td(ctrl), "position" => { "line" => l, "character" => c + 2 }, "newName" => "headline" })
+    dc = edit["documentChanges"]
+    mig = dc.find { |x| x["kind"] == "create" }
+    assert_match %r{db/migrate/\d{14}_rename_title_to_headline_in_posts\.rb\z}, mig["uri"]
+    body = dc.find { |x| x["textDocument"] && x["textDocument"]["uri"] == mig["uri"] }["edits"][0]["newText"]
+    assert_match "rename_column :posts, :title, :headline", body
+    assert(dc.any? { |x| x["textDocument"] && x["textDocument"]["uri"] == uri("app/views/posts/show.html.erb") }, "the views use it")
     # workspace symbols
     syms = timed("workspace/symbol", { "query" => "PostsCon" })
     assert(syms.any? { |x| x["name"] == "PostsController" && x["kind"] == 5 }, syms.inspect)

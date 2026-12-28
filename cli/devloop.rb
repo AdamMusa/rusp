@@ -18,6 +18,103 @@ module RuspCLI
   DEV_STATE = "tmp/rusp_dev"
   $rusp_cli_dev_check_pid = 0
   $rusp_cli_dev_changes = 0
+  $rusp_cli_dev_texts = { "" => "" } # the app's Ruby files as the running app loaded them
+  $rusp_cli_dev_texts.delete("")
+  $rusp_cli_dev_patched = [""].first(0) # files whose methods build/dev_patch.rb redefines
+
+  # Folders whose classes a method edit can patch in place.
+  DEV_PATCHABLE = %w[app/controllers/ app/helpers/ app/models/ app/jobs/ app/mailers/ app/channels/ app/components/].freeze
+
+  # Remembers the app's Ruby as the app now runs it (after a full build).
+  #: () -> void
+  def self.dev_snapshot
+    $rusp_cli_dev_texts.clear
+    $rusp_cli_dev_patched.clear
+    Dir.glob("app/**/*.rb").each { |f| $rusp_cli_dev_texts[f] = File.read(f) }
+    p = File.join("build", "dev_patch.rb")
+    File.delete(p) if File.exist?(p)
+  end
+
+  # A Ruby file's shape without its method bodies, the methods it defines
+  # and, per method: [nesting ("class A\nmodule B"), its text, visibility, name].
+  # The shape is "" when the file isn't one a method patch can follow
+  # (concerns' blocks, class << self, code outside a class).
+  #: (String) -> Array[Array[String]]
+  def self.dev_code_parts(text)
+    out = [[""]].first(0)
+    skel = +""
+    stack = [""].first(0)
+    inds = [0].first(0)
+    vis = [""].first(0)
+    lines = text.split("\n", -1)
+    i = 0
+    bad = text.include?("included do") || text.include?("class_methods do") || text.include?("class << self") || text.include?("<<~") || text.include?("<<-")
+    while i < lines.size
+      l = lines[i].to_s
+      st = l.strip
+      ind = l.length - l.lstrip.length
+      if (m = st.match(/\A(class|module)\s+((?:::)?[A-Z][\w:]*)/)) && !st.match?(/\bend\s*\z/)
+        stack << "#{m[1]} #{m[2]}"
+        inds << ind
+        vis << "public"
+        skel << l << "\n"
+      elsif st.match?(/\Aend\b/) && !inds.empty? && inds.last == ind
+        stack.pop
+        inds.pop
+        vis.pop
+        skel << l << "\n"
+      elsif st.match?(/\A(private|protected|public)\z/) && !vis.empty?
+        vis[vis.size - 1] = st
+        skel << l << "\n"
+      elsif (m = st.match(/\A(?:(private|protected|public)\s+)?def\s+(self\.)?([A-Za-z_]\w*[?!=]?)/))
+        bad = true if stack.empty?
+        j = i
+        unless st.match?(/\bend\s*\z/) && st.include?(";") || st.match?(/\)\s*=\s*\S/) || st.match?(/\Adef\s+[\w?!.]+\s*=\s*\S/)
+          j += 1 while j < lines.size && !(lines[j].to_s.strip.match?(/\Aend\b/) && lines[j].to_s.length - lines[j].to_s.lstrip.length == ind)
+        end
+        part = [""].first(0)
+        part << stack.join("\n") << lines[i..j].to_a.join("\n") << (m[1].to_s.empty? ? (vis.last || "public") : m[1].to_s) << (m[2].to_s + m[3].to_s)
+        out << part
+        i = j
+      else
+        skel << l << "\n"
+      end
+      i += 1
+    end
+    head = [""].first(0)
+    head << (bad ? "" : skel)
+    out.unshift(head)
+    out
+  end
+
+  # Is the edit of this file one a method patch covers: the same shape,
+  # no method removed?
+  #: (String, String) -> bool
+  def self.dev_patchable?(before, after)
+    a = dev_code_parts(before)
+    b = dev_code_parts(after)
+    return false if a[0][0].to_s.empty? || b[0][0].to_s.empty? || a[0][0] != b[0][0]
+    names = b[1..].to_a.map { |x| x[3].to_s }
+    a[1..].to_a.all? { |x| names.include?(x[3].to_s) }
+  end
+
+  # build/dev_patch.rb: every method of the patched files, each in its
+  # class or module, as the running app loads it.
+  #: () -> void
+  def self.dev_write_patch
+    code = +"# Written by `rusp server`: the methods edited since the app last booted. Do not edit.\n"
+    $rusp_cli_dev_patched.each do |f|
+      parts = dev_code_parts(File.read(f))
+      parts[1..].to_a.each do |x|
+        nest = x[0].to_s.split("\n")
+        code << nest.join("\n") << "\n" << x[1].to_s << "\n"
+        code << "#{x[2]} :#{x[3]}\n" if x[2].to_s != "public" && !x[3].to_s.start_with?("self.")
+        code << ("end\n" * nest.size)
+      end
+    end
+    File.write(File.join("build", "dev_patch.rb.tmp"), code)
+    File.rename(File.join("build", "dev_patch.rb.tmp"), File.join("build", "dev_patch.rb"))
+  end
 
   #: (String) -> String
   def self.dev_state_path(name)
@@ -81,14 +178,20 @@ module RuspCLI
     files_b = b.map { |l| l.split(" ")[0].to_s }
     css = true
     view = true
+    code = true
     changed.each do |l|
       f = l.split(" ")[0].to_s
       return "full" unless files_a.include?(f) && files_b.include?(f) # a new or deleted file
       css = false unless f.start_with?("app/assets/") && f.end_with?(".css")
       view = false unless f.start_with?("app/views/") && f.end_with?(".erb")
+      if code
+        old = $rusp_cli_dev_texts[f]
+        code = !old.nil? && f.end_with?(".rb") && DEV_PATCHABLE.any? { |d| f.start_with?(d) } && dev_patchable?(old, File.read(f))
+      end
     end
     return "css" if css
     return "view" if view
+    return "code" if code
     "full"
   end
 
@@ -114,10 +217,34 @@ module RuspCLI
       end
       dev_state_clear("build.txt")
       dev_check_start
+    elsif kind == "code"
+      files = dev_changed_files(before, after)
+      return false unless command_exists?("ruby") # (the syntax check)
+      files.each do |f|
+        pid = Process.spawn("ruby", "-c", f, out: File::NULL, err: File::NULL)
+        _, st = Process.wait2(pid)
+        return false unless st.success? # a syntax error: the whole reload reports it as before
+      end
+      files.each do |f|
+        $rusp_cli_dev_patched << f unless $rusp_cli_dev_patched.include?(f)
+        $rusp_cli_dev_texts[f] = File.read(f)
+      end
+      dev_write_patch
+      dev_check_start
     end
     dev_note_change(kind)
-    status("reloaded", "#{kind == "css" ? "stylesheets (served from disk)" : "views (no restart)"} in #{((Time.now - t0) * 1000).round} ms")
+    what = { "css" => "stylesheets (served from disk)", "view" => "views (no restart)", "code" => "methods (no restart)" }[kind].to_s
+    status("reloaded", "#{what} in #{((Time.now - t0) * 1000).round} ms")
     true
+  end
+
+  #: (String, String) -> Array[String]
+  def self.dev_changed_files(before, after)
+    a = before.split("\n")
+    b = after.split("\n")
+    out = [""].first(0)
+    ((a - b) + (b - a)).each { |l| f = l.split(" ")[0].to_s; out << f unless out.include?(f) }
+    out
   end
 
   #: (String) -> void

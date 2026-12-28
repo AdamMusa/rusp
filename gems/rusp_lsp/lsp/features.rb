@@ -522,9 +522,60 @@ module RuspLsp
 
     # ---- formatting ---------------------------------------------------------------------------
 
+    # One line of Ruby in the omakase style (rubocop-rails-omakase's
+    # defaults): "double quotes" for a plain 'string', spaces inside the
+    # brackets of an array literal ([ 1, 2 ]) and inside braces ({ a: 1 },
+    # { |x| x }). Only what can't change the program.
+    #: (String) -> String
+    def self.style_line(l)
+      b = Text.blank_strings(l)
+      return l if b.length != l.length
+      edits = [[0, 0, 0]] # [at, length, which: 0 a double-quoted copy, 1 "[ ", 2 " ]", 3 "{ ", 4 " }"]
+      edits.pop
+      i = 0
+      while i < b.length
+        c = b[i]
+        if c == "'"
+          j = b.index("'", i + 1)
+          break if j.nil?
+          body = l[i + 1, j - i - 1].to_s
+          prev = i > 0 ? b[i - 1].to_s : ""
+          edits << [i, j - i + 1, 0] unless body.include?("\"") || body.include?("\\") || body.include?("#") || prev == "?" || prev == "%"
+          i = j + 1
+          next
+        end
+        if c == "[" || c == "{"
+          close = Checks.matching(b, i)
+          if close > i + 1
+            prev = b[0, i].to_s.rstrip[-1].to_s
+            literal = c == "{" ? prev != "#" : !(Text.word_char?(prev) || prev == ")" || prev == "]" || prev == "}" || prev == "?" || prev == "!")
+            inner = b[i + 1, close - i - 1].to_s
+            if literal && !inner.strip.empty?
+              edits << [i + 1, 0, c == "[" ? 1 : 3] unless inner.start_with?(" ")
+              edits << [close, 0, c == "[" ? 2 : 4] unless inner.end_with?(" ")
+            end
+          end
+        end
+        i += 1
+      end
+      return l if edits.empty?
+      out = l
+      edits.sort_by { |e| -e[0] }.each do |e|
+        at = e[0]
+        rep = case e[2]
+              when 0 then "\"" + out[at + 1, e[1] - 2].to_s + "\""
+              when 1, 3 then " "
+              else " "
+              end
+        out = out[0, at].to_s + rep + out[at + e[1], out.length - at - e[1]].to_s
+      end
+      out
+    end
+
     # The text with what a formatter can fix without changing the code:
     # trailing spaces, tabs in the indentation (two spaces), one final
-    # newline, at most one blank line in a row inside Ruby.
+    # newline, at most one blank line in a row, and in Ruby the omakase
+    # style of style_line.
     #: (String, String) -> String
     def self.formatted(rel, text)
       out = Text.strs
@@ -544,6 +595,7 @@ module RuspLsp
         ind = Text.indent(l)
         lead = l[0, ind].to_s.gsub("\t", "  ")
         l = (lead + l[ind, l.length - ind].to_s).rstrip
+        l = style_line(l) if ruby && in_doc.empty? && !l.lstrip.start_with?("#")
         if l.empty?
           blank += 1
           next if ruby && blank > 1

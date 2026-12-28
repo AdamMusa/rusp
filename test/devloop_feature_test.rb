@@ -124,13 +124,20 @@ class DevLoopTest < Minitest::Test
     assert_equal before, File.read(LOG).scan("/rusp/dev/live").size, "no request log lines for the client's polls"
   end
 
+  # The fix of the typo is a method edit: patched into the running app.
   def test_d_a_fix_reloads_and_clears
-    boot = live["boot"]
+    s = live
     File.write(CONTROLLER, GOOD)
-    wait_for("the reload") { live["boot"] != boot }
+    wait_for("the fix served") { get("/blogs/new").code == "200" }
     wait_for("the problems cleared", 120) { live["problems"].empty? }
-    assert_equal "200", get("/blogs/new").code
+    assert_match(/\A\d+ code\z/, live["change"])
+    assert_equal s["boot"], live["boot"], "no restart"
+    # a change to the class's shape (a new callback line) reloads the whole app
+    File.write(CONTROLLER, GOOD.sub("class BlogsController < ApplicationController\n", "class BlogsController < ApplicationController\n  # a comment line\n  before_action :noop_hook\n  def noop_hook\n  end\n"))
+    wait_for("the full reload") { live["boot"] != s["boot"] }
     assert_match(/\A\d+ full\z/, live["change"])
+    File.write(CONTROLLER, GOOD)
+    wait_for("the reload back") { get("/blogs/new").code == "200" && !live["change"].end_with?(" full") || live["boot"] != s["boot"] }
   end
 
   def test_e_a_view_that_does_not_build
@@ -194,4 +201,20 @@ class DevLoopTest < Minitest::Test
   ensure
     File.delete(init) if init && File.exist?(init)
   end
+
+  # A method body edit: the methods patched into the running app, no restart.
+  def test_i_a_method_edit_needs_no_restart
+    sleep 1
+    s = wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
+    t = Time.now
+    File.write(CONTROLLER, GOOD.sub("@blog = Blog.new\n", "@blog = Blog.new(title: \"patched in place\")\n"))
+    wait_for("the method change") { live["change"].to_i > s["change"].to_i }
+    assert_match(/\A\d+ code\z/, live["change"])
+    assert_equal s["boot"], live["boot"], "no restart"
+    wait_for("the patched method serving", 30) { get("/blogs/new").body.include?("patched in place") }
+    puts "\n  method edit to new page: #{((Time.now - t) * 1000).round} ms"
+    File.write(CONTROLLER, GOOD)
+    wait_for("the method restored", 30) { !get("/blogs/new").body.include?("patched in place") }
+  end
 end
+

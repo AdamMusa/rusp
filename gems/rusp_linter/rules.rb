@@ -264,7 +264,28 @@ module RuspLint
     ""
   end
 
-  LSP_FILES = %w[text outline routes schema locales index spans checks calls].freeze
+  LSP_FILES = %w[text outline routes schema locales index spans checks calls features].freeze
+
+  # `rusp lint --format`: the app's Ruby and views written in the omakase
+  # style by rusp_lsp's formatter (Format Document in the editor); the
+  # files it changed.
+  def self.format(root, paths)
+    dir = lsp_dir
+    abort "rusp lint --format needs the rusp_lsp gem beside rusp_linter" if dir.empty?
+    LSP_FILES.each { |f| require File.join(dir, "lsp", f) }
+    fs = files(root, paths)
+    done = []
+    (fs[:ruby] + fs[:erb]).each do |f|
+      next if f.start_with?("db/schema") || f.start_with?("vendor/")
+      p = File.join(root, f)
+      text = File.read(p, encoding: "UTF-8")
+      out = RuspLsp::Features.formatted(f, text)
+      next if out == text
+      File.write(p, out)
+      done << "#{f}: formatted"
+    end
+    done
+  end
 
   # In an app (config/routes.rb or app.rb): what `rusp lsp` underlines while
   # typing -- undefined methods and constants (`Blog.ne`), wrong argument

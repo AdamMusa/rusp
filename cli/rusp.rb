@@ -6995,6 +6995,7 @@ module RuspCLI
     main = File.join(Dir.pwd, "build/main.rb")
     stamp = dev_stamp
     pid = 0
+    dev_snapshot
     pid = Process.spawn(interp, main) if dev_build_sources(cli)
     dev_check_start
     status("watching", "app/ config/ db/ lib/ public/ -- interpreted, reloads on save (Ctrl-C to stop)")
@@ -7018,11 +7019,12 @@ module RuspCLI
       next if dev_fast_reload(cli, before, stamp) # a stylesheet or a template: no restart (cli/devloop.rb)
       t0 = Time.now
       dev_check_start
+      dev_snapshot # (the full reload: the app loads every file as it is now)
       unless dev_build_sources(cli)
         status("failed", "still serving the previous version; fix the error above and save (the browser shows it too)")
         next
       end
-      dev_note_change(dev_change_kind(before, stamp))
+      dev_note_change("full") # (stylesheet, template and method edits took dev_fast_reload)
       if pid > 0
         Process.kill("HUP", pid)
         status("reloaded", "(sources in #{((Time.now - t0) * 1000).round} ms)")

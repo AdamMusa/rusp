@@ -751,7 +751,31 @@ module RuspLsp
         list = (changes[uri_of(h.file)] ||= [{ "range" => J.range(0, 0, 0, 0), "newText" => "" }].first(0))
         list << { "range" => hit_range(h), "newText" => name }
       end
-      { "changes" => changes }
+      table = t[1] == "name" ? column_table(t[0]) : ""
+      return { "changes" => changes } if table.empty?
+      # a column: the edits, and a migration that renames it in the database
+      docs = [{ "kind" => "create", "uri" => "", "options" => { "ignoreIfExists" => true } }].first(0)
+      changes.each { |u, list| docs << { "textDocument" => { "uri" => u, "version" => nil }, "edits" => list } }
+      stamp = Time.now.utc.strftime("%Y%m%d%H%M%S")
+      file = "db/migrate/#{stamp}_rename_#{t[0]}_to_#{name}_in_#{table}.rb"
+      target = Text.path_to_uri(@index.abs(file))
+      klass = "Rename#{Text.camelize(t[0])}To#{Text.camelize(name)}In#{Text.camelize(table)}"
+      docs << { "kind" => "create", "uri" => target, "options" => { "ignoreIfExists" => true } }
+      docs << { "textDocument" => { "uri" => target, "version" => nil },
+                "edits" => [{ "range" => J.range(0, 0, 0, 0), "newText" => "class #{klass} < ActiveRecord::Migration[8.1]\n  def change\n    rename_column :#{table}, :#{t[0]}, :#{name}\n  end\nend\n" }] }
+      { "documentChanges" => docs }
+    end
+
+    # The one table with a column of this name ("" when none or several).
+    #: (String) -> String
+    def column_table(col)
+      found = ""
+      @index.models.each do |_n, m|
+        next unless @index.schema.column_names(m.table).include?(col)
+        return "" if !found.empty? && found != m.table
+        found = m.table
+      end
+      found
     end
 
     # A variable that holds one record of a model: the model's class; else

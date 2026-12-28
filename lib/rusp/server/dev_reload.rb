@@ -5,6 +5,10 @@
 # * A template edit: `rusp server` writes build/views.rb alone (`rusp build
 #   --views`); each worker loads it again before its next request (the
 #   view methods are redefined in place).
+# * A method edit in a controller, helper, model, job or mailer (the file's
+#   shape unchanged, no method removed): `rusp server` writes the files'
+#   methods to build/dev_patch.rb, each in its class; each worker loads it
+#   before its next request, and a worker forked later loads it too.
 # * A stylesheet edit: stylesheets under app/assets are served from the
 #   disk (any digest in the URL), so nothing is rebuilt; the page swaps them.
 module Rusp
@@ -26,6 +30,29 @@ module Rusp
       end
     end
 
+    PATCH = File.join(Dir.pwd, "build/dev_patch.rb")
+    $rusp_dev_patch_mtime = File.exist?(PATCH) ? File.mtime(PATCH).to_f : 0.0
+
+    # Loads build/dev_patch.rb (the methods edited since the app booted:
+    # `rusp server` writes it) when it changed; a method that doesn't load
+    # leaves the previous ones and shows its error on the page.
+    #: () -> void
+    def self.methods
+      return unless File.exist?(PATCH)
+      t = File.mtime(PATCH).to_f
+      return if t == $rusp_dev_patch_mtime
+      $rusp_dev_patch_mtime = t
+      err = File.join(DevLoop::STATE, "boot.txt")
+      begin
+        load PATCH
+        File.delete(err) if File.exist?(err) && File.read(err).start_with?("reloading the edited methods")
+      rescue Exception => e
+        msg = "reloading the edited methods failed: #{e.class}: #{e.message}\n#{(e.backtrace || []).first(8).join("\n")}"
+        Rusp.log(msg)
+        File.write(err, msg) if Dir.exist?(DevLoop::STATE)
+      end
+    end
+
     # /assets/name-<digest>.css (or /assets/name.css) -> app/assets/**/name.css, "" when none.
     #: (String) -> String
     def self.stylesheet(path)
@@ -39,6 +66,7 @@ module Rusp
 
   def self.dev_hot(request)
     DevReload.views
+    DevReload.methods
     return nil unless request.request_method == "GET" && request.path.end_with?(".css")
     file = DevReload.stylesheet(request.path)
     return nil if file.empty?

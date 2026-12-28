@@ -777,6 +777,15 @@ change writes the sources again and reloads the app (above). Around that:
   requests write no log line. `RUSP_LIVE_RELOAD=0` turns it off. Only
   `rusp server`'s sources load it (lib/rusp/server/dev_loop.rb and
   dev_reload.rb): a compiled build, release or `--dev`, has none of it.
+* **No restart for method edits.** An edit inside the methods of a
+  controller, helper, model, job or mailer (the file's other lines
+  unchanged, no method removed: the usual fix, like `Blog.ne` to
+  `Blog.new`) is checked with `ruby -c` and written to
+  build/dev_patch.rb, each method in its class; each worker loads it
+  before its next request (a worker forked later too), and the page puts
+  the body rendered again in place. Anything else in a Ruby file (a new
+  callback, an association, a new file, config/, the routes) reloads the
+  whole app, and that reload starts from the files as they are.
 * **No restart for templates and stylesheets.** A template edit writes
   build/views.rb alone (`rusp build --views`, about 50 ms) and the running
   workers load it before their next request; the page puts the body
@@ -784,10 +793,10 @@ change writes the sources again and reloads the app (above). Around that:
   app/assets is served from the disk in development, so an edit rebuilds
   nothing and the page swaps its stylesheets. Measured from the save to
   the change on screen, on a scaffolded app on a loaded machine: a
-  template 0.21 s, a stylesheet 0.26 s, a Ruby file 2.4 s (writing the
-  sources 0.75 s, the new code's boot check about 0.9 s, the new workers
-  and the page). `RUSP_HOT_VIEWS=0` reloads the whole app for every
-  change.
+  template 0.21 s, a stylesheet 0.26 s, a method edit 0.28 s, any other
+  Ruby change 2.4 s (writing the sources 0.75 s, the new code's boot check
+  about 0.9 s, the new workers and the page). `RUSP_HOT_VIEWS=0` reloads the whole app for every
+  change (templates, stylesheets and methods too).
 
 The state is in tmp/rusp_dev/ (`build.txt`, `boot.txt`, `check.txt`,
 `change.txt`), written by `rusp server` and by the reload's boot check.
@@ -994,7 +1003,8 @@ CODE` works for them too.
 It reads app/, config/, lib/ (Ruby and `.rake`), db/migrate, test/ and
 the views; for commands, bin/, README.md, docs/ and
 `.github/workflows`. `rusp lint PATH...` reads only those files or
-folders. The exit status is 1 when there is an error (warnings alone
+folders; `--format` first writes them in the omakase style (the editor's
+Format Document, [Editor support](#completion-definition-hover-symbols)). The exit status is 1 when there is an error (warnings alone
 exit 0); `--json` prints `{"fixed": [...], "findings": [{file, line,
 rule, severity, message}]}`. A line ending in `# rusp:disable RULE`
 (several, comma-separated, or `all`; `<%# rusp:disable RULE %>` in a
@@ -1158,7 +1168,8 @@ only, as `rusp server` prints them); the example apps give none.
   `:title`, `title:` across models, controllers and views), an instance
   variable across a controller and its views, a local variable within its
   method; rename edits every one of them (`prepareRename` says what will
-  be renamed). Type definition jumps from a variable holding a record
+  be renamed), and renaming a column one table has also creates the
+  migration (`rename_column :posts, :title, :headline`). Type definition jumps from a variable holding a record
   (`@post = Post.find(...)`) to its model; implementation is definition.
 * **Workspace symbols**: classes, modules, methods and route helpers of
   the whole app, matched as you type (`pc` finds PostsController).
@@ -1177,9 +1188,12 @@ only, as `rusp server` prints them); the example apps give none.
 * **Semantic tokens**: constants, method definitions and instance
   variables, for themes that colour them.
 * **Call hierarchy**: who calls a method of the app, and what it calls.
-* **Formatting**: trailing spaces, tabs in the indentation, blank-line
-  runs and the final newline; nothing that changes the code (`rusp lint
-  --fix` makes the safe rewrites of its rules).
+* **Formatting** in the omakase style (rubocop-rails-omakase's
+  defaults): `"double quotes"` for a plain `'string'`, `[ :a, :b ]` and
+  `{ a: 1 }` / `{ |x| x }` with spaces inside, no trailing spaces, tabs
+  in the indentation as two spaces, one blank line at most, one final
+  newline; nothing that changes the program. `rusp lint --format` writes
+  the app's files the same way.
 * **The protocol**: incremental sync (`change: 2`), `$/cancelRequest`
   (requests are answered at once, in order), the background analysis as
   `window/workDoneProgress`, `workspace/didChangeConfiguration`
@@ -1257,9 +1271,9 @@ needed; nothing is installed globally):
 
 ```sh
 cd editors/vscode
-npm install                      # vscode-languageclient, into ./node_modules
-npx @vscode/vsce package         # -> rusp-0.1.0.vsix
-code --install-extension rusp-0.1.0.vsix
+npm install                      # vscode-languageclient and vsce, into ./node_modules
+npm run package                  # -> rusp.vsix
+code --install-extension rusp.vsix
 ```
 
 The extension runs the app's own `bin/rusp lsp` (every Rusp app has

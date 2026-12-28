@@ -286,10 +286,10 @@ module Rusp
               if (down) { down = false; badge(""); }
               if (s.state !== state) return reload();
               var fresh = s.change !== change, kind = s.change.split(" ")[1] || "";
-              if (s.boot !== boot && !(fresh && (kind === "css" || kind === "view"))) return reload();
+              if (s.boot !== boot && !(fresh && (kind === "css" || kind === "view" || kind === "code"))) return reload();
               boot = s.boot; change = s.change;
               if (fresh && kind === "css") bumpStyles();
-              if (fresh && kind === "view") morph();
+              if (fresh && (kind === "view" || kind === "code")) morph();
               problems(s.problems || []);
               setTimeout(poll, document.hidden ? 2000 : 150);
             })
