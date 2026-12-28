@@ -38,7 +38,7 @@
         "rusp.path": {
           "type": "string",
           "default": "rusp",
-          "description": "The rusp command (a path, or a name on PATH). The extension runs `<rusp.path> lsp`."
+          "description": "The rusp command (a path, or a name on PATH). The extension runs `<rusp.path> lsp`; left at `rusp`, it runs the app's own bin/rusp when there is one."
         },
         "rusp.spinelAnalysis": {
           "type": "boolean",

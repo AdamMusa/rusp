@@ -97,6 +97,7 @@ module RuspLsp
         column_refs(index, spans, "", out)
         view_ivars(index, rel, spans, out)
         unknown_helpers(index, rel, spans, locals, out)
+        Calls.run(index, rel, spans, [ClassInfo.new("", "", true, "", 0, 0)].first(0), out)
         return out
       end
       return out unless rel.end_with?(".rb")
@@ -116,6 +117,7 @@ module RuspLsp
         end
       end
       column_refs(index, spans, rel, out)
+      Calls.run(index, rel, spans, classes, out)
       out
     end
 

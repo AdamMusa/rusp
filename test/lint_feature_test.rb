@@ -115,12 +115,35 @@ class LintTest < Minitest::Test
     assert_match "rusp lint: 0 errors, 1 warning", out
   end
 
+  # In an app, the language server's checks too: `Blog.ne` (a typo for
+  # Blog.new) is an error with its suggestion, before any request reaches it.
+  def test_the_language_servers_checks_in_an_app
+    dir = app([["config/routes.rb", "Rusp.routes do\n  resources :blogs, only: [:new]\nend\n"],
+               ["db/schema.rb", "ActiveRecord::Schema[8.1].define(version: 1) do\n  create_table \"blogs\" do |t|\n    t.string \"title\"\n  end\nend\n"],
+               ["app/models/application_record.rb", "class ApplicationRecord < Rusp::Record\nend\n"],
+               ["app/models/blog.rb", "class Blog < ApplicationRecord\nend\n"],
+               ["app/controllers/application_controller.rb", "class ApplicationController < Rusp::Controller\nend\n"],
+               ["app/controllers/blogs_controller.rb", "class BlogsController < ApplicationController\n  def new\n    @blog = Blog.ne\n    Blgo.count # rusp:disable rusp/undefined-constant\n  end\nend\n"],
+               ["app/views/blogs/new.html.erb", "<h1>New</h1>\n"]])
+    found = RuspLint.lint(dir)
+    f = found.find { |x| x.rule == "rusp/undefined-method" }
+    assert f, found.inspect
+    assert_equal ["app/controllers/blogs_controller.rb", 3, "error"], [f.file, f.line, f.severity]
+    assert_match "undefined method 'ne' for class Blog (a model); did you mean 'new'?", f.message
+    assert_nil found.find { |x| x.rule == "rusp/undefined-constant" }, "rusp:disable is honoured"
+    out, st = Open3.capture2e("ruby", LINT, chdir: dir)
+    assert_equal 1, st.exitstatus
+    assert_match "app/controllers/blogs_controller.rb:3: rusp/undefined-method:", out
+  end
+
   def test_fast_on_a_large_app
     big = File.join(ROOT, "examples/campfire")
     skip "examples/campfire is not here" unless Dir.exist?(big)
-    t = Time.now
+    # process CPU time, which a loaded machine does not inflate (the language
+    # server's index and checks included: about a second of it)
+    t = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
     RuspLint.lint(big)
-    assert_operator Time.now - t, :<, 5
+    assert_operator Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - t, :<, 5
   end
 
   # ---- the development gems' commands -----------------------------------------------

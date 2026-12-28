@@ -1,0 +1,2 @@
+# The database adapter (rusp check asks for it on a SQLite app).
+gem "rusp_sqlite"

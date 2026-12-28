@@ -33,13 +33,14 @@ end
 
 # A minimal LSP client: framed JSON-RPC over the server's stdin/stdout.
 class LspClient
-  attr_reader :diagnostics, :stderr_text
+  attr_reader :diagnostics, :versions, :stderr_text
 
   def initialize(dir, env = {}, args = [])
     @stdin, @stdout, @stderr, @wait = Open3.popen3(env, *LSP, *args, chdir: dir)
     @id = 0
     @responses = {}
     @diagnostics = {}
+    @versions = {}
     @lock = Mutex.new
     @cond = ConditionVariable.new
     @stderr_text = +""
@@ -62,6 +63,7 @@ class LspClient
           @responses[msg["id"]] = msg
         elsif msg["method"] == "textDocument/publishDiagnostics"
           @diagnostics[msg["params"]["uri"]] = msg["params"]["diagnostics"]
+          @versions[msg["params"]["uri"]] = msg["params"]["version"]
         end
         @cond.broadcast
       end
@@ -345,6 +347,56 @@ class LspTest < Minitest::Test
     l, c = pos_of(POST_MODEL_BAD, ":writer")
     assert_equal [l, c + 1, l, c + 7], range_of(d)
     change(rel, File.read(File.join(APP, rel)), 2)
+    client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+  end
+
+  # What Ruby raises only on the request that reaches the line (NoMethodError,
+  # NameError, ArgumentError), underlined while typing: a misspelled class
+  # method on a model (`Post.ne`), a misspelled constant, a misspelled
+  # method on a record the action just loaded, a scope, and the wrong
+  # number of arguments; each with "did you mean" and its quick fix.
+  def test_ea_undefined_calls_while_typing
+    rel = "app/controllers/comments_controller.rb"
+    good = File.read(File.join(APP, rel))
+    bad = good.sub("Comment.create!(post_id: @post.id, body: params[:body].to_s)",
+                   "c = Comment.ne\n    Commnt.count\n    @post.titel\n    Post.publishd\n    Post.find(1, 2, 3).size\n    \u{1F600}.to_s; Post.ne")
+    open(rel, good)
+    change(rel, bad, 2)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.size >= 5 }
+    d = find_diag(list, "rusp/undefined-method", "'ne' for class Comment")
+    assert d, list.inspect
+    l, c = pos_of(bad, "Comment.ne")
+    assert_equal [l, c + 8, l, c + 10], range_of(d)
+    assert_equal 1, d["severity"]
+    assert_match "did you mean 'new'?", d["message"]
+    fix = client.request("textDocument/codeAction", { "textDocument" => { "uri" => uri(rel) }, "range" => d["range"], "context" => { "diagnostics" => [d] } })["result"]
+    assert_equal "Change to new", fix[0]["title"]
+    assert_equal "new", fix[0]["edit"]["changes"][uri(rel)][0]["newText"]
+    d = find_diag(list, "rusp/undefined-constant", "Commnt")
+    assert_match "did you mean Comment?", d["message"]
+    d = find_diag(list, "rusp/undefined-method", "'titel' for an instance of Post")
+    assert d, list.inspect
+    assert_match "did you mean 'title'?", d["message"]
+    assert find_diag(list, "rusp/undefined-method", "'publishd'")["message"].include?("did you mean 'published'?")
+    # after an emoji (two UTF-16 units), the range is counted as editors count it
+    d = list.find { |x| x["message"].include?("'ne' for class Post") }
+    l, = pos_of(bad, "Post.ne")
+    assert_equal [l, 18, l, 20], range_of(d)
+    change(rel, good, 3)
+    client.wait_diagnostics(uri(rel)) { |x| x.empty? }
+  end
+
+  # The diagnostics carry the document's version, as VS Code expects.
+  def test_eb_diagnostics_carry_the_version
+    rel = "app/controllers/pages_controller.rb"
+    good = File.read(File.join(APP, rel))
+    open(rel, good)
+    7.times { |i| change(rel, good.sub("def about", "def about\n    Post.al#{"l" * (i % 2)}"), i + 2) }
+    change(rel, good.sub("def about", "def about\n    Post.fnd(1)"), 9)
+    list = client.wait_diagnostics(uri(rel)) { |d| d.any? { |x| x["message"].include?("'fnd'") } }
+    assert_equal 1, list.size, list.inspect
+    assert_equal 9, client.versions[uri(rel)]
+    change(rel, good, 10)
     client.wait_diagnostics(uri(rel)) { |x| x.empty? }
   end
 

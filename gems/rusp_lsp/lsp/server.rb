@@ -50,6 +50,9 @@ module RuspLsp
       @pure.delete("")
       @published = { "" => "" }
       @published.delete("")
+      @versions = { "" => 0 } # rel -> the editor's version of an open document
+      @versions.delete("")
+      @pending = Text.strs # documents edited since their last check (a burst of keystrokes: one check)
       @recheck_at = -1.0
       @shutdown = false
       @seen_generation = 0
@@ -76,6 +79,7 @@ module RuspLsp
           while (msg = take_message)
             handle(msg)
           end
+          flush_pending
         end
         tick
       end
@@ -159,6 +163,7 @@ module RuspLsp
       method = J.s(msg["method"])
       id = msg["id"]
       params = J.h(msg["params"])
+      flush_pending unless id.nil? # a request answers from the latest text
       case method
       when "initialize"
         respond(id, initialize_result(params))
@@ -173,6 +178,7 @@ module RuspLsp
         exit(@shutdown ? 0 : 1)
       when "textDocument/didOpen"
         td = J.h(params["textDocument"])
+        note_version(J.s(td["uri"]), td["version"])
         opened(J.s(td["uri"]), J.s(td["text"]))
       when "textDocument/didChange"
         td = J.h(params["textDocument"])
@@ -181,6 +187,7 @@ module RuspLsp
         if changes.is_a?(Array) && !changes.empty?
           text = J.s(J.h(changes[changes.length - 1])["text"])
         end
+        note_version(J.s(td["uri"]), td["version"])
         edited(J.s(td["uri"]), text)
       when "textDocument/didSave"
         saved(J.s(J.h(params["textDocument"])["uri"]))
@@ -312,19 +319,37 @@ module RuspLsp
       check(rel, text)
     end
 
+    #: (String, untyped) -> void
+    def note_version(uri, v)
+      return unless in_app?(uri) && v.is_a?(Integer)
+      @versions[rel_of(uri)] = J.i(v)
+    end
+
+    # An edit: its text is kept now and checked once the messages already
+    # waiting are read (a burst of keystrokes is checked once, at its end).
     #: (String, String) -> void
     def edited(uri, text)
       return unless in_app?(uri)
       rel = rel_of(uri)
       @uris[rel] = uri
-      t0 = @analysis.now
       @index.set_text(rel, text)
-      @index.changed(rel) unless rel.end_with?(".erb")
-      check(rel, text)
-      @last_check_ms = (@analysis.now - t0) * 1000.0
-      log("checks of #{rel} took #{@last_check_ms.round(1)}ms") if @last_check_ms > 50.0
-      # other files' diagnostics may depend on this one (a model's columns, a route)
-      @recheck_at = @analysis.now + 0.5 unless rel.end_with?(".erb")
+      @pending << rel unless @pending.include?(rel)
+    end
+
+    #: () -> void
+    def flush_pending
+      return if @pending.empty?
+      list = @pending.dup
+      @pending.clear
+      list.each do |rel|
+        t0 = @analysis.now
+        @index.changed(rel) unless rel.end_with?(".erb")
+        check(rel, @index.text(rel))
+        @last_check_ms = (@analysis.now - t0) * 1000.0
+        log("checks of #{rel} took #{@last_check_ms.round(1)}ms") if @last_check_ms > 50.0
+        # other files' diagnostics may depend on this one (a model's columns, a route)
+        @recheck_at = @analysis.now + 0.5 unless rel.end_with?(".erb")
+      end
     end
 
     #: (String) -> void
@@ -341,6 +366,8 @@ module RuspLsp
       return unless in_app?(uri)
       rel = rel_of(uri)
       @uris.delete(rel)
+      @versions.delete(rel)
+      @pending.delete(rel)
       @index.forget_text(rel)
       @index.changed(rel)
       @recheck_at = @analysis.now + 0.05
@@ -397,10 +424,26 @@ module RuspLsp
       out
     end
 
-    #: (Diag) -> Hash[String, untyped]
-    def diag_json(d)
+    # A character column as the UTF-16 units editors count (a character
+    # outside the Basic Multilingual Plane, an emoji, is two).
+    #: (Array[String], Integer, Integer) -> Integer
+    def utf16_col(lines, line, col)
+      l = lines[line]
+      return col if l.nil? || l.bytesize == l.length
+      extra = 0
+      i = 0
+      l.each_char do |ch|
+        break if i >= col
+        extra += 1 if ch.ord > 0xFFFF
+        i += 1
+      end
+      col + extra
+    end
+
+    #: (Diag, Array[String]) -> Hash[String, untyped]
+    def diag_json_in(d, lines)
       h = {
-        "range" => J.range(d.line, d.col, d.end_line, d.end_col),
+        "range" => J.range(d.line, utf16_col(lines, d.line, d.col), d.end_line, utf16_col(lines, d.end_line, d.end_col)),
         "severity" => d.severity,
         "source" => d.source,
         "message" => d.message,
@@ -411,13 +454,17 @@ module RuspLsp
 
     #: (String) -> void
     def publish(rel)
-      list = diags_of(rel).map { |d| diag_json(d) }
+      lines = Text.lines(@index.text(rel))
+      list = diags_of(rel).map { |d| diag_json_in(d, lines) }
       body = Rusp::JSON.generate(list)
       return if @published[rel] == body
       return if list.empty? && !@published.key?(rel)
       @published[rel] = body
       uri = @uris[rel] || Text.path_to_uri(@index.abs(rel))
-      notify("textDocument/publishDiagnostics", { "uri" => uri, "diagnostics" => list })
+      params = { "uri" => uri, "diagnostics" => list }
+      v = @versions[rel]
+      params["version"] = v if !v.nil? && @uris.key?(rel)
+      notify("textDocument/publishDiagnostics", params)
     end
 
     # ---- requests -----------------------------------------------------------------------
@@ -504,14 +551,16 @@ module RuspLsp
       r = J.h(params["range"])
       sl = J.i(J.h(r["start"])["line"])
       el = J.i(J.h(r["end"])["line"])
+      lines = Text.lines(@index.text(rel))
       diags_of(rel).each do |d|
         next if d.fix_title.empty? || d.line > el || d.end_line < sl
-        action = { "title" => d.fix_title, "kind" => "quickfix", "diagnostics" => [diag_json(d)], "isPreferred" => true }
+        action = { "title" => d.fix_title, "kind" => "quickfix", "diagnostics" => [diag_json_in(d, lines)], "isPreferred" => true }
         if !d.fix_file.empty?
           target = Text.path_to_uri(@index.abs(d.fix_file))
           action["edit"] = { "documentChanges" => [{ "kind" => "create", "uri" => target, "options" => { "ignoreIfExists" => true } }] }
         else
-          action["edit"] = { "changes" => { uri => [{ "range" => J.range(d.line, d.col, d.end_line, d.end_col), "newText" => d.fix_text }] } }
+          range = J.range(d.line, utf16_col(lines, d.line, d.col), d.end_line, utf16_col(lines, d.end_line, d.end_col))
+          action["edit"] = { "changes" => { uri => [{ "range" => range, "newText" => d.fix_text }] } }
         end
         out << action
       end
