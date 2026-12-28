@@ -1013,6 +1013,23 @@ what the boot touches: notes' worker 0 and job runner are 0.3-0.4 MB
 larger each than forks of a booted master, which takes most of what the
 smaller master saves when a job runner runs too.
 
+**Measured with the scoreboard's method** at this head, two rounds under
+bench/lock.sh (load average 160-450):
+
+| | startup | idle | 15 s after the load |
+|---|--:|--:|--:|
+| Rusp, lean master | 11.2 / 14.6 ms | 3.5 / 3.5 MB | 1.3 / 1.4 MB |
+| Rusp, Ruby master | 72.1 / 32.3 ms | 4.2 / 4.0 MB | 2.4 / 2.2 MB |
+| Rust | 14.9 / 10.3 ms | 2.7 / 2.7 MB | 4.4 / 4.5 MB |
+| Go (fasthttp, net/http) | 17.6-37.0 ms | 3.7-4.0 MB | 11.3-12.5 MB |
+| C | 27.2 / 7.4 ms | 1.5 / 1.4 MB | 1.4 / 1.4 MB |
+
+Instructions under the lock (five runs; median): lean master 25.9-27.7 M
+(27.34), Ruby master 28.7-31.8 M (29.84), Rust 24.4-36.3 M (25.32), C
+15.4-17.4 M (16.35). The first request after 8 s of quiet: 3.4-22.9 ms
+(median 15.4) against 3.6-11.9 ms (6.35) for the Ruby master, the same
+work per spell (see above) at a load that moved every figure.
+
 **The database app under the lean master:** the database boot step, the
 job runner and the WAL checkpointer are processes it starts. The
 checkpointer runs while the WAL changes after the boot (not for what the
