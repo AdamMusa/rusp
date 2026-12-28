@@ -298,6 +298,10 @@ module RuspCLI
         blocks = lower_mattr(blocks) if blocks.match?(/^\s*(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_openssl(blocks) if ossl
         blocks = lower_class_settings(blocks)
+        # (`Mod.send(:autoload, name, path)`: the public method called by name.
+        # A send naming autoload makes Spinel take every autoload call of the
+        # program as possibly the program's own method, and refuse it)
+        blocks = blocks.gsub(/\.(?:public_send|__send__|send)\(\s*:autoload\s*,\s*/, ".autoload(") if blocks.include?(":autoload")
         next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || src.include?("initializer") || blocks != src
         if defined.empty?
           files.each { |x| lower_constants(File.read(x).lines).each { |c| defined << c[0].to_s } }
