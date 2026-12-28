@@ -465,7 +465,13 @@ module Rusp
       # a quiet server is the master alone; the next connection forks worker 0)
       @retire_at = slot >= 0 && slot < config.workers && config.threads == 1 ? config.worker0_idle_s : 0 if $rusp_eager_retire || ($rusp_on_demand && config.min_workers < 0)
       @retiring = false # left the board to stop (retire_check)
-      @base_kb = @recycle_at > 0 ? Memory.footprint_kb : 0
+      # The footprint it is measured against: taken once it has served (the
+      # second its first requests ran in, tick), not right after the fork,
+      # when the pages it shares with the master are not yet its own.
+      # Measured from the fork, the first requests' copies of those pages
+      # (as a fresh fork makes them again: 1 MB to 17 MB with threads)
+      # counted as growth, and a worker was replaced at every quiet spell.
+      @base_kb = -1
       # This worker's heartbeat on the supervision board (a store per tick):
       # the master kills a worker whose loop stopped turning.
       @sv_slot = $rusp_sv_base != 0 && config.workers > 0 && slot >= 0 && slot < config.workers ? slot : -1
@@ -1668,6 +1674,7 @@ module Rusp
         io_stats_log if IO_STATS
         @app.tick(sec) # once a second: maintenance mode (rusp/support/maintenance)
         @quiet_secs = @worked ? 0 : (now - @last_work_ms) / 1000
+        @base_kb = Memory.footprint_kb if @base_kb < 0 && @worked && @recycle_at > 0
         if @gc_idle_kb > 0 && @worked != @gc_busy
           @gc_busy = @worked
           Native.rusp_gc_floor_kb(@worked ? GC_BUSY_KB : @gc_idle_kb)
@@ -1978,9 +1985,10 @@ module Rusp
     # the supervisor forks its replacement at once (see Config#recycle_mb).
     def recycle_check(now)
       return if @n_ws > 0 || @conns.size > (@hub ? 1 : 0) + (@inbox ? 1 : 0)
+      return if @base_kb < 0 # (it has served nothing yet)
       kb = Memory.footprint_kb
       return if kb < 0 || kb - @base_kb < @recycle_kb
-      Rusp.log("worker #{$rusp_hub_slot} recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@base_kb / 1024} MB at start; a fresh fork replaces it")
+      Rusp.log("worker #{$rusp_hub_slot} recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@base_kb / 1024} MB after its first requests; a fresh fork replaces it")
       $rusp_recycled = true
       @accepting = false
       el_leave if @el

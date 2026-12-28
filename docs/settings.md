@@ -43,7 +43,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_WORKER_SPREAD` | `512` | connections per active worker past which more workers take part in accepting, so a burst spreads as it arrives |
 | `RUSP_WORKER_SOCKETS` | `16384` | sockets the first accepting worker takes before the next one shares the load |
 | `RUSP_WS_WORKERS` | `4` | WebSockets spread evenly over the first this-many workers at the upgrade (they all accept while sockets are open; a socket another worker accepted is passed to the one holding the fewest); `1` keeps every socket on the worker that accepted it ([performance-websockets.md](performance-websockets.md)) |
-| `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its start is replaced by a fresh fork; `0` = off |
+| `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | an idle worker grown this many MB past its footprint after its first requests is replaced by a fresh fork; `0` = off |
 | `RUSP_WORKER_MAX_MB` | `0` (none) | a worker whose footprint passes this finishes its in-flight requests and is replaced ([fault-tolerance.md](fault-tolerance.md)) |
 | `RUSP_WORKER_STALL_MS` | `10000` | a worker whose loop has not ticked for this long is killed and replaced (`0` = off) |
 | `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | `50`, `10` | exceptions that may escape a connection's handling or the event loop within the window before the worker is retired and replaced (`0` = off); a request's own failure, answered 500, does not count |

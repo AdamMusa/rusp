@@ -70,7 +70,7 @@ Environment (all optional except the secret):
 | `RUSP_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
 | `RUSP_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; TLS 1.3, or TLS 1.2 (ECDHE + AES-GCM) for servers without 1.3; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |
 | limits: `RUSP_MAX_BODY_BYTES`, `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_CONNECTIONS`, `RUSP_HEADER_TIMEOUT_MS`, `RUSP_KEEPALIVE_TIMEOUT_MS`, `RUSP_WRITE_TIMEOUT_MS`, `RUSP_SHUTDOWN_GRACE_MS` | | |
-| `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | a worker idle that long with no connection, grown that much past its start, is replaced by a fresh fork (hands a burst's memory back to the OS); `RUSP_RECYCLE_MB=0` = off (docs/performance-memory.md) |
+| `RUSP_RECYCLE_MB`, `RUSP_RECYCLE_IDLE_S` | `4`, `10` | a worker idle that long with no connection, grown that much past its footprint after its first requests, is replaced by a fresh fork (hands a burst's memory back to the OS); `RUSP_RECYCLE_MB=0` = off (docs/performance-memory.md) |
 | `RUSP_MAX_RESTARTS`, `RUSP_MAX_RESTARTS_WITHIN_S`, `RUSP_GROUP_COOLDOWN_S` | `5`, `10`, `10` | restart intensity per supervision group and the cool-down of a failed group (docs/fault-tolerance.md) |
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state `bin/<app> supervisor` reads (`""`: none) |
 | `SPINEL_GC_FULL_INTERVAL` | `2` | full collection every Nth cycle; set `8` for Spinel's adaptive cadence if a worker keeps a large heap (docs/performance-memory.md) |

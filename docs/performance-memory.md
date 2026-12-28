@@ -136,8 +136,9 @@ cadence back: a full mark is proportional to the live heap.
 `Config#recycle_mb` (`RUSP_RECYCLE_MB`, default 4; `0` = off) and
 `RUSP_RECYCLE_IDLE_S` (default 10). A supervised single-loop worker that
 has answered nothing for the idle period, holds no connection at all, and
-whose footprint is that many MB above what it had when its loop started
-stops accepting and exits with status 75; the supervisor forks its
+whose footprint is that many MB above what it had in the second it first
+served (not right after the fork: the master's pages it copies as it first
+runs the code, which a fresh fork copies again, are not growth) stops accepting and exits with status 75; the supervisor forks its
 replacement from the booted master at once, without the crash backoff.
 Workers are staggered by slot (worker *i* waits 10 + *i* s), so an idle
 server never has more than one being replaced. A worker with a WebSocket
