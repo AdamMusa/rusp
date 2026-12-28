@@ -35,7 +35,7 @@
 #   spinel-<rev>-<platform>.tar.gz          spinel, Fluxpinel and the runtime they use (lib/, include/,
 #                                           builtins/, packages/, Fluxpinel's lib/ and its build kit,
 #                                           which it finds beside itself), Spinel's LICENSE; no tools, tests,
-#                                           emscripten, threaded or C-extension runtimes, pch. Built by
+#                                           emscripten or C-extension runtimes, pch (the threaded runtimes ship). Built by
 #                                           script/release_build.sh: Fluxpinel links libffi, OpenSSL and
 #                                           libcrypt statically, and nothing needs more than glibc 2.28
 #                                           or macOS 12 (script/release_audit.rb)
@@ -170,7 +170,8 @@ unless opts["no-spinel"]
   end
   %w[spinel LICENSE AUTHORS bin/spinel bin/fluxpinel include builtins packages fluxpinel/build fluxpinel/lib fluxpinel/deps/libs].each { |r| add.call(r) }
   Dir.children(File.join(spinel_dir, "lib")).each do |c|
-    next if c == "emscripten" || c == "pch" || c.include?("_mt") || c.include?("cext")
+    # (the threaded runtimes ship: an app that uses Thread, Mutex or Queue links them)
+    next if c == "emscripten" || c == "pch" || c.include?("cext")
     add.call("lib/#{c}")
   end
   # (build-time leftovers: objects, and the probe and generator programs, which nothing runs later)

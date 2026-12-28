@@ -1096,7 +1096,7 @@ module Rusp
     end
 
     #: (Integer) -> void
-    def self.detach(slot)
+    def self.release_slot(slot) # (not `detach`: Spinel takes that name for Process.detach, whose helper thread links the threaded runtime)
       return if slot < 0 || CO_JOBS[slot].nil?
       CO_JOBS[slot] = nil
       CO_FREE_SLOTS << slot
@@ -1125,7 +1125,7 @@ module Rusp
       return 0 unless $rusp_co_state == 1
       n = Co.rusp_co_run(1 << 20)
       while (s = Co.rusp_co_failed_slot) >= 0
-        Co.detach(s)
+        Co.release_slot(s)
       end
       n
     end
@@ -1215,7 +1215,7 @@ module Rusp
     job = CO_JOBS[slot]
     return nil if job.nil?
     job.co_run
-    Co.detach(slot)
+    Co.release_slot(slot)
     nil
   end
   Rusp.co_entry(-1)
@@ -1277,7 +1277,7 @@ module Rusp
           Co.rusp_co_wake(h) # (queued: the loop's next pass starts it)
           return nil
         end
-        Co.detach(slot)
+        Co.release_slot(slot)
       end
       co_run
       nil
@@ -1377,7 +1377,7 @@ module Rusp
         Co.rusp_co_wake(h)
         return h
       end
-      Co.detach(slot)
+      Co.release_slot(slot)
     end
     Spawned.new(blk).co_run
     -1

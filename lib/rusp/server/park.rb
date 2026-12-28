@@ -573,7 +573,7 @@ module Rusp
         pr.gen = nil
         pr.yielder = nil
         pr.co = -1
-        Co.detach(pr.slot)
+        Co.release_slot(pr.slot)
         pr.slot = -1
       end
     end
