@@ -155,7 +155,8 @@ module Rusp
 
     # The format the client asked for: the path suffix (/posts/1.json) if
     # the router stripped one, else the Accept header's first known type.
-    # :html, :json, :xml, :text, :csv, :js (a browser's */* is :html).
+    # :html, :json, :xml, :text, :csv, :js, :turbo_stream (a Turbo form
+    # submission) (a browser's */* is :html).
     #: () -> Symbol
     def format
       f = @format
@@ -233,6 +234,7 @@ module Rusp
       when "text/plain" then :text
       when "text/csv" then :csv
       when "text/javascript", "application/javascript" then :js
+      when "text/vnd.turbo-stream.html" then :turbo_stream
       when "*/*" then :any
       end
     end
@@ -508,6 +510,16 @@ module Rusp
     def host;        header("host"); end
     def json?;       content_type == "application/json"; end
     def xhr?;        header("x-requested-with") == "XMLHttpRequest"; end
+
+    # A page fetched ahead of a click: Turbo's hover prefetch sends
+    # X-Sec-Purpose: prefetch, browsers' speculation rules Sec-Purpose.
+    # The click may never come, so an action with side effects on GET can
+    # skip them here (or its links can carry data-turbo-prefetch="false").
+    #: () -> bool
+    def prefetch?
+      header("x-sec-purpose").to_s.include?("prefetch") || header("sec-purpose").to_s.include?("prefetch") ||
+        header("purpose").to_s == "prefetch"
+    end
     #: () -> Hash[String, String]
     def query_params
       h = Params.table

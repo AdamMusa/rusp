@@ -134,6 +134,20 @@ function loaded(page) {
     handlers.push(h)
   })
 }
+// The page moved on after a form submission or a sync: a page load, or a
+// Turbo visit (Turbo loads the next page with fetch and changes the URL with
+// the history API, which fires no load event).
+function visited(page) {
+  return new Promise((resolve) => {
+    const h = (m) => {
+      if (m.sessionId === page.sessionId && (m.method === "Page.loadEventFired" || m.method === "Page.navigatedWithinDocument")) {
+        handlers.splice(handlers.indexOf(h), 1)
+        resolve()
+      }
+    }
+    handlers.push(h)
+  })
+}
 async function navigate(page, url) {
   const l = loaded(page)
   await send("Page.navigate", { url }, page.sessionId)
@@ -182,7 +196,7 @@ try {
   await setOffline(tab, true)
   await navigate(tab, BASE + "/posts/new")
   check(await evaluate(tab, "!!document.querySelector('form')"), "the form page loads offline (from the cache)")
-  const before = loaded(tab)
+  const before = visited(tab)
   await evaluate(tab, `(() => {
     document.querySelector('[name="post[title]"]').value = ${JSON.stringify(TITLE)}
     document.querySelector('[name="post[body]"]').value = "kept in the outbox"
@@ -199,7 +213,7 @@ try {
   check((await serverCount(TITLE)) === 0, "the server has not seen the post yet")
 
   // 3. online again: the `online` event replays the outbox, the page reloads
-  const after = loaded(tab)
+  const after = visited(tab)
   await setOffline(tab, false)
   await after
   await waitFor(tab, "RuspOffline.outbox.all().then((l) => l.length === 0)", "the outbox to empty")
@@ -236,7 +250,7 @@ try {
     return r.type
   })()`)
   await setOffline(tab, true)
-  const queued = loaded(tab)
+  const queued = visited(tab)
   await evaluate(tab, `(() => {
     document.querySelector('[name="post[title]"]').value = "Mine, made offline"
     document.querySelector('form').requestSubmit()

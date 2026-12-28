@@ -531,6 +531,17 @@ class HelpersTest < Minitest::Test
     assert_equal "btn btn-primary x|a b", by_id(page, "class-names")
   end
 
+  # Turbo's attributes: data-turbo-method links (method: is the same),
+  # data-turbo-confirm on a button_to's form, the button's own options.
+  def test_turbo_link_and_button_attributes
+    assert_equal '<a href="/products/1" data-turbo-method="delete" data-turbo-confirm="Sure?">Drop</a> ' \
+                 '<a href="/products/1" data-turbo-method="delete" data-turbo-prefetch="false">Off</a> ' \
+                 '<a href="/helpers" class="plain" target="_top">Out</a>', by_id(page, "turbo-links")
+    form = by_id(page, "turbo-buttons")
+    assert_match %r{\A<form class="button_to" method="post" action="/products/1" data-turbo-confirm="Remove it\?"><input type="hidden" name="_method" value="delete">}, form
+    assert_includes form, '<button type="submit" class="danger">Remove</button></form>'
+  end
+
   def test_paginate
     nav = page[%r{<nav class="pagination".*?</nav>}m]
     assert_includes nav, '<a href="/helpers?page=2" rel="prev">‹ Prev</a>'
@@ -699,6 +710,11 @@ class TurboTest < Minitest::Test
     assert_equal "302", r.code
     assert_equal "/messages", r["location"]
     assert_includes b.get("/messages").body, "plain"
+    # format.html after a DELETE: 303, so the browser follows with a GET
+    mid = b.get("/messages").body.scan(/id="message_(\d+)"/).flatten.last
+    r = b.post("/messages/#{mid}", "authenticity_token" => token, "_method" => "delete")
+    assert_equal "303", r.code
+    assert_equal "/messages", r["location"]
   end
 end
 

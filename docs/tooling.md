@@ -515,8 +515,15 @@ that version is released with:
    0.1.0.alpha3 or later, it adds `gem "rusp_linter"` and
    `gem "rusp_console"` to the development group when the Gemfile lacks
    them (`rusp lint` and `rusp console` need the line; both ship with the
-   framework), and moving back before that version takes them out. It
-   never touches the app's code.
+   framework), and moving back before that version takes them out.
+   Moving to 0.1.0.alpha4 or later, an app that loads the import map in a
+   layout and names Turbo nowhere (not in `config/importmap.rb`,
+   `app/javascript/application.js` or a layout) gets Turbo as new apps have
+   it: the `"@hotwired/turbo-rails"` pin and its import
+   ([views-and-frontend.md](views-and-frontend.md#turbo)). An app that
+   mentions Turbo anywhere there (its own pin, `turbo_include_tag`, the
+   comment `rusp new --skip-hotwire` writes) is left as it is. Apart from
+   those two files it never touches the app's code.
 3. It shows the CHANGELOG entries between the two versions, breaking
    changes first, and runs `rusp check --fix` (which also compiles the new
    version's SQLite; it changes no app code), listing what it finds.
@@ -618,7 +625,7 @@ each problem, errors in red with a hint; colour only on a terminal
 
 | Command | |
 |---|---|
-| `rusp new NAME [--api] [-d DB] [--skip-...]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored. `-d`/`--database` picks the adapter; `--skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-active-record` (`-O`) leave those files out; the other `--skip-*` options are accepted with a note (a fresh app has none of those files) |
+| `rusp new NAME [--api] [-d DB] [--skip-...]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored. `-d`/`--database` picks the adapter; `--skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-hotwire` (no Turbo or Stimulus), `--skip-active-record` (`-O`) leave those files out; the other `--skip-*` options are accepted with a note (a fresh app has none of those files) |
 | `rusp convert APP NEW_APP [--force] [--no-check]` (or `rusp migrate-from-rails`) | an existing app in the conventional layout (a Rails app) as a Rusp app in `NEW_APP`: starts from `rusp new`, copies the app's code, rewrites settings files, migrations, requires and script commands, keeps the gems Spinel compiles, runs `rusp build`, and writes `CONVERSION.md` (what was copied, rewritten, left out, and what needs a human, file:line); `APP` is only read ([migrating.md](migrating.md#rusp-convert)) |
 | `rusp generate scaffold/model/controller/api/channel NAME ...` | tests in the conventional places: `test/models`, `test/fixtures`, `test/controllers` (scaffold, controller), `test/system` (scaffold), `test/channels`; a channel inherits `ApplicationCable::Channel` (`app/channels/application_cable/*` written when missing) |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
