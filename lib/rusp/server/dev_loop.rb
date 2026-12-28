@@ -363,6 +363,7 @@ module Rusp
         return hot unless hot.nil?
       end
       if path.start_with?("/rusp/dev/") && Rusp.dev_client?(request)
+        RequestLog.quiet unless $rusp_rl.nil? # (the client's polls write no request log lines)
         return DevLoop.response(200, "application/json", DevLoop.status_json) if path == "/rusp/dev/live"
         return DevLoop.response(200, "text/javascript; charset=utf-8", DevLoop::CLIENT_JS) if path == "/rusp/dev/live.js"
       end
