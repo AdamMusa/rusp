@@ -78,7 +78,7 @@ module Up
 
   # The gem of version v built from this checkout (a copy, with lib/rusp.rb's
   # VERSION and the CHANGELOG changed for the next version).
-  def self.build_gem(v, out)
+  def self.build_gem(v, out, tc = nil)
     Dir.mktmpdir("rusp-next") do |d|
       src = File.join(d, "src")
       FileUtils.cp_r(ROOT, src, preserve: true) unless v == V1
@@ -89,6 +89,7 @@ module Up
         log = File.join(root, "CHANGELOG.md")
         File.write(log, File.read(log).sub("# Changelog\n", "# Changelog\n\n## #{v}\n\n- Breaking: `Rusp.example` is renamed `Rusp.sample`.\n- Faster builds.\n"))
       end
+      File.write(File.join(root, "installer/toolchain.json"), JSON.pretty_generate(tc)) if tc # (as script/release_gem.rb ships it)
       o, st = Open3.capture2e("gem", "build", "rusp.gemspec", "--output", out, chdir: root)
       raise "gem build #{v} failed:\n#{o}" unless st.success?
     end
@@ -116,7 +117,7 @@ module Up
     publish(v2, tc2)
     gem1 = File.join(v1, "rusp-#{V1}.gem")
     build_gem(V1, gem1)
-    build_gem(V2, File.join(v2, "rusp-#{V2}.gem"))
+    build_gem(V2, File.join(v2, "rusp-#{V2}.gem"), JSON.parse(File.read(File.join(v2, "toolchain.json"))))
     out, st = Open3.capture2e({ "GEM_HOME" => GEM_HOME, "GEM_PATH" => GEM_HOME },
                               "gem", "install", "--local", "--no-document", "--install-dir", GEM_HOME, gem1)
     raise "gem install failed:\n#{out}" unless st.success?

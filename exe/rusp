@@ -34,6 +34,7 @@
 # (cli/portable_config.rb).
 
 $rusp_t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC) # every command says how long it took (cli/ui.rb)
+Encoding.default_external = Encoding::UTF_8 # (the files Rusp reads are UTF-8, whatever the locale)
 
 module RuspLauncher
   ROOT = File.realpath(File.expand_path("..", __dir__))
@@ -445,11 +446,11 @@ module RuspLauncher
       warn "usage: rusp upgrade [VERSION] [--dry-run]"
       exit(1)
     end
+    say "rusp upgrade: Rusp #{current} -> #{target}#{dry ? " (dry run: nothing is changed)" : ""}"
     tc_path, how = trusted_toolchain(target, keys, dry)
     tc = JSON.parse(File.read(tc_path))
     rev = tc["spinel"].to_s
     in_app = File.exist?("config/routes.rb")
-    say "rusp upgrade: Rusp #{current} -> #{target}#{dry ? " (dry run: nothing is changed)" : ""}"
     say "  trust  #{how}"
     say "  Spinel #{(in_app && !locked_revision.empty? ? locked_revision : pinned)[0, 12]} -> #{rev[0, 12]}"
     if ruby_cli?(target)

@@ -20,6 +20,11 @@ if ENV["RUSP_HOME"].to_s.empty?
 else
   require_relative "portable_config"
 end
+# Every file the command reads (the app's sources, templates, config) is
+# UTF-8, whatever the locale says: under LANG=C (CI, a bare shell, cron) Ruby
+# would read them as US-ASCII, and a non-ASCII character would stop a regexp.
+Encoding.default_external = Encoding::UTF_8
+Encoding.default_internal = nil
 $rusp_t0 ||= Process.clock_gettime(Process::CLOCK_MONOTONIC) # (the launcher sets it at its first line)
 $rusp_nested = !ENV["RUSP_NESTED"].to_s.empty? # run by another rusp command (self_command), which says the time
 # when this command started, for the programs it runs (rusp console's "ready in")
