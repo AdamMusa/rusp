@@ -949,6 +949,75 @@ cost is the two processes themselves.
   gives the same small master without the exec.
 * A template child kept booted for fast forks: a third process of 2.4 MB.
 
+### 16. The lean master for database apps; what runs before the first request
+
+On main f4d8e9c with the lean master, unlocked runs (footprint 0.5 s
+after one request; instructions for start, one request and SIGTERM to
+exit, `/usr/bin/time -l` over the process tree). "Ruby master" is the same
+binary with `RUSP_LEAN_MASTER=0`.
+
+**What runs before the first request**, in instructions, from marks that
+read the process's own count (`proc_pid_rusage`) at each point of a
+probe build of hello, before the changes below:
+
+| | master | first child (worker 0) |
+|---|--:|--:|
+| map the region, socket, fork | 0.6 + 2.2 M | |
+| the fork to `main` (the runtime's initialisers, copy-on-write faults) | | 2.3 M |
+| the program's top-level code | | 1.4 M |
+| `Rusp.run` to the hand-off (boot, the shared mappings, the socket) | | 1.3 M |
+| receive the hand-off, the tree | 1.1 M | |
+| the boot lines, the published state | 2.4 M | |
+| the event loop's start | | 1.1 M |
+| the request, the shutdown | 5.9 M | 0.7 M |
+
+Three of those were not the program's work and are gone:
+
+* **The state file** (`tmp/supervisor.txt`, for `bin/<app> supervisor`)
+  was written to a new file and renamed over the old one: 1.7 M
+  instructions a time on APFS, measured alone, and the master writes it
+  at each change, three or four times on a start and stop. It is now
+  written in place on a descriptor kept open (0.05 M), blank lines
+  padding a shorter text. This was the master's 2.4 M after the fork and
+  most of its 5.9 M over the request and the shutdown, in both masters.
+* **A 64 GB shared mapping doubled the cost of a fork** (2.0 M
+  instructions against 1.1 M, measured alone; 1 to 16 GB cost 1.1-1.3 M).
+  The region is now 4 GB, which holds the hub of 64 workers.
+* **A collection during the start.** The runtime starts its collector at
+  256 KB, which the boot passes: every process collected once before its
+  first response (1 M of the event loop's start). `SPINEL_GC_THRESHOLD_KB`
+  now defaults to 2048, Rusp's own room after a collection anyway.
+
+The descriptors of the hand-off also arrive under their own numbers now
+(both ends of its socket sit high), so the master no longer moves each one.
+
+| instructions, start + 1 request + stop | before (round 6 method) | now |
+|---|--:|--:|
+| hello, lean master | 31.5-32.7 M | 24.9-28.9 M |
+| hello, Ruby master | 33.9-36.1 M | 28.6-31.9 M |
+| notes (SQLite, a job runner), lean master | | 30.9-34.5 M |
+| notes, Ruby master | | 41.4-47.9 M |
+| Rust (hello) | 24.2-35.2 M | 23.4-25.3 M |
+
+**Idle footprint:**
+
+| | master | worker 0 | job runner | total |
+|---|--:|--:|--:|--:|
+| hello, lean master | 1,344-1,376 KB | 2,176-2,240 KB | | 3.52-3.62 MB |
+| hello, Ruby master | 1,968-1,984 KB | 2,112-2,192 KB | | 4.08-4.18 MB |
+| notes, lean master | 1,424 KB | 3,104-3,168 KB | 2,656-2,688 KB | 7.2 MB |
+| notes, Ruby master | 2,256-2,288 KB | 2,736-2,768 KB | 2,464-2,512 KB | 7.5 MB |
+
+A process the lean master starts boots the program itself, so it touches
+what the boot touches: notes' worker 0 and job runner are 0.3-0.4 MB
+larger each than forks of a booted master, which takes most of what the
+smaller master saves when a job runner runs too.
+
+**The database app under the lean master:** the database boot step, the
+job runner and the WAL checkpointer are processes it starts. The
+checkpointer runs while the WAL changes after the boot (not for what the
+migrations wrote) and stops after 5 s without a change.
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the
