@@ -1,9 +1,5 @@
 # Changelog
 
-## 0.1.0.alpha4 (unreleased)
-
-- Dry run.
-
 ## 0.1.0.alpha3 (2026-12-27)
 
 Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and on older Macs, runs every development command on Spinel's interpreter (only `rusp build` compiles), and gives the `rusp` command one output style with download progress and retries. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
