@@ -247,7 +247,7 @@ module Rusp
 
       /* setting: "$2a$NN$" + 22 salt chars (minor a, b or y). Writes the
          60-character hash into out; returns 60, or -1 for a bad setting. */
-      long rusp_bcrypt(const char *pw, long pwlen, const char *setting, void *out) {
+      intptr_t rusp_bcrypt(const char *pw, intptr_t pwlen, const char *setting, void *out) {
         if (strlen(setting) < 29 || setting[0] != '$' || setting[1] != '2' || setting[3] != '$' || setting[6] != '$')
           return -1;
         char minor = setting[2];
@@ -349,7 +349,7 @@ module Rusp
         for (int i = 0; i < 8; i++) { out[4*i] = (uint8_t)(s->h[i] >> 24); out[4*i+1] = (uint8_t)(s->h[i] >> 16); out[4*i+2] = (uint8_t)(s->h[i] >> 8); out[4*i+3] = (uint8_t)s->h[i]; }
       }
       /* PBKDF2-HMAC-SHA256 for one 32-byte block (dklen <= 32). */
-      long rusp_pbkdf2_sha256(const char *pw, long pwlen, const char *salt, long saltlen, long iters, void *out, long dklen) {
+      intptr_t rusp_pbkdf2_sha256(const char *pw, intptr_t pwlen, const char *salt, intptr_t saltlen, intptr_t iters, void *out, intptr_t dklen) {
         uint8_t k[64], ip[64], op[64], u[32], t[32], hk[32];
         rusp_sha256 s, si, so;
         if (dklen > 32 || iters < 1) return -1;
@@ -363,7 +363,7 @@ module Rusp
         s = si; rusp_sha256_update(&s, (const uint8_t *)salt, (size_t)saltlen); rusp_sha256_update(&s, one, 4); rusp_sha256_final(&s, u);
         s = so; rusp_sha256_update(&s, u, 32); rusp_sha256_final(&s, u);
         memcpy(t, u, 32);
-        for (long i = 1; i < iters; i++) {
+        for (intptr_t i = 1; i < iters; i++) {
           s = si; rusp_sha256_update(&s, u, 32); rusp_sha256_final(&s, u);
           s = so; rusp_sha256_update(&s, u, 32); rusp_sha256_final(&s, u);
           for (int j = 0; j < 32; j++) t[j] ^= u[j];
@@ -376,18 +376,18 @@ module Rusp
          passes no buffer to C: results come back as :binstr, and
          rusp_bc_res says what the call returned. */
       static _Thread_local char rusp_bc_out[64];
-      static _Thread_local long rusp_bc_last;
-      const char *rusp_bcrypt_bin(const char *pw, long pwlen, const char *setting) {
+      static _Thread_local intptr_t rusp_bc_last;
+      const char *rusp_bcrypt_bin(const char *pw, intptr_t pwlen, const char *setting) {
         rusp_bc_last = rusp_bcrypt(pw, pwlen, setting, rusp_bc_out);
         sp_ffi_bin_len = rusp_bc_last < 0 ? 0 : 60;
         return rusp_bc_out;
       }
-      const char *rusp_pbkdf2_sha256_bin(const char *pw, long pwlen, const char *salt, long saltlen, long iters) {
+      const char *rusp_pbkdf2_sha256_bin(const char *pw, intptr_t pwlen, const char *salt, intptr_t saltlen, intptr_t iters) {
         rusp_bc_last = rusp_pbkdf2_sha256(pw, pwlen, salt, saltlen, iters, rusp_bc_out, 32);
         sp_ffi_bin_len = rusp_bc_last < 0 ? 0 : 32;
         return rusp_bc_out;
       }
-      long rusp_bc_res(void) { return rusp_bc_last; }
+      intptr_t rusp_bc_res(void) { return rusp_bc_last; }
     C
 
     ffi_func :rusp_bcrypt, [:str, :long, :str, :ptr], :long

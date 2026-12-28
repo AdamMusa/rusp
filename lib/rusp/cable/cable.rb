@@ -855,47 +855,47 @@ module Rusp
       typedef struct { uint32_t pending, alive; int32_t wake_fd; uint32_t pad0; uint64_t bloom[4]; uint32_t pad[4]; } rusp_hub_cons;
       typedef struct { uint64_t head; uint32_t blocked; uint32_t pad1[13]; uint64_t tail; uint64_t pad2[7]; } rusp_hub_ring;
 
-      static rusp_hub_hdr *rusp_hub_h(long base) { return (rusp_hub_hdr *)(intptr_t)base; }
-      static rusp_hub_cons *rusp_hub_c(long base, long cons) {
+      static rusp_hub_hdr *rusp_hub_h(intptr_t base) { return (rusp_hub_hdr *)(intptr_t)base; }
+      static rusp_hub_cons *rusp_hub_c(intptr_t base, intptr_t cons) {
         return (rusp_hub_cons *)((char *)(intptr_t)base + 64) + cons;
       }
-      static rusp_hub_ring *rusp_hub_r(long base, long prod, long cons) {
+      static rusp_hub_ring *rusp_hub_r(intptr_t base, intptr_t prod, intptr_t cons) {
         rusp_hub_hdr *h = rusp_hub_h(base);
         return (rusp_hub_ring *)((char *)(intptr_t)base + 64 + 64 * h->ncons) + prod * h->ncons + cons;
       }
-      static char *rusp_hub_d(long base, long prod, long cons) {
+      static char *rusp_hub_d(intptr_t base, intptr_t prod, intptr_t cons) {
         rusp_hub_hdr *h = rusp_hub_h(base);
         char *rings = (char *)(intptr_t)base + 64 + 64 * h->ncons + sizeof(rusp_hub_ring) * h->nprod * h->ncons;
         size_t off = (size_t)(prod * h->ncons + cons) * h->ring;
         return rings + ((size_t)(((uintptr_t)rings + 16383) & ~(uintptr_t)16383) - (size_t)(uintptr_t)rings) + off;
       }
 
-      long rusp_hub_create(long nprod, long ncons, long ring) {
+      intptr_t rusp_hub_create(intptr_t nprod, intptr_t ncons, intptr_t ring) {
         size_t meta = 64 + 64 * (size_t)ncons + sizeof(rusp_hub_ring) * (size_t)(nprod * ncons) + 16384;
         size_t total = meta + (size_t)(nprod * ncons) * (size_t)ring;
         void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
         if (p == MAP_FAILED) return 0;
         rusp_hub_hdr *h = p;
         h->magic = 0x46616365744875ULL; h->nprod = (uint64_t)nprod; h->ncons = (uint64_t)ncons; h->ring = (uint64_t)ring;
-        for (long i = 0; i < ncons; i++) rusp_hub_c((long)(intptr_t)p, i)->wake_fd = -1;
-        return (long)(intptr_t)p;
+        for (intptr_t i = 0; i < ncons; i++) rusp_hub_c((intptr_t)(intptr_t)p, i)->wake_fd = -1;
+        return (intptr_t)(intptr_t)p;
       }
 
-      long rusp_hub_set_wake(long base, long cons, long fd) { rusp_hub_c(base, cons)->wake_fd = (int32_t)fd; return 0; }
-      long rusp_hub_set_alive(long base, long cons, long v) {
+      intptr_t rusp_hub_set_wake(intptr_t base, intptr_t cons, intptr_t fd) { rusp_hub_c(base, cons)->wake_fd = (int32_t)fd; return 0; }
+      intptr_t rusp_hub_set_alive(intptr_t base, intptr_t cons, intptr_t v) {
         __atomic_store_n(&rusp_hub_c(base, cons)->alive, (uint32_t)v, __ATOMIC_SEQ_CST); return 0;
       }
-      long rusp_hub_alive(long base, long cons) { return __atomic_load_n(&rusp_hub_c(base, cons)->alive, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_hub_alive(intptr_t base, intptr_t cons) { return __atomic_load_n(&rusp_hub_c(base, cons)->alive, __ATOMIC_ACQUIRE); }
 
       /* A stream name's bit in the consumers' filters (FNV-1a). */
-      long rusp_hub_bit(const char *s) {
+      intptr_t rusp_hub_bit(const char *s) {
         uint64_t h = 1469598103934665603ULL;
         for (const unsigned char *p = (const unsigned char *)s; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
-        return (long)((h ^ (h >> 32)) & 255);
+        return (intptr_t)((h ^ (h >> 32)) & 255);
       }
 
       /* This consumer has subscribers for the stream whose bit is `bit`. */
-      long rusp_hub_sub_add(long base, long cons, long bit) {
+      intptr_t rusp_hub_sub_add(intptr_t base, intptr_t cons, intptr_t bit) {
         rusp_hub_cons *c = rusp_hub_c(base, cons);
         __atomic_fetch_or(&c->bloom[(bit >> 6) & 3], 1ULL << (bit & 63), __ATOMIC_SEQ_CST);
         return 0;
@@ -904,9 +904,9 @@ module Rusp
       /* Rebuilding a filter: rusp_hub_sub_stage(bit) for every stream still
          subscribed, between begin and commit (one consumer: its own loop). */
       static uint64_t rusp_hub_stage[4];
-      long rusp_hub_sub_begin(void) { memset(rusp_hub_stage, 0, sizeof rusp_hub_stage); return 0; }
-      long rusp_hub_sub_stage(long bit) { rusp_hub_stage[(bit >> 6) & 3] |= 1ULL << (bit & 63); return 0; }
-      long rusp_hub_sub_commit(long base, long cons) {
+      intptr_t rusp_hub_sub_begin(void) { memset(rusp_hub_stage, 0, sizeof rusp_hub_stage); return 0; }
+      intptr_t rusp_hub_sub_stage(intptr_t bit) { rusp_hub_stage[(bit >> 6) & 3] |= 1ULL << (bit & 63); return 0; }
+      intptr_t rusp_hub_sub_commit(intptr_t base, intptr_t cons) {
         rusp_hub_cons *c = rusp_hub_c(base, cons);
         for (int i = 0; i < 4; i++) __atomic_store_n(&c->bloom[i], rusp_hub_stage[i], __ATOMIC_SEQ_CST);
         return 0;
@@ -915,11 +915,11 @@ module Rusp
       /* The live consumers other than `me` that want a record of a stream
          with bit `bit` (bit < 0: a framework record, for every live one),
          as a bit mask over the consumer slots (at most 62). */
-      long rusp_hub_targets(long base, long me, long bit) {
+      intptr_t rusp_hub_targets(intptr_t base, intptr_t me, intptr_t bit) {
         rusp_hub_hdr *h = rusp_hub_h(base);
-        long n = (long)h->ncons, m = 0;
+        intptr_t n = (intptr_t)h->ncons, m = 0;
         if (n > 62) n = 62;
-        for (long j = 0; j < n; j++) {
+        for (intptr_t j = 0; j < n; j++) {
           if (j == me) continue;
           rusp_hub_cons *c = rusp_hub_c(base, j);
           if (!__atomic_load_n(&c->alive, __ATOMIC_ACQUIRE)) continue;
@@ -932,23 +932,23 @@ module Rusp
       /* Backpressure (EventLoop#bp_update): pad[0] of a consumer is 1 while
          its WebSockets have more queued than they are draining; producers
          hold the answers of requests that broadcast to it until it clears. */
-      long rusp_hub_set_backlog(long base, long cons, long v) {
+      intptr_t rusp_hub_set_backlog(intptr_t base, intptr_t cons, intptr_t v) {
         __atomic_store_n(&rusp_hub_c(base, cons)->pad[0], (uint32_t)v, __ATOMIC_SEQ_CST);
         return 0;
       }
 
       /* 1 if a live consumer (other than `me`) that wants records of the
          stream with bit `bit` is backlogged. */
-      long rusp_hub_backlogged(long base, long me, long bit) {
-        long m = rusp_hub_targets(base, me, bit);
+      intptr_t rusp_hub_backlogged(intptr_t base, intptr_t me, intptr_t bit) {
+        intptr_t m = rusp_hub_targets(base, me, bit);
         if (m == 0) return 0;
-        for (long j = 0; j < 62; j++)
+        for (intptr_t j = 0; j < 62; j++)
           if (((m >> j) & 1) && __atomic_load_n(&rusp_hub_c(base, j)->pad[0], __ATOMIC_ACQUIRE)) return 1;
         return 0;
       }
 
       /* Makes sure consumer `cons` looks at its rings soon. */
-      long rusp_hub_wake(long base, long cons) {
+      intptr_t rusp_hub_wake(intptr_t base, intptr_t cons) {
         rusp_hub_cons *c = rusp_hub_c(base, cons);
         if (__atomic_exchange_n(&c->pending, 1, __ATOMIC_SEQ_CST)) return 0;
         if (c->wake_fd < 0) return 0;
@@ -959,7 +959,7 @@ module Rusp
       }
 
       /* The consumer is about to look: producers that publish from now on wake it again. */
-      long rusp_hub_awake(long base, long cons) {
+      intptr_t rusp_hub_awake(intptr_t base, intptr_t cons) {
         __atomic_store_n(&rusp_hub_c(base, cons)->pending, 0, __ATOMIC_SEQ_CST);
         return 0;
       }
@@ -968,7 +968,7 @@ module Rusp
          the consumer when anything was written; when not everything fit the
          ring is marked blocked, and the consumer wakes the producer once it
          has made room. */
-      long rusp_hub_put(long base, long prod, long cons, const char *s, long off, long len) {
+      intptr_t rusp_hub_put(intptr_t base, intptr_t prod, intptr_t cons, const char *s, intptr_t off, intptr_t len) {
         rusp_hub_hdr *h = rusp_hub_h(base);
         rusp_hub_ring *r = rusp_hub_r(base, prod, cons);
         uint64_t size = h->ring;
@@ -985,11 +985,11 @@ module Rusp
         if (n > first) memcpy(d, s + off + first, n - first);
         __atomic_store_n(&r->head, head + n, __ATOMIC_SEQ_CST);
         rusp_hub_wake(base, cons);
-        return (long)n;
+        return (intptr_t)n;
       }
 
       /* Copies up to cap waiting bytes of ring (prod -> cons) into buf. */
-      long rusp_hub_get(long base, long cons, long prod, void *buf, long cap) {
+      intptr_t rusp_hub_get(intptr_t base, intptr_t cons, intptr_t prod, void *buf, intptr_t cap) {
         rusp_hub_hdr *h = rusp_hub_h(base);
         rusp_hub_ring *r = rusp_hub_r(base, prod, cons);
         uint64_t size = h->ring;
@@ -1005,15 +1005,15 @@ module Rusp
         if (n > first) memcpy((char *)buf + first, d, n - first);
         __atomic_store_n(&r->tail, tail + n, __ATOMIC_SEQ_CST);
         if (__atomic_load_n(&r->blocked, __ATOMIC_SEQ_CST) && __atomic_exchange_n(&r->blocked, 0, __ATOMIC_SEQ_CST) &&
-            prod < (long)h->ncons)
+            prod < (intptr_t)h->ncons)
           rusp_hub_wake(base, prod);
-        return (long)n;
+        return (intptr_t)n;
       }
 
       /* A (re)started consumer: whatever its predecessor left unread is stale. */
-      long rusp_hub_reset(long base, long cons) {
+      intptr_t rusp_hub_reset(intptr_t base, intptr_t cons) {
         rusp_hub_hdr *h = rusp_hub_h(base);
-        for (long p = 0; p < (long)h->nprod; p++) {
+        for (intptr_t p = 0; p < (intptr_t)h->nprod; p++) {
           rusp_hub_ring *r = rusp_hub_r(base, p, cons);
           __atomic_store_n(&r->tail, __atomic_load_n(&r->head, __ATOMIC_SEQ_CST), __ATOMIC_SEQ_CST);
         }
@@ -1026,9 +1026,9 @@ module Rusp
       /* A non-blocking, close-on-exec pipe: [read fd, write fd] into out. */
       /* rusp_hub_get for an interpreter: the bytes come back as :binstr. */
       static char rusp_hub_rd[65536];
-      const char *rusp_hub_get_bin(long base, long cons, long prod, long cap) {
-        if (cap > (long)sizeof rusp_hub_rd) cap = (long)sizeof rusp_hub_rd;
-        long n = rusp_hub_get(base, cons, prod, rusp_hub_rd, cap);
+      const char *rusp_hub_get_bin(intptr_t base, intptr_t cons, intptr_t prod, intptr_t cap) {
+        if (cap > (intptr_t)sizeof rusp_hub_rd) cap = (intptr_t)sizeof rusp_hub_rd;
+        intptr_t n = rusp_hub_get(base, cons, prod, rusp_hub_rd, cap);
         sp_ffi_bin_len = n > 0 ? (int)n : 0;
         return rusp_hub_rd;
       }
@@ -1046,15 +1046,15 @@ module Rusp
       #define RUSP_CS_KMAX 64
       #define RUSP_CS_KLEN 39
       typedef struct { int64_t count, prov; unsigned char k[RUSP_CS_KMAX][40]; } rusp_cs_keys;
-      static inline long rusp_cs_ws(const unsigned char *b, long i, long e) {
+      static inline intptr_t rusp_cs_ws(const unsigned char *b, intptr_t i, intptr_t e) {
         while (i < e) { unsigned char c = b[i]; if (!(c == 32 || c == 9 || c == 10 || c == 13)) break; i++; }
         return i;
       }
-      static inline long rusp_cs_sp(const unsigned char *b, long i, long e) { while (i < e && b[i] == 32) i++; return i; }
-      static inline int rusp_cs_same(const unsigned char *b, long p, long n, const char *s, long sn) {
+      static inline intptr_t rusp_cs_sp(const unsigned char *b, intptr_t i, intptr_t e) { while (i < e && b[i] == 32) i++; return i; }
+      static inline int rusp_cs_same(const unsigned char *b, intptr_t p, intptr_t n, const char *s, intptr_t sn) {
         return n == sn && memcmp(b + p, s, (size_t)n) == 0;
       }
-      static long rusp_cs_escape_end(const unsigned char *b, long i, long e) {
+      static intptr_t rusp_cs_escape_end(const unsigned char *b, intptr_t i, intptr_t e) {
         if (i >= e) return -1;
         unsigned char c = b[i];
         if (c == 117) {
@@ -1068,7 +1068,7 @@ module Rusp
         if (c == 34 || c == 92 || c == 47 || c == 98 || c == 102 || c == 110 || c == 114 || c == 116) return i + 1;
         return -1;
       }
-      static long rusp_cs_inner_end(const unsigned char *b, long i, long e) {
+      static intptr_t rusp_cs_inner_end(const unsigned char *b, intptr_t i, intptr_t e) {
         while (i < e) {
           unsigned char c = b[i];
           if (c == 92) return (i + 1 < e && b[i + 1] == 34) ? i : -1;
@@ -1077,18 +1077,18 @@ module Rusp
         }
         return -1;
       }
-      static long rusp_cs_key(rusp_cs_keys *kt, const unsigned char *b, long p, long n) {
+      static intptr_t rusp_cs_key(rusp_cs_keys *kt, const unsigned char *b, intptr_t p, intptr_t n) {
         if (n > RUSP_CS_KLEN) return -1;
-        for (long j = 0; j < kt->prov; j++)
+        for (intptr_t j = 0; j < kt->prov; j++)
           if (kt->k[j][0] == n && memcmp(kt->k[j] + 1, b + p, (size_t)n) == 0) return j;
         if (kt->prov >= RUSP_CS_KMAX) return -1;
-        long j = kt->prov++;
+        intptr_t j = kt->prov++;
         kt->k[j][0] = (unsigned char)n;
         memcpy(kt->k[j] + 1, b + p, (size_t)n);
         return j;
       }
-      static long rusp_cs_data(const unsigned char *b, long p, long e, int64_t *tok, rusp_cs_keys *kt) {
-        long i = p, nf = 0;
+      static intptr_t rusp_cs_data(const unsigned char *b, intptr_t p, intptr_t e, int64_t *tok, rusp_cs_keys *kt) {
+        intptr_t i = p, nf = 0;
         kt->prov = kt->count; /* a second "data": its keys start afresh */
         tok[2] = 0;
         if (i < e && b[i] == 32) i = rusp_cs_sp(b, i, e);
@@ -1100,7 +1100,7 @@ module Rusp
         } else {
           for (;;) {
             if (!(i + 1 < e && b[i] == 92 && b[i + 1] == 34)) return -1;
-            long ks = i + 2;
+            intptr_t ks = i + 2;
             i = rusp_cs_inner_end(b, ks, e);
             if (i < 0) return -1;
             if (nf >= 64) return -1; /* many keys: the generic path, which limits them */
@@ -1115,7 +1115,7 @@ module Rusp
             unsigned char c = b[i];
             if (c == 92) {
               if (!(i + 1 < e && b[i + 1] == 34)) return -1;
-              long vs = i + 2;
+              intptr_t vs = i + 2;
               i = rusp_cs_inner_end(b, vs, e);
               if (i < 0) return -1;
               f[3] = 0; f[4] = vs; f[5] = i - vs;
@@ -1123,14 +1123,14 @@ module Rusp
             } else if (c == 45 || (c >= 48 && c <= 57)) {
               int neg = c == 45;
               if (neg) i++;
-              long ds = i;
+              intptr_t ds = i;
               while (i < e && b[i] >= 48 && b[i] <= 57) i++;
-              long nd = i - ds;
+              intptr_t nd = i - ds;
               if (nd == 0 || nd > 19 || (nd > 1 && b[ds] == 48)) return -1;
               if (nd == 19 && memcmp(b + ds, "9223372036854775807", 19) > 0) return -1;
               if (i < e) { unsigned char d = b[i]; if (d == 46 || d == 101 || d == 69) return -1; }
               uint64_t v = 0;
-              for (long k = ds; k < i; k++) v = v * 10 + (uint64_t)(b[k] - 48);
+              for (intptr_t k = ds; k < i; k++) v = v * 10 + (uint64_t)(b[k] - 48);
               f[3] = 1; f[4] = neg ? -(int64_t)v : (int64_t)v; f[5] = 0;
             } else if (c == 116 && i + 3 < e && memcmp(b + i, "true", 4) == 0) {
               f[3] = 2; f[4] = 0; f[5] = 0; i += 4;
@@ -1159,11 +1159,11 @@ module Rusp
         tok[2] = nf;
         return i + 1;
       }
-      long rusp_cable_scan(const void *buf, long p, long e, void *tokp, void *ktp) {
+      intptr_t rusp_cable_scan(const void *buf, intptr_t p, intptr_t e, void *tokp, void *ktp) {
         const unsigned char *b = buf;
         int64_t *tok = tokp;
         rusp_cs_keys *kt = ktp;
-        long i = p;
+        intptr_t i = p;
         int cmd = 0, data = 0;
         kt->prov = kt->count;
         tok[0] = -1;
@@ -1173,7 +1173,7 @@ module Rusp
         for (;;) {
           if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
           if (!(i < e && b[i] == 34)) return 0;
-          long ks = ++i;
+          intptr_t ks = ++i;
           while (i < e) {
             unsigned char c = b[i];
             if (c == 34) break;
@@ -1181,14 +1181,14 @@ module Rusp
             i++;
           }
           if (!(i < e)) return 0;
-          long kn = i - ks;
+          intptr_t kn = i - ks;
           i++;
           if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
           if (!(i < e && b[i] == 58)) return 0;
           i++;
           if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
           if (!(i < e && b[i] == 34)) return 0;
-          long vs = i + 1;
+          intptr_t vs = i + 1;
           if (rusp_cs_same(b, ks, kn, "data", 4)) {
             i = rusp_cs_data(b, vs, e, tok, kt);
             if (i < 0) return 0;
@@ -1203,7 +1203,7 @@ module Rusp
               else i++;
             }
             if (!(i < e)) return 0;
-            long vn = i - vs;
+            intptr_t vn = i - vs;
             i++;
             if (rusp_cs_same(b, ks, kn, "command", 7)) {
               if (!rusp_cs_same(b, vs, vn, "message", 7)) return 0;
@@ -1230,10 +1230,10 @@ module Rusp
       /* A subscribe command, {"command":"subscribe","identifier":"..."}
          (the two keys in either order, nothing else; ASCII): 1 with the
          identifier's offset and length, still JSON-escaped, in tok[0..1]. */
-      long rusp_cable_scan_sub(const void *buf, long p, long e, void *tokp) {
+      intptr_t rusp_cable_scan_sub(const void *buf, intptr_t p, intptr_t e, void *tokp) {
         const unsigned char *b = buf;
         int64_t *tok = tokp;
-        long i = p;
+        intptr_t i = p;
         int cmd = 0;
         tok[0] = -1;
         if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
@@ -1242,17 +1242,17 @@ module Rusp
         for (;;) {
           if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
           if (!(i < e && b[i] == 34)) return 0;
-          long ks = ++i;
+          intptr_t ks = ++i;
           while (i < e && b[i] != 34) { if (b[i] == 92 || b[i] >= 128 || b[i] < 32) return 0; i++; }
           if (!(i < e)) return 0;
-          long kn = i - ks;
+          intptr_t kn = i - ks;
           i++;
           if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
           if (!(i < e && b[i] == 58)) return 0;
           i++;
           if (i < e && b[i] <= 32) i = rusp_cs_ws(b, i, e);
           if (!(i < e && b[i] == 34)) return 0;
-          long vs = ++i;
+          intptr_t vs = ++i;
           while (i < e) {
             unsigned char c = b[i];
             if (c == 34) break;
@@ -1261,7 +1261,7 @@ module Rusp
             else i++;
           }
           if (!(i < e)) return 0;
-          long vn = i - vs;
+          intptr_t vn = i - vs;
           i++;
           if (rusp_cs_same(b, ks, kn, "command", 7)) {
             if (cmd || !rusp_cs_same(b, vs, vn, "subscribe", 9)) return 0;
@@ -1287,8 +1287,8 @@ module Rusp
       /* A hub record's head "<stream bytes>:<payload bytes>" and a newline at s[off, len):
          -1 when it is not all there yet, -2 when it is malformed, else
          (head length << 56) | (stream bytes << 32) | payload bytes. */
-      long rusp_hub_head(const char *s, long off, long len) {
-        long i = off, a = 0, b = 0, na = 0, nb = 0;
+      intptr_t rusp_hub_head(const char *s, intptr_t off, intptr_t len) {
+        intptr_t i = off, a = 0, b = 0, na = 0, nb = 0;
         while (i < len && s[i] >= '0' && s[i] <= '9' && na < 9) { a = a * 10 + (s[i] - '0'); i++; na++; }
         if (i >= len) return -1;
         if (s[i] != ':' || na == 0) return -2;
@@ -1300,17 +1300,17 @@ module Rusp
         return ((i - off) << 56) | (a << 32) | b;
       }
 
-      long rusp_buf_eq(const void *buf, long off, const char *s, long n) {
+      intptr_t rusp_buf_eq(const void *buf, intptr_t off, const char *s, intptr_t n) {
         return memcmp((const char *)buf + off, s, (size_t)n) == 0;
       }
 
       /* WebSocket unmasking in place (WS.unmask): payload [p, p + n), key at m. */
-      long rusp_ws_unmask(void *buf, long m, long p, long n) {
+      intptr_t rusp_ws_unmask(void *buf, intptr_t m, intptr_t p, intptr_t n) {
         unsigned char *b = buf;
         unsigned char key[4] = { b[m], b[m + 1], b[m + 2], b[m + 3] };
         uint32_t k32; memcpy(&k32, key, 4);
         uint64_t k64 = ((uint64_t)k32 << 32) | k32;
-        long i = 0;
+        intptr_t i = 0;
         for (; i + 8 <= n; i += 8) { uint64_t x; memcpy(&x, b + p + i, 8); x ^= k64; memcpy(b + p + i, &x, 8); }
         for (; i < n; i++) b[p + i] ^= key[i & 3];
         return 0;
@@ -1318,14 +1318,14 @@ module Rusp
 
       /* A non-blocking, close-on-exec pipe: read end in the low 32 bits,
          write end above; -1 on failure. */
-      long rusp_pipe2(void) {
+      intptr_t rusp_pipe2(void) {
         int fds[2];
         if (pipe(fds) < 0) return -1;
         for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFL, O_NONBLOCK); fcntl(fds[i], F_SETFD, FD_CLOEXEC); }
-        return (long)(((uint64_t)(uint32_t)fds[1] << 32) | (uint32_t)fds[0]);
+        return (intptr_t)(((uint64_t)(uint32_t)fds[1] << 32) | (uint32_t)fds[0]);
       }
 
-      long rusp_pipe(void *out) {
+      intptr_t rusp_pipe(void *out) {
         int fds[2];
         if (pipe(fds) < 0) return -1;
         for (int i = 0; i < 2; i++) { fcntl(fds[i], F_SETFL, O_NONBLOCK); fcntl(fds[i], F_SETFD, FD_CLOEXEC); }

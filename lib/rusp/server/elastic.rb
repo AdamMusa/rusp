@@ -82,14 +82,14 @@ module Rusp
          worker holds nothing and blocks until a connection (rusp_el_fresh). */
       typedef struct { int32_t load, ws, http, accepting; int64_t work; int32_t in_r, in_w; int64_t beat; int32_t cpu; int32_t conns, listening; int32_t idle; int64_t drained; } rusp_el_w;
 
-      long rusp_el_create(long nworkers, long active) {
+      intptr_t rusp_el_create(intptr_t nworkers, intptr_t active) {
         size_t total = sizeof(rusp_el_hdr) + sizeof(rusp_el_w) * (size_t)nworkers;
         void *p = mmap(NULL, total, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
         if (p == MAP_FAILED) return 0;
         memset(p, 0, total);
         rusp_el_hdr *h = p;
         h->active = (int32_t)(active < 1 ? 1 : active > nworkers ? nworkers : active); h->nworkers = (int32_t)nworkers;
-        for (long i = 0; i < nworkers; i++) {
+        for (intptr_t i = 0; i < nworkers; i++) {
           rusp_el_w *w = (rusp_el_w *)((char *)p + sizeof(rusp_el_hdr)) + i;
           int sv[2];
           w->in_r = w->in_w = -1;
@@ -101,22 +101,22 @@ module Rusp
             w->in_r = sv[0]; w->in_w = sv[1];
           }
         }
-        return (long)(intptr_t)p;
+        return (intptr_t)(intptr_t)p;
       }
-      static rusp_el_hdr *rusp_el_h(long b) { return (rusp_el_hdr *)(intptr_t)b; }
-      static rusp_el_w *rusp_el_wk(long b, long i) {
+      static rusp_el_hdr *rusp_el_h(intptr_t b) { return (rusp_el_hdr *)(intptr_t)b; }
+      static rusp_el_w *rusp_el_wk(intptr_t b, intptr_t i) {
         return (rusp_el_w *)((char *)(intptr_t)b + sizeof(rusp_el_hdr)) + i;
       }
-      long rusp_el_active(long b) { return __atomic_load_n(&rusp_el_h(b)->active, __ATOMIC_ACQUIRE); }
-      long rusp_el_want(long b) { return __atomic_load_n(&rusp_el_h(b)->want, __ATOMIC_ACQUIRE); }
-      long rusp_el_set_want(long b, long n) { __atomic_store_n(&rusp_el_h(b)->want, (int32_t)n, __ATOMIC_RELEASE); return 0; }
-      long rusp_el_epoch(long b) { return __atomic_load_n(&rusp_el_h(b)->epoch, __ATOMIC_ACQUIRE); }
-      long rusp_el_set_active(long b, long k) {
+      intptr_t rusp_el_active(intptr_t b) { return __atomic_load_n(&rusp_el_h(b)->active, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_want(intptr_t b) { return __atomic_load_n(&rusp_el_h(b)->want, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_set_want(intptr_t b, intptr_t n) { __atomic_store_n(&rusp_el_h(b)->want, (int32_t)n, __ATOMIC_RELEASE); return 0; }
+      intptr_t rusp_el_epoch(intptr_t b) { return __atomic_load_n(&rusp_el_h(b)->epoch, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_set_active(intptr_t b, intptr_t k) {
         __atomic_store_n(&rusp_el_h(b)->active, (int32_t)k, __ATOMIC_RELEASE);
         __atomic_add_fetch(&rusp_el_h(b)->epoch, 1, __ATOMIC_ACQ_REL);
         return 0;
       }
-      long rusp_el_publish(long b, long i, long load, long ws, long http, long work) {
+      intptr_t rusp_el_publish(intptr_t b, intptr_t i, intptr_t load, intptr_t ws, intptr_t http, intptr_t work) {
         rusp_el_w *w = rusp_el_wk(b, i);
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         __atomic_store_n(&w->beat, (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000, __ATOMIC_RELEASE);
@@ -126,84 +126,84 @@ module Rusp
         __atomic_store_n(&w->work, (int64_t)work, __ATOMIC_RELEASE);
         return 0;
       }
-      long rusp_el_add_http(long b, long i, long n) {
+      intptr_t rusp_el_add_http(intptr_t b, intptr_t i, intptr_t n) {
         __atomic_add_fetch(&rusp_el_wk(b, i)->http, (int32_t)n, __ATOMIC_RELAXED); return 0;
       }
-      long rusp_el_add_ws(long b, long i, long n) {
+      intptr_t rusp_el_add_ws(intptr_t b, intptr_t i, intptr_t n) {
         __atomic_add_fetch(&rusp_el_wk(b, i)->ws, (int32_t)n, __ATOMIC_RELAXED); return 0;
       }
       /* A monotonic clock in nanoseconds, the same in every process. */
-      long rusp_el_now_ns(void) {
+      intptr_t rusp_el_now_ns(void) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC_RAW, &t);
-        return (long)t.tv_sec * 1000000000L + t.tv_nsec;
+        return (intptr_t)t.tv_sec * 1000000000L + t.tv_nsec;
       }
       /* Descriptors passed to worker i before `ns` have reached it: it has
          since found its inbox empty. */
-      long rusp_el_received(long b, long i, long ns) {
+      intptr_t rusp_el_received(intptr_t b, intptr_t i, intptr_t ns) {
         return __atomic_load_n(&rusp_el_wk(b, i)->drained, __ATOMIC_ACQUIRE) > (int64_t)ns;
       }
-      long rusp_el_load(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->load, __ATOMIC_RELAXED); }
-      long rusp_el_set_cpu(long b, long i, long v) { __atomic_store_n(&rusp_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
-      long rusp_el_cpu(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
-      long rusp_el_ws(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
-      long rusp_el_http(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_load(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->load, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_set_cpu(intptr_t b, intptr_t i, intptr_t v) { __atomic_store_n(&rusp_el_wk(b, i)->cpu, (int32_t)v, __ATOMIC_RELAXED); return 0; }
+      intptr_t rusp_el_cpu(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->cpu, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_ws(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->ws, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_http(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->http, __ATOMIC_RELAXED); }
       /* Accept balance: publishes worker me's open connections (HTTP and
          WebSocket) and answers 1 while they are at most the mean over the
          workers in mask (bit j: worker j accepts) plus a slack of
          max(4, mean/32); 0 when this worker should let the others take
          the next connections. A worker alone in mask always may. */
-      long rusp_el_conns(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->conns, __ATOMIC_RELAXED); }
+      intptr_t rusp_el_conns(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->conns, __ATOMIC_RELAXED); }
       /* How many more connections worker me may take before it passes the
          mean of the workers in mask plus the slack (publishes its count);
          64 when it is alone in mask. */
-      long rusp_el_set_listening(long b, long i, long v) {
+      intptr_t rusp_el_set_listening(intptr_t b, intptr_t i, intptr_t v) {
         __atomic_store_n(&rusp_el_wk(b, i)->listening, (int32_t)v, __ATOMIC_RELEASE); return 0;
       }
       /* Workers in mask other than me that are on the listener now. */
-      long rusp_el_others_listening(long b, long mask, long me) {
-        long n = 0;
-        for (long j = 0; j < 62; j++)
+      intptr_t rusp_el_others_listening(intptr_t b, intptr_t mask, intptr_t me) {
+        intptr_t n = 0;
+        for (intptr_t j = 0; j < 62; j++)
           if (j != me && ((mask >> j) & 1) && __atomic_load_n(&rusp_el_wk(b, j)->listening, __ATOMIC_ACQUIRE)) n++;
         return n;
       }
-      long rusp_el_room(long b, long me, long mine, long mask) {
+      intptr_t rusp_el_room(intptr_t b, intptr_t me, intptr_t mine, intptr_t mask) {
         __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
-        long n = 0, sum = 0;
-        for (long j = 0; j < 62; j++) {
+        intptr_t n = 0, sum = 0;
+        for (intptr_t j = 0; j < 62; j++) {
           if (!((mask >> j) & 1)) continue;
           n++;
           sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
         }
         if (n < 2) return 64;
-        long mean = sum / n, slack = mean / 32;
+        intptr_t mean = sum / n, slack = mean / 32;
         if (slack < 4) slack = 4;
         return mean + slack - mine;
       }
-      long rusp_el_gate(long b, long me, long mine, long mask) {
+      intptr_t rusp_el_gate(intptr_t b, intptr_t me, intptr_t mine, intptr_t mask) {
         __atomic_store_n(&rusp_el_wk(b, me)->conns, (int32_t)mine, __ATOMIC_RELAXED);
-        long n = 0, sum = 0;
-        for (long j = 0; j < 62; j++) {
+        intptr_t n = 0, sum = 0;
+        for (intptr_t j = 0; j < 62; j++) {
           if (!((mask >> j) & 1)) continue;
           n++;
           sum += j == me ? mine : __atomic_load_n(&rusp_el_wk(b, j)->conns, __ATOMIC_RELAXED);
         }
         if (n < 2) return 1;
-        long mean = sum / n, slack = mean / 32;
+        intptr_t mean = sum / n, slack = mean / 32;
         if (slack < 4) slack = 4;
         return mine <= mean + slack ? 1 : 0;
       }
-      long rusp_el_work(long b, long i) { return (long)__atomic_load_n(&rusp_el_wk(b, i)->work, __ATOMIC_ACQUIRE); }
-      long rusp_el_set_accepting(long b, long i, long v) {
+      intptr_t rusp_el_work(intptr_t b, intptr_t i) { return (intptr_t)__atomic_load_n(&rusp_el_wk(b, i)->work, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_set_accepting(intptr_t b, intptr_t i, intptr_t v) {
         __atomic_store_n(&rusp_el_wk(b, i)->accepting, (int32_t)v, __ATOMIC_RELEASE); return 0;
       }
-      long rusp_el_accepting(long b, long i) { return __atomic_load_n(&rusp_el_wk(b, i)->accepting, __ATOMIC_ACQUIRE); }
-      long rusp_el_inbox(long b, long i) { return rusp_el_wk(b, i)->in_r; }
+      intptr_t rusp_el_accepting(intptr_t b, intptr_t i) { return __atomic_load_n(&rusp_el_wk(b, i)->accepting, __ATOMIC_ACQUIRE); }
+      intptr_t rusp_el_inbox(intptr_t b, intptr_t i) { return rusp_el_wk(b, i)->in_r; }
       /* Is worker i's loop turning? (It published within the last `ms`.) A
          worker stuck in a long request or a blocking call is not. */
-      long rusp_el_set_idle(long b, long i, long v) {
+      intptr_t rusp_el_set_idle(intptr_t b, intptr_t i, intptr_t v) {
         __atomic_store_n(&rusp_el_wk(b, i)->idle, (int32_t)v, __ATOMIC_RELEASE); return 0;
       }
-      long rusp_el_fresh(long b, long i, long ms) {
+      intptr_t rusp_el_fresh(intptr_t b, intptr_t i, intptr_t ms) {
         struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
         int64_t now = (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
         int64_t beat = __atomic_load_n(&rusp_el_wk(b, i)->beat, __ATOMIC_ACQUIRE);
@@ -217,13 +217,13 @@ module Rusp
          in one datagram; answers how many were sent (0: no room, try later). */
       /* Wakes worker i: a datagram without descriptors in its inbox (it
          looks at the board again, EventLoop#el_receive). */
-      long rusp_el_poke(long b, long i) {
+      intptr_t rusp_el_poke(intptr_t b, intptr_t i) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0) return 0;
         char one = 'W';
         return send(s, &one, 1, MSG_DONTWAIT) == 1 ? 1 : 0;
       }
-      long rusp_el_send_fds(long b, long i, void *fds, long n) {
+      intptr_t rusp_el_send_fds(intptr_t b, intptr_t i, void *fds, intptr_t n) {
         int s = rusp_el_wk(b, i)->in_w;
         if (s < 0 || n <= 0) return 0;
         if (n > 64) n = 64;
@@ -246,7 +246,7 @@ module Rusp
          datagram, 'W' and the bytes read from the socket so far, with the
          socket attached. 1 sent; 0 not (no room, or more than a datagram
          takes): the caller keeps the connection. */
-      long rusp_el_send_ws(long b, long i, long fd, const char *s, long len) {
+      intptr_t rusp_el_send_ws(intptr_t b, intptr_t i, intptr_t fd, const char *s, intptr_t len) {
         int sock = rusp_el_wk(b, i)->in_w;
         if (sock < 0 || len <= 0 || len > RUSP_EL_WS_MAX) return 0;
         char ctl[CMSG_SPACE(sizeof(int))];
@@ -266,22 +266,22 @@ module Rusp
       /* The bytes of the last 'W' datagram rusp_el_recv_fds took (-1: the
          last one was not a hand-off), copied into out by rusp_el_ws_take. */
       static char rusp_el_wbytes[RUSP_EL_WS_MAX];
-      static long rusp_el_wlen = -1;
-      long rusp_el_ws_len(void) { return rusp_el_wlen; }
-      long rusp_el_ws_take(void *out) {
+      static intptr_t rusp_el_wlen = -1;
+      intptr_t rusp_el_ws_len(void) { return rusp_el_wlen; }
+      intptr_t rusp_el_ws_take(void *out) {
         if (rusp_el_wlen > 0) memcpy(out, rusp_el_wbytes, (size_t)rusp_el_wlen);
         return rusp_el_wlen;
       }
 
       /* When the last receive began (rusp_el_drained publishes it once a
          receive comes back empty). */
-      static long rusp_el_try_ns = 0;
-      long rusp_el_drained(long b, long i) {
+      static intptr_t rusp_el_try_ns = 0;
+      intptr_t rusp_el_drained(intptr_t b, intptr_t i) {
         __atomic_store_n(&rusp_el_wk(b, i)->drained, (int64_t)rusp_el_try_ns, __ATOMIC_RELEASE);
         return 0;
       }
 
-      long rusp_el_recv_fds(long s, void *out, long max) {
+      intptr_t rusp_el_recv_fds(intptr_t s, void *out, intptr_t max) {
         if (max > 64) max = 64;
         char ctl[CMSG_SPACE(sizeof(int) * 64)];
         char buf[1 + RUSP_EL_WS_MAX];
@@ -294,15 +294,15 @@ module Rusp
         ssize_t got = recvmsg((int)s, &m, 0);
         if (got < 0) return 0;
         if (got >= 1 && buf[0] == 'W') {
-          rusp_el_wlen = (long)got - 1;
+          rusp_el_wlen = (intptr_t)got - 1;
           memcpy(rusp_el_wbytes, buf + 1, (size_t)rusp_el_wlen);
         }
-        long n = 0;
+        intptr_t n = 0;
         for (struct cmsghdr *c = CMSG_FIRSTHDR(&m); c; c = CMSG_NXTHDR(&m, c)) {
           if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
-          long k = (long)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+          intptr_t k = (intptr_t)((c->cmsg_len - CMSG_LEN(0)) / sizeof(int));
           int *fd = (int *)CMSG_DATA(c);
-          for (long j = 0; j < k; j++) {
+          for (intptr_t j = 0; j < k; j++) {
             if (n < max) {
               /* (non-blocking already: O_NONBLOCK belongs to the open
                  socket, which every sender set; close-on-exec is the
@@ -322,19 +322,19 @@ module Rusp
          in this array, set and read one at a time. The compiled build
          passes its IO::Buffer as before. */
       static int32_t rusp_el_fd_io[64];
-      long rusp_el_fd_at(long k) { return k >= 0 && k < 64 ? rusp_el_fd_io[k] : -1; }
-      long rusp_el_fd_put(long k, long fd) {
+      intptr_t rusp_el_fd_at(intptr_t k) { return k >= 0 && k < 64 ? rusp_el_fd_io[k] : -1; }
+      intptr_t rusp_el_fd_put(intptr_t k, intptr_t fd) {
         if (k >= 0 && k < 64) rusp_el_fd_io[k] = (int32_t)fd;
         return 0;
       }
-      long rusp_el_send_fds_c(long b, long i, long n) { return rusp_el_send_fds(b, i, rusp_el_fd_io, n); }
-      long rusp_el_recv_fds_c(long s, long max) { return rusp_el_recv_fds(s, rusp_el_fd_io, max); }
+      intptr_t rusp_el_send_fds_c(intptr_t b, intptr_t i, intptr_t n) { return rusp_el_send_fds(b, i, rusp_el_fd_io, n); }
+      intptr_t rusp_el_recv_fds_c(intptr_t s, intptr_t max) { return rusp_el_recv_fds(s, rusp_el_fd_io, max); }
 
       /* CPU time this process has used (user + system), in microseconds. */
-      long rusp_cpu_us(void) {
+      intptr_t rusp_cpu_us(void) {
         struct rusage ru;
         if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
-        return (long)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000L + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
+        return (intptr_t)(ru.ru_utime.tv_sec + ru.ru_stime.tv_sec) * 1000000L + ru.ru_utime.tv_usec + ru.ru_stime.tv_usec;
       }
     C
 

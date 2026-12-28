@@ -202,18 +202,18 @@ module Rusp
       /* Tries by handle (index + 1). Built at boot, before the event loops
          start, and only read after that. */
       static rt_trie **rt_tries;
-      static long rt_ntries;
+      static intptr_t rt_ntries;
 
       /* The last match's dynamic segments, left to right: offset bits 0-23,
          length 24-47, bit 48 a *glob (the rest of the path). Per thread. */
       static _Thread_local int64_t rt_seg[RT_MAX_SEGS];
-      static _Thread_local long rt_nseg;
+      static _Thread_local intptr_t rt_nseg;
 
-      static rt_trie *rt_get(long h) {
+      static rt_trie *rt_get(intptr_t h) {
         return h >= 1 && h <= rt_ntries ? rt_tries[h - 1] : NULL;
       }
 
-      long rusp_rt_new(void) {
+      intptr_t rusp_rt_new(void) {
         rt_trie *t = (rt_trie *)calloc(1, sizeof *t);
         if (!t) return 0;
         rt_trie **p = (rt_trie **)realloc(rt_tries, (size_t)(rt_ntries + 1) * sizeof *p);
@@ -223,7 +223,7 @@ module Rusp
         return rt_ntries;
       }
 
-      long rusp_rt_free(long h) {
+      intptr_t rusp_rt_free(intptr_t h) {
         rt_trie *t = rt_get(h);
         if (!t) return 0;
         free(t->nodes); free(t->kids); free(t->names); free(t);
@@ -236,7 +236,7 @@ module Rusp
          has segment constraints (leaf_ruby), and the same for its *glob.
          Verb bits: GET 1, POST 2, PUT 4, PATCH 8, DELETE 16, HEAD 32,
          OPTIONS 64. Answers 0, or -1. */
-      long rusp_rt_node(long h, long id, long param, long leaf, long leaf_ruby, long glob, long glob_ruby) {
+      intptr_t rusp_rt_node(intptr_t h, intptr_t id, intptr_t param, intptr_t leaf, intptr_t leaf_ruby, intptr_t glob, intptr_t glob_ruby) {
         rt_trie *t = rt_get(h);
         if (!t || id != t->nn || id >= 0x7FFFFFFF) return -1;
         if (t->nn == t->ncap) {
@@ -253,7 +253,7 @@ module Rusp
       }
 
       /* A static child of the last node added, in Router's order. */
-      long rusp_rt_child(long h, const char *name, long nlen, long child) {
+      intptr_t rusp_rt_child(intptr_t h, const char *name, intptr_t nlen, intptr_t child) {
         rt_trie *t = rt_get(h);
         if (!t || t->nn == 0 || nlen < 0 || nlen > 0xFFFFFF) return -1;
         if (t->nk == t->kcap) {
@@ -277,11 +277,11 @@ module Rusp
         return 0;
       }
 
-      typedef struct { rt_trie *t; const char *p; long len, verb; int glob; long segs[RT_MAX_SEGS]; long nseg; } rt_m;
+      typedef struct { rt_trie *t; const char *p; intptr_t len, verb; int glob; intptr_t segs[RT_MAX_SEGS]; intptr_t nseg; } rt_m;
 
       /* The verb's route at a node with verbs `have`: the verb's own, or
          GET's for HEAD. 0 none. */
-      static long rt_pick(long verb, long have) {
+      static intptr_t rt_pick(intptr_t verb, intptr_t have) {
         if (have & verb) return verb;
         if (verb == 32 && (have & 1)) return 1;
         return 0;
@@ -289,30 +289,30 @@ module Rusp
 
       /* Router#walk: the node path[pos, len) reaches below n, -1 none,
          RT_FALLBACK when Ruby must decide. */
-      static long rt_walk(rt_m *m, long n, long pos, int depth) {
+      static intptr_t rt_walk(rt_m *m, intptr_t n, intptr_t pos, int depth) {
         if (depth > RT_MAX_DEPTH) return RT_FALLBACK;
         const rt_node *nd = &m->t->nodes[n];
         if (pos >= m->len) {
-          long v = rt_pick(m->verb, nd->leaf);
+          intptr_t v = rt_pick(m->verb, nd->leaf);
           if (!v) return -1;
           return (nd->leaf_ruby & v) ? RT_FALLBACK : n;
         }
         const char *s = m->p + pos;
         const char *sl = memchr(s, '/', (size_t)(m->len - pos));
-        long e = sl ? (long)(sl - m->p) : m->len;
-        long seglen = e - pos;
+        intptr_t e = sl ? (intptr_t)(sl - m->p) : m->len;
+        intptr_t seglen = e - pos;
         for (int32_t i = 0; i < nd->ccount; i++) {
           const rt_kid *k = &m->t->kids[nd->cstart + i];
           if (k->len == seglen && memcmp(m->t->names + k->off, s, (size_t)seglen) == 0) {
             if (k->child < 0 || k->child >= m->t->nn) return RT_FALLBACK;
-            long r = rt_walk(m, k->child, e + 1, depth + 1);
+            intptr_t r = rt_walk(m, k->child, e + 1, depth + 1);
             if (r != -1) return r;
             break; /* (names are unique in a node) */
           }
         }
         if (nd->param >= 0 && seglen > 0) {
           if (nd->param >= m->t->nn) return RT_FALLBACK;
-          long r = rt_walk(m, nd->param, e + 1, depth + 1);
+          intptr_t r = rt_walk(m, nd->param, e + 1, depth + 1);
           if (r == RT_FALLBACK) return r;
           if (r >= 0) {
             if (m->nseg >= RT_MAX_SEGS) return RT_FALLBACK;
@@ -320,11 +320,11 @@ module Rusp
             return r;
           }
         }
-        long v = rt_pick(m->verb, nd->glob);
+        intptr_t v = rt_pick(m->verb, nd->glob);
         if (v) {
           if (nd->glob_ruby & v) return RT_FALLBACK;
           if (m->nseg >= RT_MAX_SEGS) return RT_FALLBACK;
-          m->segs[m->nseg++] = pos | ((m->len - pos) << 24) | ((long)1 << 48);
+          m->segs[m->nseg++] = pos | ((m->len - pos) << 24) | ((intptr_t)1 << 48);
           m->glob = 1;
           return n;
         }
@@ -335,22 +335,22 @@ module Rusp
          *glob took the rest of the path), -1 no route, RT_FALLBACK ask
          Router#walk. Matching starts at offset 1 (after the leading "/"),
          as Router#dynamic_route does. */
-      long rusp_rt_match(long h, const char *path, long len, long verb) {
+      intptr_t rusp_rt_match(intptr_t h, const char *path, intptr_t len, intptr_t verb) {
         rt_nseg = 0;
         rt_trie *t = rt_get(h);
         if (!t || t->nn == 0 || verb <= 0 || len < 0 || len > 0xFFFFFF) return RT_FALLBACK;
         rt_m m;
         m.t = t; m.p = path; m.len = len; m.verb = verb; m.glob = 0; m.nseg = 0;
-        long r = rt_walk(&m, 0, 1, 0);
+        intptr_t r = rt_walk(&m, 0, 1, 0);
         if (r < 0) return r;
         /* captured while unwinding (right to left): stored left to right */
-        for (long i = 0; i < m.nseg; i++) rt_seg[i] = m.segs[m.nseg - 1 - i];
+        for (intptr_t i = 0; i < m.nseg; i++) rt_seg[i] = m.segs[m.nseg - 1 - i];
         rt_nseg = m.nseg;
         return r * 2 + m.glob;
       }
 
-      long rusp_rt_nseg(void) { return rt_nseg; }
-      long rusp_rt_seg(long i) { return i >= 0 && i < rt_nseg ? (long)rt_seg[i] : -1; }
+      intptr_t rusp_rt_nseg(void) { return rt_nseg; }
+      intptr_t rusp_rt_seg(intptr_t i) { return i >= 0 && i < rt_nseg ? (intptr_t)rt_seg[i] : -1; }
     C
 
     ffi_func :rusp_rt_new, [], :long

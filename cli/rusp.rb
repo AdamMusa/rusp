@@ -545,9 +545,9 @@ module RuspCLI
       STREAM_CONSTS.each { |c| mod << c }
       mod << "  ffi_source <<~'C'\n"
       mod << "    #include <string.h>\n    #ifdef SP_RUNTIME_H\n    extern void *rusp_out_handle(const char *dst);\n    extern char *rusp_out_at(void *h);\n"
-      mod << "    extern char *rusp_out_need(void *h, char *w, long more);\n    extern void rusp_out_done(void *h, char *end);\n"
-      mod << "    extern char *rusp_row_cell(void *h, char *w, long st, int col);\n    extern char *rusp_row_slice(void *h, char *w, long st, int col, long a, long b);\n"
-      mod << "    extern int rusp_row_has(long st, int idcol);\n    extern char *rusp_out_str(void *h, char *w, const char *s);\n    #endif\n"
+      mod << "    extern char *rusp_out_need(void *h, char *w, intptr_t more);\n    extern void rusp_out_done(void *h, char *end);\n"
+      mod << "    extern char *rusp_row_cell(void *h, char *w, intptr_t st, int col);\n    extern char *rusp_row_slice(void *h, char *w, intptr_t st, int col, intptr_t a, intptr_t b);\n"
+      mod << "    extern int rusp_row_has(intptr_t st, int idcol);\n    extern char *rusp_out_str(void *h, char *w, const char *s);\n    #endif\n"
       STREAM_ROWS.each { |f| f.each_line { |fl| mod << "    " << fl } }
       mod << "  C\n"
       STREAM_ROWS.each_index { |k| mod << "  ffi_func :rusp_row_#{k}, [:ptr, :long#{", :ptr" * STREAM_ROW_ARGS[k].to_i}], :long\n" }
@@ -713,7 +713,7 @@ module RuspCLI
           used << cp.delete_prefix("@INV") if cp.start_with?("@INV") && !used.include?(cp.delete_prefix("@INV"))
         end
         params = used.map { |u| ", const char *inv#{u}" }.join
-        f = +"long #{fname}(const char *dst, long st#{params}) {\n#ifdef SP_RUNTIME_H\n  void *h = rusp_out_handle(dst);\n  if (!h) return -1;\n  char *w = rusp_out_at(h);\n"
+        f = +"intptr_t #{fname}(const char *dst, intptr_t st#{params}) {\n#ifdef SP_RUNTIME_H\n  void *h = rusp_out_handle(dst);\n  if (!h) return -1;\n  char *w = rusp_out_at(h);\n"
         (i...j).each do |x|
           cp = cpart[x].to_s
           f << (cp.start_with?("@INV") ? "  if (!(w = rusp_out_str(h, w, inv#{cp.delete_prefix("@INV")}))) return -1;\n" : cp)
@@ -1434,8 +1434,8 @@ module RuspCLI
     c << "    );\n"
     paths.each_index { |i| c << "    extern const char rusp_blob_#{i}[];\n" }
     c << "    static const char *const rusp_blob_ptrs[] = {" << paths.each_index.map { |i| "rusp_blob_#{i}" }.join(", ") << "};\n"
-    c << "    static const long rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
-    c << "    const char *rusp_asset_blob(long i) {\n"
+    c << "    static const intptr_t rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"
+    c << "    const char *rusp_asset_blob(intptr_t i) {\n"
     c << "      if (i < 0 || i >= #{paths.size}) { sp_ffi_bin_len = 0; return \"\"; }\n"
     c << "      sp_ffi_bin_len = (int)rusp_blob_lens[i];\n      return rusp_blob_ptrs[i];\n    }\n"
     c << "  C\n  ffi_func :rusp_asset_blob, [:long], :binstr\nend\n"
@@ -5270,7 +5270,7 @@ module RuspCLI
     # -c, where clang warns that the linker flag is unused.)
     argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
     # Windows: lib/rusp/win32 first on the C include path, the POSIX headers
-    # Rusp's C uses that Windows lacks (docs/windows-native.md).
+    # Rusp's C uses that Windows lacks (docs/windows.md).
     argv << windows_cc if windows_host?
     # (what detection turned off, for rusp build --report)
     $rusp_cli_folded = [""].first(0)

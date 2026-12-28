@@ -143,24 +143,24 @@ module Rusp
          the request line's CRLF, 20-39 its first space, 40-59 the next one
          (0xFFFFF: none), bit 60 a field line starting with C, c, T or t;
          -1 when the head is too large to encode. */
-      long rusp_head_info(void) { return rusp_hp_info; }
+      intptr_t rusp_head_info(void) { return rusp_hp_info; }
 
       /* Response fields (Response#write_to): a value may not hold CR, LF or
          NUL (it would end the line or the head: header injection, response
          splitting); a name is also non-empty with no colon or space. One
          pass over the bytes, instead of a String#index call per byte value. */
-      long rusp_resp_value_ok(const char *v, long n) {
+      intptr_t rusp_resp_value_ok(const char *v, intptr_t n) {
         const unsigned char *p = (const unsigned char *)v;
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = p[i];
           if (c <= 13 && (c == 13 || c == 10 || c == 0)) return 0;
         }
         return 1;
       }
-      long rusp_resp_name_ok(const char *k, long n) {
+      intptr_t rusp_resp_name_ok(const char *k, intptr_t n) {
         const unsigned char *p = (const unsigned char *)k;
         if (n <= 0) return 0;
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char c = p[i];
           if (c <= 58 && (c == 58 || c == 32 || c == 13 || c == 10 || c == 0)) return 0;
         }

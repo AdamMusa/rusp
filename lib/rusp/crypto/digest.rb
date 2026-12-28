@@ -159,7 +159,7 @@ module Rusp
 
       /* alg: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512, 5 MD5. Writes the
          digest to out and answers its length (-1: unknown alg). */
-      long rusp_digest(long alg, const char *data, long n, void *out) {
+      intptr_t rusp_digest(intptr_t alg, const char *data, intptr_t n, void *out) {
         const uint8_t *m = (const uint8_t *)data;
         uint8_t *o = (uint8_t *)out;
       #ifdef RUSP_CC_DIGEST
@@ -212,8 +212,8 @@ module Rusp
       /* The digest as a binary String (:binstr): no buffer crosses the
          FFI, so the same call works compiled and under an interpreter. */
       static _Thread_local char rusp_digest_out[64];
-      const char *rusp_digest_bin(long alg, const char *data, long n) {
-        long k = rusp_digest(alg, data, n, rusp_digest_out);
+      const char *rusp_digest_bin(intptr_t alg, const char *data, intptr_t n) {
+        intptr_t k = rusp_digest(alg, data, n, rusp_digest_out);
         sp_ffi_bin_len = k > 0 ? (int)k : 0;
         return rusp_digest_out;
       }
@@ -221,8 +221,8 @@ module Rusp
       /* HMAC (RFC 2104) of data under key, as a binary String: alg 1
          SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512 (rusp_digest's numbers).
          Empty (length 0) for another alg or when memory runs out. */
-      const char *rusp_hmac_bin(long alg, const char *key, long klen, const char *data, long dlen) {
-        long size = alg == 1 ? 20 : alg == 2 ? 32 : alg == 3 ? 48 : alg == 4 ? 64 : 0;
+      const char *rusp_hmac_bin(intptr_t alg, const char *key, intptr_t klen, const char *data, intptr_t dlen) {
+        intptr_t size = alg == 1 ? 20 : alg == 2 ? 32 : alg == 3 ? 48 : alg == 4 ? 64 : 0;
         sp_ffi_bin_len = 0;
         if (size == 0 || klen < 0 || dlen < 0) return rusp_digest_out;
       #ifdef RUSP_CC_DIGEST
@@ -238,10 +238,10 @@ module Rusp
         if (!m) return rusp_digest_out;
         for (size_t i = 0; i < bs; i++) m[i] = k0[i] ^ 0x36;
         if (dlen > 0) memcpy(m + bs, data, (size_t)dlen);
-        rusp_digest(alg, (const char *)m, (long)bs + dlen, inner);
+        rusp_digest(alg, (const char *)m, (intptr_t)bs + dlen, inner);
         for (size_t i = 0; i < bs; i++) m[i] = k0[i] ^ 0x5c;
         memcpy(m + bs, inner, (size_t)size);
-        rusp_digest(alg, (const char *)m, (long)bs + size, rusp_digest_out);
+        rusp_digest(alg, (const char *)m, (intptr_t)bs + size, rusp_digest_out);
         /* key-derived pads and the inner hash: not left in freed memory */
         memset(m, 0, bs + ((size_t)dlen > (size_t)size ? (size_t)dlen : (size_t)size));
         memset(k0, 0, sizeof k0); memset(inner, 0, sizeof inner);
@@ -255,7 +255,7 @@ module Rusp
          4.2.2): base64 of SHA-1(key + the protocol's GUID), 28 bytes. One
          String for the caller instead of four. */
       static char rusp_ws_acc[32];
-      const char *rusp_ws_accept_bin(const char *key, long klen) {
+      const char *rusp_ws_accept_bin(const char *key, intptr_t klen) {
         static const char g[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
         static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         char m[256 + 36];

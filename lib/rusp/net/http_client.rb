@@ -427,7 +427,7 @@ module Rusp
       }
 
       /* 1 when fd's peer is a public address, 0 otherwise (or unknown). */
-      long rusp_peer_public(long fd) {
+      intptr_t rusp_peer_public(intptr_t fd) {
         struct sockaddr_storage ss; socklen_t n = sizeof ss;
         memset(&ss, 0, sizeof ss);
         if (getpeername((int)fd, (struct sockaddr *)&ss, &n) < 0) return 0;

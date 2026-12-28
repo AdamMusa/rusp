@@ -36,7 +36,7 @@ module Rusp
       #define RUSP_RLS_SETS 16384
       #define RUSP_RLS_HEAD 4 /* one cache line in front: the seed */
 
-      long rusp_rls_create(void) {
+      intptr_t rusp_rls_create(void) {
         size_t n = sizeof(rusp_rls) * (RUSP_RLS_HEAD + RUSP_RLS_WAYS * RUSP_RLS_SETS);
         void *p = mmap(NULL, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
         if (p == MAP_FAILED) return 0;
@@ -47,24 +47,24 @@ module Rusp
         if (getrandom(&seed, sizeof seed, 0) != (ssize_t)sizeof seed) seed = (uint64_t)(uintptr_t)p;
       #endif
         ((rusp_rls *)p)->key = seed | 1;
-        return (long)(intptr_t)p;
+        return (intptr_t)(intptr_t)p;
       }
 
-      static rusp_rls *rusp_rls_set(long base, uint64_t k) {
+      static rusp_rls *rusp_rls_set(intptr_t base, uint64_t k) {
         rusp_rls *t = (rusp_rls *)(intptr_t)base;
         uint64_t h = (k ^ t->key) * 0x9E3779B97F4A7C15ull;
         return t + RUSP_RLS_HEAD + (size_t)((h >> 40) % RUSP_RLS_SETS) * RUSP_RLS_WAYS;
       }
 
       /* Which set `key` maps to (tests). */
-      long rusp_rls_set_of(long base, long key) {
+      intptr_t rusp_rls_set_of(intptr_t base, intptr_t key) {
         uint64_t k = (uint64_t)key ? (uint64_t)key : 1;
-        return (long)((rusp_rls_set(base, k) - (rusp_rls *)(intptr_t)base - RUSP_RLS_HEAD) / RUSP_RLS_WAYS);
+        return (intptr_t)((rusp_rls_set(base, k) - (rusp_rls *)(intptr_t)base - RUSP_RLS_HEAD) / RUSP_RLS_WAYS);
       }
 
       /* Counts one hit for `key` in window `win`; answers the count so far
          in that window (0x7fffffff under contention: over any limit). */
-      long rusp_rls_hit(long base, long key, long win) {
+      intptr_t rusp_rls_hit(intptr_t base, intptr_t key, intptr_t win) {
         if (!base) return 0;
         uint64_t k = (uint64_t)key ? (uint64_t)key : 1; /* 0 marks an empty slot */
         uint64_t w = (uint64_t)(uint32_t)win;
@@ -77,7 +77,7 @@ module Rusp
             uint64_t sk = __atomic_load_n(&s->key, __ATOMIC_ACQUIRE);
             uint64_t cur = __atomic_load_n(&s->wc, __ATOMIC_ACQUIRE);
             if (sk == k) {
-              if ((cur >> 32) == w) return (long)(__atomic_add_fetch(&s->wc, 1, __ATOMIC_ACQ_REL) & 0xffffffffu);
+              if ((cur >> 32) == w) return (intptr_t)(__atomic_add_fetch(&s->wc, 1, __ATOMIC_ACQ_REL) & 0xffffffffu);
               if (__atomic_compare_exchange_n(&s->wc, &cur, (w << 32) | 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return 1;
               retry = 1;
               break;

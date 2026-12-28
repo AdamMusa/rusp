@@ -37,7 +37,7 @@ sh "$ROOT/vendor/sqlite/build.sh" # Rusp's SQLite, compiled once for database ap
 mkdir -p "$ROOT/bin"
 rm -f "$ROOT/bin/rusp" # a fresh file: macOS can SIGKILL a binary overwritten in place
 # Windows (MSYS2, RubyInstaller's Devkit): Rusp's Windows headers ahead of
-# Spinel's own (docs/windows-native.md)
+# Spinel's own (docs/windows.md)
 CC_ARG=""
 [ -n "$WINDOWS" ] && CC_ARG="--cc=gcc -I$ROOT/lib/rusp/win32"
 "$SPINEL" "$ROOT/cli/rusp.rb" ${CC_ARG:+"$CC_ARG"} -o "$ROOT/bin/rusp"

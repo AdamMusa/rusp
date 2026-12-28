@@ -58,20 +58,20 @@ module Rusp
       }
 
       /* big-endian bytes -> L limbs (little-endian); -1 if they do not fit */
-      static int fr_from_be(fr_l *x, int L, const unsigned char *s, long n) {
+      static int fr_from_be(fr_l *x, int L, const unsigned char *s, intptr_t n) {
         memset(x, 0, (size_t)L * 8);
-        for (long i = 0; i < n; i++) {
+        for (intptr_t i = 0; i < n; i++) {
           unsigned char b = s[n - 1 - i];
-          long li = i / 8;
+          intptr_t li = i / 8;
           if (li >= L) { if (b) return -1; continue; }
           x[li] |= (fr_l)b << (8 * (i % 8));
         }
         return 0;
       }
 
-      static void fr_to_be(unsigned char *out, long k, const fr_l *x, int L) {
-        for (long i = 0; i < k; i++) {
-          long li = i / 8;
+      static void fr_to_be(unsigned char *out, intptr_t k, const fr_l *x, int L) {
+        for (intptr_t i = 0; i < k; i++) {
+          intptr_t li = i / 8;
           out[k - 1 - i] = li < L ? (unsigned char)(x[li] >> (8 * (i % 8))) : 0;
         }
       }
@@ -279,7 +279,7 @@ module Rusp
         fr_l e[FR_MAX], dp[FR_MAX], dq[FR_MAX], qinv_m[FR_MAX], pm2[FR_MAX], qm2[FR_MAX];
       } fr_key;
 
-      static int fr_limbs(long bytes) { return (int)((bytes + 7) / 8); }
+      static int fr_limbs(intptr_t bytes) { return (int)((bytes + 7) / 8); }
 
       /* x - 2 (x odd and > 2) */
       static void fr_sub2(fr_l *out, const fr_l *x, int L) {
@@ -292,10 +292,10 @@ module Rusp
       }
 
       /* Reads "len(4) bytes" fields from the packed key. */
-      static const unsigned char *fr_field(const unsigned char **pos, const unsigned char *end, long *len) {
+      static const unsigned char *fr_field(const unsigned char **pos, const unsigned char *end, intptr_t *len) {
         if (end - *pos < 4) return NULL;
         const unsigned char *p = *pos;
-        long n = ((long)p[0] << 24) | ((long)p[1] << 16) | ((long)p[2] << 8) | p[3];
+        intptr_t n = ((intptr_t)p[0] << 24) | ((intptr_t)p[1] << 16) | ((intptr_t)p[2] << 8) | p[3];
         if (n < 0 || end - p - 4 < n) return NULL;
         *pos = p + 4 + n;
         *len = n;
@@ -304,7 +304,7 @@ module Rusp
 
       static _Thread_local fr_key rusp_rsa_k;
       static _Thread_local unsigned char rusp_rsa_out[3 * FR_MAX * 8];
-      static _Thread_local long rusp_rsa_res;
+      static _Thread_local intptr_t rusp_rsa_res;
 
       /* The private operation s = m^d mod n (CRT, blinded, verified).
          key: n, e, p, q, dP, dQ, qInv as length-prefixed big-endian fields;
@@ -313,23 +313,23 @@ module Rusp
          previous call, or empty for a fresh one made from rnd.
          Answers the signature and the next blinding pair (the pair
          squared), 3|n| bytes; rusp_rsa_res: |n|, or < 0 on error. */
-      const char *rusp_rsa_private(const char *key, long keylen, const char *msg, long mlen, const char *rnd, long rlen,
-                                    const char *blind, long blen) {
+      const char *rusp_rsa_private(const char *key, intptr_t keylen, const char *msg, intptr_t mlen, const char *rnd, intptr_t rlen,
+                                    const char *blind, intptr_t blen) {
         fr_key *k = &rusp_rsa_k;
         const unsigned char *pos = (const unsigned char *)key, *end = pos + keylen;
         const unsigned char *f[7];
-        long fl[7];
+        intptr_t fl[7];
         rusp_rsa_res = -1;
         sp_ffi_bin_len = 0;
         for (int i = 0; i < 7; i++) {
           f[i] = fr_field(&pos, end, &fl[i]);
           if (!f[i]) return "";
         }
-        long nbytes = fl[0];
+        intptr_t nbytes = fl[0];
         if (nbytes < 128 || nbytes > FR_MAX * 8 || mlen != nbytes || (blen != 2 * nbytes && rlen < nbytes)) return "";
         if (f[0][0] == 0) return "";
         int Ln = fr_limbs(nbytes);
-        long hb = fl[2] > fl[3] ? fl[2] : fl[3];
+        intptr_t hb = fl[2] > fl[3] ? fl[2] : fl[3];
         int L = fr_limbs(hb);
         if (2 * L > FR_MAX || L < 1) return "";
         fr_l n[FR_MAX], p[FR_MAX], q[FR_MAX], tmp[FR_MAX];
@@ -422,7 +422,7 @@ module Rusp
         if (rusp_rsa_res < 0) fr_wipe(s, sizeof s);
         return rusp_rsa_res < 0 ? "" : (const char *)rusp_rsa_out;
       }
-      long rusp_rsa_result(void) { return rusp_rsa_res; }
+      intptr_t rusp_rsa_result(void) { return rusp_rsa_res; }
     C
 
     ffi_func :rusp_rsa_private, [:str, :long, :str, :long, :str, :long, :str, :long], :binstr

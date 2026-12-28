@@ -109,13 +109,13 @@ module Rusp
       /* Opens a database; answers the handle, or 0 when SQLite could not
          even allocate one. A failed open still answers a handle: the caller
          reads the error from it, then closes it. */
-      long rusp_sq_open(const char *path, long flags) {
+      intptr_t rusp_sq_open(const char *path, intptr_t flags) {
         sqlite3 *db = NULL;
         sqlite3_open_v2(path, &db, (int)flags, NULL);
         if (db) sqlite3_extended_result_codes(db, 1);
-        return (long)(intptr_t)db;
+        return (intptr_t)(intptr_t)db;
       }
-      long rusp_sq_close(long db) { return sqlite3_close_v2(RUSP_SQ_DB(db)); }
+      intptr_t rusp_sq_close(intptr_t db) { return sqlite3_close_v2(RUSP_SQ_DB(db)); }
       /* Waiting for a lock another connection holds (another worker's
          write): SQLite's own handler sleeps 1, 2, 5, 10, ... ms, so a write
          that meets another one waits milliseconds for a lock that is free
@@ -123,22 +123,22 @@ module Rusp
          connections wait with it. This one sleeps 25 us, doubling up to
          1 ms, until the timeout (`arg`, in ms) has passed. */
       static int rusp_sq_busy_wait(void *arg, int count) {
-        long limit = (long)(intptr_t)arg * 1000;
-        long spent = count < 6 ? 25L * ((1L << count) - 1) : 1575L + (long)(count - 6) * 1000L;
-        long d = count < 6 ? (25L << count) : 1000L;
+        intptr_t limit = (intptr_t)(intptr_t)arg * 1000;
+        intptr_t spent = count < 6 ? 25L * ((1L << count) - 1) : 1575L + (intptr_t)(count - 6) * 1000L;
+        intptr_t d = count < 6 ? (25L << count) : 1000L;
         if (spent >= limit) return 0;
         if (spent + d > limit) d = limit - spent;
         usleep((useconds_t)d);
         return 1;
       }
-      long rusp_sq_busy_timeout(long db, long ms) {
+      intptr_t rusp_sq_busy_timeout(intptr_t db, intptr_t ms) {
         if (ms <= 0) return sqlite3_busy_timeout(RUSP_SQ_DB(db), 0);
         return sqlite3_busy_handler(RUSP_SQ_DB(db), rusp_sq_busy_wait, (void *)(intptr_t)ms);
       }
-      long rusp_sq_exec(long db, const char *sql) { return sqlite3_exec(RUSP_SQ_DB(db), sql, NULL, NULL, NULL); }
-      long rusp_sq_errcode(long db) { return sqlite3_extended_errcode(RUSP_SQ_DB(db)); }
-      const char *rusp_sq_errmsg(long db) { return sqlite3_errmsg(RUSP_SQ_DB(db)); }
-      long rusp_sq_changes(long db) { return sqlite3_changes(RUSP_SQ_DB(db)); }
+      intptr_t rusp_sq_exec(intptr_t db, const char *sql) { return sqlite3_exec(RUSP_SQ_DB(db), sql, NULL, NULL, NULL); }
+      intptr_t rusp_sq_errcode(intptr_t db) { return sqlite3_extended_errcode(RUSP_SQ_DB(db)); }
+      const char *rusp_sq_errmsg(intptr_t db) { return sqlite3_errmsg(RUSP_SQ_DB(db)); }
+      intptr_t rusp_sq_changes(intptr_t db) { return sqlite3_changes(RUSP_SQ_DB(db)); }
       /* The writers' queue (DB.transaction, RUSP_WRITE_QUEUE=1): a FIFO
          ticket lock in a small shared file beside the database (PATH,
          mapped once per process: a forked worker maps its own). Waiters are
@@ -159,12 +159,12 @@ module Rusp
       #include <sys/mman.h>
       #include <sys/stat.h>
       #define RUSP_WQ_SLOTS 1024
-      typedef struct { long next; long serving; long pids[RUSP_WQ_SLOTS]; } rusp_wq_t;
+      typedef struct { intptr_t next; intptr_t serving; intptr_t pids[RUSP_WQ_SLOTS]; } rusp_wq_t;
       static rusp_wq_t *rusp_wq = NULL;
-      static long rusp_wq_pid = 0;
-      static long rusp_wq_mine = -1;
+      static intptr_t rusp_wq_pid = 0;
+      static intptr_t rusp_wq_mine = -1;
       static rusp_wq_t *rusp_wq_map(const char *path) {
-        long pid = (long)getpid();
+        intptr_t pid = (intptr_t)getpid();
         if (rusp_wq && rusp_wq_pid == pid) return rusp_wq;
         int fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
         if (fd < 0) return NULL;
@@ -179,7 +179,7 @@ module Rusp
         rusp_wq_mine = -1;
         return rusp_wq;
       }
-      static int rusp_wq_gone(long owner) {
+      static int rusp_wq_gone(intptr_t owner) {
         if (owner == -1) return 1; /* given up unserved (rusp_sq_wdrop) */
         return owner > 0 && kill((pid_t)owner, 0) != 0 && errno == ESRCH;
       }
@@ -187,19 +187,19 @@ module Rusp
          come yet), and those of them whose turn a blocking writer of this
          process took over (below). */
       #define RUSP_WQ_OUT 1024
-      static long rusp_wq_out[RUSP_WQ_OUT];
-      static long rusp_wq_nout = 0;
-      static long rusp_wq_lost[RUSP_WQ_OUT];
-      static long rusp_wq_nlost = 0;
-      static int rusp_wq_del(long *a, long *n, long t) {
-        for (long i = 0; i < *n; i++) if (a[i] == t) { a[i] = a[--*n]; return 1; }
+      static intptr_t rusp_wq_out[RUSP_WQ_OUT];
+      static intptr_t rusp_wq_nout = 0;
+      static intptr_t rusp_wq_lost[RUSP_WQ_OUT];
+      static intptr_t rusp_wq_nlost = 0;
+      static int rusp_wq_del(intptr_t *a, intptr_t *n, intptr_t t) {
+        for (intptr_t i = 0; i < *n; i++) if (a[i] == t) { a[i] = a[--*n]; return 1; }
         return 0;
       }
-      long rusp_sq_wticket(const char *path) {
+      intptr_t rusp_sq_wticket(const char *path) {
         rusp_wq_t *q = rusp_wq_map(path);
         if (!q || rusp_wq_nout >= RUSP_WQ_OUT) return -1;
-        long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
-        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
+        intptr_t t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (intptr_t)getpid(), __ATOMIC_RELEASE);
         rusp_wq_out[rusp_wq_nout++] = t;
         return t;
       }
@@ -207,14 +207,14 @@ module Rusp
          rusp_sq_wlock(path, 0) hands it on), 0 not yet (dead turns ahead
          are skipped), -1 when the turn was lost to a blocking writer of
          this process (give it up with rusp_sq_wdrop, take a new one). */
-      long rusp_sq_wturn(const char *path, long t) {
+      intptr_t rusp_sq_wturn(const char *path, intptr_t t) {
         rusp_wq_t *q = rusp_wq_map(path);
         if (!q) return 1;
-        for (long i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1; /* (until rusp_sq_wdrop) */
+        for (intptr_t i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1; /* (until rusp_sq_wdrop) */
         for (;;) {
-          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          intptr_t sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
           if (sv >= t) { rusp_wq_mine = t; rusp_wq_del(rusp_wq_out, &rusp_wq_nout, t); return 1; }
-          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          intptr_t owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
           if (!rusp_wq_gone(owner)) return 0;
           __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         }
@@ -222,37 +222,37 @@ module Rusp
       /* rusp_sq_wturn without taking the turn: 1 it has come, 0 not
          yet, -1 lost (the loop's look before it runs the request again;
          the ticket stays this process's parked one until then). */
-      long rusp_sq_wready(const char *path, long t) {
+      intptr_t rusp_sq_wready(const char *path, intptr_t t) {
         rusp_wq_t *q = rusp_wq_map(path);
         if (!q) return 1;
-        for (long i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1;
+        for (intptr_t i = 0; i < rusp_wq_nlost; i++) if (rusp_wq_lost[i] == t) return -1;
         for (;;) {
-          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          intptr_t sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
           if (sv >= t) return 1;
-          long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+          intptr_t owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
           if (!rusp_wq_gone(owner)) return 0;
           __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         }
       }
       /* Ticket t is given up before its turn: skipped when it comes. */
-      long rusp_sq_wdrop(const char *path, long t) {
+      intptr_t rusp_sq_wdrop(const char *path, intptr_t t) {
         rusp_wq_t *q = rusp_wq_map(path);
         if (!q || t < 0) return -1;
         rusp_wq_del(rusp_wq_lost, &rusp_wq_nlost, t);
         if (!rusp_wq_del(rusp_wq_out, &rusp_wq_nout, t)) return 0; /* (served or lost already) */
         __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], -1L, __ATOMIC_RELEASE);
-        long sv = t;
+        intptr_t sv = t;
         __atomic_compare_exchange_n(&q->serving, &sv, t + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
         return 0;
       }
-      static long rusp_sq_wwait_q(rusp_wq_t *q, long t);
+      static intptr_t rusp_sq_wwait_q(rusp_wq_t *q, intptr_t t);
       /* Waits for ticket t's turn (the loop's last attempt). */
-      long rusp_sq_wwait(const char *path, long t) {
+      intptr_t rusp_sq_wwait(const char *path, intptr_t t) {
         rusp_wq_t *q = rusp_wq_map(path);
         if (!q) return -1;
         return rusp_sq_wwait_q(q, t);
       }
-      long rusp_sq_wlock(const char *path, long on) {
+      intptr_t rusp_sq_wlock(const char *path, intptr_t on) {
         rusp_wq_t *q = rusp_wq_map(path);
         if (!q) return -1;
         if (!on) {
@@ -262,11 +262,11 @@ module Rusp
           rusp_wq_mine = -1;
           return 0;
         }
-        long t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
-        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (long)getpid(), __ATOMIC_RELEASE);
+        intptr_t t = __atomic_fetch_add(&q->next, 1, __ATOMIC_ACQ_REL);
+        __atomic_store_n(&q->pids[t % RUSP_WQ_SLOTS], (intptr_t)getpid(), __ATOMIC_RELEASE);
         return rusp_sq_wwait_q(q, t);
       }
-      static long rusp_sq_wwait_q(rusp_wq_t *q, long t) {
+      static intptr_t rusp_sq_wwait_q(rusp_wq_t *q, intptr_t t) {
         /* The next in line stays awake (sched_yield), so the lock does not
            sit idle while a sleeping successor wakes; the others sleep in
            proportion to their place (20 us per turn ahead, at most 200 us).
@@ -274,11 +274,11 @@ module Rusp
            only once the queue has not moved for 10 ms. (Opt-in,
            RUSP_WRITE_QUEUE=1: on a busy machine any FIFO hand-off still
            waits for the successor to be scheduled -- DB.write_queue?.) */
-        long last_sv = -1, iter = 0;
+        intptr_t last_sv = -1, iter = 0;
         struct timespec moved;
         clock_gettime(CLOCK_MONOTONIC, &moved);
         for (;;) {
-          long sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
+          intptr_t sv = __atomic_load_n(&q->serving, __ATOMIC_ACQUIRE);
           if (sv >= t) { rusp_wq_mine = t; return 0; } /* (sv > t: skipped past, as a dead turn's successor) */
           /* The turn of a ticket this process's parked request holds: it
              cannot come back while this process waits here (one loop), so
@@ -294,17 +294,17 @@ module Rusp
           else if ((++iter & 255) == 0) {
             struct timespec now;
             clock_gettime(CLOCK_MONOTONIC, &now);
-            long stalled_us = (long)(now.tv_sec - moved.tv_sec) * 1000000 + (long)(now.tv_nsec - moved.tv_nsec) / 1000;
-            long owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
+            intptr_t stalled_us = (intptr_t)(now.tv_sec - moved.tv_sec) * 1000000 + (intptr_t)(now.tv_nsec - moved.tv_nsec) / 1000;
+            intptr_t owner = __atomic_load_n(&q->pids[sv % RUSP_WQ_SLOTS], __ATOMIC_ACQUIRE);
             if (stalled_us > 10000 && (rusp_wq_gone(owner) || (owner == 0 && stalled_us > 5000000))) {
               /* that turn's process is gone (or never wrote its pid): next */
               __atomic_compare_exchange_n(&q->serving, &sv, sv + 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
               continue;
             }
           }
-          long ahead = t - sv;
+          intptr_t ahead = t - sv;
           if (ahead <= 1) { sched_yield(); continue; }
-          long nap = 20 * (ahead - 1);
+          intptr_t nap = 20 * (ahead - 1);
           usleep((useconds_t)(nap > 200 ? 200 : nap));
         }
       }
@@ -315,7 +315,7 @@ module Rusp
          what it was. */
       static _Thread_local sqlite3 *rusp_sq_dv_db = NULL;
       static _Thread_local sqlite3_stmt *rusp_sq_dv_st = NULL;
-      long rusp_sq_version(long db) {
+      intptr_t rusp_sq_version(intptr_t db) {
         sqlite3 *d = RUSP_SQ_DB(db);
         if (rusp_sq_dv_db != d || rusp_sq_dv_st == NULL) {
           if (rusp_sq_dv_st && rusp_sq_dv_db == d) sqlite3_finalize(rusp_sq_dv_st);
@@ -323,61 +323,61 @@ module Rusp
           if (sqlite3_prepare_v3(d, "PRAGMA data_version", -1, 1, &rusp_sq_dv_st, NULL) != 0) return -1;
           rusp_sq_dv_db = d;
         }
-        long dv = 0;
-        if (sqlite3_step(rusp_sq_dv_st) == 100) dv = (long)sqlite3_column_int64(rusp_sq_dv_st, 0);
+        intptr_t dv = 0;
+        if (sqlite3_step(rusp_sq_dv_st) == 100) dv = (intptr_t)sqlite3_column_int64(rusp_sq_dv_st, 0);
         sqlite3_reset(rusp_sq_dv_st);
-        return (long)(((unsigned long)dv << 40) ^ (unsigned long)sqlite3_total_changes64(d));
+        return (intptr_t)(((uintptr_t)dv << 40) ^ (uintptr_t)sqlite3_total_changes64(d));
       }
-      long rusp_sq_last_insert_rowid(long db) { return (long)sqlite3_last_insert_rowid(RUSP_SQ_DB(db)); }
-      long rusp_sq_autocommit(long db) { return sqlite3_get_autocommit(RUSP_SQ_DB(db)); }
+      intptr_t rusp_sq_last_insert_rowid(intptr_t db) { return (intptr_t)sqlite3_last_insert_rowid(RUSP_SQ_DB(db)); }
+      intptr_t rusp_sq_autocommit(intptr_t db) { return sqlite3_get_autocommit(RUSP_SQ_DB(db)); }
 
       /* A persistent prepared statement (it is cached for the life of the
          connection), or 0; *tail is not needed: one statement per call. */
-      long rusp_sq_prepare(long db, const char *sql, long len) {
+      intptr_t rusp_sq_prepare(intptr_t db, const char *sql, intptr_t len) {
         sqlite3_stmt *st = NULL;
         int rc = sqlite3_prepare_v3(RUSP_SQ_DB(db), sql, (int)len, 0x01 /* SQLITE_PREPARE_PERSISTENT */, &st, NULL);
         if (rc != 0 || !st) { if (st) sqlite3_finalize(st); return 0; }
-        return (long)(intptr_t)st;
+        return (intptr_t)(intptr_t)st;
       }
-      long rusp_sq_step(long st) { return sqlite3_step(RUSP_SQ_ST(st)); }
+      intptr_t rusp_sq_step(intptr_t st) { return sqlite3_step(RUSP_SQ_ST(st)); }
       /* Ready for the next execution: reset, and bindings cleared. */
-      long rusp_sq_reset(long st) {
+      intptr_t rusp_sq_reset(intptr_t st) {
         int rc = sqlite3_reset(RUSP_SQ_ST(st));
         sqlite3_clear_bindings(RUSP_SQ_ST(st));
         return rc;
       }
-      long rusp_sq_finalize(long st) { return sqlite3_finalize(RUSP_SQ_ST(st)); }
-      long rusp_sq_bind_int(long st, long i, long v) { return sqlite3_bind_int64(RUSP_SQ_ST(st), (int)i, (rusp_sq_i64)v); }
-      long rusp_sq_bind_double(long st, long i, double v) { return sqlite3_bind_double(RUSP_SQ_ST(st), (int)i, v); }
-      long rusp_sq_bind_text(long st, long i, const char *s, long n) {
+      intptr_t rusp_sq_finalize(intptr_t st) { return sqlite3_finalize(RUSP_SQ_ST(st)); }
+      intptr_t rusp_sq_bind_int(intptr_t st, intptr_t i, intptr_t v) { return sqlite3_bind_int64(RUSP_SQ_ST(st), (int)i, (rusp_sq_i64)v); }
+      intptr_t rusp_sq_bind_double(intptr_t st, intptr_t i, double v) { return sqlite3_bind_double(RUSP_SQ_ST(st), (int)i, v); }
+      intptr_t rusp_sq_bind_text(intptr_t st, intptr_t i, const char *s, intptr_t n) {
         return sqlite3_bind_text(RUSP_SQ_ST(st), (int)i, s, (int)n, RUSP_SQ_TRANSIENT);
       }
-      long rusp_sq_bind_blob(long st, long i, const char *s, long n) {
+      intptr_t rusp_sq_bind_blob(intptr_t st, intptr_t i, const char *s, intptr_t n) {
         return sqlite3_bind_blob(RUSP_SQ_ST(st), (int)i, s, (int)n, RUSP_SQ_TRANSIENT);
       }
-      long rusp_sq_bind_null(long st, long i) { return sqlite3_bind_null(RUSP_SQ_ST(st), (int)i); }
-      long rusp_sq_param_count(long st) { return sqlite3_bind_parameter_count(RUSP_SQ_ST(st)); }
-      long rusp_sq_column_count(long st) { return sqlite3_column_count(RUSP_SQ_ST(st)); }
-      long rusp_sq_readonly(long st) { return sqlite3_stmt_readonly(RUSP_SQ_ST(st)); }
-      const char *rusp_sq_column_name(long st, long i) {
+      intptr_t rusp_sq_bind_null(intptr_t st, intptr_t i) { return sqlite3_bind_null(RUSP_SQ_ST(st), (int)i); }
+      intptr_t rusp_sq_param_count(intptr_t st) { return sqlite3_bind_parameter_count(RUSP_SQ_ST(st)); }
+      intptr_t rusp_sq_column_count(intptr_t st) { return sqlite3_column_count(RUSP_SQ_ST(st)); }
+      intptr_t rusp_sq_readonly(intptr_t st) { return sqlite3_stmt_readonly(RUSP_SQ_ST(st)); }
+      const char *rusp_sq_column_name(intptr_t st, intptr_t i) {
         const char *n = sqlite3_column_name(RUSP_SQ_ST(st), (int)i);
         return n ? n : "";
       }
-      const char *rusp_sq_column_decltype(long st, long i) {
+      const char *rusp_sq_column_decltype(intptr_t st, intptr_t i) {
         const char *n = sqlite3_column_decltype(RUSP_SQ_ST(st), (int)i);
         return n ? n : "";
       }
       /* 1 INTEGER, 2 FLOAT, 3 TEXT, 4 BLOB, 5 NULL */
-      long rusp_sq_column_type(long st, long i) { return sqlite3_column_type(RUSP_SQ_ST(st), (int)i); }
-      long rusp_sq_column_int(long st, long i) { return (long)sqlite3_column_int64(RUSP_SQ_ST(st), (int)i); }
-      double rusp_sq_column_double(long st, long i) { return sqlite3_column_double(RUSP_SQ_ST(st), (int)i); }
+      intptr_t rusp_sq_column_type(intptr_t st, intptr_t i) { return sqlite3_column_type(RUSP_SQ_ST(st), (int)i); }
+      intptr_t rusp_sq_column_int(intptr_t st, intptr_t i) { return (intptr_t)sqlite3_column_int64(RUSP_SQ_ST(st), (int)i); }
+      double rusp_sq_column_double(intptr_t st, intptr_t i) { return sqlite3_column_double(RUSP_SQ_ST(st), (int)i); }
       /* TEXT is NUL-terminated and UTF-8: a :str return copies it. */
-      const char *rusp_sq_column_text(long st, long i) {
+      const char *rusp_sq_column_text(intptr_t st, intptr_t i) {
         const unsigned char *p = sqlite3_column_text(RUSP_SQ_ST(st), (int)i);
         return p ? (const char *)p : "";
       }
       /* A BLOB, binary-safe (its length rides sp_ffi_bin_len). */
-      const char *rusp_sq_column_blob(long st, long i) {
+      const char *rusp_sq_column_blob(intptr_t st, intptr_t i) {
         const void *p = sqlite3_column_blob(RUSP_SQ_ST(st), (int)i);
         int n = sqlite3_column_bytes(RUSP_SQ_ST(st), (int)i);
         sp_ffi_bin_len = p ? n : 0;
@@ -396,59 +396,59 @@ module Rusp
       typedef struct { int64_t v; int64_t off; int32_t len; uint8_t type; uint8_t num; } rusp_rr_cell;
       /* num: 0 the cell is its bytes, 1 v is its integer, 2 v holds a double's bits */
       typedef struct {
-        rusp_rr_cell *cells; long n, cap;
-        char *data; long dlen, dcap;
-        long nrows, row, base, ncols;
-        int64_t *kind; int64_t *aux; long nkind;
-        char *names; long nlen, ncap; /* MySQL: the column names last seen, each NUL-terminated */
-        char *tmp; long tlen, tcap;
+        rusp_rr_cell *cells; intptr_t n, cap;
+        char *data; intptr_t dlen, dcap;
+        intptr_t nrows, row, base, ncols;
+        int64_t *kind; int64_t *aux; intptr_t nkind;
+        char *names; intptr_t nlen, ncap; /* MySQL: the column names last seen, each NUL-terminated */
+        char *tmp; intptr_t tlen, tcap;
       } rusp_rr;
       #define RUSP_RR(h) ((rusp_rr *)(intptr_t)((h) & ~1L))
-      long rusp_rr_new(void) {
+      intptr_t rusp_rr_new(void) {
         rusp_rr *r = (rusp_rr *)calloc(1, sizeof *r);
         if (!r) return 0;
         r->row = -1;
-        return (long)(intptr_t)r | 1L;
+        return (intptr_t)(intptr_t)r | 1L;
       }
-      long rusp_rr_free(long h) {
+      intptr_t rusp_rr_free(intptr_t h) {
         rusp_rr *r = RUSP_RR(h);
         if (!r) return 0;
         free(r->cells); free(r->data); free(r->kind); free(r->aux); free(r->names); free(r->tmp); free(r);
         return 0;
       }
-      long rusp_rr_begin(long h) {
+      intptr_t rusp_rr_begin(intptr_t h) {
         rusp_rr *r = RUSP_RR(h);
         if (!r) return 0;
         r->n = 0; r->dlen = 0; r->nrows = 0; r->row = -1; r->base = 0;
         return 0;
       }
-      long rusp_rr_set_ncols(long h, long n) { rusp_rr *r = RUSP_RR(h); if (r) r->ncols = n; return 0; }
-      long rusp_rr_ncols(long h) { rusp_rr *r = RUSP_RR(h); return r ? r->ncols : 0; }
+      intptr_t rusp_rr_set_ncols(intptr_t h, intptr_t n) { rusp_rr *r = RUSP_RR(h); if (r) r->ncols = n; return 0; }
+      intptr_t rusp_rr_ncols(intptr_t h) { rusp_rr *r = RUSP_RR(h); return r ? r->ncols : 0; }
       /* The adapter's per-column decoding (PostgreSQL: a kind from the
          type OID; MySQL: type | flags << 8, and the charset in aux). */
-      long rusp_rr_set_kind(long h, long i, long k, long aux) {
+      intptr_t rusp_rr_set_kind(intptr_t h, intptr_t i, intptr_t k, intptr_t aux) {
         rusp_rr *r = RUSP_RR(h);
         if (!r || i < 0 || i > 65535) return -1;
         if (i >= r->nkind) {
-          long m = i + 8;
+          intptr_t m = i + 8;
           int64_t *nk = (int64_t *)realloc(r->kind, sizeof(int64_t) * (size_t)m);
           if (!nk) return -1;
           r->kind = nk;
           int64_t *na = (int64_t *)realloc(r->aux, sizeof(int64_t) * (size_t)m);
           if (!na) return -1;
           r->aux = na;
-          for (long j = r->nkind; j < m; j++) { r->kind[j] = 0; r->aux[j] = 0; }
+          for (intptr_t j = r->nkind; j < m; j++) { r->kind[j] = 0; r->aux[j] = 0; }
           r->nkind = m;
         }
         r->kind[i] = k; r->aux[i] = aux;
         return 0;
       }
       /* A new cell (NULL when memory runs out). */
-      rusp_rr_cell *rusp_rr_push(long h) {
+      rusp_rr_cell *rusp_rr_push(intptr_t h) {
         rusp_rr *r = RUSP_RR(h);
         if (!r) return NULL;
         if (r->n == r->cap) {
-          long m = r->cap ? r->cap * 2 : 64;
+          intptr_t m = r->cap ? r->cap * 2 : 64;
           rusp_rr_cell *nc = (rusp_rr_cell *)realloc(r->cells, sizeof(rusp_rr_cell) * (size_t)m);
           if (!nc) return NULL;
           r->cells = nc; r->cap = m;
@@ -458,11 +458,11 @@ module Rusp
         return c;
       }
       /* A cell of `len` bytes of type t: answers where to write them. */
-      char *rusp_rr_bytes(long h, long len, int t) {
+      char *rusp_rr_bytes(intptr_t h, intptr_t len, int t) {
         rusp_rr *r = RUSP_RR(h);
         if (!r || len < 0 || len > 0x7fffffffL) return NULL;
         if (r->dlen + len + 1 > r->dcap) {
-          long m = r->dcap ? r->dcap : 4096;
+          intptr_t m = r->dcap ? r->dcap : 4096;
           while (m < r->dlen + len + 1) m *= 2;
           char *nd = (char *)realloc(r->data, (size_t)m);
           if (!nd) return NULL;
@@ -475,72 +475,72 @@ module Rusp
         r->dlen += len;
         return w;
       }
-      long rusp_rr_add_text(long h, const char *s, long len, long t) {
+      intptr_t rusp_rr_add_text(intptr_t h, const char *s, intptr_t len, intptr_t t) {
         char *w = rusp_rr_bytes(h, len, (int)t);
         if (!w) return -1;
         if (len > 0) memcpy(w, s, (size_t)len);
         return 0;
       }
-      long rusp_rr_add_int(long h, long v) {
+      intptr_t rusp_rr_add_int(intptr_t h, intptr_t v) {
         rusp_rr_cell *c = rusp_rr_push(h);
         if (!c) return -1;
         c->type = 1; c->num = 1; c->v = v;
         return 0;
       }
-      long rusp_rr_add_dbl(long h, double d) {
+      intptr_t rusp_rr_add_dbl(intptr_t h, double d) {
         rusp_rr_cell *c = rusp_rr_push(h);
         if (!c) return -1;
         c->type = 2; c->num = 2; memcpy(&c->v, &d, sizeof d);
         return 0;
       }
-      long rusp_rr_add_null(long h) {
+      intptr_t rusp_rr_add_null(intptr_t h) {
         rusp_rr_cell *c = rusp_rr_push(h);
         if (!c) return -1;
         c->type = 5; c->num = 1;
         return 0;
       }
-      long rusp_rr_row_done(long h) { rusp_rr *r = RUSP_RR(h); if (r) r->nrows++; return 0; }
-      long rusp_rr_rows(long h) { rusp_rr *r = RUSP_RR(h); return r ? r->nrows : 0; }
-      long rusp_rr_step(long h) {
+      intptr_t rusp_rr_row_done(intptr_t h) { rusp_rr *r = RUSP_RR(h); if (r) r->nrows++; return 0; }
+      intptr_t rusp_rr_rows(intptr_t h) { rusp_rr *r = RUSP_RR(h); return r ? r->nrows : 0; }
+      intptr_t rusp_rr_step(intptr_t h) {
         rusp_rr *r = RUSP_RR(h);
         if (!r) return 0;
-        long nr = r->row + 1;
+        intptr_t nr = r->row + 1;
         if (nr >= r->nrows) { r->row = r->nrows; return 0; }
         r->row = nr; r->base = nr * r->ncols;
         return 1;
       }
-      static rusp_rr_cell *rusp_rr_at(long h, long i) {
+      static rusp_rr_cell *rusp_rr_at(intptr_t h, intptr_t i) {
         rusp_rr *r = RUSP_RR(h);
         if (!r || i < 0) return NULL;
-        long k = r->base + i;
+        intptr_t k = r->base + i;
         return k < r->n ? &r->cells[k] : NULL;
       }
-      long rusp_rr_type(long h, long i) { rusp_rr_cell *c = rusp_rr_at(h, i); return c ? c->type : 5; }
-      long rusp_rr_num(long h, long i) { rusp_rr_cell *c = rusp_rr_at(h, i); return c ? c->num : 1; }
-      long rusp_rr_int(long h, long i) { rusp_rr_cell *c = rusp_rr_at(h, i); return c && c->num == 1 ? (long)c->v : 0; }
-      double rusp_rr_dbl(long h, long i) {
+      intptr_t rusp_rr_type(intptr_t h, intptr_t i) { rusp_rr_cell *c = rusp_rr_at(h, i); return c ? c->type : 5; }
+      intptr_t rusp_rr_num(intptr_t h, intptr_t i) { rusp_rr_cell *c = rusp_rr_at(h, i); return c ? c->num : 1; }
+      intptr_t rusp_rr_int(intptr_t h, intptr_t i) { rusp_rr_cell *c = rusp_rr_at(h, i); return c && c->num == 1 ? (intptr_t)c->v : 0; }
+      double rusp_rr_dbl(intptr_t h, intptr_t i) {
         rusp_rr_cell *c = rusp_rr_at(h, i);
         double d = 0.0;
         if (c && c->num == 2) memcpy(&d, &c->v, sizeof d);
         return d;
       }
       /* A cell's bytes (binary-safe, :binstr). */
-      const char *rusp_rr_text(long h, long i) {
+      const char *rusp_rr_text(intptr_t h, intptr_t i) {
         rusp_rr_cell *c = rusp_rr_at(h, i);
         if (!c || c->num != 0) { sp_ffi_bin_len = 0; return ""; }
         sp_ffi_bin_len = (int)c->len;
         return RUSP_RR(h)->data + c->off;
       }
       /* The per-column kinds (and aux values) for the adapters' parsers. */
-      const int64_t *rusp_rr_kinds(long h, long *n) {
+      const int64_t *rusp_rr_kinds(intptr_t h, intptr_t *n) {
         rusp_rr *r = RUSP_RR(h);
         if (!r) { *n = 0; return NULL; }
         *n = r->nkind;
         return r->kind;
       }
-      const int64_t *rusp_rr_auxs(long h) { rusp_rr *r = RUSP_RR(h); return r ? r->aux : NULL; }
-      long rusp_rr_kind(long h, long i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->kind[i] : 0; }
-      long rusp_rr_aux(long h, long i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (long)r->aux[i] : 0; }
+      const int64_t *rusp_rr_auxs(intptr_t h) { rusp_rr *r = RUSP_RR(h); return r ? r->aux : NULL; }
+      intptr_t rusp_rr_kind(intptr_t h, intptr_t i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (intptr_t)r->kind[i] : 0; }
+      intptr_t rusp_rr_aux(intptr_t h, intptr_t i) { rusp_rr *r = RUSP_RR(h); return r && i >= 0 && i < r->nkind ? (intptr_t)r->aux[i] : 0; }
       /* The query cache's rows (Record.rusp_rows_of): the current row of a
          statement -- a SQLite one, or a remote one's store (a tagged
          handle) -- appended to the store h as cells. h owns copies of the
@@ -548,10 +548,10 @@ module Rusp
          :str read of it would answer (up to its first NUL). The first row
          sets h's column count; a row with another count is refused.
          0, or -1 (memory, a bad handle, no current row). */
-      long rusp_rr_capture(long h, long st) {
+      intptr_t rusp_rr_capture(intptr_t h, intptr_t st) {
         rusp_rr *r = RUSP_RR(h);
         if (!r || st == 0 || st == h) return -1;
-        long n;
+        intptr_t n;
         rusp_rr *src = NULL;
         if (st & 1L) {
           src = RUSP_RR(st);
@@ -563,14 +563,14 @@ module Rusp
         if (n < 0 || n > 65535) return -1;
         if (r->nrows == 0) r->ncols = n;
         else if (r->ncols != n) return -1;
-        long mark = r->n, dmark = r->dlen;
-        for (long i = 0; i < n; i++) {
-          long rc = 0;
+        intptr_t mark = r->n, dmark = r->dlen;
+        for (intptr_t i = 0; i < n; i++) {
+          intptr_t rc = 0;
           if (src) {
             rusp_rr_cell *c = rusp_rr_at(st, i);
             if (!c) rc = rusp_rr_add_null(h);
             else if (c->num == 0) {
-              if (c->off < 0 || c->len < 0 || c->off + (long)c->len > src->dlen) rc = -1;
+              if (c->off < 0 || c->len < 0 || c->off + (intptr_t)c->len > src->dlen) rc = -1;
               else rc = rusp_rr_add_text(h, src->data + c->off, c->len, c->type);
             } else {
               rusp_rr_cell *d = rusp_rr_push(h);
@@ -580,15 +580,15 @@ module Rusp
           } else {
             sqlite3_stmt *q = RUSP_SQ_ST(st);
             switch (sqlite3_column_type(q, (int)i)) {
-              case 1: rc = rusp_rr_add_int(h, (long)sqlite3_column_int64(q, (int)i)); break;
+              case 1: rc = rusp_rr_add_int(h, (intptr_t)sqlite3_column_int64(q, (int)i)); break;
               case 2: rc = rusp_rr_add_dbl(h, sqlite3_column_double(q, (int)i)); break;
               case 3: {
                 const unsigned char *p = sqlite3_column_text(q, (int)i);
                 int len = sqlite3_column_bytes(q, (int)i);
-                long k = 0;
+                intptr_t k = 0;
                 if (p && len > 0) {
                   const void *z = memchr(p, 0, (size_t)len);
-                  k = z ? (long)((const unsigned char *)z - p) : (long)len;
+                  k = z ? (intptr_t)((const unsigned char *)z - p) : (intptr_t)len;
                 }
                 rc = rusp_rr_add_text(h, p ? (const char *)p : "", k, 3);
                 break;
@@ -596,7 +596,7 @@ module Rusp
               case 4: {
                 const void *p = sqlite3_column_blob(q, (int)i);
                 int len = sqlite3_column_bytes(q, (int)i);
-                rc = rusp_rr_add_text(h, p ? (const char *)p : "", p && len > 0 ? (long)len : 0, 4);
+                rc = rusp_rr_add_text(h, p ? (const char *)p : "", p && len > 0 ? (intptr_t)len : 0, 4);
                 break;
               }
               default: rc = rusp_rr_add_null(h); break;
@@ -608,7 +608,7 @@ module Rusp
         return 0;
       }
       /* Reads the store from its first row again (rusp_rr_step). */
-      long rusp_rr_rewind(long h) {
+      intptr_t rusp_rr_rewind(intptr_t h) {
         rusp_rr *r = RUSP_RR(h);
         if (!r) return -1;
         r->row = -1; r->base = 0;
@@ -619,17 +619,17 @@ module Rusp
          names are the same needs no Strings made for them. The parser
          pushes the names it reads into tmp; names_end answers 1 when they
          are the ones kept, else keeps them and answers 0. */
-      static int rusp_rr_grow(char **p, long *cap, long need) {
+      static int rusp_rr_grow(char **p, intptr_t *cap, intptr_t need) {
         if (need <= *cap) return 1;
-        long m = *cap ? *cap : 256;
+        intptr_t m = *cap ? *cap : 256;
         while (m < need) m *= 2;
         char *n = (char *)realloc(*p, (size_t)m);
         if (!n) return 0;
         *p = n; *cap = m;
         return 1;
       }
-      long rusp_rr_names_begin(long h) { rusp_rr *r = RUSP_RR(h); if (r) r->tlen = 0; return 0; }
-      long rusp_rr_names_push(long h, const char *s, long len) {
+      intptr_t rusp_rr_names_begin(intptr_t h) { rusp_rr *r = RUSP_RR(h); if (r) r->tlen = 0; return 0; }
+      intptr_t rusp_rr_names_push(intptr_t h, const char *s, intptr_t len) {
         rusp_rr *r = RUSP_RR(h);
         if (!r || len < 0 || memchr(s, 0, (size_t)len)) return -1;
         if (!rusp_rr_grow(&r->tmp, &r->tcap, r->tlen + len + 1)) return -1;
@@ -638,22 +638,22 @@ module Rusp
         r->tlen += len + 1;
         return 0;
       }
-      long rusp_rr_names_end(long h) {
+      intptr_t rusp_rr_names_end(intptr_t h) {
         rusp_rr *r = RUSP_RR(h);
         if (!r) return 0;
         if (r->tlen == r->nlen && (r->nlen == 0 || memcmp(r->tmp, r->names, (size_t)r->nlen) == 0)) return 1;
-        char *x = r->names; long xc = r->ncap;
+        char *x = r->names; intptr_t xc = r->ncap;
         r->names = r->tmp; r->ncap = r->tcap; r->nlen = r->tlen;
         r->tmp = x; r->tcap = xc; r->tlen = 0;
         return 0;
       }
       /* Name i of the names kept (binary-safe). */
-      const char *rusp_rr_name(long h, long i) {
+      const char *rusp_rr_name(intptr_t h, intptr_t i) {
         rusp_rr *r = RUSP_RR(h);
-        long p = 0;
+        intptr_t p = 0;
         sp_ffi_bin_len = 0;
         if (!r) return "";
-        while (i > 0 && p < r->nlen) { p += (long)strlen(r->names + p) + 1; i--; }
+        while (i > 0 && p < r->nlen) { p += (intptr_t)strlen(r->names + p) + 1; i--; }
         if (p >= r->nlen) return "";
         sp_ffi_bin_len = (int)strlen(r->names + p);
         return r->names + p;
@@ -663,31 +663,31 @@ module Rusp
          no String is made. -1 when the cell needs the generic path (a FLOAT
          or BLOB, a buffer that is not live) or under an interpreter. */
       #ifdef SP_RUNTIME_H
-      extern long rusp_html_append(const char *dst, const char *src, long n);
-      extern long rusp_json_str_append(const char *dst, const char *src, long n);
-      extern long rusp_int_append(const char *dst, long v);
-      extern long rusp_raw_append(const char *dst, const char *src, long n);
+      extern intptr_t rusp_html_append(const char *dst, const char *src, intptr_t n);
+      extern intptr_t rusp_json_str_append(const char *dst, const char *src, intptr_t n);
+      extern intptr_t rusp_int_append(const char *dst, intptr_t v);
+      extern intptr_t rusp_raw_append(const char *dst, const char *src, intptr_t n);
       /* TEXT as a :str return would read it: up to the first NUL. */
-      static long rusp_sq_text_len(const unsigned char *p, int n) {
+      static intptr_t rusp_sq_text_len(const unsigned char *p, int n) {
         const void *z = n > 0 ? memchr(p, 0, (size_t)n) : NULL;
-        return z ? (long)((const unsigned char *)z - p) : (long)n;
+        return z ? (intptr_t)((const unsigned char *)z - p) : (intptr_t)n;
       }
       /* A remote cell as the writers take it: 3 TEXT (*p, *n), 1 an
          integer (*iv), 5 NULL, 0 anything else (a FLOAT, a BLOB, an
          integer kept as its text: the generic path). */
-      static int rusp_rr_cellp(long st, long col, const char **p, long *n, long *iv) {
+      static int rusp_rr_cellp(intptr_t st, intptr_t col, const char **p, intptr_t *n, intptr_t *iv) {
         rusp_rr_cell *c = rusp_rr_at(st, col);
         if (!c) return 0;
         if (c->type == 5) return 5;
-        if (c->type == 1 && c->num == 1) { *iv = (long)c->v; return 1; }
+        if (c->type == 1 && c->num == 1) { *iv = (intptr_t)c->v; return 1; }
         if (c->type == 3 && c->num == 0) { *p = RUSP_RR(st)->data + c->off; *n = c->len; return 3; }
         return 0;
       }
       #define RUSP_SQ_REMOTE(st) (((st) & 1L) != 0 || (st) == 0)
       /* As Rusp.json_value_into(out, value(i)). */
-      long rusp_sq_json_col(const char *dst, long st, long i) {
+      intptr_t rusp_sq_json_col(const char *dst, intptr_t st, intptr_t i) {
         if (RUSP_SQ_REMOTE(st)) {
-          const char *p = NULL; long n = 0, iv = 0;
+          const char *p = NULL; intptr_t n = 0, iv = 0;
           switch (rusp_rr_cellp(st, i, &p, &n, &iv)) {
             case 1: return rusp_int_append(dst, iv);
             case 3: return rusp_json_str_append(dst, p, n);
@@ -697,7 +697,7 @@ module Rusp
         }
         sqlite3_stmt *s = RUSP_SQ_ST(st);
         switch (sqlite3_column_type(s, (int)i)) {
-          case 1: return rusp_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
+          case 1: return rusp_int_append(dst, (intptr_t)sqlite3_column_int64(s, (int)i));
           case 3: {
             const unsigned char *p = sqlite3_column_text(s, (int)i);
             int n = sqlite3_column_bytes(s, (int)i);
@@ -709,7 +709,7 @@ module Rusp
         }
       }
       extern void *rusp_out_handle(const char *dst);
-      extern const char *rusp_str_bytes(void *h, long *len);
+      extern const char *rusp_str_bytes(void *h, intptr_t *len);
       /* JSON cells of one row in one call (Record.json_cells_into, a
          streamed to_json_with row): desc is a list of "KKK<key>CCCt" --
          the key's length in three digits, the key (raw: its comma, quotes
@@ -728,38 +728,38 @@ module Rusp
          written when one needs the generic path (a FLOAT or BLOB, a boolean
          that is not an integer) or a buffer is not live; -2 when a buffer
          stopped growing part way. */
-      static long rusp_sq_d3(const char *p) { return (p[0] - '0') * 100 + (p[1] - '0') * 10 + (p[2] - '0'); }
+      static intptr_t rusp_sq_d3(const char *p) { return (p[0] - '0') * 100 + (p[1] - '0') * 10 + (p[2] - '0'); }
       extern char *rusp_out_at(void *h);
-      extern char *rusp_out_need(void *h, char *w, long more);
+      extern char *rusp_out_need(void *h, char *w, intptr_t more);
       extern void rusp_out_done(void *h, char *end);
-      extern char *rusp_out_json(void *h, char *w, const char *src, long n);
+      extern char *rusp_out_json(void *h, char *w, const char *src, intptr_t n);
       /* "YYYY-MM-DD HH:MM:SS" with an optional ".digits" and nothing else. */
-      static int rusp_sq_db_time(const unsigned char *p, long n) {
+      static int rusp_sq_db_time(const unsigned char *p, intptr_t n) {
         if (n < 19 || p[4] != '-' || p[7] != '-' || p[13] != ':' || p[16] != ':' || (p[10] != ' ' && p[10] != 'T')) return 0;
         if (n == 19) return 1;
         if (p[19] != '.' || n == 20) return 0;
-        for (long i = 20; i < n; i++) if (p[i] < '0' || p[i] > '9') return 0;
+        for (intptr_t i = 20; i < n; i++) if (p[i] < '0' || p[i] > '9') return 0;
         return 1;
       }
-      static char *rusp_sq_raw_at(void *h, char *w, const char *src, long n) {
+      static char *rusp_sq_raw_at(void *h, char *w, const char *src, intptr_t n) {
         if (!(w = rusp_out_need(h, w, n))) return NULL;
         memcpy(w, src, (size_t)n);
         return w + n;
       }
-      long rusp_sq_json_cells(const char *dst, long st, long o, const char *desc) {
+      intptr_t rusp_sq_json_cells(const char *dst, intptr_t st, intptr_t o, const char *desc) {
         sqlite3_stmt *s = RUSP_SQ_ST(st);
         void *dh = rusp_out_handle(desc);
         void *h = rusp_out_handle(dst);
         if (!dh || !h) return -1;
-        long n = 0;
+        intptr_t n = 0;
         const char *d = rusp_str_bytes(dh, &n);
         /* written at w, counted only at the end: a cell that needs the
            generic path abandons the row with nothing written */
         char *w = rusp_out_at(h);
-        long i = 0;
+        intptr_t i = 0;
         int skip = 0; /* depth inside a NULL 'o' */
         while (i + 7 <= n) {
-          long kl = rusp_sq_d3(d + i);
+          intptr_t kl = rusp_sq_d3(d + i);
           if (i + 3 + kl + 4 > n) return -1;
           const char *key = d + i + 3;
           int col = (int)(o + rusp_sq_d3(d + i + 3 + kl));
@@ -778,20 +778,20 @@ module Rusp
               if (ty == 5) {
                 if (!(w = rusp_sq_raw_at(h, w, "null", 4))) return -1;
               } else if (ty == 1) {
-                long v = (long)sqlite3_column_int64(s, col);
+                intptr_t v = (intptr_t)sqlite3_column_int64(s, col);
                 if (t == 'b') {
                   if (!(w = rusp_sq_raw_at(h, w, v ? "true" : "false", v ? 4 : 5))) return -1;
                 } else {
                   if (!(w = rusp_out_need(h, w, 24))) return -1;
                   char tmp[24]; int k = 0;
-                  unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
+                  uintptr_t u = v < 0 ? 0UL - (uintptr_t)v : (uintptr_t)v;
                   do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
                   if (v < 0) tmp[k++] = '-';
                   while (k) *w++ = tmp[--k];
                 }
               } else if (ty == 3 && t == 'p') {
                 const unsigned char *p = sqlite3_column_text(s, col);
-                long len = p ? rusp_sq_text_len(p, sqlite3_column_bytes(s, col)) : 0;
+                intptr_t len = p ? rusp_sq_text_len(p, sqlite3_column_bytes(s, col)) : 0;
                 if (!(w = rusp_out_json(h, w, p ? (const char *)p : "", len))) return -1;
               } else {
                 return -1; /* a FLOAT or BLOB, a boolean that is not an integer */
@@ -802,7 +802,7 @@ module Rusp
                 if (!(w = rusp_sq_raw_at(h, w, "null", 4))) return -1;
               } else if (ty == 3) {
                 const unsigned char *p = sqlite3_column_text(s, col);
-                long len = p ? rusp_sq_text_len(p, sqlite3_column_bytes(s, col)) : 0;
+                intptr_t len = p ? rusp_sq_text_len(p, sqlite3_column_bytes(s, col)) : 0;
                 if (p && rusp_sq_db_time(p, len)) {
                   if (!(w = rusp_out_need(h, w, 26))) return -1;
                   *w++ = '"';
@@ -810,7 +810,7 @@ module Rusp
                   *w++ = 'T';
                   memcpy(w, p + 11, 8); w += 8;
                   *w++ = '.';
-                  for (long k = 20; k < 23; k++) *w++ = k < len ? (char)p[k] : '0';
+                  for (intptr_t k = 20; k < 23; k++) *w++ = k < len ? (char)p[k] : '0';
                   *w++ = 'Z';
                   *w++ = '"';
                 } else if (!(w = rusp_out_json(h, w, p ? (const char *)p : "", len))) return -1;
@@ -836,16 +836,16 @@ module Rusp
       }
       /* key (raw) then the column as JSON; -2 when the key is written but
          the cell needs the generic path, -1 when nothing was written. */
-      long rusp_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) {
+      intptr_t rusp_sq_json_kv(const char *dst, intptr_t st, intptr_t i, const char *key, intptr_t klen) {
         if (klen > 0 && rusp_raw_append(dst, key, klen) < 0) return -1;
-        long r = rusp_sq_json_col(dst, st, i);
+        intptr_t r = rusp_sq_json_col(dst, st, i);
         return r < 0 ? -2 : r;
       }
       /* As Rusp.out_into(out, value(i)): HTML-escaped text, an integer in
          decimal, nothing for NULL. */
-      long rusp_sq_html_col(const char *dst, long st, long i) {
+      intptr_t rusp_sq_html_col(const char *dst, intptr_t st, intptr_t i) {
         if (RUSP_SQ_REMOTE(st)) {
-          const char *p = NULL; long n = 0, iv = 0;
+          const char *p = NULL; intptr_t n = 0, iv = 0;
           switch (rusp_rr_cellp(st, i, &p, &n, &iv)) {
             case 1: return rusp_int_append(dst, iv);
             case 3: return rusp_html_append(dst, p, n);
@@ -855,7 +855,7 @@ module Rusp
         }
         sqlite3_stmt *s = RUSP_SQ_ST(st);
         switch (sqlite3_column_type(s, (int)i)) {
-          case 1: return rusp_int_append(dst, (long)sqlite3_column_int64(s, (int)i));
+          case 1: return rusp_int_append(dst, (intptr_t)sqlite3_column_int64(s, (int)i));
           case 3: {
             const unsigned char *p = sqlite3_column_text(s, (int)i);
             int n = sqlite3_column_bytes(s, (int)i);
@@ -869,12 +869,12 @@ module Rusp
       /* As `<%= value(i).to_s[a, b] %>` for a TEXT cell whose first a + b
          bytes are ASCII (characters are bytes there); -1 for anything else
          (the caller takes the generic path). */
-      long rusp_sq_html_slice(const char *dst, long st, long i, long a, long b) {
+      intptr_t rusp_sq_html_slice(const char *dst, intptr_t st, intptr_t i, intptr_t a, intptr_t b) {
         if (RUSP_SQ_REMOTE(st)) {
-          const char *rp = NULL; long rn = 0, iv = 0;
+          const char *rp = NULL; intptr_t rn = 0, iv = 0;
           if (a < 0 || b < 0 || rusp_rr_cellp(st, i, &rp, &rn, &iv) != 3) return -1;
-          long rend = a + b < rn ? a + b : rn;
-          for (long k = 0; k < rend; k++) if ((unsigned char)rp[k] >= 0x80) return -1;
+          intptr_t rend = a + b < rn ? a + b : rn;
+          for (intptr_t k = 0; k < rend; k++) if ((unsigned char)rp[k] >= 0x80) return -1;
           if (a >= rn) return 0;
           return rusp_html_append(dst, rp + a, rend - a);
         }
@@ -882,26 +882,26 @@ module Rusp
         if (a < 0 || b < 0 || sqlite3_column_type(s, (int)i) != 3) return -1;
         const unsigned char *p = sqlite3_column_text(s, (int)i);
         if (!p) return -1;
-        long n = rusp_sq_text_len(p, sqlite3_column_bytes(s, (int)i));
-        long end = a + b < n ? a + b : n;
-        for (long k = 0; k < end; k++) if (p[k] >= 0x80) return -1;
+        intptr_t n = rusp_sq_text_len(p, sqlite3_column_bytes(s, (int)i));
+        intptr_t end = a + b < n ? a + b : n;
+        for (intptr_t k = 0; k < end; k++) if (p[k] >= 0x80) return -1;
         if (a >= n) return 0; /* nil or "": nothing written */
         return rusp_html_append(dst, (const char *)p + a, end - a);
       }
       extern void *rusp_out_handle(const char *dst);
       extern char *rusp_out_at(void *h);
-      extern char *rusp_out_need(void *h, char *w, long more);
+      extern char *rusp_out_need(void *h, char *w, intptr_t more);
       extern void rusp_out_done(void *h, char *end);
-      extern char *rusp_out_html(void *h, char *w, const char *src, long n);
+      extern char *rusp_out_html(void *h, char *w, const char *src, intptr_t n);
       /* Pieces of a compiled streamed row (`rusp build` writes one C
          function per run of a template loop: literals, cells): each
          answers the new write position, or NULL when the cell needs the
          generic path (a FLOAT or BLOB, a slice it cannot take in place)
          or the buffer cannot grow; the row is then abandoned unwritten. */
-      char *rusp_row_cell(void *h, char *w, long st, int col) {
-        long iv = 0;
+      char *rusp_row_cell(void *h, char *w, intptr_t st, int col) {
+        intptr_t iv = 0;
         if (RUSP_SQ_REMOTE(st)) {
-          const char *rp = NULL; long rn = 0;
+          const char *rp = NULL; intptr_t rn = 0;
           int rt = rusp_rr_cellp(st, col, &rp, &rn, &iv);
           if (rt == 3) return rusp_out_html(h, w, rp, rn);
           if (rt == 5) return w;
@@ -916,9 +916,9 @@ module Rusp
         }
         if (t == 1) {
           if (!(w = rusp_out_need(h, w, 24))) return NULL;
-          long v = RUSP_SQ_REMOTE(st) ? iv : (long)sqlite3_column_int64(s, col);
+          intptr_t v = RUSP_SQ_REMOTE(st) ? iv : (intptr_t)sqlite3_column_int64(s, col);
           char tmp[24]; int k = 0;
-          unsigned long u = v < 0 ? 0UL - (unsigned long)v : (unsigned long)v;
+          uintptr_t u = v < 0 ? 0UL - (uintptr_t)v : (uintptr_t)v;
           do { tmp[k++] = (char)('0' + u % 10); u /= 10; } while (u);
           if (v < 0) tmp[k++] = '-';
           while (k) *w++ = tmp[--k];
@@ -927,12 +927,12 @@ module Rusp
         if (t == 5) return w;
         return NULL;
       }
-      char *rusp_row_slice(void *h, char *w, long st, int col, long a, long b) {
+      char *rusp_row_slice(void *h, char *w, intptr_t st, int col, intptr_t a, intptr_t b) {
         if (RUSP_SQ_REMOTE(st)) {
-          const char *rp = NULL; long rn = 0, iv = 0;
+          const char *rp = NULL; intptr_t rn = 0, iv = 0;
           if (rusp_rr_cellp(st, col, &rp, &rn, &iv) != 3) return NULL;
-          long rend = a + b < rn ? a + b : rn;
-          for (long k = 0; k < rend; k++) if ((unsigned char)rp[k] >= 0x80) return NULL;
+          intptr_t rend = a + b < rn ? a + b : rn;
+          for (intptr_t k = 0; k < rend; k++) if ((unsigned char)rp[k] >= 0x80) return NULL;
           if (a >= rn) return w;
           return rusp_out_html(h, w, rp + a, rend - a);
         }
@@ -940,27 +940,27 @@ module Rusp
         if (sqlite3_column_type(s, col) != 3) return NULL;
         const unsigned char *p = sqlite3_column_text(s, col);
         if (!p) return NULL;
-        long n = rusp_sq_text_len(p, sqlite3_column_bytes(s, col));
-        long end = a + b < n ? a + b : n;
-        for (long k = 0; k < end; k++) if (p[k] >= 0x80) return NULL;
+        intptr_t n = rusp_sq_text_len(p, sqlite3_column_bytes(s, col));
+        intptr_t end = a + b < n ? a + b : n;
+        for (intptr_t k = 0; k < end; k++) if (p[k] >= 0x80) return NULL;
         if (a >= n) return w;
         return rusp_out_html(h, w, (const char *)p + a, end - a);
       }
       /* A joined association's row is there (its id column is not NULL). */
-      int rusp_row_has(long st, int idcol) {
+      int rusp_row_has(intptr_t st, int idcol) {
         if (RUSP_SQ_REMOTE(st)) return rusp_rr_type(st, idcol) != 5;
         return sqlite3_column_type(RUSP_SQ_ST(st), idcol) != 5;
       }
       #else
-      long rusp_sq_html_slice(const char *dst, long st, long i, long a, long b) { (void)dst; (void)st; (void)i; (void)a; (void)b; return -1; }
-      long rusp_sq_json_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
-      long rusp_sq_html_col(const char *dst, long st, long i) { (void)dst; (void)st; (void)i; return -1; }
-      long rusp_sq_json_kv(const char *dst, long st, long i, const char *key, long klen) { (void)dst; (void)st; (void)i; (void)key; (void)klen; return -1; }
-      long rusp_sq_json_cells(const char *dst, long st, long o, const char *desc) { (void)dst; (void)st; (void)o; (void)desc; return -1; }
+      intptr_t rusp_sq_html_slice(const char *dst, intptr_t st, intptr_t i, intptr_t a, intptr_t b) { (void)dst; (void)st; (void)i; (void)a; (void)b; return -1; }
+      intptr_t rusp_sq_json_col(const char *dst, intptr_t st, intptr_t i) { (void)dst; (void)st; (void)i; return -1; }
+      intptr_t rusp_sq_html_col(const char *dst, intptr_t st, intptr_t i) { (void)dst; (void)st; (void)i; return -1; }
+      intptr_t rusp_sq_json_kv(const char *dst, intptr_t st, intptr_t i, const char *key, intptr_t klen) { (void)dst; (void)st; (void)i; (void)key; (void)klen; return -1; }
+      intptr_t rusp_sq_json_cells(const char *dst, intptr_t st, intptr_t o, const char *desc) { (void)dst; (void)st; (void)o; (void)desc; return -1; }
       #endif
       const char *rusp_sq_libversion(void) { return sqlite3_libversion(); }
-      long rusp_sq_threadsafe(void) { return sqlite3_threadsafe(); }
-      long rusp_sq_option(const char *name) { return sqlite3_compileoption_used(name); }
+      intptr_t rusp_sq_threadsafe(void) { return sqlite3_threadsafe(); }
+      intptr_t rusp_sq_option(const char *name) { return sqlite3_compileoption_used(name); }
     C
 
     ffi_func :rusp_sq_open, [:str, :long], :long
