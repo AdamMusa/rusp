@@ -202,7 +202,7 @@ check "rusp server: a broken Ruby file shows the error page" "" bash -c "curl -s
 start; cp "$WORK/pc.bak" app/controllers/posts_controller.rb
 wait_for 60 bash -c "test \"\$(curl -sS -m 30 -o /dev/null -w '%{http_code}' -H 'Accept: $HTML' http://127.0.0.1:$P/posts)\" = 200"
 check "rusp server: the error page clears after the fix" "HTML GET /posts -> $(code /posts "$HTML"); boot.txt $(ls tmp/rusp_dev/boot.txt 2>/dev/null || echo gone)" test "$(code /posts "$HTML")" = 200
-start; check "rusp server: Rails-style request log (Started/Processing/Rendered within layouts/application/Completed Views|ActiveRecord|GC)" "" bash -c "grep -q '^Started GET \"/posts\" for 127.0.0.1 at' '$L/dev.log' && grep -q '^Processing by PostsController#index as HTML' '$L/dev.log' && grep -q 'Rendered posts/index.html.erb within layouts/application' '$L/dev.log' && grep -q '^Completed 200 OK in .*(Views: .* | ActiveRecord: .* | GC: ' '$L/dev.log'"
+start; check "rusp server: Rails-style request log (Started/Processing/Rendered within layouts/application/Completed with Views, ActiveRecord, GC)" "" bash -c "grep -q '^Started GET \"/posts\" for 127.0.0.1 at' '$L/dev.log' && grep -q '^Processing by PostsController#index as HTML' '$L/dev.log' && grep -q 'Rendered posts/index.html.erb within layouts/application' '$L/dev.log' && grep -q '^Completed 200 OK in .*(Views: .* | ActiveRecord: .* | GC: ' '$L/dev.log'"
 kill "$DEV"; wait "$DEV" 2>/dev/null
 grep -E '^(Started|Processing|  Rendered|Completed)' "$L/dev.log" | head -8
 
@@ -212,6 +212,7 @@ check "rusp lsp (diagnostics, quick fix, completion/hover/definition < 0.5s)" "$
 
 # 6. build and the production binary
 cd "$WORK/demo"
+python_edit app/controllers/posts_controller.rb "    render plain: qa_marker" "    raise ArgumentError, \"QA boom from a controller\"" # (the raise the live-reload step replaced)
 start; rusp build > "$L/build.log" 2>&1; e=$?; tail -6 "$L/build.log"
 check "rusp build" "exit $e, $(grep -o 'done in [0-9.]*m\?s' "$L/build.log" | tail -1)" test "$e" -eq 0 -a -x bin/demo
 export P=$PORT
