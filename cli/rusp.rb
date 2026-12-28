@@ -7527,7 +7527,7 @@ module RuspCLI
   def self.dev_exec(prog, args)
     pid = Process.spawn([prog[0], prog[0]], *(prog[1..].to_a + args))
     trap("INT") { nil }
-    trap("TERM") { Process.kill("TERM", pid) rescue nil }
+    trap("TERM") { Process.kill(windows_host? ? "KILL" : "TERM", pid) rescue nil } # (Windows: no TERM to send)
     _, st = Process.wait2(pid)
     exit(st.exitstatus || 128 + st.termsig.to_i)
   end

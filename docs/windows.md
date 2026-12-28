@@ -17,18 +17,19 @@ runner, MSYS2 UCRT64: MinGW-w64 gcc against the UCRT).
 | what | native Windows |
 |---|---|
 | Spinel (`make deps && make`) | builds (Spinel's own Windows port: `lib/win32`, `win32.mk`) |
-| Fluxpinel, the interpreter of `rusp server` | builds and runs a program with an `ffi_source` function (linked statically; a program's `ffi_source` C compiled to a DLL that links against the interpreter's import library, so the POSIX layer it calls is the interpreter's own); without it the development commands run a compiled development build (below) |
+| Fluxpinel, the interpreter of `rusp server` | builds and runs `rusp server`, `rusp console` (IRB, with Spinel's `ffi` package for prism) and the `db:` commands, from the unpacked release asset (linked statically; a program's `ffi_source` C compiled to DLLs that link against the interpreter's import library, the DLLs `ffi_lib` opened and the earlier `ffi_source` DLLs); without it the development commands run a compiled development build (below) |
 | the `rusp` command | plain Ruby, run by the Windows Ruby (the gem's launcher; `cli/build.sh` writes `bin/rusp` in a clone); what it writes it writes with LF line ends, as everywhere |
 | `rusp build`, an app's `.exe` | builds (`bin\myapp.exe`, `build\myapp-dev.exe`) |
 | serving | one process, its event loops on threads, under a supervisor that restarts it (below). examples/hello serves `/`, `/json`, `/users/7` and a burst of 50 connections |
-| the framework's unit tests (`test/unit_framework_test.rb`) | pass (220) |
+| the framework's unit tests (`test/unit_framework_test.rb`), the C coroutine engine (`test/coroutine_feature_test.rb`) | pass (250; 10) |
 | requests a second, hello, a 4-core runner (for information) | 37.9k with one event loop, 39.7k by default, against 46.3k and 46.6k on the Linux runner, from a Ruby client on the same machine (`windows.yml`, input `bench`) |
 | worker processes, elastic workers, zero-downtime reload | not yet (the design is below) |
 | `windows-x86_64` release assets | `script/release_windows.sh` (Spinel with Fluxpinel, and SQLite; checked to load only Windows' own DLLs); `windows.yml` runs the release's install test on them |
 
-`rusp server` on Fluxpinel works as on POSIX, except that a reload
-restarts the interpreter (Windows has no `SIGHUP` to send it), and
-Rusp's SQLite DLL is found through `PATH`. Without Fluxpinel (Windows
+`rusp server` on Fluxpinel works as on POSIX, except that the app
+serves as one process (its event loops on threads), a reload restarts
+the interpreter (Windows has no `SIGHUP` to send it), and Rusp's SQLite
+DLL is found through `PATH`. Without Fluxpinel (Windows
 only): the app is compiled as a
 development build (`rusp build --dev`, incremental) and run; a saved
 change rebuilds it and the new binary replaces the running one, and a
