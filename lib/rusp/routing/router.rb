@@ -60,6 +60,8 @@ module Rusp
     # `get "/old", to: redirect("/new/%{id}", status: 301)`
     attr_accessor :redirect_to #: String
     attr_accessor :redirect_status #: Integer
+    # `live "/search", SearchLive`: the live class the page mounts.
+    attr_accessor :live_class #: String
 
     #: (String, String, String, String, String) -> void
     def initialize(verb, pattern, controller_path, action, name)
@@ -111,6 +113,7 @@ module Rusp
       @req_constraints.pop
       @redirect_to = ""
       @redirect_status = 301
+      @live_class = ""
     end
 
     def to_s
@@ -549,6 +552,18 @@ module Rusp
     def put(path = nil, to: nil, as: nil, constraints: nil, **pair);    map_pair("PUT", path, to, as, constraints, pair); end
     def patch(path = nil, to: nil, as: nil, constraints: nil, **pair);  map_pair("PATCH", path, to, as, constraints, pair); end
     def delete(path = nil, to: nil, as: nil, constraints: nil, **pair); map_pair("DELETE", path, to, as, constraints, pair); end
+
+    # `live "/search", SearchLive`: a page holding the live view (the
+    # application layout around it); links between live routes
+    # (live_redirect, push_navigate) mount the next view over the same
+    # WebSocket instead of loading a page. The path's parameters and the
+    # query reach mount and handle_params.
+    def live(path, klass, as: nil)
+      name = klass.is_a?(String) ? klass : klass.name.to_s
+      route = add("GET", scoped_path(normalize(path.to_s)), "rusp/live_page#show", as.nil? ? "" : as.to_s)
+      route.live_class = name
+      route
+    end
 
     # `match "/x", to: "a#b", via: [:get, :post]` (via: :all for every verb;
     # also `match "/x" => "a#b", via: ...`)

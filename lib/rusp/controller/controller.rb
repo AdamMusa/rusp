@@ -381,7 +381,7 @@ module Rusp
     def params
       p = @params
       return p if p
-      p = Params.new(@request, @rusp_route_params)
+      p = Params.new(request, @rusp_route_params)
       @params = p
       p
     end
@@ -983,7 +983,7 @@ module Rusp
       if RUSP_SESSIONS
         c = @cookies
         return c if c
-        c = Cookies.new(@request, @response)
+        c = Cookies.new(request, @response)
         @cookies = c
         c
       else

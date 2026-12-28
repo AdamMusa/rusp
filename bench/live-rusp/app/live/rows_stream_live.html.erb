@@ -1,0 +1,3 @@
+<table id="rows" rusp-update="stream">
+  <% @streams[:rows].each_item do |dom_id, row| %><tr id="<%= dom_id %>"><td><%= row.id %></td><td><%= row.label %></td><td><%= row.n %></td></tr><% end %>
+</table>

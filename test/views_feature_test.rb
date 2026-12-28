@@ -155,6 +155,7 @@ class WSClient
       end
       need.call(hdr + len)
       payload = @buf.byteslice(hdr, len)
+      @last_frame_size = len
       @buf = @buf.byteslice(hdr + len, @buf.bytesize - hdr - len) || +"".b
       [b0 & 0x0f, payload.force_encoding("UTF-8")]
     end
@@ -193,6 +194,29 @@ class WSClient
 
   def perform(id, data)
     json(command: "message", identifier: id, data: JSON.generate(data))
+  end
+
+  attr_reader :last_frame_size
+
+  # Joins a live view as rusp.js does: a short identifier, then the token
+  # in a message. Answers [identifier, the first render].
+  def live_join(token, url = "http://ui.example.com/live")
+    @live_n = (@live_n || 0) + 1
+    id = JSON.generate(channel: "Live", n: @live_n)
+    json(command: "subscribe", identifier: id)
+    json([@live_n, { action: "j", t: token, u: url }])
+    m = message
+    m = message if m && m["type"] == "confirm_subscription"
+    [id, m && m["message"]]
+  end
+
+  # One live message and its reply (every live message gets exactly one).
+  # Joined as rusp.js joins: in the short form rusp.js sends, [n, data].
+  def live(id, data)
+    n = JSON.parse(id)["n"]
+    n ? json([n, data]) : perform(id, data)
+    m = message
+    m && m["message"]
   end
 
   def close
@@ -678,6 +702,74 @@ class TurboTest < Minitest::Test
   end
 end
 
+# What rusp.js keeps of a live view: the statics and the rendered tree,
+# the diffs merged in, rendered back to HTML.
+class LiveDoc
+  attr_reader :tree
+
+  def initialize
+    @tree = nil
+    @statics = {}
+    @comps = {}
+  end
+
+  def apply(m)
+    @statics.merge!(m["t"]) if m["t"]
+    (m["c"] || {}).each { |id, d| @comps[id] = merge(@comps[id], d) }
+    d = m.select { |k, _| k == "s" || k.match?(/\A\d+\z/) }
+    @tree = merge(@tree, d) unless d.empty?
+    self
+  end
+
+  def merge(old, d)
+    return d unless d.is_a?(Hash)
+    return d if d.key?("s")
+    return d unless old.is_a?(Hash)
+    if d.key?("k") || d.key?("n")
+      items = old["d"] || []
+      k = d["k"] || {}
+      n = d["n"] || items.size
+      out = (0...n).map do |i|
+        e = k[i.to_s]
+        if e.nil? then items[i]
+        elsif e.is_a?(Integer) then items[e]
+        elsif e.is_a?(Array) then e
+        else
+          it = items[i].dup
+          e.each { |x, v| it[x.to_i] = merge(it[x.to_i], v) }
+          it
+        end
+      end
+      return { "s" => old["s"], "d" => out }
+    end
+    t = old.dup
+    d.each { |x, v| t[x] = merge(old[x], v) }
+    t
+  end
+
+  def html(v = @tree)
+    return "" if v.nil?
+    return %(<div rusp-component="#{v[1..]}">#{html(@comps[v[1..]])}</div>) if v.is_a?(String) && v.start_with?("\u0001")
+    return v.to_s unless v.is_a?(Hash)
+    s = @statics[v["s"].to_s] or raise "statics #{v["s"]} missing"
+    if v["d"]
+      return v["d"].map { |item| s[0] + (1...s.size).map { |i| html(item[i - 1]) + s[i] }.join }.join
+    end
+    s[0] + (1...s.size).map { |i| html(v[(i - 1).to_s]) + s[i] }.join
+  end
+
+  # The stream loop of the last diff (the value with "st"), if any.
+  def self.stream_of(m)
+    return m if m.is_a?(Hash) && m.key?("st")
+    return nil unless m.is_a?(Hash)
+    m.each_value do |v|
+      r = stream_of(v)
+      return r if r
+    end
+    nil
+  end
+end
+
 class LiveTest < Minitest::Test
   def tokens
     html = get("/live").body
@@ -693,53 +785,65 @@ class LiveTest < Minitest::Test
     assert_includes t["html"], "connected for 0 seconds"
   end
 
-  def test_counter_events
+  def test_counter_sends_only_changed_slots
+    ws = WSClient.new
+    id, first = ws.live_join(tokens["counter"])
+    refute_nil first, "a reply to the join"
+    assert first["t"], "the statics travel with the first render"
+    doc = LiveDoc.new.apply(first)
+    assert_includes doc.html, '<output id="count">10</output>', "mounted again on connect"
+    m = ws.live(id, action: "e", e: "inc", v: { by: "10" })
+    assert_equal({ "0" => "20" }, m, "only the changed slot")
+    assert_operator ws.last_frame_size, :<=, 70, "a counter update stays small on the wire"
+    assert_includes doc.apply(m).html, '<output id="count">20</output>'
+    assert_equal({ "0" => "19" }, ws.live(id, action: "e", e: "dec"))
+    assert_equal({ "1" => "connected for 1 second" }, ws.live(id, action: "e", e: "tick"))
+    assert_equal({ "0" => "0", "e" => [["reset", { "count" => 0 }]] }, ws.live(id, action: "e", e: "reset"), "handle_event, push_event")
+    assert_equal({ "e" => [["reset", { "count" => 0 }]] }, ws.live(id, action: "e", e: "reset"), "unchanged slots are not resent")
+    assert_equal({}, ws.live(id, action: "e", e: "nonsense"), "every message gets a reply")
+    assert_equal({ "0" => "1" }, ws.live(id, action: "event", event: "inc", value: {}), "the first protocol's names")
+    ws.perform(id, action: "e", e: "inc")
+    assert_equal({ "0" => "2" }, ws.message["message"], "the cable envelope works too")
+    ws.close
+  end
+
+  def test_token_in_the_identifier_still_mounts
     ws = WSClient.new
     id, confirm, first = ws.subscribe_live(channel: "Rusp::LiveChannel", token: tokens["counter"])
     assert_equal "confirm_subscription", confirm["type"]
-    assert_includes first["message"]["html"], '<output id="count">10</output>', "mounted again on connect"
-    ws.perform(id, action: "event", event: "inc", value: { by: "10" })
-    assert_includes ws.message["message"]["html"], '<output id="count">20</output>'
-    ws.perform(id, action: "event", event: "dec", value: {})
-    assert_includes ws.message["message"]["html"], '<output id="count">19</output>'
-    ws.perform(id, action: "event", event: "tick", value: {})
-    assert_includes ws.message["message"]["html"], "connected for 1 second"
-    ws.perform(id, action: "event", event: "reset", value: {})
-    m = ws.message["message"]
-    assert_includes m["html"], '<output id="count">0</output>', "handle_event for names without a method"
-    assert_equal [["reset", { "count" => 0 }]], m["events"], "push_event"
-    ws.perform(id, action: "event", event: "reset", value: {})
-    assert_equal({ "events" => [["reset", { "count" => 0 }]] }, ws.message["message"], "unchanged HTML is not resent")
-    ws.perform(id, action: "event", event: "nonsense", value: {})
-    ws.perform(id, action: "event", event: "inc", value: {})
-    assert_includes ws.message["message"]["html"], '<output id="count">1</output>', "unknown events change nothing"
+    assert_includes LiveDoc.new.apply(first["message"]).html, '<output id="count">10</output>'
+    assert_equal({ "0" => "11" }, ws.live(id, action: "event", event: "inc", value: {}))
     ws.close
   end
 
   def test_broadcast_reaches_handle_info
     ws = WSClient.new
-    id, = ws.subscribe_live(channel: "Rusp::LiveChannel", token: tokens["counter"])
+    id, = ws.live_join(tokens["counter"])
     b = Browser.new
     token = b.token("/live")
     r = b.post("/live/bump", "authenticity_token" => token, "by" => "100")
     assert_equal "204", r.code
     info = ws.message
     assert_equal({ "by" => "100" }, info["message"]["rusp_info"], "broadcast arrives (any worker)")
-    ws.perform(id, action: "info", info: info["message"]["rusp_info"]) # what rusp.js does
-    assert_includes ws.message["message"]["html"], '<output id="count">110</output>'
+    assert_equal({ "0" => "110" }, ws.live(id, action: "i", info: info["message"]["rusp_info"])) # what rusp.js does
     ws.close
   end
 
-  def test_live_search
+  def test_live_search_diffs_the_loop
     ws = WSClient.new
-    id, = ws.subscribe_live(channel: "Rusp::LiveChannel", token: tokens["search"])
-    ws.perform(id, action: "event", event: "search", value: { q: "ru" })
-    m = ws.message["message"]
-    assert_includes m["html"], "<li><mark>Ru</mark>by Handbook <small>$39.50</small></li>"
-    assert_includes m["html"], "1 result"
-    assert_equal "/live?q=ru", m["patch"], "push_patch"
-    ws.perform(id, action: "event", event: "search", value: { q: "zzz" })
-    assert_includes ws.message["message"]["html"], "No results"
+    id, first = ws.live_join(tokens["search"])
+    doc = LiveDoc.new.apply(first)
+    m = ws.live(id, action: "e", e: "search", v: { q: "ru" })
+    assert_includes doc.apply(m).html, "<li><mark>Ru</mark>by Handbook <small>$39.50</small></li>"
+    assert_includes doc.html, "1 result"
+    assert_equal "/live?q=ru", m["p"], "push_patch"
+    refute m.key?("t"), "the loop's statics went with the first render"
+    m = ws.live(id, action: "e", e: "search", v: { q: "a" })
+    assert_match(/\d+ results/, doc.apply(m).html) # (other tests add products)
+    assert_includes doc.html, "<li>R<mark>a</mark>ils <mark>A</mark>tl<mark>a</mark>s <small>$1,234.50</small></li>"
+    m = ws.live(id, action: "e", e: "search", v: { q: "zzz" })
+    assert_equal 0, m["2"]["n"], "the loop's new length"
+    assert_includes doc.apply(m).html, "No results"
     ws.close
   end
 
@@ -751,6 +855,123 @@ class LiveTest < Minitest::Test
     assert_equal "reject_subscription", m["type"]
     _, m = ws.subscribe(channel: "Rusp::LiveChannel", token: "garbage")
     assert_equal "reject_subscription", m["type"]
+    id, m = ws.live_join(data + "--" + good.split("--").last)
+    assert_equal({}, m, "a forged join mounts nothing")
+    assert_equal({}, ws.live(id, action: "e", e: "inc"))
+    ws.close
+  end
+end
+
+# `live "/live/products", ProductsLive`: a live page; streams, live
+# patch, form validation, live navigation, temporary assigns.
+class LiveRouteTest < Minitest::Test
+  URL = "http://ui.example.com/live/products"
+
+  def page
+    get("/live/products").body
+  end
+
+  def join(ws)
+    html = page
+    token = html[/rusp-live="ProductsLive" rusp-token="([^"]+)"/, 1]
+    refute_nil token, html[0, 800]
+    id, first = ws.live_join(token, URL)
+    [id, LiveDoc.new.apply(first), first]
+  end
+
+  def test_page_has_layout_and_first_render
+    html = page
+    assert_includes html, '<nav class="top">', "the application layout"
+    assert_match(/rusp-live="ProductsLive" rusp-token="[^"]+" rusp-main/, html)
+    assert_match(%r{<li id="products-\d+">Ruby Handbook <button}, html)
+    assert_includes html, "Sorted by name"
+  end
+
+  def test_stream_and_patch
+    ws = WSClient.new
+    id, doc, first = join(ws)
+    st = LiveDoc.stream_of(first)
+    refute_nil st, "the stream's items in the first render"
+    assert_operator st["d"].size, :>=, 3
+    m = ws.live(id, action: "p", u: URL + "?sort=price")
+    st = LiveDoc.stream_of(m)
+    assert_equal 1, st["st"][2], "handle_params reset the stream"
+    names = st["d"].map { |item| item[1] }
+    assert_operator names.index("Spinel Quest"), :<, names.index("Ruby Handbook"), "by price: #{names.inspect}"
+    assert_includes doc.apply(m).html, "Sorted by price"
+    assert_equal({}, ws.live(id, action: "p", u: URL + "?sort=price"), "same params, nothing changes")
+    ws.close
+  end
+
+  def test_validation_save_and_delete
+    ws = WSClient.new
+    id, doc, = join(ws)
+    m = ws.live(id, action: "e", e: "validate", v: { name: "" })
+    assert_includes doc.apply(m).html, "Name can&#39;t be blank"
+    assert_includes doc.html, 'rusp-feedback-for="name"'
+    m = ws.live(id, action: "e", e: "validate", v: { name: "Gizmo" })
+    refute_includes doc.apply(m).html, "can&#39;t be blank"
+    name = "Live Widget #{rand(1_000_000)}"
+    m = ws.live(id, action: "e", e: "save", v: { name: name })
+    st = LiveDoc.stream_of(m)
+    refute_nil st, m.inspect
+    assert_equal [0], st["st"][0], "inserted at the top"
+    assert_includes st["d"].first.to_s, name
+    dom, _, pid = st["d"].first # the item's slots: DOM id, name, id
+    assert_equal "products-#{pid}", dom
+    m = ws.live(id, action: "e", e: "remove", v: { id: pid.to_s })
+    assert_equal ["products-#{pid}"], LiveDoc.stream_of(m)["st"][1], "deleted by DOM id"
+    ws.close
+  end
+
+  def test_upload_over_the_socket
+    ws = WSClient.new
+    id, doc, = join(ws)
+    m = ws.live(id, action: "u", n: "notes", f: "big.exe", s: 10, t: "application/octet-stream")
+    assert_match(/not an accepted type/, m["uerr"].to_s)
+    text = "hello live upload\n" * 4
+    m = ws.live(id, action: "u", n: "notes", f: "../hello.txt", s: text.bytesize, t: "text/plain")
+    ref = m["u"]
+    refute_nil ref, m.inspect
+    assert_includes doc.apply(m).html, "hello.txt 0%"
+    m = ws.live(id, action: "uc", r: ref, d: Base64.strict_encode64(text[0, 40]))
+    assert_includes doc.apply(m).html, "hello.txt 55%", "progress in the render after each chunk"
+    m = ws.live(id, action: "uc", r: ref, d: Base64.strict_encode64(text[40..]))
+    assert_includes doc.apply(m).html, "hello.txt 100%"
+    m = ws.live(id, action: "e", e: "attach")
+    assert_includes doc.apply(m).html, "<li>hello.txt: #{text.bytesize} bytes</li>"
+    refute_includes doc.html, "hello.txt 100%", "consumed"
+    ws.close
+  end
+
+  def test_live_navigation_and_temporary_assigns
+    ws = WSClient.new
+    id, = join(ws)
+    m = ws.live(id, action: "nav", u: "http://ui.example.com/live/clock")
+    assert_equal "http://ui.example.com/live/clock", m["nav"]
+    refute_nil m["tok"], "the new view's token"
+    assert_equal "Clock", m["title"], "page_title"
+    doc = LiveDoc.new.apply(m)
+    assert_includes doc.html, "Ticks: 0"
+    m = ws.live(id, action: "e", e: "tick")
+    assert_includes doc.apply(m).html, "Ticks: 1"
+    assert_includes doc.html, '<li id="log-1">tick 1</li>'
+    m = ws.live(id, action: "e", e: "tick")
+    assert_includes doc.apply(m).html, '<li id="log-2">tick 2</li>'
+    refute_includes doc.html, "tick 1", "a temporary assign is not kept (the client appends)"
+    cid = doc.html[/rusp-component="(\d+)"/, 1]
+    refute_nil cid, "a live component in the view"
+    assert_includes doc.html, '<span id="lap-count">0 laps</span>'
+    m = ws.live(id, action: "e", e: "lap", c: cid.to_i)
+    assert_equal [cid], m["c"].keys, "an event aimed at the component renders only it"
+    refute m.keys.any? { |k| k.match?(/\A\d+\z/) }, m.inspect
+    assert_includes doc.apply(m).html, '<span id="lap-count">1 laps</span> <i>2</i>'
+    m = ws.live(id, action: "e", e: "tick")
+    refute m.key?("c"), "the component's output did not change: #{m.inspect}"
+    assert_equal({}, ws.live(id, action: "e", e: "boom"), "a handler that raises: logged, the view lives on")
+    assert_includes doc.apply(ws.live(id, action: "e", e: "tick")).html, "Ticks: 4"
+    m = ws.live(id, action: "nav", u: "http://ui.example.com/helpers")
+    assert_equal "http://ui.example.com/helpers", m["redirect"], "not a live route: loaded"
     ws.close
   end
 end

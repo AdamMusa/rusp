@@ -27,6 +27,7 @@ bench/page-phoenix/
 bench/crud-phoenix/
 bench/ws-phoenix/
 bench/phoenix-hello/
+bench/live-phoenix/
 bench/ws-rust/
 bench/ws-node/
 bench/ws-go/

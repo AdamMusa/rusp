@@ -518,11 +518,13 @@ add their own supervised children (`Rusp.supervise`), and `rusp supervisor`
 shows the running tree.
 [fault-tolerance.md](fault-tolerance.md), [deploy.md](deploy.md#zero-downtime-deploys-sighup)
 
-### Live components
+### Live views
 
-Components that keep their state on the server, re-render when an event
-arrives over the WebSocket and update the page in place.
-[views-and-frontend.md](views-and-frontend.md#live-components-rusplive)
+Views and components that keep their state on the server, like Phoenix
+LiveView: an event arrives over the WebSocket, the server sends only the
+slots of the template that changed, the page updates in place; live
+navigation, streams, forms, JS commands and hooks.
+[views-and-frontend.md](views-and-frontend.md#live-views-rusplive)
 
 ### The dashboard and the admin panel
 

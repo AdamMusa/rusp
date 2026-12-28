@@ -453,17 +453,18 @@ class TelemetryTest < Minitest::Test
     3.times do
       m = ws.message
       confirmed ||= m && m["type"] == "confirm_subscription"
-      first ||= m["message"] if m && m["message"].is_a?(Hash) && m["message"]["html"]
+      first ||= m["message"] if m && m["message"].is_a?(Hash) && m["message"]["0"]
     end
     assert confirmed
     assert first, "the component renders on subscribe"
-    assert_includes first["html"], "Routes"
+    # (a live view without a compiled template is one slot: its HTML is slot "0" of the diff)
+    assert_includes first["0"], "Routes"
     hit("/ops/pid")
     sleep 1.1
     ws.json({ "command" => "message", "identifier" => ident, "data" => JSON.generate({ "action" => "event", "event" => "tick", "value" => {} }) })
     m = ws.message
-    assert m && m["message"] && m["message"]["html"], "a tick re-renders"
-    refute_equal first["html"], m["message"]["html"]
+    assert m && m["message"] && m["message"]["0"], "a tick re-renders"
+    refute_equal first["0"], m["message"]["0"]
     ws.close
     # A forged token gets nothing.
     bad = WSClient.new("/rusp/dashboard/cable")

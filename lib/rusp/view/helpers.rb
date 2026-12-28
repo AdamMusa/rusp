@@ -795,7 +795,7 @@ module Rusp
 
     # current_page?("/posts") -- compares the path (and the query, when given)
     def current_page?(target)
-      req = @request
+      req = request
       return false if req.nil?
       u = url_for(target)
       u.include?("?") ? req.target == u : req.path == u
@@ -1168,7 +1168,7 @@ module Rusp
       cur = collection.current_page.to_i
       total = collection.total_pages.to_i
       return Rusp.raw("") if total <= 1
-      req = @request
+      req = request
       base = req.nil? ? "" : req.path
       keep = []
       if req && !req.query_string.empty?

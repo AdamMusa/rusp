@@ -1,0 +1,9 @@
+<h2 id="clock" rusp-hook="Clock">Ticks: <%= @ticks %></h2>
+<button id="help-toggle" rusp-click="<%= Rusp::JS.toggle(to: "#help") %>">Help</button>
+<button id="boom" rusp-click="boom">Boom</button>
+<div id="help" style="display: none">Every second the server sends the new count.</div>
+<%= live_component LapComponent, id: "laps", ticks: @ticks %>
+<%= live_redirect "Products", to: "/live/products" %>
+<ul id="log" rusp-update="append">
+  <% @log.each do |line| %><li id="log-<%= line.delete_prefix("tick ") %>"><%= line %></li><% end %>
+</ul>
