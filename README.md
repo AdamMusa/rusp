@@ -6,6 +6,7 @@
 <a href="https://rubygems.org/gems/rusp"><img src="https://img.shields.io/gem/v/rusp" alt="Latest Version"></a>
 <a href="https://github.com/AdamMusa/rusp/releases"><img src="https://img.shields.io/github/v/release/AdamMusa/rusp" alt="Latest Release"></a>
 <a href="LICENSE"><img src="https://img.shields.io/github/license/AdamMusa/rusp" alt="License"></a>
+<a href="https://github.com/sponsors/AdamMusa"><img src="https://img.shields.io/github/sponsors/AdamMusa?label=Sponsor&logo=GitHub" alt="Sponsor"></a>
 </p>
 
 ## About Rusp
@@ -78,6 +79,13 @@ lists what differs, guide by guide, and what Rusp adds; everything else
 works as the Rails Guides say. The [installation guide](docs/installation.md)
 gets you to a running application, and the [guides](docs/) are the full
 reference for Rusp's own APIs and settings.
+
+## Sponsor
+
+Rusp is free and open source. If it saves you time, or your company runs on it,
+please consider [sponsoring its development on GitHub](https://github.com/sponsors/AdamMusa).
+Sponsorships fund the work on performance, Windows support, real-gem
+compatibility and Spinel itself.
 
 ## Contributing
 
