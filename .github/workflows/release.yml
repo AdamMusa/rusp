@@ -31,6 +31,10 @@ permissions:
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # A dry run (workflow_dispatch: no draft, nothing published) may run before
+  # the fork tags the pin rusp-v<version>; a tag push always checks it
+  # (script/release_checks.rb).
+  RUSP_RELEASE_UNCHECKED: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
 jobs:
   assets:
