@@ -307,6 +307,18 @@ module RuspCLI
       text.scan(/^(?:module|class)\s+(?:::)?([A-Z]\w*)/).each { |m| $rusp_cli_decl_files << [m[0].to_s, File.expand_path(f)] }
       text.scan(NAMED_DEFINE).each { |m| $rusp_cli_named_classes << m[0].to_s.split("::").last.to_s unless $rusp_cli_named_classes.include?(m[0].to_s.split("::").last.to_s) }
     end
+    # (the gems' other library files: a method the program reaches through
+    # an autoload is defined there; read for the lowerings' definitions)
+    found.each do |g|
+      next if g.bundled || g.dir.empty? || g.paths.empty?
+      g.require_paths.each do |p|
+        Dir.glob(File.join(g.dir, p, "**/*.rb")).each do |f|
+          next if f.include?("/generators/") || g.paths.include?(f)
+          File.read(f).each_line { |l| $rusp_cli_program_text << l unless l.lstrip.start_with?("#") }
+          $rusp_cli_program_text << "\n"
+        end
+      end
+    end
     found.each do |g|
       next if g.bundled || g.dir.empty?
       roots = g.require_paths.map { |p| File.join(g.dir, p) }.select { |r| Dir.exist?(r) }
@@ -316,8 +328,11 @@ module RuspCLI
       edits = [["", ""]].first(0) # [file, new source]
       extra = [["", "", ""]].first(0) # [root, generated file, source]
       files.each do |f|
-        # (the files the program loads: placements only for what runs)
-        next unless g.paths.empty? || g.paths.include?(f)
+        # (the files the program loads: placements only for what runs; a
+        # file it may reach another way -- an autoload by a computed path --
+        # gets the source lowerings alone)
+        runs = g.paths.empty? || g.paths.include?(f)
+        next if !runs && f.include?("/generators/")
         src = File.read(f)
         blocks = lower_controller_blocks(src, cb_key(f)) # a concern's callbacks given as blocks
         blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
@@ -336,6 +351,10 @@ module RuspCLI
         # A send naming autoload makes Spinel take every autoload call of the
         # program as possibly the program's own method, and refuse it)
         blocks = blocks.gsub(/\.(?:public_send|__send__|send)\(\s*:autoload\s*,\s*/, ".autoload(") if blocks.include?(":autoload")
+        unless runs
+          edits << [f, blocks] if blocks != src
+          next
+        end
         next unless src.include?("on_load") || src.include?("Zeitwerk::Loader") || src.include?("initializer") || blocks != src
         if defined.empty?
           files.each { |x| lower_constants(File.read(x).lines).each { |c| defined << c[0].to_s } }
