@@ -48,8 +48,11 @@ module RuspCLI
   }
 
   def self.say(msg)
-    puts msg
-    $stdout.flush
+    $rusp_out_lock.synchronize do
+      $stdout.print "\r\e[2K" if $rusp_spinner_on # (a spinner's line is cleared first: it redraws below)
+      puts msg
+      $stdout.flush
+    end
   end
 
   def self.die(msg)
@@ -7332,6 +7335,8 @@ module RuspCLI
     if ENV["FLUXPINEL_CACHE"].to_s.empty?
       key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
       ENV["FLUXPINEL_CACHE"] = File.join(RUSP_CACHE_DIR, "fluxpinel", key) # (Fluxpinel makes it, 0700)
+      # (the first run compiles the framework's C for this interpreter: say so, it takes a while)
+      status("fluxpinel", "compiling Rusp's C for this interpreter, once per Rusp and Spinel version (a minute or more)") unless Dir.exist?(ENV["FLUXPINEL_CACHE"]) || $rusp_nested
     end
   end
 
@@ -7350,7 +7355,7 @@ module RuspCLI
   def self.dev_program(mode)
     interp = dev_runner
     interpreter_env(interp)
-    script = build(mode, mode == "app", false)
+    script = with_spinner("Writing the app's Ruby for Fluxpinel (views, routes, models)") { build(mode, mode == "app", false) }
     [interp, File.join(Dir.pwd, script)]
   end
 

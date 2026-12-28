@@ -253,15 +253,19 @@ module RuspCLI
       i = 0
       until stop
         t = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
-        $stdout.print "\r\e[2K  #{paint(frames[i % frames.size], "cyan")} #{label}  #{dim(duration_text(t))}"
-        $stdout.flush
+        $rusp_out_lock.synchronize do
+          $stdout.print "\r\e[2K  #{paint(frames[i % frames.size], "cyan")} #{label}  #{dim(duration_text(t))}"
+          $stdout.flush
+        end
         i += 1
         sleep 0.1
       end
     end
+    $rusp_spinner_on = true
     begin
       yield
     ensure
+      $rusp_spinner_on = false
       stop = true
       th.join
       $stdout.print "\r\e[2K"
@@ -269,6 +273,8 @@ module RuspCLI
     end
   end
   $rusp_spinner_off = false
+  $rusp_spinner_on = false
+  $rusp_out_lock = Mutex.new # (the spinner's redraws and the command's own lines, one at a time)
 
   # A path as the user sees it: relative to here when it is below here.
   #: (String) -> String
