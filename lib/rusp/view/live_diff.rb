@@ -251,28 +251,21 @@ module Rusp
 
   LIVE_NO_NODE = LiveNode.new(-1, 0)
 
-  # A view's diff state: its last render and the statics its client has.
+  # A view's diff state: its last render and the statics its client has
+  # (bits of an Integer, an Array past the first 60; a live component asks
+  # its view's).
   class LiveDiff
     # @rbs @root: Rusp::LiveNode?
-    # @rbs @sent: Array[Integer]
+    # @rbs @bits: Integer
+    # @rbs @more: Array[Integer]?
+    # @rbs @parent: Rusp::LiveDiff?
 
-    # `sent`: the set of statics the client holds, shared by a view and
-    # its live components.
-    #: (Array[Integer]?) -> void
-    def initialize(sent = nil)
+    #: (Rusp::LiveDiff?) -> void
+    def initialize(parent = nil)
       @root = nil
-      if sent.nil?
-        s = [0]
-        s.clear
-        @sent = s
-      else
-        @sent = sent
-      end
-    end
-
-    #: () -> Array[Integer]
-    def sent
-      @sent
+      @bits = 0
+      @more = nil
+      @parent = parent
     end
 
     #: () -> Rusp::LiveNode?
@@ -294,16 +287,32 @@ module Rusp
     # Forget everything (a client that reconnected has no statics).
     def clear
       @root = nil
-      @sent.clear
+      @bits = 0
+      m = @more
+      m.clear unless m.nil?
     end
 
     # Whether the client holds statics `tid`; marks it held.
     #: (Integer) -> bool
     def sent?(tid)
-      s = @sent
-      w = tid >> 5
+      pa = @parent
+      return pa.sent?(tid) unless pa.nil?
+      if tid < 60
+        bit = 1 << tid
+        return true if (@bits & bit) != 0
+        @bits = @bits | bit
+        return false
+      end
+      s = @more
+      if s.nil?
+        s = [0]
+        s.clear
+        @more = s
+      end
+      t = tid - 60
+      w = t >> 5
       s << 0 while s.size <= w
-      bit = 1 << (tid & 31)
+      bit = 1 << (t & 31)
       return true if (s[w] & bit) != 0
       s[w] = s[w] | bit
       false
@@ -335,6 +344,7 @@ module Rusp
     # @rbs @c_nh: Array[Integer]
     # @rbs @c_pos: Array[Integer]
     # @rbs @c_item0: Integer
+    # @rbs @c_buf0: Integer
     # @rbs @c_stream: Rusp::LiveStream?
 
     attr_reader :buf #: String
@@ -372,6 +382,7 @@ module Rusp
       @c_pos = [0]
       @c_pos.clear
       @c_item0 = 0
+      @c_buf0 = 0
       @c_stream = nil
     end
 
@@ -482,15 +493,14 @@ module Rusp
     def slot(k, s)
       b = @buf
       n = b.bytesize - s
-      h = LiveNative.hash(b, s, n)
       if @in_comp
+        # (an item's slots are hashed at its end, together)
         p = @c_pos
-        p << 0 while p.size < 2 * k + 2
         p[2 * k] = s
         p[2 * k + 1] = n
-        @c_nh << h
         return
       end
+      h = LiveNative.hash(b, s, n)
       d = @d - 1
       node = @st_node[d]
       hs = node.h
@@ -540,7 +550,10 @@ module Rusp
       nil
     end
 
-    # A loop in slot k of the open node; its body has ns slots.
+    # A loop in slot k of the open node; its body has ns slots. The node
+    # keeps ns + 1 hashes per item: the item's (all its output, and where
+    # each slot ends), then each slot's. An item whose own hash did not
+    # change costs one hash and one compare.
     #: (Integer, Integer, Integer) -> void
     def open_comp(k, tid, ns)
       d = @d - 1
@@ -570,6 +583,9 @@ module Rusp
       @c_ns = ns
       @c_nh.clear
       @c_stream = nil
+      @c_buf0 = @buf.bytesize
+      p = @c_pos
+      p << 0 while p.size < 2 * ns + 2
       @in_comp = true
       nil
     end
@@ -593,63 +609,101 @@ module Rusp
       nil
     end
 
-    # Are item i of the new hashes and item j of the old ones the same?
+    # Does old item j have the item hash ih?
     #: (Array[Integer], Integer, Integer, Integer) -> bool
-    def same_item(old, j, base, ns)
-      return false if j < 0 || j >= @c_node.n
-      ob = j * ns
+    def same_item(old, j, ih, st)
+      j >= 0 && j < @c_node.n && old[j * st] == ih
+    end
+
+    # The new hashes of the current item: its own, then each slot's
+    # (copied from old item j when it is the same, else computed).
+    #: (Integer, Array[Integer], Integer) -> void
+    def keep_hashes(ih, old, j)
       nh = @c_nh
+      nh << ih
+      ns = @c_ns
+      if j >= 0
+        ob = j * (ns + 1) + 1
+        x = 0
+        while x < ns
+          nh << old[ob + x]
+          x += 1
+        end
+        return
+      end
+      b = @buf
+      p = @c_pos
       x = 0
       while x < ns
-        return false if old[ob + x] != nh[base + x]
+        nh << LiveNative.hash(b, p[2 * x], p[2 * x + 1])
         x += 1
       end
-      true
+      nil
     end
 
     def item_end
       ns = @c_ns
+      st = ns + 1
       i = @c_i
-      base = i * ns
       o = @out
       b = @buf
       p = @c_pos
-      if @c_full
+      i0 = @c_item0
+      # the item's hash: its output, and where each slot ends
+      ih = LiveNative.hash(b, i0, b.bytesize - i0)
+      x = 0
+      while x < ns
+        ih = (ih & 0x1FFFFFFFFFFFFFF) * 31 + p[2 * x + 1] + 1 # (no Integer overflow)
+        x += 1
+      end
+      ih = 1 if ih == 0
+      if @c_stream
         o << "," if @c_cnt > 0
         item_array(o, b, p, ns)
         @c_cnt += 1
+      elsif @c_full
+        o << "," if @c_cnt > 0
+        item_array(o, b, p, ns)
+        @c_cnt += 1
+        keep_hashes(ih, @c_nh, -1)
       else
         old = @c_node.h
         j = i + @c_shift
-        if same_item(old, j, base, ns)
+        if same_item(old, j, ih, st)
           if j != i
             o << "," if @c_cnt > 0
             key(o, i)
             Escape.int_into(o, j)
             @c_cnt += 1
           end
-        elsif same_item(old, j + 1, base, ns)
+          keep_hashes(ih, old, j)
+        elsif same_item(old, j + 1, ih, st)
           @c_shift += 1
           o << "," if @c_cnt > 0
           key(o, i)
           Escape.int_into(o, j + 1)
           @c_cnt += 1
-        elsif same_item(old, j - 1, base, ns)
+          keep_hashes(ih, old, j + 1)
+        elsif same_item(old, j - 1, ih, st)
           @c_shift -= 1
           o << "," if @c_cnt > 0
           key(o, i)
           Escape.int_into(o, j - 1)
           @c_cnt += 1
+          keep_hashes(ih, old, j - 1)
         elsif j == i && i < @c_node.n
           # the same item, some slots changed
+          keep_hashes(ih, old, -1)
+          nh = @c_nh
+          nb = nh.size - ns
+          ob = i * st + 1
           o << "," if @c_cnt > 0
           key(o, i)
           o << "{"
-          ob = i * ns
           first = true
           x = 0
           while x < ns
-            if old[ob + x] != @c_nh[base + x]
+            if old[ob + x] != nh[nb + x]
               o << "," unless first
               first = false
               key(o, x)
@@ -664,9 +718,9 @@ module Rusp
           key(o, i)
           item_array(o, b, p, ns)
           @c_cnt += 1
+          keep_hashes(ih, old, -1)
         end
       end
-      LiveNative.trunc(b, @c_item0)
       @c_i = i + 1
       nil
     end
@@ -686,6 +740,7 @@ module Rusp
 
     def close_comp
       @in_comp = false
+      LiveNative.trunc(@buf, @c_buf0) # (the items' output stays until here)
       node = @c_node
       o = @out
       d = @d - 1

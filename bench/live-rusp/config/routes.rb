@@ -4,6 +4,7 @@
 Rusp.routes do
   live "/counter", CounterLive
   live "/rows", RowsLive
+  live "/rows-stream", RowsStreamLive
   live "/form", FormLive
   cable "/cable"
 end

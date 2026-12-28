@@ -525,6 +525,77 @@ form with `rusp-change` sends its current values once
 (`rusp-auto-recover="other_event"` names another event, `"ignore"` none),
 so what the user typed survives a server restart.
 
+### Live components
+
+A live component keeps its own state inside a live view and gets the
+events aimed at it:
+
+```ruby
+# app/live/todo_component.rb
+class TodoComponent < Rusp::LiveComponent
+  def mount(params)                 # once per id
+    @editing = false
+  end
+
+  def update_assigns(assigns)       # on every render of the view
+    @todo = assigns[:todo]
+  end
+
+  def edit                          # rusp-click="edit" rusp-target="<%= myself %>"
+    @editing = true
+  end
+end
+```
+
+```erb
+<%# in the view's template %>
+<% @todos.each do |todo| %>
+  <%= live_component TodoComponent, id: "todo-#{todo.id}", todo: todo %>
+<% end %>
+
+<%# app/live/todo_component.html.erb %>
+<p><%= @todo.title %> <button rusp-click="edit" rusp-target="<%= myself %>">Edit</button></p>
+```
+
+Each component renders into a diff of its own (`"c":{"3":{...}}` in a
+reply; the view's slot holds only a reference to it). An event with
+`rusp-target` re-renders only that component; a render of the view calls
+`update_assigns` on each component it renders, and a component's output
+that did not change is not sent. A component the view stops rendering is
+dropped. `rusp-target` also takes a selector inside a component
+(`rusp-target="#todo-5"`). Function components with slots are the
+partials and class components above (`render ... do`, `slot`), and they
+work in live templates too.
+
+### Uploads
+
+```ruby
+def mount(params)
+  allow_upload :photos, accept: %w[.jpg .png image/webp], max_entries: 3, max_file_size: 8_000_000
+end
+
+def save(params)
+  consume_uploads(:photos) { |file, entry| @album.photos.attach(file) }   # Active Storage
+end
+```
+
+```erb
+<%= live_file_input :photos %>
+<% uploads(:photos).entries.each do |e| %>
+  <progress value="<%= e.progress %>" max="100"></progress> <%= e.name %>
+<% end %>
+<button rusp-click="save">Save</button>
+```
+
+The browser announces each chosen file (refused when too large, of a type
+not accepted, or past `max_entries`: a `rusp:upload-error` event on the
+input), then sends it over the WebSocket in 64 KiB chunks; the render after
+each chunk shows the progress. `consume_uploads` hands each complete file
+over as a `Rusp::UploadedFile` (what a multipart form gives a controller,
+so `attach` takes it) and deletes it afterwards; `cancel_upload(:photos,
+ref)` drops one. The chunks are kept in memory until consumed, so keep
+`max_file_size` to what a worker can hold.
+
 ### JS commands
 
 `Rusp::JS` builds DOM operations that run in the browser without a round
@@ -569,6 +640,21 @@ message back to its own view, so the change happens in the worker that
 owns the view). `every ms, :event` runs a timer in the browser while the
 socket is up.
 
+```ruby
+def mount(params)
+  track_presence("room:#{params[:id]}", current_user.id, { "name" => current_user.name }) if connected?
+  @people = presence_list("room:#{params[:id]}")
+end
+
+def handle_info(message)
+  @people = presence_list("room:#{@room_id}") if message[:presence] == "diff"
+end
+```
+
+`track_presence` puts the view in the topic's presence (Rusp::Presence,
+every worker) until its socket closes; joins and leaves arrive in
+`handle_info` as `{ presence: "diff" }`.
+
 ### Reconnects, errors and development
 
 When the socket drops, the root gets `rusp-disconnected`; on reconnect each
@@ -583,12 +669,34 @@ the tab's session; `Rusp.disableLatencySim()`).
 
 ### The wire
 
-Live views ride the cable WebSocket (actioncable-v1-json) with a short
-identifier (`{"channel":"Live","n":1}`); the client joins with
-`{"action":"j","t":token,"u":url}` and sends `{"action":"e","e":"inc","v":{...}}`.
-A counter's update is `{"0":"11"}` inside the cable envelope -- 66 bytes
-on the wire, against about 95 for the same update from Phoenix LiveView.
-Clients of the first protocol (the token in the identifier) still mount.
+Live views ride the cable WebSocket (actioncable-v1-json). The browser
+subscribes with a short identifier (`{"channel":"Live","n":1}`) and then
+sends its live messages in a short form, `[n, data]`, which the server
+routes to that subscription: the join `[1,{"action":"j","t":token,"u":url}]`,
+then events such as `[1,{"action":"e","e":"inc"}]` (28 bytes for a click).
+The cable's own `message` command works too, and so does a client of the
+first protocol (the token in the identifier). A reply is the diff inside
+the cable envelope: a counter's update, `{"0":"11"}`, is 67 bytes.
+
+`bench/live_run.rb` compares Rusp with Phoenix LiveView on the same views
+(a counter; 1,000 table rows of which each event changes one, as a loop
+and as a stream; a form validated on each change):
+
+| view | server | update bytes | event bytes | mount bytes | instructions/event | p50 µs |
+|---|---|---:|---:|---:|---:|---:|
+| counter | Rusp | 67 | 28 | 240 | 86k | 94 |
+| counter | Phoenix LiveView | 93 | 85 | 300 | 223k | 140 |
+| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.8M | 496 |
+| rows (loop) | Phoenix LiveView | 121 | 94 | 49,846 | 6.4M | 1,455 |
+| rows (stream) | Rusp | 123 | 44 | 35,919 | 112k | 109 |
+| rows (stream) | Phoenix LiveView | 204 | 94 | 88,769 | 494k | 248 |
+| form | Rusp | 89 | 82 | 360 | 234k | 224 |
+| form | Phoenix LiveView | 318 | 166 | 479 | 685k | 323 |
+
+A loop re-renders all its items to find the ones that changed (one hash
+per item; an unchanged item costs no more); a stream renders only what
+was inserted, so an event that changes one row of a stream costs about
+what a counter's does.
 
 ## Mail
 

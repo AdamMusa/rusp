@@ -54,6 +54,7 @@ module Rusp
     # @rbs @rusp_ops: Array[Array[String]]?
     # @rbs @streams: Rusp::LiveStreams?
     # @rbs @rusp_uploads: Array[Rusp::LiveUpload]?
+    # @rbs @rusp_conn: Rusp::CableConnection?
 
     def self.events(*names)
       LIVE_EVENTS[name.to_s] = names.map(&:to_s)
@@ -337,20 +338,36 @@ module Rusp
       o
     end
 
+    # The pushes queued since the last reply (a view that queued none
+    # holds no list).
     def rusp_take_ops
-      o = rusp_ops
-      list = o.dup
-      o.clear
-      list
+      o = @rusp_ops
+      return LIVE_NO_OPS if o.nil? || o.empty?
+      @rusp_ops = nil
+      o
     end
 
     def rusp_connect(channel, connection, name)
       @rusp_channel = channel
-      @request = connection.request
-      @response = Response.new
+      # the socket's upgrade request, rebuilt only when the view asks for
+      # it (request, session, cookies, params): most views never do, and
+      # it is most of a view's memory
+      @rusp_conn = connection
+      @request = LIVE_REQUEST
+      @response = LIVE_RESPONSE # (a view's render never sends a response: one serves them all)
       @controller_path = "live"
-      @action_name = name
+      @action_name = self.class.name.to_s # (a constant String, not the token's copy)
       @rendering_view = true
+    end
+
+    #: () -> Rusp::Request
+    def request
+      c = @rusp_conn
+      return @request if c.nil?
+      @rusp_conn = nil
+      r = c.request
+      @request = r
+      r
     end
 
     # Rusp::Live.broadcast("scores", { "home" => "2" }) -> handle_info on
@@ -379,6 +396,9 @@ module Rusp
 
   LIVE_NONE = Live.new
   LIVE_NO_DIFF = LiveDiff.new
+  LIVE_NO_OPS = [["", ""]].first(0)
+  LIVE_RESPONSE = Response.new
+  LIVE_REQUEST = Rusp.synthetic_request
 
   # One file of a live upload: its bytes arrive in chunks.
   class LiveUploadEntry
@@ -730,14 +750,14 @@ module Rusp
     # @rbs @diffs: Array[Rusp::LiveDiff]
     # @rbs @pass_of: Array[Integer]
     # @rbs @dirty: Array[Integer]
-    # @rbs @sent: Array[Integer]
+    # @rbs @view: Rusp::LiveDiff
 
     attr_reader :id_list #: Array[String]
     attr_reader :objs #: Array[Rusp::Live]
     attr_reader :dirty #: Array[Integer]
 
-    #: (Array[Integer]) -> void
-    def initialize(sent)
+    #: (Rusp::LiveDiff) -> void
+    def initialize(view)
       @id_list = [""]
       @id_list.clear
       @objs = [LIVE_NONE]
@@ -748,7 +768,7 @@ module Rusp
       @pass_of.clear
       @dirty = [0]
       @dirty.clear
-      @sent = sent
+      @view = view
       @next = 1
       @pass = 0
     end
@@ -767,7 +787,7 @@ module Rusp
     def add(key, comp)
       @id_list << key
       @objs << comp
-      @diffs << LiveDiff.new(@sent)
+      @diffs << LiveDiff.new(@view)
       @pass_of << @pass
       @dirty << 1
       @id_list.size - 1
@@ -862,13 +882,16 @@ module Rusp
     def rusp_comps
       c = @comps
       return c if c
-      c = LiveComponents.new(@diff.sent)
+      c = LiveComponents.new(@diff)
       @comps = c
       c
     end
 
     def subscribed
-      # (a client of the first protocol puts the token in the identifier)
+      # (a client of the first protocol puts the token in the identifier;
+      # rusp.js's identifier is not parsed: its Params would stay with the
+      # subscription)
+      return unless identifier.include?("\"token\"")
       t = params["token"].to_s
       rusp_join(t, "", true) unless t.empty?
     end
@@ -957,7 +980,6 @@ module Rusp
         legacy ? reject : rusp_error("no live view #{name}")
         return
       end
-      @url = url
       begin
         live.rusp_connect(self, connection, name)
         live.rusp_set_id(v["i"].to_s)
@@ -1037,7 +1059,6 @@ module Rusp
         rusp_reply(nil)
         return
       end
-      @url = url
       begin
         live.handle_params(Params.wrap(LiveView.url_table(url)), url)
       rescue => e

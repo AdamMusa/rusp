@@ -204,15 +204,17 @@ class WSClient
     @live_n = (@live_n || 0) + 1
     id = JSON.generate(channel: "Live", n: @live_n)
     json(command: "subscribe", identifier: id)
-    perform(id, action: "j", t: token, u: url)
+    json([@live_n, { action: "j", t: token, u: url }])
     m = message
     m = message if m && m["type"] == "confirm_subscription"
     [id, m && m["message"]]
   end
 
   # One live message and its reply (every live message gets exactly one).
+  # Joined as rusp.js joins: in the short form rusp.js sends, [n, data].
   def live(id, data)
-    perform(id, data)
+    n = JSON.parse(id)["n"]
+    n ? json([n, data]) : perform(id, data)
     m = message
     m && m["message"]
   end
@@ -800,6 +802,8 @@ class LiveTest < Minitest::Test
     assert_equal({ "e" => [["reset", { "count" => 0 }]] }, ws.live(id, action: "e", e: "reset"), "unchanged slots are not resent")
     assert_equal({}, ws.live(id, action: "e", e: "nonsense"), "every message gets a reply")
     assert_equal({ "0" => "1" }, ws.live(id, action: "event", event: "inc", value: {}), "the first protocol's names")
+    ws.perform(id, action: "e", e: "inc")
+    assert_equal({ "0" => "2" }, ws.message["message"], "the cable envelope works too")
     ws.close
   end
 
@@ -835,7 +839,7 @@ class LiveTest < Minitest::Test
     assert_equal "/live?q=ru", m["p"], "push_patch"
     refute m.key?("t"), "the loop's statics went with the first render"
     m = ws.live(id, action: "e", e: "search", v: { q: "a" })
-    assert_includes doc.apply(m).html, "2 results"
+    assert_match(/\d+ results/, doc.apply(m).html) # (other tests add products)
     assert_includes doc.html, "<li>R<mark>a</mark>ils <mark>A</mark>tl<mark>a</mark>s <small>$1,234.50</small></li>"
     m = ws.live(id, action: "e", e: "search", v: { q: "zzz" })
     assert_equal 0, m["2"]["n"], "the loop's new length"
@@ -892,7 +896,8 @@ class LiveRouteTest < Minitest::Test
     m = ws.live(id, action: "p", u: URL + "?sort=price")
     st = LiveDoc.stream_of(m)
     assert_equal 1, st["st"][2], "handle_params reset the stream"
-    assert_match(/Spinel Quest/, st["d"].first.to_s, "cheapest first")
+    names = st["d"].map { |item| item[1] }
+    assert_operator names.index("Spinel Quest"), :<, names.index("Ruby Handbook"), "by price: #{names.inspect}"
     assert_includes doc.apply(m).html, "Sorted by price"
     assert_equal({}, ws.live(id, action: "p", u: URL + "?sort=price"), "same params, nothing changes")
     ws.close

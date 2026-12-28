@@ -3968,6 +3968,10 @@ module Rusp
       rescue JSON::ParserError
         nil
       end
+      if msg.is_a?(Array)
+        cable_live_message(fd, conn, msg)
+        return
+      end
       return unless msg.is_a?(Hash)
       cmd = msg["command"].to_s
       ident = msg["identifier"].to_s
@@ -3994,6 +3998,26 @@ module Rusp
         cable_perform(ch, data["action"].to_s, data)
         cable_settle(fd, r, ch)
       end
+    end
+
+    # A live view's message in its short form, [n, data]: the data object
+    # of a "message" command for the subscription with identifier
+    # {"channel":"Live","n":n} (rusp.js sends its live events this way; the
+    # envelope would be most of a click's bytes).
+    #: (Integer, Rusp::CableConnection, Array[untyped]) -> void
+    def cable_live_message(fd, conn, msg)
+      return unless msg.size == 2 && msg[0].is_a?(Integer)
+      data = msg[1]
+      return unless data.is_a?(Hash)
+      id = @idents["{\"channel\":\"Live\",\"n\":" + msg[0].to_s + "}"]
+      return if id.nil?
+      obj = WsNative.rusp_ws_sub_find(@ws, fd, id.cid)
+      return if obj < 0
+      r = (obj << 32) | id.cid
+      ch = cable_channel(conn, r)
+      return if ch.nil?
+      cable_perform(ch, data["action"].to_s, data)
+      cable_settle(fd, r, ch)
     end
 
     #: (Integer, Rusp::CableConnection, String) -> void

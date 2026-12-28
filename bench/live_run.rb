@@ -3,7 +3,9 @@
 # bench/rivals.rb). The same three views in each:
 #
 #   counter  a button that adds one
-#   rows     1,000 table rows; each event changes one row
+#   rows     1,000 table rows; each event changes one row (a loop over
+#            the rows the view keeps)
+#   rows-stream  the same as a stream: the event inserts the changed row again
 #   form     a form validated on each change (an error appears, then goes)
 #
 # Per view: bytes on the wire per update (the reply's WebSocket payload, and
@@ -35,6 +37,8 @@ RIVALS = BenchRivals.root(ROOT)
 EVENTS = (ENV["EVENTS"] || "2000").to_i
 ROUNDS = (ENV["ROUNDS"] || "3").to_i
 CONNS = (ENV["CONNS"] || "10000").to_i
+MOUNTS = (ENV["MOUNTS"] || "15").to_i
+VIEWS = (ENV["VIEWS"] || "counter,rows,rows-stream,form").split(",")
 PB = (ENV["PORT_BASE"] || "8940").to_i
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
 PIDSTAT = File.join(ROOT, "bench/bin/pidstat")
@@ -159,8 +163,9 @@ class RuspClient
     end
   end
 
+  # (rusp.js's short form for a live view's messages: [n, data])
   def msg(data)
-    @ws.send_text(JSON.generate({ command: "message", identifier: @id, data: JSON.generate(data) }))
+    @ws.send_text(JSON.generate([1, data]))
   end
 
   def event(name, value = nil, form: nil)
@@ -287,18 +292,27 @@ end
 # One view: join, then EVENTS events -> the cell's numbers.
 def cell(s, pid, view)
   klass = CLIENTS[s[:name]]
-  path = { "counter" => "/counter", "rows" => "/rows", "form" => "/form" }[view]
+  path = { "counter" => "/counter", "rows" => "/rows", "rows-stream" => "/rows-stream", "form" => "/form" }[view]
   page = klass.page(s[:port], path)
+  # the join (mount over the socket): the median of MOUNTS fresh sockets,
+  # after one to warm up
+  mounts = (0..MOUNTS).map do
+    m = klass.new(s[:port], page)
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    m.join
+    t = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000
+    m.close
+    t
+  end
+  mount_ms = median(mounts.drop(1))
   c = klass.new(s[:port], page)
-  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
   _, mount_bytes = c.join
-  mount_ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000
   # one update to measure its size: the counter adds one; a row changes;
   # the form's name goes from valid to too short (the error appears)
   ev = lambda do |i|
     case view
     when "counter" then c.event("inc")
-    when "rows" then c.event("bump", { "id" => (1 + (i * 7) % 1000).to_s })
+    when "rows", "rows-stream" then c.event("bump", { "id" => (1 + (i * 7) % 1000).to_s })
     else c.event("validate", nil, form: { "product[name]" => i.even? ? "ab" : "abcd", "product[price]" => "" })
     end
   end
@@ -341,7 +355,7 @@ ROUNDS.times do |r|
   order = SERVERS.rotate(r)
   order.each do |s|
     pid = start(s)
-    %w[counter rows form].each do |view|
+    VIEWS.each do |view|
       results[[s[:name], view]][:runs] << cell(s, pid, view)
     end
     results[[s[:name], "memory"]][:runs] << memory(s, pid) if CONNS > 0
@@ -356,7 +370,7 @@ end
 
 out = +"| View | Server | update bytes (reply) | event bytes | mount bytes | mount ms | instructions/event | p50 µs | p99 µs |\n"
 out << "|---|---|---:|---:|---:|---:|---:|---:|---:|\n"
-%w[counter rows form].each do |view|
+VIEWS.each do |view|
   SERVERS.each do |s|
     runs = results[[s[:name], view]][:runs]
     next if runs.empty?
