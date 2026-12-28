@@ -17,12 +17,39 @@ runner, MSYS2 UCRT64: MinGW-w64 gcc against the UCRT).
 | what | native Windows |
 |---|---|
 | Spinel (`make deps && make`) | builds (Spinel's own Windows port: `lib/win32`, `win32.mk`) |
-| Fluxpinel, the interpreter of `rusp server` | see the `native` job's Fluxpinel step |
+| Fluxpinel, the interpreter of `rusp server` | does not build yet (its compile and link do not take Spinel's Windows layer: `pwd.h`, `-ldl`, `-rdynamic`); until it does, the development commands run a compiled development build (below) |
 | the `rusp` command (`cli/build.sh`) | builds |
-| `rusp build` of hello, served in one process | see the `native` job |
-| `rusp new`, `rusp build`, the app serving `/` and `/up` | see the `native` job |
-| worker processes, elastic workers, zero-downtime reload | not yet: one process (the design is below) |
-| prebuilt `windows-x86_64` asset, `gem install` on Windows | not yet |
+| `rusp build`, an app's `.exe` | builds (`bin\myapp.exe`, `build\myapp-dev.exe`) |
+| serving | one process, its event loops on threads, under a supervisor that restarts it (below) |
+| worker processes, elastic workers, zero-downtime reload | not yet (the design is below) |
+| `windows-x86_64` release assets | `script/release_windows.sh` (Spinel and SQLite; checked to load only Windows' own DLLs) |
+
+`rusp server` without Fluxpinel (Windows only): the app is compiled as a
+development build (`rusp build --dev`, incremental) and run; a saved
+change rebuilds it and the new binary replaces the running one, and a
+change that does not build leaves the previous one serving. `rusp
+db:migrate` and the other commands that run the app use the same build.
+Slower per change than the interpreter, the same app.
+
+### The server process and its supervisor
+
+Without `fork`, a production binary on Windows (`bin\myapp.exe`, with
+`RUSP_WORKERS` unset or above 0) is a supervisor
+(`lib/rusp/server/windows.rb`, loaded only by a Windows build): it starts
+the same program again as the server (`RUSP_WORKERS=0`, its own command
+line, in its own process group and in a job object that ends it if the
+supervisor ends), and when the server exits abnormally restarts it with
+the POSIX supervisor's rule: at once, backing off from 100 ms to 5 s while
+it keeps dying within a second of starting, at most `RUSP_MAX_RESTARTS`
+restarts within `RUSP_MAX_RESTARTS_WITHIN_S`, then `RUSP_GROUP_COOLDOWN_S`
+down before it is tried again. Ctrl-C, Ctrl-Break and closing the console
+reach the supervisor, which passes them on as Ctrl-Break, the server's
+graceful stop (in-flight requests get `RUSP_SHUTDOWN_GRACE_MS`), and ends
+it if it has not stopped 2 s after that. `RUSP_WORKERS` above 0 becomes
+the server's event loops (`RUSP_THREADS`) unless those are set.
+`RUSP_WORKERS=0` serves in the started process, unsupervised, as on POSIX.
+On Windows `SIGHUP` (the console's close) and `SIGBREAK` stop the server;
+there is no reload.
 
 ### Spinel and Fluxpinel on Windows
 
@@ -75,7 +102,7 @@ it already answers, Rusp's `lib/rusp/win32/` headers otherwise):
 | POSIX | where | Windows |
 |---|---|---|
 | `fork` of the booted master into workers (copy-on-write) | `lib/rusp.rb` (`Rusp.run`), `server/supervision.rb` (`rusp_sv_fork`) | no `fork`. Step 1: one process (`RUSP_WORKERS=0`), with `RUSP_THREADS` event loops on Spinel's threads for the cores. Step 2: workers are the same `.exe` started again with a role (below) |
-| `fork` in a test or a child task | `record/adapters/sqlite.rb`, `security/rate_limit.rb`, `controller/web.rb`, `cable/cable.rb`, `telemetry/native.rb`, `integrations/redis/redis.rb`, `cli/rusp.rb` | Spinel's `fork` answers `ENOSYS`; each caller already treats a failed fork as "no child" |
+| `fork` in a test or a child task | `record/adapters/sqlite.rb`, `security/rate_limit.rb`, `controller/web.rb`, `cable/cable.rb`, `telemetry/native.rb`, `integrations/redis/redis.rb`, `cli/rusp.rb` | Spinel's `fork` answers `ENOSYS`: the one-process server never reaches these; each is to be checked on Windows as its feature is (a forked SQLite setup child, the job runner's process) |
 | `waitpid`, `WIFEXITED`, `WIFSIGNALED` | `server/supervision.rb` | process handles: `WaitForMultipleObjects`, or the job object's completion port; the exit code stands in for the signal |
 | `execv` of the new binary (zero-downtime reload) | `server/supervision.rb` | no `exec` that keeps the pid: the master starts the new `.exe`, hands it the listener, drains |
 | `setsid`, process groups | `server/supervision.rb` | a job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`: no child outlives the master |
@@ -160,10 +187,10 @@ _WIN32` in C that both compile, or in headers only a Windows build reads
 
 ### Step 1: one process
 
-`bin\myapp.exe` serves as `RUSP_WORKERS=0` does on POSIX: one process, its
-event loops on Spinel's threads (`RUSP_THREADS`). On Windows the default
-worker count is 0 and a positive one is refused at boot with a message
-until step 2; elastic is off. Ctrl-C stops gracefully.
+The server serves as `RUSP_WORKERS=0` does on POSIX: one process, its
+event loops on Spinel's threads (`RUSP_THREADS`), elastic off, under the
+supervisor above (crash recovery, graceful stop on the console's events).
+This is what 0.1.0.alpha4 ships on Windows.
 
 ### Step 2: worker processes without fork
 

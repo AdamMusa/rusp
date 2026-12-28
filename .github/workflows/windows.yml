@@ -214,6 +214,14 @@ jobs:
           tail -30 "$LOGS/fluxpinel.log"
           for f in fluxpinel/build/*.log; do [ -f "$f" ] && { echo "== $f"; tail -80 "$f"; cp "$f" "$LOGS/fluxpinel-$(basename "$f")"; }; done
           exit 1
+      - name: "The windows-x86_64 release assets (script/release_windows.sh, as release.yml runs it)"
+        id: assets
+        continue-on-error: true
+        env:
+          RUSP_RELEASE_UNCHECKED: "1" # (a dry run: the pin need not be tagged on the fork yet)
+        run: |
+          RUSP_RELEASE_WORK="$PWD/$W" sh script/release_windows.sh pkg > "$W/logs/assets.log" 2>&1 || { tail -60 "$W/logs/assets.log"; exit 1; }
+          tail -15 "$W/logs/assets.log"
       - name: The rusp command (cli/build.sh, with Rusp's SQLite)
         run: |
           mkdir -p "$W/logs"
@@ -251,6 +259,18 @@ jobs:
           sleep 1
           echo "== the server's log"
           tail -60 "$LOGS/hello-serve.log"
+          if [ -z "$ok" ]; then
+            # a --debug build names each frame of an exception's backtrace
+            cd ..
+            "$SPINEL" "$W/hello.exe.main.rb" --debug "--cc=gcc -I$(cygpath -m "$PWD/lib/rusp/win32")" -o "$W/hello-debug.exe" > "$LOGS/hello-debug-build.log" 2>&1 || tail -30 "$LOGS/hello-debug-build.log"
+            (cd "$W" && PORT=3998 RUSP_WORKERS=0 ./hello-debug.exe > "$LOGS/hello-debug.log" 2>&1 &)
+            sleep 5
+            curl -sS -m 5 http://127.0.0.1:3998/ || true
+            sleep 1
+            echo "== the --debug build's log"
+            cat "$LOGS/hello-debug.log"
+            taskkill //F //IM hello-debug.exe > /dev/null 2>&1 || true
+          fi
           [ -n "$ok" ]
       - name: "rusp new, scaffold, db:migrate, build, serve (/, /up, /posts)"
         id: app
@@ -274,13 +294,25 @@ jobs:
           for path in / /up /posts; do
             printf '%s -> ' "$path"; curl -sS -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:3996$path" | tee -a "$LOGS/demo-codes.txt"
           done
+          # the supervisor restarts a server process that dies
+          winpid="$(cat /proc/$pid/winpid)"
+          child="$(powershell -NoProfile -Command "(Get-CimInstance Win32_Process -Filter 'ParentProcessId=$winpid').ProcessId" | tr -d '\r' | head -1)"
+          echo "supervisor $winpid, server $child"
+          if [ -n "$child" ]; then
+            taskkill //F //PID "$child" || true
+            back=""
+            for i in $(seq 1 30); do sleep 1; curl -fsS -o /dev/null http://127.0.0.1:3996/up 2>/dev/null && { back=1; break; }; done
+            [ -n "$back" ] && echo "restarted after a crash: GET /up 200" || { echo "not restarted"; echo 500 >> "$LOGS/demo-codes.txt"; }
+          else
+            echo "no server process under the supervisor"; echo 500 >> "$LOGS/demo-codes.txt"
+          fi
           kill "$pid" 2>/dev/null || true
           sleep 1
           tail -60 "$LOGS/demo-serve.log"
           [ -n "$ok" ] && ! grep -qv '^200$' "$LOGS/demo-codes.txt"
       - name: rusp server (the development server)
         id: dev
-        if: steps.fluxpinel.outcome == 'success' && steps.app.outcome == 'success'
+        if: steps.app.outcome == 'success'
         continue-on-error: true
         run: |
           LOGS="$PWD/$W/logs"
@@ -313,6 +345,7 @@ jobs:
             echo "| step | outcome |"
             echo "|---|---|"
             echo "| Fluxpinel | ${{ steps.fluxpinel.outcome }} |"
+            echo "| release assets | ${{ steps.assets.outcome }} |"
             echo "| hello built and served | ${{ steps.hello.outcome }} |"
             echo "| rusp new, build, serve | ${{ steps.app.outcome }} |"
             echo "| rusp server | ${{ steps.dev.outcome }} |"
@@ -323,5 +356,7 @@ jobs:
         if: always()
         with:
           name: native-logs
-          path: _windows/logs
+          path: |
+            _windows/logs
+            pkg/*.json
           if-no-files-found: ignore
