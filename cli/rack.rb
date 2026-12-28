@@ -31,19 +31,34 @@ module RuspCLI
   # [the chain, outermost first: [class, arguments]], and the notes.
   #: (Array[String]) -> Array[untyped]
   def self.rack_chain(files)
-    chain = [["", "", ""]].first(0)
+    chain = [["", "", "", ""]].first(0)
     notes = [""].first(0)
     files.each do |f|
       next unless File.file?(f)
-      File.read(f).each_line.with_index do |raw, i|
+      lines = File.read(f).lines
+      lines.each_with_index do |raw, i|
         code = gen_strip_comment(raw.chomp)
-        m = code.match(/\A\s*(?:[\w:]+\.)*(?:config|middleware_stack|app)\.middleware\.(use|unshift|insert_before|insert_after|insert|delete|swap)\b\s*\(?\s*(.*?)\s*\)?\s*\z/)
+        m = code.match(/\A\s*(?:[\w:]+\.)*(?:config|middleware_stack|app)\.(?:app_)?middleware\.(use|unshift|insert_before|insert_after|insert|delete|swap)\b\s*\(?\s*(.*?)\s*\)?\s*\z/)
         next unless m
         verb = m[1].to_s
         args = gems_split_args(m[2].to_s.sub(/\s*(do|\{).*\z/, ""))
-        if code.match?(/\b(do|\{)\s*(\|[^|]*\|)?\s*\z|\{.*\}\s*\z/) && (verb == "use" || verb == "unshift")
-          notes << "#{f}:#{i + 1}: a middleware given a block is not compiled (Rack middleware: cli/rack.rb)"
-          next
+        # a block the middleware's constructor is given (Klass.new(app, ...) { |config| ... }):
+        # the lines up to its `end`, or the braces' body on the line
+        block = ""
+        if (bm = code.match(/\bdo\s*(\|[^|]*\|)?\s*\z/))
+          ind = code.length - code.lstrip.length
+          body = +""
+          j = i + 1
+          while j < lines.size
+            l = lines[j].to_s
+            lc = gen_strip_comment(l.chomp)
+            break if lc.strip == "end" && (lc.length - lc.lstrip.length) <= ind
+            body << l
+            j += 1
+          end
+          block = " do #{bm[1]}\n#{body}      end"
+        elsif (bm = code.match(/\{\s*(\|[^|]*\|)?(.*)\}\s*\z/))
+          block = " { #{bm[1]} #{bm[2].to_s.strip} }"
         end
         klass = verb.start_with?("insert") || verb == "swap" ? args[1].to_s : args[0].to_s
         rest = verb.start_with?("insert") || verb == "swap" ? args[2..].to_a : args[1..].to_a
@@ -54,7 +69,7 @@ module RuspCLI
         klass = klass.delete_prefix("::")
         # (config/environments/<env>.rb: only in that environment, as the binary runs)
         envm = f.match(/config\/environments\/(\w+)\.rb\z/)
-        entry = [klass, rest.join(", "), envm.nil? ? "" : envm[1].to_s]
+        entry = [klass, rest.join(", "), envm.nil? ? "" : envm[1].to_s, block]
         anchor = args[0].to_s.delete_prefix("::")
         at = chain.index { |e| e[0] == anchor }
         case verb
@@ -92,7 +107,12 @@ module RuspCLI
     chain.reverse_each do |e|
       a = e[1].to_s
       guard = e[2].to_s.empty? ? "" : " if Rusp.env.name == #{e[2].to_s.dump}"
-      code << "      app = #{e[0]}.new(app#{a.empty? ? "" : ", " + a})#{guard}\n"
+      blk = e[3].to_s
+      if blk.empty?
+        code << "      app = #{e[0]}.new(app#{a.empty? ? "" : ", " + a})#{guard}\n"
+      else
+        code << "      app = #{e[0]}.new(app#{a.empty? ? "" : ", " + a})#{blk}#{guard}\n"
+      end
     end
     code << "      app\n    end\n\n    def self.app\n      @app ||= build(RackApp.new)\n    end\n  end\nend\n"
     code
