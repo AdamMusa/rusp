@@ -284,6 +284,7 @@ module RuspCLI
     # the top-level names each file of the program declares (a guarded
     # require's constant: lower_guarded_requires)
     $rusp_cli_decl_files = [["", ""]].first(0)
+    $rusp_cli_named_classes = [""].first(0)
     decl_sources = [""].first(0)
     found.each do |g|
       next if g.bundled || g.dir.empty?
@@ -299,7 +300,9 @@ module RuspCLI
     Dir.glob("*.rb").each { |f| decl_sources << f }
     decl_sources.each do |f|
       next unless File.file?(f)
-      File.read(f).scan(/^(?:module|class)\s+(?:::)?([A-Z]\w*)/).each { |m| $rusp_cli_decl_files << [m[0].to_s, File.expand_path(f)] }
+      text = File.read(f)
+      text.scan(/^(?:module|class)\s+(?:::)?([A-Z]\w*)/).each { |m| $rusp_cli_decl_files << [m[0].to_s, File.expand_path(f)] }
+      text.scan(NAMED_DEFINE).each { |m| $rusp_cli_named_classes << m[0].to_s.split("::").last.to_s unless $rusp_cli_named_classes.include?(m[0].to_s.split("::").last.to_s) }
     end
     found.each do |g|
       next if g.bundled || g.dir.empty?
@@ -319,6 +322,10 @@ module RuspCLI
         blocks = lower_openssl(blocks) if ossl
         blocks = lower_class_settings(blocks)
         blocks = lower_guarded_requires(blocks, roots) if blocks.include?("if defined?(")
+        blocks = lower_named_methods(blocks) unless $rusp_cli_named_classes.empty?
+        # (`include Rails.application.routes.url_helpers` in a controller: the
+        # app's route helpers are already every controller's methods)
+        blocks = blocks.gsub(/^(\s*)include\s+Rails\.application\.routes\.(url_helpers|mounted_helpers)\s*$/) { "#{$1}nil # (the app's route helpers: Rusp::Controller's own)" } if blocks.include?("application.routes.")
         # (`Mod.send(:autoload, name, path)`: the public method called by name.
         # A send naming autoload makes Spinel take every autoload call of the
         # program as possibly the program's own method, and refuse it)
@@ -480,6 +487,36 @@ module RuspCLI
       end
     end
     $rusp_cli_class_settings = out
+  end
+
+  # Methods a class is given by a name computed at run time and called by
+  # that name: `K.send :define_method, name, &block` (with `K.method_defined?
+  # name` / `K.send :remove_method, name` around it), then, in K,
+  # `respond_to?(name) ? send(name, x) : fallback(x)`. Spinel defines methods
+  # by literal names only: the blocks are K's table by name instead
+  # (K::RUSP_NAMED_METHODS), the call runs the block on the instance.
+  NAMED_DEFINE = /\b([A-Z][\w:]*)\.send\s*\(?\s*:define_method\s*,\s*[a-z_]\w*\s*,\s*&[a-z_]\w*/
+  $rusp_cli_named_classes = [""].first(0)
+
+  #: (String) -> String
+  def self.lower_named_methods(src)
+    out = src
+    $rusp_cli_named_classes.each do |leaf|
+      k = "(?:[A-Z]\\w*::)*" + leaf
+      out = out.gsub(Regexp.new("\\b(" + k + ")\\.send\\s*\\(?\\s*:define_method\\s*,\\s*([a-z_]\\w*)\\s*,\\s*&([a-z_]\\w*)[ \\t]*\\)?")) { "#{$1}::RUSP_NAMED_METHODS[#{$2}.to_s] = #{$3}" }
+      out = out.gsub(Regexp.new("\\b(" + k + ")\\.method_defined\\?\\s*\\(?\\s*([a-z_]\\w*)[ \\t]*\\)?")) { "#{$1}::RUSP_NAMED_METHODS.key?(#{$2}.to_s)" }
+      out = out.gsub(Regexp.new("\\b(" + k + ")\\.send\\s*\\(?\\s*:remove_method\\s*,\\s*([a-z_]\\w*)[ \\t]*\\)?")) { "#{$1}::RUSP_NAMED_METHODS.delete(#{$2}.to_s)" }
+      m = out.match(Regexp.new("^(\\s*)class\\s+" + leaf + "\\b[^\\n]*\\n"))
+      next if m.nil?
+      # (K itself: the table, and its calls by a computed name)
+      ind = m[1].to_s
+      head = out[0, m.end(0)].to_s
+      body = out[m.end(0)..].to_s
+      body = body.gsub(/(?<![\w.])respond_to\?\(\s*([a-z_]\w*)\s*\)/) { "RUSP_NAMED_METHODS.key?(#{$1}.to_s)" }
+      body = body.gsub(/(?<![\w.])send\(\s*([a-z_]\w*)\s*,\s*([^()]*?)\)/) { "instance_exec(#{$2}, &RUSP_NAMED_METHODS[#{$1}.to_s])" }
+      out = head + ind + "  RUSP_NAMED_METHODS = {} #: Hash[String, Proc]\n\n" + body
+    end
+    out
   end
 
   # `require "x/adapters/data_mapper" if defined?(DataMapper::Resource)`:
@@ -803,5 +840,214 @@ module RuspCLI
   #: (String) -> String
   def self.cb_key(file)
     Rusp::Digest::SHA256.hexdigest(file.sub(/\A#{Regexp.escape(Dir.pwd)}\//, ""))[0, 6]
+  end
+
+  # ---- routing macros a gem adds to the router --------------------------------
+  #
+  # `devise_for :users, path: "accounts"` in config/routes.rb: the macro the
+  # authentication gem adds to the router builds its routes at boot from the
+  # model's module list, through names it computes. The build reads the same
+  # facts -- the model's `<macro> :mod, ...` list, the gem's module table
+  # (`add_module :name, controller: :c, route: { kind: ... }`), the call's
+  # literal options -- and writes build/route_macros.rb: the macro on
+  # Rusp::Router with each resource's routes as literal route calls, the
+  # gem's own add_mapping with the call's options, and a constraint that
+  # puts the resource's mapping in the request's env (as the gem's scope
+  # does). The scopes (singular names) are kept for the session lowering.
+  $rusp_cli_auth_scopes = [""].first(0)
+
+  # The option `key: "text"` of an options source ("" when absent).
+  #: (String, String) -> String
+  def self.macro_opt(src, key)
+    m = src.match(Regexp.new("(?<![\\w])" + key + ":\\s*(?:[\"']([^\"']*)[\"']|:(\\w+))"))
+    return "" if m.nil?
+    m[1].nil? ? m[2].to_s : m[1].to_s
+  end
+
+  # The option `key: :a` / `key: [:a, :b]` as names.
+  #: (String, String) -> Array[String]
+  def self.macro_opt_list(src, key)
+    out = [""].first(0)
+    m = src.match(Regexp.new("(?<![\\w])" + key + ":\\s*(?::(\\w+)|\\[([^\\]]*)\\])"))
+    return out if m.nil?
+    if m[1].nil?
+      m[2].to_s.scan(/:(\w+)/).each { |x| out << x[0].to_s }
+    else
+      out << m[1].to_s
+    end
+    out
+  end
+
+  # The option `key: { a: "x", b: "y" }` as pairs.
+  #: (String, String) -> Hash[String, String]
+  def self.macro_opt_pairs(src, key)
+    out = { "" => "" }
+    out.delete("")
+    m = src.match(Regexp.new("(?<![\\w])" + key + ":\\s*\\{([^}]*)\\}"))
+    return out if m.nil?
+    m[1].to_s.scan(/(\w+):\s*["']([^"']*)["']/).each { |x| out[x[0].to_s] = x[1].to_s }
+    out
+  end
+
+  # Each statement of src that starts with `word ` (continued while a line
+  # ends with a comma), comments dropped.
+  #: (String, String) -> Array[String]
+  def self.macro_statements(src, word)
+    out = [""].first(0)
+    cur = ""
+    open = false
+    src.lines.each do |l|
+      t = gen_strip_comment(l.chomp).strip
+      if open
+        cur = cur + " " + t
+      elsif t.start_with?(word + " ") || t.start_with?(word + "(")
+        cur = t
+        open = true
+      end
+      next unless open
+      next if cur.end_with?(",")
+      out << cur
+      open = false
+    end
+    out
+  end
+
+  # A path segment of the macro's resource: path_names: renames it.
+  #: (Hash[String, String], String) -> String
+  def self.macro_seg(pn, key)
+    v = pn[key]
+    v.nil? ? key : v
+  end
+
+  # The gem's module table, in its order: [module, controller, route kind].
+  #: (String) -> Array[Array[String]]
+  def self.auth_module_table(gem_dir)
+    out = [["", "", ""]].first(0)
+    f = File.join(gem_dir, "lib", File.basename(gem_dir).sub(/-[\d.]+\z/, ""), "modules.rb")
+    return out unless File.file?(f)
+    File.read(f).lines.each do |l|
+      m = l.match(/\badd_module\s+:(\w+)(.*)$/)
+      next if m.nil?
+      rest = m[2].to_s
+      c = rest.match(/controller:\s*:(\w+)/)
+      r = rest.match(/route:\s*(?:\{\s*(\w+):|:(\w+))/)
+      kind = r.nil? ? "" : (r[1].nil? ? r[2].to_s : r[1].to_s)
+      out << [m[1].to_s, c.nil? ? "" : c[1].to_s, kind]
+    end
+    out
+  end
+
+  #: (Array[GemFound], String) -> String
+  def self.route_macros_code(found, root)
+    $rusp_cli_auth_scopes = [""].first(0)
+    routes = File.join(root, "config/routes.rb")
+    return "" unless File.file?(routes)
+    rsrc = File.read(routes)
+    return "" unless rsrc.match?(/^\s*devise_for\b/)
+    gem = found.find { |g| g.name == "devise" && !g.dir.empty? }
+    return "" if gem.nil?
+    table = auth_module_table(gem.dir)
+    return "" if table.empty?
+    out = +"# Generated by `rusp build` from config/routes.rb and the models. Do not edit.\n"
+    out << "module Rusp\n"
+    out << "  # (the resource's mapping in the request's env, as the macro's scope puts it)\n"
+    out << "  class AuthMappingConstraint < RouteConstraint\n"
+    out << "    def initialize(name)\n      @name = name\n    end\n\n"
+    out << "    def matches?(request)\n      request.env[\"devise.mapping\"] = Devise.mappings[@name]\n      true\n    end\n\n"
+    out << "    def describe\n      \"mapping \#{@name}\"\n    end\n  end\n\n"
+    out << "  class Router\n"
+    out << "    def devise_for(*resources, **options)\n"
+    out << "      resources.each do |r|\n"
+    out << "        n = r.to_s\n"
+    via_default = ""
+    Dir.glob(File.join(root, "config/initializers/*.rb")).sort.each do |f|
+      v = File.read(f).match(/^\s*\w+\.sign_out_via\s*=\s*:(\w+)/)
+      via_default = v[1].to_s unless v.nil?
+    end
+    via_default = "delete" if via_default.empty?
+    macro_statements(rsrc, "devise_for").each do |st|
+      body = st.sub(/\Adevise_for\s*\(?\s*/, "").sub(/\)\s*\z/, "")
+      names = [""].first(0)
+      rest = body
+      loop do
+        m = rest.match(/\A:(\w+)\s*,?\s*/)
+        break if m.nil?
+        names << m[1].to_s
+        rest = rest[m[0].length..].to_s
+      end
+      opts = rest.strip
+      names.each do |name|
+        cls = macro_opt(opts, "class_name")
+        cls = camelize(singularize(name)) if cls.empty?
+        sing = macro_opt(opts, "singular")
+        sing = singularize(name) if sing.empty?
+        path = macro_opt(opts, "path")
+        path = name if path.empty?
+        mod = macro_opt(opts, "module")
+        mod = "devise" if mod.empty?
+        via = macro_opt(opts, "sign_out_via")
+        via = via_default if via.empty?
+        pn = macro_opt_pairs(opts, "path_names")
+        ctrls = macro_opt_pairs(opts, "controllers")
+        skip = macro_opt_list(opts, "skip").map { |x| singularize(x) }
+        only = macro_opt_list(opts, "only").map { |x| singularize(x) }
+        model = File.join(root, "app/models", underscore(cls) + ".rb")
+        mods = [""].first(0)
+        if File.file?(model)
+          macro_statements(File.read(model), "devise").each { |d| d.scan(/(?<![\w:]):(\w+)/).each { |x| mods << x[0].to_s } }
+        end
+        kinds = [["", ""]].first(0) # [route kind, controller key]
+        table.each do |t|
+          next unless mods.include?(t[0]) && !t[2].empty?
+          next if kinds.any? { |k| k[0] == t[2] }
+          next if skip.include?("all") || skip.include?(t[2])
+          next if !only.empty? && !only.include?(t[2])
+          kinds << [t[2], t[1]]
+        end
+        $rusp_cli_auth_scopes << sing unless $rusp_cli_auth_scopes.include?(sing)
+        out << "        if n == #{name.dump}\n"
+        out << "          Devise.add_mapping(:#{name}, {#{opts}})\n"
+        out << "          constraints(AuthMappingConstraint.new(:#{sing})) do\n"
+        base = "/" + path
+        kinds.each do |k|
+          ctrl = ctrls[k[1]]
+          ctrl = "#{mod}/#{k[1]}" if ctrl.nil?
+          case k[0]
+          when "session"
+            si = base + "/" + macro_seg(pn, "sign_in")
+            out << "            get #{si.dump}, to: #{(ctrl + "#new").dump}, as: #{"new_#{sing}_session".dump}\n"
+            out << "            post #{si.dump}, to: #{(ctrl + "#create").dump}, as: #{"#{sing}_session".dump}\n"
+            out << "            match #{(base + "/" + macro_seg(pn, "sign_out")).dump}, to: #{(ctrl + "#destroy").dump}, via: [:#{via}], as: #{"destroy_#{sing}_session".dump}\n"
+          when "password", "confirmation", "unlock"
+            b = base + "/" + macro_seg(pn, k[0])
+            out << "            get #{(b + "/new").dump}, to: #{(ctrl + "#new").dump}, as: #{"new_#{sing}_#{k[0]}".dump}\n"
+            if k[0] == "password"
+              out << "            get #{(b + "/edit").dump}, to: #{(ctrl + "#edit").dump}, as: #{"edit_#{sing}_password".dump}\n"
+              out << "            patch #{b.dump}, to: #{(ctrl + "#update").dump}, as: #{"#{sing}_password".dump}\n"
+              out << "            put #{b.dump}, to: #{(ctrl + "#update").dump}\n"
+              out << "            post #{b.dump}, to: #{(ctrl + "#create").dump}\n"
+            else
+              out << "            get #{b.dump}, to: #{(ctrl + "#show").dump}, as: #{"#{sing}_#{k[0]}".dump}\n"
+              out << "            post #{b.dump}, to: #{(ctrl + "#create").dump}\n"
+            end
+          when "registration"
+            r = pn["registration"]
+            b = r.nil? || r.empty? ? base : base + "/" + r
+            out << "            get #{(b + "/" + macro_seg(pn, "cancel")).dump}, to: #{(ctrl + "#cancel").dump}, as: #{"cancel_#{sing}_registration".dump}\n"
+            out << "            get #{(b + "/" + macro_seg(pn, "sign_up")).dump}, to: #{(ctrl + "#new").dump}, as: #{"new_#{sing}_registration".dump}\n"
+            out << "            get #{(b + "/" + macro_seg(pn, "edit")).dump}, to: #{(ctrl + "#edit").dump}, as: #{"edit_#{sing}_registration".dump}\n"
+            out << "            patch #{b.dump}, to: #{(ctrl + "#update").dump}, as: #{"#{sing}_registration".dump}\n"
+            out << "            put #{b.dump}, to: #{(ctrl + "#update").dump}\n"
+            out << "            delete #{b.dump}, to: #{(ctrl + "#destroy").dump}\n"
+            out << "            post #{b.dump}, to: #{(ctrl + "#create").dump}\n"
+          else
+            status("warning", "#{name}: the #{k[0]} routes of the routing macro are not generated (add them to config/routes.rb)")
+          end
+        end
+        out << "          end\n        end\n"
+      end
+    end
+    out << "      end\n      nil\n    end\n  end\nend\n"
+    out
   end
 end

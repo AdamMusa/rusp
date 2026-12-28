@@ -257,12 +257,35 @@ module Rusp
     end
   end
 
+  # The request's Rack env, the one its middleware wrote to (a key a
+  # middleware sets, read by the controller through request.env).
+  $rusp_rack_env = nil
+  $rusp_rack_env_request = nil
+
+  #: (Rusp::Request) -> Rusp::RackEnv
+  def self.rack_env(request)
+    e = $rusp_rack_env
+    return e if !e.nil? && $rusp_rack_env_request.equal?(request)
+    e = RackEnv.new(request)
+    $rusp_rack_env = e
+    $rusp_rack_env_request = request
+    e
+  end
+
+  class Request
+    def env
+      Rusp.rack_env(self)
+    end
+  end
+
   # One request through the Rack chain (App#call, above).
   #: (Rusp::Request) -> Rusp::Response
   def self.rack_dispatch(request)
     $rusp_rack_session = nil
     $rusp_rack_session_request = nil
-    triple = RackStack.app.call(RackEnv.new(request))
+    $rusp_rack_env = nil
+    $rusp_rack_env_request = nil
+    triple = RackStack.app.call(Rusp.rack_env(request))
     response = Rusp.rack_response(triple)
     s = $rusp_rack_session
     if !s.nil? && $rusp_rack_session_request.equal?(request) && s.dirty?

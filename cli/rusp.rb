@@ -4592,6 +4592,11 @@ module RuspCLI
       end
     end
     m << "require_relative #{File.join(root, "build/schema").dump}\n" if uses_db && File.exist?("build/schema.rb")
+    macros = route_macros_code($rusp_cli_gem_found, root) # a gem's routing macro, named at build time (cli/lowering.rb)
+    unless macros.empty?
+      File.write("build/route_macros.rb", macros)
+      m << "require_relative #{File.join(root, "build/route_macros").dump}\n"
+    end
     (["config/routes.rb"] + app_routes_files).each { |f| m << "require_relative #{File.join(root, f.delete_suffix(".rb")).dump}\n" } # (other app folders' routes after the app's)
     m << "require_relative #{File.join(root, "build/credentials").dump}\n" if compile_credentials
     if uses_db

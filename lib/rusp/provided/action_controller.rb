@@ -54,6 +54,17 @@ module ActionController
     end
   end
 
+  # The bare controller base: Rusp::Controller, as Base is.
+  Metal = Rusp::Controller
+
+  # Mixins a controller includes for what Rusp::Controller already has
+  # (url_for and the route helpers, redirect_to).
+  module UrlFor
+  end
+
+  module Redirecting
+  end
+
   class Parameters < Hash
   end
 
@@ -123,4 +134,7 @@ module ActionDispatch
 end
 
 module AbstractController
+  # (the before/after/around_action chain: Rusp::Controller's own)
+  module Callbacks
+  end
 end

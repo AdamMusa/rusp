@@ -2046,6 +2046,9 @@ module RuspCLI
     # (gems on the provided API find the framework loaded, as in the apps
     # they were written for: a guarded `require "x/railtie"`)
     lines << "require \"rails\"\n" << gems_options_code(found, gems_app_sources(root)) if gems_rails_provided?(found)
+    # (the framework the provided API stands for loads erb: a gem written for
+    # it uses ERB::Util without requiring it)
+    lines << "require \"erb\"\n" if gems_rails_provided?(found) && gem_files.any? { |f| File.read(f).match?(/\bERB(?:::|\.)/) }
     found.each do |g|
       r = gems_autorequire(g)
       lines << "require #{r.dump}\n" unless r.empty?
