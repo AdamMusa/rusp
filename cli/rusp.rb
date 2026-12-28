@@ -7151,7 +7151,9 @@ module RuspCLI
   def self.run_lint(args)
     gem_dir = gems_dev_tool("rusp_linter")
     die("rusp lint is the rusp_linter gem's: #{gems_dev_hint("rusp_linter")}") if gem_dir.empty?
-    exec("ruby", File.join(gem_dir, "lint.rb"), *args)
+    # (this Ruby, waited for: the command's time is said when it ends)
+    system(RbConfig.ruby, File.join(gem_dir, "lint.rb"), *args)
+    exit($?.exitstatus || 1)
   end
 
   # ---- rusp lsp: the language server (the rusp_lsp development gem) ---------------
