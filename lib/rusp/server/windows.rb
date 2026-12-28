@@ -108,27 +108,27 @@ module Rusp
 
     # Supervises the server until it stops: the exit status.
     def self.run(cfg)
-      return 1 if rusp_ws_init != 0
+      return 1 if WindowsSupervisor.rusp_ws_init != 0
       w = ENV["RUSP_WORKERS"].to_s
       # workers asked for become the server's event loops
-      rusp_ws_setenv("RUSP_THREADS", w) if !w.empty? && w.to_i > 0 && ENV["RUSP_THREADS"].to_s.empty?
-      rusp_ws_setenv("RUSP_WORKERS", "0")
-      maxr = env_int("RUSP_MAX_RESTARTS", 5)
-      within = env_int("RUSP_MAX_RESTARTS_WITHIN_S", 10) * 1000
-      cooldown = env_int("RUSP_GROUP_COOLDOWN_S", 10) * 1000
-      grace = env_int("RUSP_SHUTDOWN_GRACE_MS", 10000) + 2000
+      WindowsSupervisor.rusp_ws_setenv("RUSP_THREADS", w) if !w.empty? && w.to_i > 0 && ENV["RUSP_THREADS"].to_s.empty?
+      WindowsSupervisor.rusp_ws_setenv("RUSP_WORKERS", "0")
+      maxr = WindowsSupervisor.env_int("RUSP_MAX_RESTARTS", 5)
+      within = WindowsSupervisor.env_int("RUSP_MAX_RESTARTS_WITHIN_S", 10) * 1000
+      cooldown = WindowsSupervisor.env_int("RUSP_GROUP_COOLDOWN_S", 10) * 1000
+      grace = WindowsSupervisor.env_int("RUSP_SHUTDOWN_GRACE_MS", 10000) + 2000
       Rusp.log("supervising the server process (Windows: one process, #{cfg.threads > 0 ? cfg.threads : Native.rusp_ncpu} event loop(s); restarted if it crashes)")
       backoff = 50
       recent = [0].first(0)
       while true
-        started = rusp_ws_now_ms
-        code = rusp_ws_run(grace)
+        started = WindowsSupervisor.rusp_ws_now_ms
+        code = WindowsSupervisor.rusp_ws_run(grace)
         return 0 if code == -1 || code == 0 # stopped
         if code == -2
           Rusp.log("could not start the server process")
           return 1
         end
-        now = rusp_ws_now_ms
+        now = WindowsSupervisor.rusp_ws_now_ms
         recent = recent.select { |t| now - t < within }
         recent << now
         backoff = now - started < 1000 ? (backoff * 2 < 5000 ? backoff * 2 : 5000) : 0
@@ -136,10 +136,10 @@ module Rusp
           Rusp.log("the server process exited (status #{code}) #{recent.length} times within #{within / 1000}s; retrying in #{cooldown / 1000}s")
           recent = [0].first(0)
           backoff = 50
-          return 0 if rusp_ws_sleep(cooldown) == 1
+          return 0 if WindowsSupervisor.rusp_ws_sleep(cooldown) == 1
         else
           Rusp.log("the server process exited (status #{code}); restarting#{backoff > 0 ? " in #{backoff} ms" : ""}")
-          return 0 if backoff > 0 && rusp_ws_sleep(backoff) == 1
+          return 0 if backoff > 0 && WindowsSupervisor.rusp_ws_sleep(backoff) == 1
           backoff = 50 if backoff == 0
         end
       end

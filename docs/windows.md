@@ -158,9 +158,9 @@ it already answers, Rusp's `lib/rusp/win32/` headers otherwise):
 |---|---|---|
 | executables without an extension (`bin/myapp`, `build/<app>-dev`, `bin/rusp`) | `cli/rusp.rb`, `exe/rusp` | `.exe`: one helper names them |
 | `/proc/self/statm`, `/proc/<pid>/stat`, `mach_task_info` | `server/memory.rb`, `telemetry/native.rb` | `GetProcessMemoryInfo`, `GetProcessTimes` (Spinel's `getrusage` reads them) |
-| `uname`, `getloadavg` | `telemetry/native.rb`, `cli/rusp.rb` | `lib/rusp/win32/sys/utsname.h` (the system, host and architecture), `lib/rusp/win32/stdlib.h` (`getloadavg` answers -1) |
+| `uname`, `getloadavg` | `telemetry/native.rb`, `cli/rusp.rb` | `lib/rusp/win32/sys/utsname.h` (the system, host and architecture), `lib/rusp/win32/rusp_win32.h` (`getloadavg` answers -1) |
 | `getrandom`, `arc4random_buf` | `crypto/secure_random.rb`, `security/rate_limit.rb` | `lib/rusp/win32/sys/random.h`: Spinel's `getentropy`, which is `BCryptGenRandom` |
-| `CLOCK_MONOTONIC_RAW` | `server/elastic.rb` | `lib/rusp/win32/time.h`: `CLOCK_MONOTONIC` |
+| `CLOCK_MONOTONIC_RAW` | `server/elastic.rb` | `lib/rusp/win32/rusp_win32.h`: `CLOCK_MONOTONIC` |
 | paths the command keeps (`RUSP_HOME`, `SPINEL`) | `cli/build.sh`, `exe/rusp` | Windows names, `C:/...` (MSYS2's `cygpath -m`), so a program that is not MSYS2's reads them |
 | the shell scripts (`cli/spinel_install.sh`, `vendor/sqlite/build.sh`) | `cli/`, `vendor/` | run by MSYS2's `sh` (RubyInstaller's Devkit has it); no exported `TMP` name |
 

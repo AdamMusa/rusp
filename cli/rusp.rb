@@ -4113,6 +4113,7 @@ module RuspCLI
       m << "RUSP_SPA = true\n" if spa_used?("")
       m << "RUSP_ERROR_PAGES = true\n" unless Dir.glob("public/{400,404,422,500}.html").empty?
     end
+    m << windows_headers
     m << "require_relative #{File.join(lib, "rusp/support/environment").dump}\n"
     has_config = compile_environments
     # the settings object only for apps with config files (or the alias names, which reopen it)
@@ -5314,6 +5315,16 @@ module RuspCLI
   #: (String) -> String
   def self.exe(path)
     windows_host? ? "#{path}.exe" : path
+  end
+
+  # Windows: Rusp's Windows headers for the C Fluxpinel compiles (an
+  # ffi_source's #include <sys/epoll.h>), as `rusp build` gives them to
+  # Spinel's compile (windows_cc); nothing elsewhere.
+  #: () -> String
+  def self.windows_headers
+    return "" unless windows_host?
+    dir = File.join(RUSP_HOME, "lib/rusp/win32")
+    "module RuspWindowsHeaders\n  ffi_cflags #{("-I" + dir + " -include " + File.join(dir, "rusp_win32.h")).dump}\nend\n"
   end
 
   # Windows: the server's supervisor (lib/rusp/server/windows.rb), loaded

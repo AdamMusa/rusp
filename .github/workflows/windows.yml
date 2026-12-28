@@ -360,7 +360,11 @@ jobs:
           rm -rf demo
           rusp new demo > "$LOGS/app.log" 2>&1 || { cat "$LOGS/app.log"; exit 1; }
           cd demo
-          { rusp generate scaffold Post title:string && rusp db:migrate && rusp build; } >> "$LOGS/app.log" 2>&1 || { tail -80 "$LOGS/app.log"; exit 1; }
+          { rusp generate scaffold Post title:string && rusp db:migrate && rusp build; } >> "$LOGS/app.log" 2>&1 || {
+            tail -80 "$LOGS/app.log"
+            # Fluxpinel's compile of an ffi_source, when one failed
+            for f in $(find ../../build/fluxpinel -name '*.log' 2>/dev/null); do echo "== $f"; tail -60 "$f"; done
+            exit 1; }
           ls -la bin
           PORT=3996 RUSP_ENV=production SECRET_KEY_BASE="$(printf '%064d' 0)" bin/demo > "$LOGS/demo-serve.log" 2>&1 &
           pid=$!

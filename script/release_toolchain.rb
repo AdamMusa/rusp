@@ -184,7 +184,7 @@ unless opts["no-spinel"]
     add.call("lib/#{c}")
   end
   # (build-time leftovers: objects, and the probe and generator programs, which nothing runs later)
-  keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/(.*\.(o|d)|link_test|bop_gen)\z}) }
+  keep.reject! { |name, _| name.match?(%r{\Afluxpinel/build/(.*\.(o|d)|link_test|bop_gen)(\.exe)?\z}) }
   repo_dir = Dir.mktmpdir("rusp-repo")
   repo_file = File.join(repo_dir, ".rusp-repository")
   File.write(repo_file, "#{REPO}\n")
