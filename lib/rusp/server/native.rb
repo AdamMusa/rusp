@@ -582,7 +582,10 @@ module Rusp
         /* The open descriptors as the kernel lists them: a loop up to the
            descriptor limit (65,536 under a load generator) took a syscall
            for each number. */
-      #if defined(__APPLE__)
+      #if defined(_WIN32)
+        (void)skip; /* (no fork: no process inherits them) */
+        return 0;
+      #elif defined(__APPLE__)
         int bytes = proc_pidinfo(getpid(), PROC_PIDLISTFDS, 0, NULL, 0);
         if (bytes > 0) {
           struct proc_fdinfo *list = malloc((size_t)bytes + sizeof(struct proc_fdinfo) * 16);
@@ -607,9 +610,11 @@ module Rusp
           return (intptr_t)h->nfds;
         }
       #endif
+      #ifndef _WIN32
         int top = getdtablesize();
         if (top > 4096) top = 4096;
         for (int fd = 3; fd < top; fd++) rusp_lm_fd_note(h, fd, skip);
+      #endif
         return (intptr_t)h->nfds;
       }
       intptr_t rusp_lm_nfds(void) { return rusp_lm_arena ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->nfds : 0; }
