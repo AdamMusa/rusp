@@ -208,7 +208,7 @@ class MinitestCompatTest < Minitest::Test
     out, st = rusp("test")
     assert st.success?, out
     assert_match(/Run options: --seed \d+/, out)
-    assert_match "16 runs, ", out # (13 of its own, 3 of the authentication rusp new adds)
+    assert_match "13 runs, ", out # (its own: it replaces test/, the authentication tests rusp new writes included)
     assert_match " 0 failures, 0 errors, 0 skips", out
   end
 
