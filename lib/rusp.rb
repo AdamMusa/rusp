@@ -91,6 +91,15 @@ module Rusp
     APP.router.draw(&block)
   end
 
+  # config/application.rb: Rusp.app_folders "components/*/app" -- more
+  # folders laid out like app/ (models/, controllers/, views/...): `rusp
+  # build` reads the literal globs and compiles their code with app/'s, and
+  # loads the config/routes.rb beside each. packs/*/app needs no line.
+  # Nothing happens at run time.
+  def self.app_folders(*globs)
+    nil
+  end
+
   # config/app.rb: Rusp.storage_service :gcs (or :disk, :s3, :azure...)
   # makes that service the default; `rusp build` compiles in the
   # integration that provides it. RUSP_STORAGE_SERVICE overrides it at

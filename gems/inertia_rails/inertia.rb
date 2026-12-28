@@ -1,7 +1,8 @@
 # Inertia (https://inertiajs.com), server side: controllers pick a page
 # component and its props, the official client adapters (@inertiajs/react,
 # @inertiajs/vue3, @inertiajs/svelte) render it. Routing, sessions,
-# validation and authorization stay in Rusp.
+# validation and authorization stay in Rusp. Loaded by its
+# integration.rusp when the app's Gemfile names gem "inertia_rails".
 #
 #   class DashboardController < ApplicationController
 #     def show
@@ -16,30 +17,40 @@
 #   the 3.x adapters read, the attribute what 1.x/2.x read; Rusp.inertia
 #   initial_page: :script / :attribute keeps one);
 # * a visit made by the client (X-Inertia: true) gets the page object as
-#   JSON: {"component","props","url","version","flash"} with X-Inertia: true
-#   and Vary: X-Inertia;
-# * the asset version (the build's manifest digest, or Rusp.inertia
-#   version: "...") travels in X-Inertia-Version: a GET whose version is
-#   stale gets 409 with X-Inertia-Location, and the client reloads;
+#   JSON: {"component","props","url","version","flash","encryptHistory",
+#   "clearHistory"} with X-Inertia: true and Vary: X-Inertia;
+# * the asset version (the frontend build's digest, Rusp.asset_version,
+#   or Rusp.inertia version: "...") travels in X-Inertia-Version: a GET
+#   whose version is stale gets 409 with X-Inertia-Location, and the
+#   client reloads (InertiaMiddleware below);
 # * partial reloads (X-Inertia-Partial-Component/-Data/-Except) send only
 #   the props asked for; a lambda prop is evaluated only when sent;
 #   inertia_optional { } props only when asked for; inertia_always(v)
 #   props even when not asked for;
-# * a redirect answering a PUT, PATCH or DELETE is a 303 (Controller#redirect_to);
-# * validation errors: inertia_errors(...) before a redirect; the next
-#   page has them in props.errors (under X-Inertia-Error-Bag's name when
-#   the client sends one);
+# * a redirect answering a PUT, PATCH or DELETE is a 303;
+# * validation errors: `redirect_to path, inertia: { errors: record.errors }`
+#   (each attribute's messages, as an Array) or inertia_errors(...) (each
+#   attribute's first message) before a redirect; the next page has them
+#   in props.errors (under X-Inertia-Error-Bag's name when the client sends
+#   one);
+# * history: `redirect_to path, inertia: { clear_history: true }` makes the
+#   next page clear the client's history; encryptHistory comes from
+#   InertiaRails.configure { |c| c.encrypt_history = true } or
+#   `render inertia: ..., encrypt_history: true`;
 # * CSRF: the token is also set as the XSRF-TOKEN cookie, which the
 #   adapters send back as X-XSRF-TOKEN.
 #
-# `render inertia: ...` is rewritten by `rusp build` to render_inertia
-# (render's own keywords stay untouched); `inertia_share do ... end` in a
-# controller class becomes its rusp_inertia_shared method.
+# The build rewrites `render inertia: ...` to render_inertia (render's own
+# keywords stay untouched), `inertia_share do ... end` in a controller
+# class to its rusp_inertia_shared method, and the one-line
+# `inertia: { errors: x }` / `inertia: { clear_history: x }` options of
+# redirect_to to typed keywords: the `rewrite` lines of integration.rusp.
 module Rusp
   $rusp_inertia = true
   $rusp_inertia_version = ""
   $rusp_inertia_layout = ""
   $rusp_inertia_root = "app"
+  $rusp_inertia_encrypt = false
   # 0: script element and data-page attribute, 1: script only, 2: attribute only
   $rusp_inertia_initial = 0
 
@@ -53,11 +64,12 @@ module Rusp
   INERTIA_SHARED_JSON.pop
 
   # config/app.rb:
-  #   Rusp.inertia version: "2026-12-24", layout: "inertia", root: "app", initial_page: :script
-  def self.inertia(version: nil, layout: nil, root: nil, initial_page: nil)
+  #   Rusp.inertia version: "2026-12-24", layout: "inertia", root: "app", initial_page: :script, encrypt_history: true
+  def self.inertia(version: nil, layout: nil, root: nil, initial_page: nil, encrypt_history: nil)
     $rusp_inertia_version = version.to_s unless version.nil?
     $rusp_inertia_layout = layout.to_s unless layout.nil?
     $rusp_inertia_root = root.to_s unless root.nil?
+    $rusp_inertia_encrypt = encrypt_history ? true : false unless encrypt_history.nil?
     unless initial_page.nil?
       ip = initial_page.to_s
       $rusp_inertia_initial = ip == "script" ? 1 : (ip == "attribute" ? 2 : 0)
@@ -65,22 +77,17 @@ module Rusp
     nil
   end
 
-  # The current asset version (RUSP_INERTIA_VERSION overrides).
+  # The current asset version: RUSP_INERTIA_VERSION, else the one the app
+  # chose, else the frontend build's (Rusp.asset_version).
   #: () -> String
   def self.inertia_version
     e = ENV["RUSP_INERTIA_VERSION"].to_s
-    e.empty? ? $rusp_inertia_version : e
+    return e unless e.empty?
+    $rusp_inertia_version.empty? ? Rusp.asset_version : $rusp_inertia_version
   end
 
-  # Set by `rusp build` from the frontend's manifest, unless the app chose one.
-  #: (String) -> void
-  def self.inertia_build_version(v)
-    $rusp_inertia_version = v if $rusp_inertia_version.empty?
-  end
-
-  # Called by App#dispatch before routing: a client visit (GET with
-  # X-Inertia) made with another asset version gets 409 and
-  # X-Inertia-Location, so the client does a full page load.
+  # A client visit (GET with X-Inertia) made with another asset version
+  # gets 409 and X-Inertia-Location, so the client does a full page load.
   #: (Rusp::Request) -> Rusp::Response?
   def self.inertia_conflict(request)
     return nil unless request.get?
@@ -94,6 +101,14 @@ module Rusp
     r.content_type = ""
     r.body = ""
     r
+  end
+
+  # The asset-version check, before routing (Rusp.use).
+  class InertiaMiddleware < Middleware
+    #: (Rusp::Request) -> Rusp::Response?
+    def before(request)
+      Rusp.inertia_conflict(request)
+    end
   end
 
   # A prop sent only when a partial reload asks for it (kind 0), or one
@@ -126,6 +141,20 @@ module Rusp
       fl.commit if fl
       se = @session
       se.commit if se
+    end
+
+    # redirect_to with the Inertia options:
+    #   redirect_to edit_post_path(@post), inertia: { errors: @post.errors }
+    #   redirect_to root_path, inertia: { clear_history: true }
+    # The build turns a one-line `inertia: { errors: x }` into
+    # inertia_errors: x and `inertia: { clear_history: x }` into
+    # inertia_clear_history: x (integration.rusp); for both at once, call
+    # inertia_errors(x) before redirect_to(..., inertia: { clear_history: true }).
+    def redirect_to(url, status: :found, notice: nil, alert: nil, allow_other_host: false,
+                    inertia_errors: nil, inertia_clear_history: nil)
+      rusp_inertia_redirect_errors(inertia_errors) unless inertia_errors.nil?
+      session["_inertia_clear_history"] = "1" if inertia_clear_history
+      rusp_redirect(url, status, notice, alert, allow_other_host)
     end
 
     def self.inertia_share(**props)
@@ -167,29 +196,7 @@ module Rusp
     # across the redirect: a Hash ({ title: "can't be blank" }) or a
     # record's errors (the first message of each attribute).
     def inertia_errors(errors)
-      out = +"{"
-      first = true
-      if errors.is_a?(Hash)
-        errors.each do |k, v|
-          out << "," unless first
-          first = false
-          JSON.string_into(out, k.to_s)
-          out << ":"
-          JSON.string_into(out, v.is_a?(Array) ? v.first.to_s : v.to_s)
-        end
-      else
-        errors.attribute_names.each do |a|
-          msgs = errors[a]
-          next if msgs.empty?
-          out << "," unless first
-          first = false
-          JSON.string_into(out, a.to_s)
-          out << ":"
-          JSON.string_into(out, msgs.first.to_s)
-        end
-      end
-      out << "}"
-      session["_inertia_errors"] = out
+      session["_inertia_errors"] = rusp_inertia_errors_json(errors, false)
       nil
     end
 
@@ -210,10 +217,16 @@ module Rusp
 
     # `render inertia: "Component", props: {...}` (rusp build rewrites
     # render's call to this).
-    def render_inertia(inertia: nil, props: nil, status: 200, layout: nil)
+    def render_inertia(inertia: nil, props: nil, status: 200, layout: nil, encrypt_history: nil, clear_history: nil)
       raise DoubleRenderError, "render and/or redirect called twice in #{self.class.name}##{@action_name}" if @performed
       component = inertia.to_s
-      page = rusp_inertia_page(component, props)
+      enc = encrypt_history.nil? ? $rusp_inertia_encrypt : (encrypt_history ? true : false)
+      clear = clear_history ? true : false
+      unless session["_inertia_clear_history"].nil?
+        session.delete("_inertia_clear_history")
+        clear = true
+      end
+      page = rusp_inertia_page(component, props, enc, clear)
       r = @response
       r.status = Response.code_for(status)
       r.headers["Vary"] = "X-Inertia"
@@ -248,6 +261,63 @@ module Rusp
 
     private
 
+    # redirect_to's inertia: { errors: ... }: a record's errors as each
+    # attribute's messages (an Array), a Hash as it is.
+    def rusp_inertia_redirect_errors(errors)
+      session["_inertia_errors"] = rusp_inertia_errors_json(errors, true)
+    end
+
+    # The errors as a JSON object: a Hash's values as they are (an Array
+    # as its first item unless `arrays`), a record's errors by attribute
+    # (all messages when `arrays`, else the first).
+    def rusp_inertia_errors_json(errors, arrays)
+      out = +"{"
+      first = true
+      if errors.is_a?(Hash)
+        errors.each do |k, v|
+          out << "," unless first
+          first = false
+          JSON.string_into(out, k.to_s)
+          out << ":"
+          if v.is_a?(Array)
+            if arrays
+              out << "["
+              v.each_with_index do |x, i|
+                out << "," if i > 0
+                JSON.string_into(out, x.to_s)
+              end
+              out << "]"
+            else
+              JSON.string_into(out, v.first.to_s)
+            end
+          else
+            JSON.string_into(out, v.to_s)
+          end
+        end
+      else
+        errors.attribute_names.each do |a|
+          msgs = errors[a]
+          next if msgs.empty?
+          out << "," unless first
+          first = false
+          JSON.string_into(out, a.to_s)
+          out << ":"
+          if arrays
+            out << "["
+            msgs.each_with_index do |x, i|
+              out << "," if i > 0
+              JSON.string_into(out, x.to_s)
+            end
+            out << "]"
+          else
+            JSON.string_into(out, msgs.first.to_s)
+          end
+        end
+      end
+      out << "}"
+      out
+    end
+
     # The adapters read the XSRF-TOKEN cookie and send it back as
     # X-XSRF-TOKEN (verify_authenticity_token accepts that header).
     def rusp_inertia_xsrf_cookie
@@ -281,7 +351,7 @@ module Rusp
     end
 
     # The page object as JSON.
-    def rusp_inertia_page(component, props)
+    def rusp_inertia_page(component, props, encrypt, clear)
       partial = inertia_request? && request["x-inertia-partial-component"].to_s == component
       only = partial ? rusp_inertia_list(request["x-inertia-partial-data"]) : rusp_inertia_list(nil)
       except = partial ? rusp_inertia_list(request["x-inertia-partial-except"]) : rusp_inertia_list(nil)
@@ -340,7 +410,8 @@ module Rusp
         JSON.string_into(out, v.to_s)
         fi += 1
       end
-      out << "},\"encryptHistory\":false,\"clearHistory\":false}"
+      out << "},\"encryptHistory\":" << (encrypt ? "true" : "false")
+      out << ",\"clearHistory\":" << (clear ? "true" : "false") << "}"
       out
     end
 
@@ -381,4 +452,6 @@ module Rusp
       n
     end
   end
+
+  Rusp.use(InertiaMiddleware.new)
 end
