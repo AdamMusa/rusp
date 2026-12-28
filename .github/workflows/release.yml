@@ -60,6 +60,7 @@ jobs:
         with:
           ruby-version: "3.4"
       - name: The version is the tag
+        shell: bash # (Windows: not PowerShell)
         run: |
           v="$(sed -n 's/^ *VERSION = "\(.*\)"/\1/p' lib/rusp.rb | head -1)"
           [ "v$v" = "$TAG" ] || { echo "lib/rusp.rb says $v, the tag is $TAG"; exit 1; }

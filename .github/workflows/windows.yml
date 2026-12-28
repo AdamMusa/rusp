@@ -295,7 +295,7 @@ jobs:
           grep -E "warning:" "$LOGS/hello-build.log" | sed -E "s/^[^ ]* //" | sort | uniq -c | sort -rn | head -40 || true
           ls -la "$W/hello.exe"
           cd "$W"
-          PORT=3997 RUSP_WORKERS=0 ./hello.exe > "$LOGS/hello-serve.log" 2>&1 &
+          PORT=3997 RUSP_WORKERS=0 SECRET_KEY_BASE="$(printf '%064d' 0)" ./hello.exe > "$LOGS/hello-serve.log" 2>&1 &
           pid=$!
           ok=""
           for i in $(seq 1 30); do
@@ -319,7 +319,7 @@ jobs:
             # a --debug build names each frame of an exception's backtrace
             cd ..
             "$SPINEL" "$W/hello.exe.main.rb" --debug "--cc=gcc -I$(cygpath -m "$PWD/lib/rusp/win32")" -o "$W/hello-debug.exe" > "$LOGS/hello-debug-build.log" 2>&1 || tail -30 "$LOGS/hello-debug-build.log"
-            (cd "$W" && PORT=3998 RUSP_WORKERS=0 ./hello-debug.exe > "$LOGS/hello-debug.log" 2>&1 &)
+            (cd "$W" && PORT=3998 RUSP_WORKERS=0 SECRET_KEY_BASE="$(printf '%064d' 0)" ./hello-debug.exe > "$LOGS/hello-debug.log" 2>&1 &)
             sleep 5
             curl -sS -m 5 http://127.0.0.1:3998/ || true
             sleep 1

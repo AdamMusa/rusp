@@ -7209,7 +7209,9 @@ module RuspCLI
   # run a compiled development build (`rusp build --dev`, incremental).
   #: () -> bool
   def self.dev_compiled?
-    windows_host? && dev_interpreter.empty?
+    return false unless windows_host?
+    need_spinel(cli_command_name) # (Fluxpinel comes with Spinel: looked for beside it)
+    dev_interpreter.empty?
   end
 
   # `rusp server` on a compiled development build: rebuilt (incrementally)
