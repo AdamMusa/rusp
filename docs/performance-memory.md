@@ -1091,7 +1091,18 @@ constructor runs (dyld and the system's initialisers, as for any
 program), 1-2.7 ms for the fork and the first child's way to `main`
 (the runtime's initialisers, its first page faults), 1.3-1.6 ms from
 `main` to the event loop (top-level code, boot, setup, hand-off), 0.2-0.3
-ms to the answer. The fork is the part Rust does not have.
+ms to the answer. The fork is the part Rust does not have, and it is
+already the master's first act: before it the constructor only decides
+whether to run lean and maps what both sides share (the region, the
+socket pair, ~0.1 M instructions); everything the master does after it
+runs while the first child boots. What the fork adds is the kernel's
+work (0.5-3 ms from `fork()` to a running child on this machine under
+load, measured alone with no shared region, 1 GB or 4 GB, which made no
+difference that showed) and the child's own page faults: a child's page
+tables start empty, so it faults again on pages the master had already
+touched. A start with one request and a stop takes ~632 minor faults
+against Rust's ~478. The size the collector starts at does not move
+them (256 KB to 2 MB: 631-635), nor the instructions.
 
 Under bench/lock.sh at this head (load average 90-200): start, one
 request, stop 22.5-25.6 M instructions (median 23.12) against Rust's
