@@ -298,9 +298,11 @@ module RuspCLI
     Dir.glob("{app,lib,config}/**/*.rb").each { |f| decl_sources << f }
     Dir.glob(File.join(RUSP_HOME, "lib", "**/*.rb")).each { |f| decl_sources << f } # (Rusp's own, the API names it declares)
     Dir.glob("*.rb").each { |f| decl_sources << f }
+    $rusp_cli_program_text = +""
     decl_sources.each do |f|
       next unless File.file?(f)
       text = File.read(f)
+      $rusp_cli_program_text << text << "\n"
       text.scan(/^(?:module|class)\s+(?:::)?([A-Z]\w*)/).each { |m| $rusp_cli_decl_files << [m[0].to_s, File.expand_path(f)] }
       text.scan(NAMED_DEFINE).each { |m| $rusp_cli_named_classes << m[0].to_s.split("::").last.to_s unless $rusp_cli_named_classes.include?(m[0].to_s.split("::").last.to_s) }
     end
@@ -323,6 +325,7 @@ module RuspCLI
         blocks = lower_class_settings(blocks)
         blocks = lower_guarded_requires(blocks, roots) if blocks.include?("if defined?(")
         blocks = lower_named_methods(blocks) unless $rusp_cli_named_classes.empty?
+        blocks = lower_eval_methods(blocks, found) if blocks.include?("class_eval <<")
         # (`include Rails.application.routes.url_helpers` in a controller: the
         # app's route helpers are already every controller's methods)
         blocks = blocks.gsub(/^(\s*)include\s+Rails\.application\.routes\.(url_helpers|mounted_helpers)\s*$/) { "#{$1}nil # (the app's route helpers: Rusp::Controller's own)" } if blocks.include?("application.routes.")
@@ -515,6 +518,62 @@ module RuspCLI
       body = body.gsub(/(?<![\w.])respond_to\?\(\s*([a-z_]\w*)\s*\)/) { "RUSP_NAMED_METHODS.key?(#{$1}.to_s)" }
       body = body.gsub(/(?<![\w.])send\(\s*([a-z_]\w*)\s*,\s*([^()]*?)\)/) { "instance_exec(#{$2}, &RUSP_NAMED_METHODS[#{$1}.to_s])" }
       out = head + ind + "  RUSP_NAMED_METHODS = {} #: Hash[String, Proc]\n\n" + body
+    end
+    out
+  end
+
+  # A method that defines methods from text: `def self.add(name)` whose body
+  # is `class_eval <<-RUBY ... #{name} ... RUBY`, run at boot for each value
+  # the program passes it. Spinel compiles a string class_eval only in a
+  # class body, over a literal list: the text moves to the body, stamped out
+  # for each value the build knows the parameter takes --
+  #   the literal first arguments of every call of a method of that name in
+  #   the program (`add_module :lockable, ...` reaching `add_module(name)`),
+  #   or, for a mapping's name (`p = p.name`), the routing macro's scopes --
+  # and the method keeps the rest of its body. (No values known: as written.)
+  $rusp_cli_program_text = +""
+
+  #: (String, Array[GemFound]) -> String
+  def self.lower_eval_methods(src, found)
+    out = src
+    pos = 0
+    loop do
+      m = out.match(/^([ \t]*)def self\.(\w+)\(([a-z_]\w*)\)[^\n]*\n/, pos)
+      break if m.nil?
+      ind = m[1].to_s
+      name = m[2].to_s
+      param = m[3].to_s
+      fin = out.index(Regexp.new("^" + ind + "end\\b"), m.end(0))
+      break if fin.nil?
+      body = out[m.end(0)...fin].to_s
+      h = body.match(/^([ \t]*)class_eval\s+<<[-~]([A-Z_]+)([^\n]*)\n(.*?)^[ \t]*\2[ \t]*\n/m)
+      if h.nil? || !h[4].to_s.include?("\#{" + param + "}")
+        pos = fin
+        next
+      end
+      values = [""].first(0)
+      if body.match?(Regexp.new("^\\s*" + param + "\\s*=\\s*" + param + "\\.name\\s*$"))
+        route_macros_code(found, Dir.pwd) if $rusp_cli_auth_scopes.empty?
+        $rusp_cli_auth_scopes.each { |v| values << v }
+      else
+        $rusp_cli_program_text.scan(Regexp.new("\\b" + name + "\\s*\\(?\\s*:(\\w+)")).each { |x| values << x[0].to_s unless values.include?(x[0].to_s) }
+      end
+      if values.empty?
+        pos = fin
+        next
+      end
+      hi = h[1].to_s
+      text = h[4].to_s.lines.map { |l| l.start_with?(hi) ? l[hi.length..].to_s : l }.join
+      const = "RUSP_EVAL_" + name.upcase
+      stamp = +"\n#{ind}#{const} = %w[#{values.join(" ")}].freeze\n"
+      stamp << "#{ind}#{const}.each do |#{param}|\n"
+      stamp << "#{ind}  class_eval <<-#{h[2]}, __FILE__, __LINE__ + 1\n"
+      text.lines.each { |l| stamp << (l.strip.empty? ? "\n" : "#{ind}    #{l}") }
+      stamp << "#{ind}  #{h[2]}\n#{ind}end\n"
+      nbody = body[0, h.begin(0)].to_s + "#{hi}nil # (the methods: #{const}, below)\n" + body[h.end(0)..].to_s
+      eol = out.index("\n", fin) || out.length
+      out = out[0, m.end(0)].to_s + nbody + out[fin...eol].to_s + "\n" + stamp + out[(eol + 1)..].to_s
+      pos = m.end(0) + nbody.length + (eol - fin) + stamp.length
     end
     out
   end
