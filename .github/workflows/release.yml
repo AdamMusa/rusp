@@ -165,6 +165,34 @@ jobs:
           v="${TAG#v}"
           sh script/install_test.sh "release/rusp-$v.gem" release 3999
 
+  # Windows: the same test in MSYS2's UCRT64 shell, with its Ruby and
+  # MinGW-w64 gcc (what RubyInstaller's Devkit gives a user)
+  install-test-windows:
+    name: install test (windows-x86_64)
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make git curl tar mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: "gem install, rusp check --fix, new, scaffold, db:migrate, rusp server, build, serve"
+        run: |
+          v="${TAG#v}"
+          sh script/install_test.sh "release/rusp-$v.gem" release 3999
+
   distro-test:
     name: install test (${{ matrix.distro }})
     needs: release
@@ -194,7 +222,7 @@ jobs:
 
   draft:
     name: draft release
-    needs: [install-test, distro-test]
+    needs: [install-test, install-test-windows, distro-test]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
