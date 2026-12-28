@@ -911,7 +911,7 @@ module Rusp
       typedef struct {
         int64_t live, gi, kind, idx, policy, shutdown_ms, hb_ms, beat, hub, pid, state, started_ms, started_wall, restarts,
                 backoff, restart_at, kill_at, stop, exited_wall, exited_ms, batch, sub, step_ms, ready_ms, app, ev,
-                stall_mark, stall_beat, stall_cpu, next, prev;
+                stall_mark, stall_beat, stall_cpu, next, prev, stall_look;
         char id[128], owner[128], reason[320];
       } sv_ch;
       #define SV_NF 31
@@ -1508,8 +1508,13 @@ module Rusp
                alone. (No heartbeat yet: still starting.) */
             int64_t beat = rusp_sv_wbeat_at(sv_base, c->idx);
             if (beat > 0 && now - beat > 200) {
-              int64_t cpu = rusp_sv_cpu_ms(c->pid);
-              if (c->stall_mark == 0 || c->stall_beat != beat) {
+              /* (the CPU time is a syscall: read once per window, at most four
+                 times per RUSP_WORKER_STALL_MS and once a second, not every turn) */
+              int64_t every = sv_stall / 4 < 1000 ? sv_stall / 4 : 1000;
+              int64_t cpu = -1;
+              int first = c->stall_mark == 0 || c->stall_beat != beat;
+              if (first || now - c->stall_look >= every) { cpu = rusp_sv_cpu_ms(c->pid); c->stall_look = now; }
+              if (first) {
                 c->stall_mark = now; c->stall_beat = beat; c->stall_cpu = cpu;
               } else if (cpu >= 0 && c->stall_cpu >= 0 && cpu - c->stall_cpu >= sv_stall) {
                 sv_log(2, "%s (pid %lld) stalled: %lld ms of CPU without a loop pass (RUSP_WORKER_STALL_MS=%lld); killed, a fresh worker replaces it",

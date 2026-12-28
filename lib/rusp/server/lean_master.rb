@@ -62,6 +62,7 @@ module Rusp
       #include <sys/mman.h>
       #include <sys/resource.h>
       #include <sys/stat.h>
+      #include <ctype.h>
       #if defined(__APPLE__)
       #include <crt_externs.h>
       #include <mach-o/dyld.h>
@@ -179,6 +180,88 @@ module Rusp
         return 0;
       }
 
+      /* ---- local time for its log lines, from the TZ rule ----
+         The first localtime_r of a process costs ~0.6 M instructions (the
+         time zone set up), a fifth of what the master does on a start. The
+         environment's TZ is a POSIX rule by then (memory.rb turns a zone
+         into one), which this reads itself: a fixed offset, or standard and
+         daylight time with "Mm.w.d[/time]" changes. Anything else: localtime_r. */
+      typedef struct { int ok, dst; long std_off, dst_off; int sm, sw, sd, em, ew, ed; long st, et; } lm_tzr;
+      static lm_tzr lm_tz;
+      static int lm_tz_read;
+      static const char *lm_tz_name(const char *p) {
+        if (*p == '<') { while (*p && *p != '>') p++; return *p ? p + 1 : NULL; }
+        const char *q = p;
+        while (isalpha((unsigned char)*p)) p++;
+        return p - q >= 3 ? p : NULL;
+      }
+      static const char *lm_tz_num(const char *p, long *secs) {
+        int sign = 1;
+        if (*p == '+' || *p == '-') { if (*p == '-') sign = -1; p++; }
+        if (!isdigit((unsigned char)*p)) return NULL;
+        char *e;
+        long h = strtol(p, &e, 10), m = 0, sc = 0;
+        if (*e == ':') { m = strtol(e + 1, &e, 10); if (*e == ':') sc = strtol(e + 1, &e, 10); }
+        *secs = sign * (h * 3600 + m * 60 + sc);
+        return e;
+      }
+      static const char *lm_tz_change(const char *p, int *m, int *w, int *d, long *t) {
+        if (*p != 'M') return NULL;
+        char *e;
+        *m = (int)strtol(p + 1, &e, 10); if (*e != '.' || *m < 1 || *m > 12) return NULL;
+        *w = (int)strtol(e + 1, &e, 10); if (*e != '.' || *w < 1 || *w > 5) return NULL;
+        *d = (int)strtol(e + 1, &e, 10); if (*d < 0 || *d > 6) return NULL;
+        *t = 7200;
+        if (*e == '/') return lm_tz_num(e + 1, t);
+        return e;
+      }
+      static void lm_tz_parse(void) {
+        lm_tz_read = 1;
+        const char *p = getenv("TZ");
+        long off;
+        if (!p || !*p || *p == ':') return;
+        if (!(p = lm_tz_name(p)) || !(p = lm_tz_num(p, &off))) return;
+        lm_tz.std_off = -off; /* (POSIX offsets count west) */
+        if (!*p) { lm_tz.ok = 1; return; }
+        if (!(p = lm_tz_name(p))) return;
+        lm_tz.dst_off = lm_tz.std_off + 3600;
+        if (*p && *p != ',') { if (!(p = lm_tz_num(p, &off))) return; lm_tz.dst_off = -off; }
+        if (*p != ',') return;
+        if (!(p = lm_tz_change(p + 1, &lm_tz.sm, &lm_tz.sw, &lm_tz.sd, &lm_tz.st)) || *p != ',') return;
+        if (!(p = lm_tz_change(p + 1, &lm_tz.em, &lm_tz.ew, &lm_tz.ed, &lm_tz.et)) || *p) return;
+        lm_tz.dst = 1;
+        lm_tz.ok = 1;
+      }
+      static long lm_days(long y, int m, int d) { /* days since 1970-01-01 */
+        y -= m <= 2;
+        long era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
+        long doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+        return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+      }
+      /* the UTC second of the change on day d of week w of month m (5: the last), at local t */
+      static long lm_tz_when(long y, int m, int w, int d, long t, long off) {
+        static const int mdays[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+        long first = lm_days(y, m, 1);
+        int wd = (int)(((first % 7) + 11) % 7); /* (1970-01-01 was a Thursday) */
+        int day = 1 + (d - wd + 7) % 7 + (w - 1) * 7;
+        int md = mdays[m - 1] + (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+        while (day > md) day -= 7;
+        return lm_days(y, m, day) * 86400 + t - off;
+      }
+      /* 1 with *off set: this second's offset from UTC; 0: the rule is not one it reads */
+      static int lm_utc_offset(time_t now, long *off) {
+        if (!lm_tz_read) lm_tz_parse();
+        if (!lm_tz.ok) return 0;
+        if (!lm_tz.dst) { *off = lm_tz.std_off; return 1; }
+        struct tm g; time_t lt = now + lm_tz.std_off; gmtime_r(&lt, &g);
+        long y = g.tm_year + 1900;
+        long a = lm_tz_when(y, lm_tz.sm, lm_tz.sw, lm_tz.sd, lm_tz.st, lm_tz.std_off);
+        long b = lm_tz_when(y, lm_tz.em, lm_tz.ew, lm_tz.ed, lm_tz.et, lm_tz.dst_off);
+        int dst = a < b ? (now >= a && now < b) : !(now >= b && now < a);
+        *off = dst ? lm_tz.dst_off : lm_tz.std_off;
+        return 1;
+      }
+
       /* ---- its own log lines, as Logging writes them ---- */
       static long lm_log_level = 1, lm_log_json = 0;
       static void lm_log(long lvl, const char *msg) {
@@ -203,7 +286,8 @@ module Rusp
                        tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, ts.tv_nsec / 1000000, names[lvl],
                        (long)getpid(), esc);
         } else {
-          time_t t = time(NULL); struct tm tm; localtime_r(&t, &tm);
+          time_t t = time(NULL); struct tm tm; long off;
+          if (lm_utc_offset(t, &off)) { time_t lt = t + off; gmtime_r(&lt, &tm); } else localtime_r(&t, &tm);
           const char *tag = lvl == 1 ? "" : lvl == 2 ? "WARN " : lvl == 3 ? "ERROR " : "DEBUG ";
           n = snprintf(out, sizeof out, "%02d:%02d:%02d [rusp %ld] %s%s\\n", tm.tm_hour, tm.tm_min, tm.tm_sec, (long)getpid(), tag, msg);
         }
