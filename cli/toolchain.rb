@@ -79,6 +79,8 @@ module RuspCLI
       toolchain_spinel_loads(rev)
     elsif have.empty? && $rusp_build_spinel
       toolchain_build_spinel(rev) # rusp check --fix --build-spinel
+    elsif have.empty? && toolchain_move_instead?(tc, rev, why)
+      return need_spinel(why) # (moved: the gem's pinned Spinel now, downloaded)
     elsif have.empty?
       unless $stdin.tty? && $stdout.tty?
         die("Spinel #{rev[0, 12]} is not installed, and there is no prebuilt one for this machine " \
@@ -93,6 +95,40 @@ module RuspCLI
       toolchain_build_spinel(rev)
     end
     $rusp_spinel = "" # chosen again: the one just installed
+  end
+
+  # The app's rusp.lock pins a Spinel this gem has no prebuilt build of (an
+  # app made with an older Rusp that is not installed), while the gem's own
+  # pin has one: moving the app to this version (`rusp upgrade`, which edits
+  # rusp.lock and the Gemfile) beats a ten-minute source build. `rusp check
+  # --fix` moves it; on a terminal the command asks; elsewhere it says how.
+  # Answers whether the app was moved.
+  #: (untyped, String, String) -> bool
+  def self.toolchain_move_instead?(tc, rev, why)
+    pin = pinned_spinel
+    return false if pin.empty? || spinel_matches?(rev, pin) || !File.exist?("config/routes.rb")
+    _f, asset = tc.spinel_asset(pin, toolchain_installer.platform)
+    return false unless asset
+    app_v = File.exist?(LOCK_FILE) ? File.read(LOCK_FILE)[/^rusp\s+(\S+)\s*$/, 1].to_s : ""
+    say "This app is locked to Spinel #{rev[0, 12]}#{app_v.empty? ? "" : " (Rusp #{app_v})"}, which has no prebuilt build for this machine; " \
+        "Rusp #{RUSP_VERSION} is verified with Spinel #{pin[0, 12]}, which has one (#{toolchain_installer.size_text(asset["size"].to_i)})."
+    move = $rusp_cli_cmd == "check" || $rusp_cli_cmd == "doctor"
+    if !move && $stdin.tty? && $stdout.tty?
+      print "#{paint("[m]", "bold")}ove the app to Rusp #{RUSP_VERSION} / #{paint("[b]", "bold")}uild Spinel #{rev[0, 12]} from source " \
+            "(#{toolchain_installer::Setup::SOURCE_BUILD}) / #{paint("[q]", "bold")}uit [M/b/q] "
+      $stdout.flush
+      a = $stdin.gets.to_s.strip.downcase
+      exit(1) if a.start_with?("q")
+      return false if a.start_with?("b")
+      move = true
+    end
+    unless move
+      die("#{why} needs Spinel #{rev[0, 12]}: `rusp upgrade #{RUSP_VERSION}` moves the app to this version (or `rusp check --fix` does), " \
+          "`rusp check --fix --build-spinel` builds the old one from source")
+    end
+    die("could not move the app to Rusp #{RUSP_VERSION} (above)") unless system(*self_command, "upgrade", RUSP_VERSION)
+    $rusp_spinel = ""
+    true
   end
 
   # Spinel `rev` built from source into the cache, with the staged progress.

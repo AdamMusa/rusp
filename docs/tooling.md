@@ -557,6 +557,12 @@ start on this machine (its compiled command or Fluxpinel misses a shared
 library) stops with one message saying so; `rusp check --fix` there moves
 it to the gem's version, as `rusp upgrade` does, and goes on.
 
+An app locked to a Spinel this gem has no prebuilt build of (made with an
+older Rusp that is not installed here) is not built from source unasked:
+`rusp check --fix` moves it to the gem's version as `rusp upgrade` does,
+another command asks on a terminal (`[m]ove the app / [b]uild Spinel from
+source / [q]uit`) and elsewhere says which command to run.
+
 The version in use in an app is the one its `rusp.lock` names, when that
 version is installed; elsewhere, the gem's. Older versions stay installed,
 so `rusp upgrade 0.1.0.alpha3` back is immediate. `--dry-run` shows the
