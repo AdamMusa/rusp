@@ -1002,19 +1002,6 @@ module RuspCLI
         found << g
         next
       end
-      if path.empty? && !name.start_with?("rusp_")
-        pv = integration_providing(name)
-        unless pv.nil?
-          # Rusp's implementation of the gem's API (integration.rusp `provides`):
-          # nothing of the gem is resolved, scanned or compiled
-          g.origin = "provided"
-          g.integration = pv.name
-          g.dir = pv.dir
-          g.bundled = true
-          found << g
-          next
-        end
-      end
       if path.empty? && name.start_with?("rusp_")
         it = gems_integration_named(name.delete_prefix("rusp_"), root)
         unless it.nil?
@@ -1515,10 +1502,6 @@ module RuspCLI
       grp = g.groups == "default" ? "" : " [#{g.groups}]"
       via = g.wanted_by == "Gemfile" ? "" : " (for #{g.wanted_by})"
       alt = GEM_ALTERNATIVES[g.name].to_s
-      if g.origin == "provided"
-        say "  ok       #{g.name}#{grp}: provided by Rusp (#{g.dir.delete_prefix(RUSP_HOME + "/")}, loaded by its integration.rusp); nothing of the gem itself is compiled"
-        next
-      end
       if g.origin == "integration"
         say "  ok       #{g.name} #{g.version}#{grp}: the integration `#{g.integration}` (#{gems_where(g)}), loaded by its integration.rusp, as `rusp integrations` lists it"
         next
