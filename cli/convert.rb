@@ -292,6 +292,7 @@ module RuspCLI
   #: (String) -> void
   def self.convert_fresh_app(dest)
     name = File.basename(dest)
+    $rusp_new_summary_quiet = true # (convert_summary says what to run next)
     if Dir.exist?(dest) && !Dir.children(dest).empty?
       tmp = File.join(File.dirname(dest), ".rusp-convert-#{Time.now.to_i}")
       mkdir_p(tmp)
@@ -1735,6 +1736,6 @@ module RuspCLI
       say "    ... #{total - 12} more" if total > 12
     end
     say "Report: #{File.join(dest_arg, "CONVERSION.md")}"
-    say "Next:\n  cd #{dest_arg}\n  bin/rusp db:migrate\n  bin/rusp server"
+    next_steps("Next steps", ["cd #{dest_arg}", "bin/rusp db:migrate", "bin/rusp server"])
   end
 end
