@@ -1962,7 +1962,8 @@ module RuspCLI
 
   # The kinds below that `rusp build` compiles as tables of the program's
   # names in app/ code (cli/runtime_names.rb); lib/ is required as written.
-  RT_REWRITTEN = ["send/public_send with a computed method name", "public_send", "const_get", "constantize", "to_sym on a runtime String"]
+  RT_REWRITTEN = ["send/public_send with a computed method name", "public_send", "const_get", "constantize", "to_sym on a runtime String",
+                  "instance_variable_get/set"]
 
   # Runtime metaprogramming Spinel cannot compile: [pattern, what].
   METAPROGRAMMING = [
@@ -4408,6 +4409,7 @@ module RuspCLI
     uses_db = !models.empty? || !migrations.empty?
     $rusp_cli_rt_sites = [["", "", "", ""]].first(0) # computed names' sites (cli/runtime_names.rb)
     $rusp_cli_rt_used = [false, false, false]
+    $rusp_cli_rt_ivars = [""].first(0)
     $rusp_cli_rack = false
     # model code -> plain Ruby (build/models), migrations -> build/migrate
     fns = uses_db ? gen_preprocess_models : [[""]].first(0)
@@ -4530,7 +4532,7 @@ module RuspCLI
       m << "require_relative #{File.join(root, f).dump}\n"
     end
     services_app(m, root, uses_db)
-    rtn = rt_generate((Dir.glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort)
+    rtn = rt_generate((app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort)
     unless rtn.empty?
       File.write("build/runtime_names.rb", rtn)
       m << "require_relative #{File.join(root, "build/runtime_names").dump}\n"
