@@ -98,16 +98,25 @@ module Rusp
       #else
       #define RUSP_CO_SYM "rusp_co_swap"
       #endif
+      /* The switch is assembled into .text and the section the compiler was
+         in is put back after it (ELF: .pushsection/.popsection): a top-level
+         asm that leaves the compiler in another section breaks the debug
+         line labels of what follows under -g (GNU as: "leb128 operand is an
+         undefined symbol: .LVU..."), as Fluxpinel compiles ffi_sources. */
       #ifdef __APPLE__
       #define RUSP_CO_HIDE ".private_extern " RUSP_CO_SYM "\\n"
       #define RUSP_CO_TYPE ""
+      #define RUSP_CO_TEXT ".text\\n"
+      #define RUSP_CO_END ""
       #else
       #define RUSP_CO_HIDE ".hidden " RUSP_CO_SYM "\\n"
       #define RUSP_CO_TYPE ".type " RUSP_CO_SYM ", @function\\n"
+      #define RUSP_CO_TEXT ".pushsection .text\\n"
+      #define RUSP_CO_END ".popsection\\n"
       #endif
       void rusp_co_swap(void **save, void *to);
       #if defined(__aarch64__)
-      __asm__(".text\\n.p2align 2\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
+      __asm__(RUSP_CO_TEXT ".p2align 2\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
               "  sub sp, sp, #160\\n"
               "  stp x19, x20, [sp, #0]\\n"
               "  stp x21, x22, [sp, #16]\\n"
@@ -133,9 +142,9 @@ module Rusp
               "  ldp d12, d13, [sp, #128]\\n"
               "  ldp d14, d15, [sp, #144]\\n"
               "  add sp, sp, #160\\n"
-              "  ret\\n");
+              "  ret\\n" RUSP_CO_END);
       #else
-      __asm__(".text\\n.p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
+      __asm__(RUSP_CO_TEXT ".p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
               "  pushq %rbp\\n"
               "  pushq %rbx\\n"
               "  pushq %r12\\n"
@@ -150,7 +159,7 @@ module Rusp
               "  popq %r12\\n"
               "  popq %rbx\\n"
               "  popq %rbp\\n"
-              "  ret\\n");
+              "  ret\\n" RUSP_CO_END);
       #endif
 
       enum { CO_FREE = 0, CO_FRESH = 1, CO_RUNNING = 2, CO_PARKED = 3, CO_DONE = 4, CO_FAILED = 5 };
