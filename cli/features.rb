@@ -20,7 +20,7 @@ module RuspCLI
   # Model macros expanded before the model rewrite, one line for one line
   # (so file:line messages stay right): `soft_deletes` -> a default scope.
   #: (String) -> String
-  # `devise :database_authenticatable, :recoverable, authentication_keys: [:email]`
+  # The authentication gem's model macro (`<macro> :database_authenticatable, :recoverable, authentication_keys: [:email]`)
   # in a model: the authentication gem's macro picks its modules by name at
   # boot (const_get, an extend and include per name, a writer per option,
   # each by a computed name). The build spells out what it does, on the
