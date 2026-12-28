@@ -29,6 +29,10 @@ module Rusp
     DOCS = "https://github.com/AdamMusa/rusp/tree/main/docs"
     GUIDES_MAP = "https://github.com/AdamMusa/rusp/blob/main/docs/rails-guides.md"
     GUIDES = "https://guides.rubyonrails.org/"
+    DEPLOY = "https://github.com/AdamMusa/rusp/blob/main/docs/deploy.md"
+    SOURCE = "https://github.com/AdamMusa/rusp"
+    CHANGELOG = "https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md"
+    SPONSOR = "https://github.com/sponsors/AdamMusa"
 
     # Routes GET / to the page when the environment is development and
     # nothing else answers / (no root route, no single-page app at /).
@@ -102,6 +106,10 @@ module Rusp
     ICON_BOOK = "<path d=\"M2 5.5c3-1.4 6.5-1.4 10 1 3.5-2.4 7-2.4 10-1V19c-3-1.4-6.5-1.4-10 1-3.5-2.4-7-2.4-10-1Z\"/><path d=\"M12 6.5V20\"/>"
     ICON_DOCS = "<path d=\"M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z\"/><path d=\"M14 3v5h5\"/><path d=\"M9 13h6M9 17h4\"/>"
     ICON_COMPARE = "<path d=\"M8 3v18\"/><path d=\"M16 3v18\"/><path d=\"m4 8 4-4 4 4\"/><path d=\"m12 16 4 4 4-4\"/>"
+    ICON_DEPLOY = "<path d=\"M12 15V3\"/><path d=\"m7 8 5-5 5 5\"/><path d=\"M5 15v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4\"/>"
+    ICON_SOURCE = "<path d=\"m8 7-5 5 5 5\"/><path d=\"m16 7 5 5-5 5\"/><path d=\"m14 4-4 16\"/>"
+    ICON_CHANGELOG = "<path d=\"M8 6h13M8 12h13M8 18h13\"/><circle cx=\"4\" cy=\"6\" r=\"1\"/><circle cx=\"4\" cy=\"12\" r=\"1\"/><circle cx=\"4\" cy=\"18\" r=\"1\"/>"
+    ICON_SPONSOR = "<path d=\"M12 20s-7-4.4-9.2-9A5 5 0 0 1 12 6a5 5 0 0 1 9.2 5c-2.2 4.6-9.2 9-9.2 9Z\"/>"
     # Each built-in tool's icon, by name.
     TOOL_ICONS = { "Admin" => "<rect x=\"3\" y=\"4\" width=\"18\" height=\"16\" rx=\"2\"/><path d=\"M3 10h18M9 10v10\"/>",
                    "Dashboard" => "<path d=\"M3 12h4l3-7 4 14 3-7h4\"/>",
@@ -166,6 +174,10 @@ module Rusp
       out << card(ICON_BOOK, "Rails Guides", "Models, routes, views, jobs and mail, the way you know them.", GUIDES, "")
       out << card(ICON_DOCS, "Rusp guides", "Building, deploying, and everything Rusp adds.", DOCS, "")
       out << card(ICON_COMPARE, "What is different", "Guide by guide, the few places where Rusp differs.", GUIDES_MAP, "")
+      out << card(ICON_DEPLOY, "Deploy", "One binary to your server: builds, TLS, workers and zero-downtime restarts.", DEPLOY, "")
+      out << card(ICON_SOURCE, "Source code", "Rusp on GitHub: issues, discussions and pull requests.", SOURCE, "")
+      out << card(ICON_CHANGELOG, "Changelog", "What is new in each release.", CHANGELOG, "")
+      out << card(ICON_SPONSOR, "Sponsor Rusp", "Help keep Rusp fast and free.", SPONSOR, "")
       tools.each do |t|
         name = t[0].to_s
         out << card(TOOL_ICONS[name].to_s, name, "#{h(t[1].to_s)} <code>#{h(t[2].to_s)}</code>", t[2].to_s, "")
