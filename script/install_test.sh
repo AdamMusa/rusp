@@ -1,7 +1,8 @@
 #!/bin/sh
 # What a tester does, on a clean machine: the gem installed, then
 #   rusp check --fix, rusp new demo, rusp generate scaffold Post title:string,
-#   rusp db:migrate, rusp console (two expressions piped in), rusp server (on PORT + 1: / and /posts fetched, a view
+#   rusp generate scaffold User (has_secure_password), rusp db:migrate,
+#   rusp console (expressions, a query, bcrypt), rusp server (on PORT + 1: / and /posts fetched, a view
 #   edited and the edit served), rusp build, the binary started, / and
 #   /posts fetched.
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
@@ -49,18 +50,35 @@ rusp new demo
 cd demo
 step "rusp generate scaffold Post title:string"
 rusp generate scaffold Post title:string
+step "rusp generate scaffold User email:string password_digest:string, with has_secure_password (bcrypt)"
+rusp generate scaffold User email:string password_digest:string
+awk '{ print } /^class User < ApplicationRecord/ { print "  has_secure_password" }' app/models/user.rb > app/models/user.rb.new
+mv app/models/user.rb.new app/models/user.rb
+grep -q has_secure_password app/models/user.rb || { cat app/models/user.rb; echo "FAIL: could not add has_secure_password"; exit 1; }
 step "rusp db:migrate"
 rusp db:migrate
 
 step "rusp console (IRB on Fluxpinel: the toolchain's own irb, reline and prism, not the host Ruby's gems)"
 START=$(date +%s)
-printf '21 * 2\n"posts=#{Post.count}"\n' | rusp console > "$WORK/console.log" 2>&1 \
+printf '%s\n' '21 * 2' '"posts=#{Post.count}"' \
+  'u = User.create!(email: "a@example.com", password: "s3cret-pass", password_confirmation: "s3cret-pass")' \
+  '"auth=#{!!u.authenticate("s3cret-pass")} wrong=#{!!u.authenticate("nope")}"' | rusp console > "$WORK/console.log" 2>&1 \
   || { cat "$WORK/console.log"; echo "FAIL: rusp console exited with an error"; exit 1; }
 cat "$WORK/console.log"
 grep -q '^Loading development environment' "$WORK/console.log" || { echo "FAIL: rusp console did not load the app"; exit 1; }
 grep -qx '42' "$WORK/console.log" || { echo "FAIL: rusp console did not evaluate 21 * 2"; exit 1; }
 grep -qx '"posts=0"' "$WORK/console.log" || { echo "FAIL: rusp console did not query the database (Post.count)"; exit 1; }
-elapsed "rusp console: 21 * 2 and Post.count" "$START"
+grep -qx '"auth=true wrong=false"' "$WORK/console.log" || { echo "FAIL: rusp console: has_secure_password (bcrypt) did not authenticate"; exit 1; }
+elapsed "rusp console: 21 * 2, Post.count, a has_secure_password user" "$START"
+# No program of the toolchain, nor one Rusp compiles here, may need libcrypt,
+# libffi or OpenSSL as shared libraries: distributions ship different
+# versions of them (libcrypt.so.1 or .2), or none
+if [ "$(uname -s)" = Linux ]; then
+  for b in "$HOME"/.cache/rusp/spinel/*/bin/fluxpinel "$HOME"/.cache/rusp/spinel/*/spinel "$HOME"/.cache/rusp/*/cli/rusp; do
+    [ -f "$b" ] || continue
+    if ldd "$b" 2>&1 | grep -E 'libcrypt|libffi|libssl|libcrypto|not found'; then echo "FAIL: $b needs a shared library above"; exit 1; fi
+  done
+fi
 
 DEV_PORT=$((PORT + 1))
 step "rusp server -p $DEV_PORT"
@@ -77,6 +95,7 @@ until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q Posts; 
   sleep 1
 done
 curl -fsS -o /dev/null "http://127.0.0.1:$DEV_PORT/" || { tail -100 "$WORK/dev.log"; echo "FAIL: rusp server: GET /"; exit 1; }
+curl -fsS "http://127.0.0.1:$DEV_PORT/users" | grep -q a@example.com || { tail -100 "$WORK/dev.log"; echo "FAIL: rusp server: GET /users (the has_secure_password model)"; exit 1; }
 elapsed "GET / and GET /posts from rusp server: 200" "$START"
 START=$(date +%s)
 printf '<p>edited-while-serving</p>\n' >> app/views/posts/index.html.erb
@@ -97,6 +116,7 @@ START=$(date +%s)
 rusp build > "$WORK/build.log" 2>&1 || { cat "$WORK/build.log"; echo "FAIL: rusp build"; exit 1; }
 cat "$WORK/build.log"
 if grep -q "compiling SQLite" "$WORK/build.log"; then echo "FAIL: rusp build compiled SQLite (the prebuilt one was not used)"; exit 1; fi
+if [ "$(uname -s)" = Linux ] && ldd bin/demo 2>&1 | grep -E 'libcrypt|not found'; then echo "FAIL: bin/demo needs the shared library above"; exit 1; fi
 echo "(built in $(( $(date +%s) - START ))s)"
 
 step "bin/demo on port $PORT"

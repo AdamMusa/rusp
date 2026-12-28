@@ -6390,7 +6390,7 @@ module RuspCLI
       if pid > 0
         done = Process.wait(pid, Process::WNOHANG)
         unless done.nil?
-          status("server", "stopped; it starts again after the next change")
+          dev_server_stopped(interp)
           pid = 0
         end
       end
@@ -6410,6 +6410,18 @@ module RuspCLI
         pid = Process.spawn(interp, main)
       end
     end
+  end
+
+  # The app's process ended. Its own error is above (stderr); when it is
+  # Fluxpinel that cannot start here (a shared library the loader does not
+  # find), no change to the app helps: say what is missing and stop.
+  def self.dev_server_stopped(interp)
+    why = RuspLoad.problem(interp)
+    unless why.empty?
+      die("Fluxpinel (#{interp}) does not start on this machine, so the app cannot run:\n  " + why.gsub("\n", "\n  ") +
+          "\n  then run `rusp check --fix` and `rusp server` again")
+    end
+    status("server", "stopped (its error is above); fix it and save: it starts again after the next change")
   end
 
   # `rusp console [ENV] [--sandbox]`: the app's Ruby (`build --sources`)
