@@ -267,7 +267,7 @@ module RuspCLI
     recv = m[1].to_s
     name = m[2].to_s
     args = m[3].to_s.strip
-    if args.start_with?("(") && args.end_with?(")") && args.count("(") == 1
+    if args.start_with?("(") && args.end_with?(")") && view_outer_parens?(args)
       args = args[1, args.length - 2].to_s.strip
     end
     params = m[4].to_s
@@ -285,6 +285,30 @@ module RuspCLI
            else "#{BLOCK_HELPERS[name] || name}(__o#{args.empty? ? "" : ", " + args})"
            end
     "    #{call} do #{params}\n"
+  end
+
+  # Is "(...)" one group: the paren that opens it closes at the end
+  # (`(a, f(b))` yes, `(a) + (b)` no)? Quoted text is skipped.
+  #: (String) -> bool
+  def self.view_outer_parens?(s)
+    depth = 0
+    q = ""
+    i = 0
+    while i < s.length
+      c = s[i].to_s
+      if !q.empty?
+        q = "" if c == q && s[i - 1].to_s != "\\"
+      elsif c == "\"" || c == "'"
+        q = c
+      elsif c == "("
+        depth += 1
+      elsif c == ")"
+        depth -= 1
+        return i == s.length - 1 if depth == 0
+      end
+      i += 1
+    end
+    false
   end
 
   def self.method_suffix(name)
