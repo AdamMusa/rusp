@@ -79,6 +79,20 @@ class LauncherTest < Minitest::Test
     refute_match(/done in/, out + err, "a command run by another rusp says nothing of its time")
   end
 
+  # With no Spinel anywhere (no SPINEL, none installed in the cache, none on
+  # PATH), `rusp check` says so, without an empty path.
+  def test_e_check_with_no_spinel_says_it_is_not_installed
+    cache = File.join(@dir, "cache")
+    _out, err, st = launch(cache, "new", "nospin")
+    assert st.success?, err
+    env = { "SPINEL" => nil, "RUSP_SPINEL_CACHE" => File.join(@dir, "no-spinel"), "RUSP_CACHE_DIR" => cache,
+            "XDG_CACHE_HOME" => nil, "RUSP_NESTED" => nil, "PATH" => "/usr/bin:/bin" }
+    out, _err, st = Open3.capture3(env, RbConfig.ruby, File.join(ROOT, "exe/rusp"), "check", chdir: File.join(@dir, "nospin"))
+    refute st.success?
+    assert_match(/FAIL spinel +Spinel is not installed$/, out)
+    refute_match(/\(\)/, out)
+  end
+
   # `rusp upgrade` to a version whose framework ships the development gems
   # adds those an app's Gemfile does not name (an app made before then has
   # no development group, and `rusp console` / `rusp lint` ask for the
