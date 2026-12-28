@@ -537,15 +537,15 @@ module Rusp
 
   # A view's streams by name: `@streams[:rows]` in its template.
   class LiveStreams
-    # @rbs @list: Array[Rusp::LiveStream]
+    # @rbs @list: Array[Rusp::LiveViewStream]
 
     def initialize
-      l = [LiveStream.new("")]
+      l = [LiveViewStream.new("")]
       l.clear
       @list = l
     end
 
-    #: (untyped) -> Rusp::LiveStream
+    #: (untyped) -> Rusp::LiveViewStream
     def [](name)
       n = name.to_s
       l = @list
@@ -554,7 +554,7 @@ module Rusp
         return l[i] if l[i].name == n
         i += 1
       end
-      s = LiveStream.new(n)
+      s = LiveViewStream.new(n)
       @list << s
       s
     end

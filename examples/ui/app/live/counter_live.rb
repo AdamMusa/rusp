@@ -19,6 +19,14 @@ class CounterLive < Rusp::Live
     @ticks += 1
   end
 
+  # Work handed to a coroutine; its result comes back through send_info
+  # (handle_info below), and the diff is pushed.
+  def later(params)
+    me = self
+    by = (params[:by] || "5").to_s
+    Rusp.spawn { me.send_info({ "by" => by }) }
+  end
+
   def handle_event(name, params)
     if name == "reset"
       @count = 0
@@ -26,7 +34,8 @@ class CounterLive < Rusp::Live
     end
   end
 
-  # Rusp::Live.broadcast("counter", { "by" => "100" }) from PagesController#bump
+  # Rusp::Live.broadcast("counter", { "by" => "100" }) from PagesController#bump,
+  # and `later`'s send_info
   def handle_info(message)
     @count += message[:by].to_i
   end

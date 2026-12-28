@@ -345,7 +345,7 @@ module Rusp
     # @rbs @c_pos: Array[Integer]
     # @rbs @c_item0: Integer
     # @rbs @c_buf0: Integer
-    # @rbs @c_stream: Rusp::LiveStream?
+    # @rbs @c_stream: Rusp::LiveViewStream?
 
     attr_reader :buf #: String
     attr_reader :out #: String
@@ -597,9 +597,9 @@ module Rusp
       nil
     end
 
-    # The loop is a stream's (LiveStream#each_item): its items are sent whole,
+    # The loop is a stream's (LiveViewStream#each_item): its items are sent whole,
     # with where they go, and nothing of them is kept.
-    #: (Rusp::LiveStream) -> void
+    #: (Rusp::LiveViewStream) -> void
     def stream_mark(st)
       return unless @in_comp && @c_i == 0
       o = @out
@@ -801,7 +801,7 @@ module Rusp
   #   <ul id="rows" rusp-update="stream">
   #     <% @streams[:rows].each_item do |dom_id, row| %><li id="<%= dom_id %>"><%= row.name %></li><% end %>
   #   </ul>
-  class LiveStream
+  class LiveViewStream
     # @rbs @name: String
     # @rbs @items: Array[untyped]
     # @rbs @ids: Array[String]

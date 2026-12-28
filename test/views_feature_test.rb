@@ -832,6 +832,15 @@ class LiveTest < Minitest::Test
     ws.close
   end
 
+  def test_send_info_from_a_spawned_block
+    ws = WSClient.new
+    id, = ws.live_join(tokens["counter"])
+    assert_equal({}, ws.live(id, action: "e", e: "later", v: { by: "7" }), "the event's reply: nothing changed yet")
+    assert_equal([{ "0" => "17" }], ws.message["message"], "the block's send_info ran handle_info; its diff is pushed")
+    assert_equal({ "0" => "18" }, ws.live(id, action: "e", e: "inc"))
+    ws.close
+  end
+
   def test_live_search_diffs_the_loop
     ws = WSClient.new
     id, first = ws.live_join(tokens["search"])
