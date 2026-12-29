@@ -351,6 +351,11 @@ module Rusp
 
   # `mount Rusp::Mailbox => "/mail"` in config/routes.rb.
   class Mailbox
+    # Rusp::Mailbox.authenticate :admin -- behind the admin's login too.
+    def self.authenticate(who = :admin)
+      Rusp.tool_login("mailbox")
+    end
+
     #: (Rusp::Router, String) -> void
     def self.rusp_mount(r, at)
       MailInbox.draw(r, at)

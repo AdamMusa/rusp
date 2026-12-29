@@ -27,6 +27,30 @@ module Rusp
     p
   end
 
+  # The tools whose app put them behind the admin's login:
+  # `Rusp::Dashboard.authenticate :admin`, `Rusp::Jobs.authenticate :admin`,
+  # `Rusp::Mailbox.authenticate :admin`.
+  TOOL_LOGIN = [""]
+  TOOL_LOGIN.clear
+
+  #: (String) -> void
+  def self.tool_login(tool)
+    TOOL_LOGIN << tool unless TOOL_LOGIN.include?(tool)
+    nil
+  end
+
+  #: (String) -> bool
+  def self.tool_login?(tool)
+    TOOL_LOGIN.include?(tool)
+  end
+
+  # Where a tool with no access rule opens without a login: development
+  # and test (to clients on this machine). Anywhere else it stays closed.
+  def self.tool_open_env?
+    e = ENV["RUSP_ENV"].to_s
+    e == "development" || e == "test"
+  end
+
   # Is RUSP_ENV production (or unset, which is production)?
   def self.tool_production?
     e = ENV["RUSP_ENV"].to_s

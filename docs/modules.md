@@ -366,10 +366,25 @@ routes predate the line (no mount lines) keeps the implicit `/up`.
 
 ## Access to the dashboard and the job monitor
 
-By default both need a signed-in admin (`current_user.admin?`), in every
-environment: signed-out visitors are sent to the admin's login page (or
-`/sign_in`), signed-in non-admins get 403. Three ways to change it, per
-app:
+By default they open without a login in development and test (to a
+browser on this machine, as the mail inbox does) and stay closed
+everywhere else: with no access rule, production answers 404 with a short
+page saying how to turn them on, so they are never served publicly by
+accident. The admin keeps its login in every environment. Four ways to
+change it, per app:
+
+0. **Behind the admin's login**, in every environment, one line each
+   (the same for the mail inbox):
+
+   ```ruby
+   # config/initializers/tools.rb
+   Rusp::Dashboard.authenticate :admin
+   Rusp::Jobs.authenticate :admin
+   Rusp::Mailbox.authenticate :admin
+   ```
+
+   Signed-out visitors are sent to the admin's login page (or
+   `/sign_in`), signed-in non-admins get 403.
 
 1. **Your own rule.** Plug in another authentication, or another notion
    of who may look:
@@ -399,7 +414,9 @@ app:
    too: anyone who finds the page can see job arguments and retry or
    discard jobs.
 
-The mailbox needs no rule (development only); the admin has no `public`.
+The mailbox exists only in development builds and opens only to this
+machine; `Rusp::Mailbox.authenticate :admin` puts it behind the admin's
+login too. The admin has no `public`.
 
 ## Live tools
 

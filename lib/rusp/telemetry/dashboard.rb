@@ -225,6 +225,12 @@ module Rusp
     # Rusp::Dashboard.authenticate_with { |controller| ... }: who may see
     # the mounted dashboard, instead of the default (a signed-in admin).
     # Several rules must all pass.
+    # Rusp::Dashboard.authenticate :admin -- behind the admin's login (a
+    # signed-in admin), in every environment.
+    def self.authenticate(who = :admin)
+      Rusp.tool_login("dashboard")
+    end
+
     def self.authenticate_with(&block)
       HOOKS << block
       nil

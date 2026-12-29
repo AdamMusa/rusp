@@ -272,6 +272,9 @@ elsif SKIP_REASON.nil?
       end
     end
   RUBY
+  # the dashboard and the job monitor behind the admin's login (without it
+  # production closes them)
+  write("config/initializers/tools_login.rb", "Rusp::Dashboard.authenticate :admin\nRusp::Jobs.authenticate :admin\n")
   write("app/views/pages/home.html.erb", "<h1>Home</h1>\n") # (rusp new writes no start page: development shows the welcome page)
   # app-code authorization: a policy, authorize, policy_scope, allowed_to?
   write("app/policies/post_policy.rb", <<~RUBY)

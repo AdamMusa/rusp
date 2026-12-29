@@ -8,6 +8,8 @@
 - **Access is unchanged, by construction**: a tool's live view renders its pages by running them through the app in process with the socket's cookies (`Rusp::ToolLive`), so the same routes, constraints, before_actions, CSRF checks and the admin's login, groups and permissions decide every render and every action. A refused render sends the browser to load the page, which gets the login page, the 403 or the 404 as before.
 - **Small updates**: an update is a diff of the page's blocks (rows, list items, cards), so a changed row costs that row; see docs/modules.md#live-tools for the bytes and server instructions per event against the old pages.
 - **One modern look for all four tools**: one stylesheet (`/rusp-tools.css`, replacing `/rusp-admin.css` and `/rusp/dashboard.css`) and one script (`/rusp-tools.js`, replacing `/rusp-admin.js`); a sidebar with an icon for each section, resource and mounted tool, a header with search and the signed-in admin, cards with counts, row actions as icons, badges for job states and mail parts, empty states, toasts for flashes; light and dark following the system; responsive down to a phone. The icons are drawn for Rusp, one cached SVG sprite (`/rusp-tools.svg`; no icon font, no CDN).
+- **/dashboard and /jobs open without a login in development and test** (to a browser on this machine, like /mail), and stay closed elsewhere: with no access rule, production answers 404 with a page saying how to turn them on, so they are never public by accident. One line puts any of the three behind the admin's login in every environment: `Rusp::Dashboard.authenticate :admin`, `Rusp::Jobs.authenticate :admin`, `Rusp::Mailbox.authenticate :admin`; `authenticate_with` rules and `config.<tool>.public` (`RUSP_DASHBOARD_PUBLIC=1`, `RUSP_JOBS_PUBLIC=1`) work as before. /admin keeps its login. Before, both needed a signed-in admin in every environment.
+
 ### Fixed
 
 - **A `Rusp.spawn` block (or a `Rusp::Task`) that sleeps now wakes on time with no request in flight.** In a compiled app the event loop ran coroutine timers only while some request was parked, so `Rusp.sleep_ms` in a spawned loop slept until the next parked request; the loop's pass now runs due coroutine timers, and its wait ends at the next one.
@@ -73,6 +75,8 @@ Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby, downloads only what a com
 
 Apps written for the previous `Rusp::Live` keep working without changes: the same classes, handlers and attributes. Only the wire protocol between `rusp.js` and the server changed, and a client that puts the token in the subscription identifier still mounts.
 
+- **/dashboard and /jobs open without a login in development and test** (to a browser on this machine, like /mail), and stay closed elsewhere: with no access rule, production answers 404 with a page saying how to turn them on, so they are never public by accident. One line puts any of the three behind the admin's login in every environment: `Rusp::Dashboard.authenticate :admin`, `Rusp::Jobs.authenticate :admin`, `Rusp::Mailbox.authenticate :admin`; `authenticate_with` rules and `config.<tool>.public` (`RUSP_DASHBOARD_PUBLIC=1`, `RUSP_JOBS_PUBLIC=1`) work as before. /admin keeps its login. Before, both needed a signed-in admin in every environment.
+
 ### Fixed
 
 - **An app pinned to an older Rusp whose toolchain does not start here** (a Linux toolchain from before 0.1.0.alpha3 needs libcrypt.so.1, libffi and OpenSSL as shared libraries) now stops with one message saying so, and `rusp check --fix` moves it to this version, as `rusp upgrade` does.
@@ -109,6 +113,8 @@ In an app made with 0.1.0.alpha3, run `rusp upgrade` once the 0.1.0.alpha4 gem i
 ## 0.1.0.alpha3 (2026-12-27)
 
 Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and on older Macs, runs every development command on Spinel's interpreter (only `rusp build` compiles), and gives the `rusp` command one output style with download progress and retries. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+
+- **/dashboard and /jobs open without a login in development and test** (to a browser on this machine, like /mail), and stay closed elsewhere: with no access rule, production answers 404 with a page saying how to turn them on, so they are never public by accident. One line puts any of the three behind the admin's login in every environment: `Rusp::Dashboard.authenticate :admin`, `Rusp::Jobs.authenticate :admin`, `Rusp::Mailbox.authenticate :admin`; `authenticate_with` rules and `config.<tool>.public` (`RUSP_DASHBOARD_PUBLIC=1`, `RUSP_JOBS_PUBLIC=1`) work as before. /admin keeps its login. Before, both needed a signed-in admin in every environment.
 
 ### Fixed
 
@@ -150,6 +156,8 @@ This release uses Spinel 5ce2007b398a from Rusp's fork, github.com/AdamMusa/spin
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).
+
+- **/dashboard and /jobs open without a login in development and test** (to a browser on this machine, like /mail), and stay closed elsewhere: with no access rule, production answers 404 with a page saying how to turn them on, so they are never public by accident. One line puts any of the three behind the admin's login in every environment: `Rusp::Dashboard.authenticate :admin`, `Rusp::Jobs.authenticate :admin`, `Rusp::Mailbox.authenticate :admin`; `authenticate_with` rules and `config.<tool>.public` (`RUSP_DASHBOARD_PUBLIC=1`, `RUSP_JOBS_PUBLIC=1`) work as before. /admin keeps its login. Before, both needed a signed-in admin in every environment.
 
 ### Fixed
 

@@ -422,6 +422,12 @@ module Rusp
     # Rusp::Jobs.authenticate_with { |controller| ... }: who may use the
     # monitor, instead of the default (a signed-in admin). Several rules
     # must all pass.
+    # Rusp::Jobs.authenticate :admin -- behind the admin's login (a
+    # signed-in admin), in every environment.
+    def self.authenticate(who = :admin)
+      Rusp.tool_login("jobs")
+    end
+
     def self.authenticate_with(&block)
       JobsMonitor::HOOKS << block
       nil

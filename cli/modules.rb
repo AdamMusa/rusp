@@ -182,6 +182,9 @@ module RuspCLI
     c << "    hooks = #{hooks_expr}\n    unless hooks.empty?\n      ok = true\n      hooks.each do |hk|\n"
     c << "        allowed = begin\n          hk.call(self) ? true : false\n        rescue => e\n          Rusp.log_error(e, #{(name + " authenticate_with").dump})\n          false\n        end\n"
     c << "        ok = false unless allowed\n      end\n      return if ok\n      return rusp_tool_refuse(\"You may not use this page.\")\n    end\n"
+    # no rule: open in development and test (this machine), closed elsewhere
+    c << "    unless Rusp.tool_login?(#{name.dump})\n      return if Rusp.tool_open_env? && Rusp.dev_client?(request)\n"
+    c << "      return rusp_tool_closed\n    end\n"
     if info[0] == "1" && info[1] == "1"
       c << "    u = current_user\n    return if !u.nil? && u.admin?\n    if u.nil?\n"
       login = admin ? "(Rusp::Admin.has_login? ? Rusp::Admin.login_path : #{info[2] == "1" ? "\"/sign_in\"" : "\"\""})" : (info[2] == "1" ? "\"/sign_in\"" : "\"\"")
@@ -193,6 +196,12 @@ module RuspCLI
       c << "    rusp_tool_refuse(\"No access rule: sign in as an admin needs users with an admin column (rusp generate authentication), or set one with authenticate_with (docs/modules.md).\")\n"
     end
     c << "  end\n\n"
+    what = name == "dashboard" ? "The dashboard" : name == "jobs" ? "The job monitor" : "The mail inbox"
+    setting = name == "jobs" ? "Rusp::Jobs" : name == "dashboard" ? "Rusp::Dashboard" : "Rusp::Mailbox"
+    c << "  def rusp_tool_closed\n    render html: \"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"robots\\\" content=\\\"noindex\\\">" \
+         "<title>Not found</title></head><body style=\\\"font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px\\\">" \
+         "<h1>#{what} is closed here</h1><p>Outside development it opens only with an access rule: <code>#{setting}.authenticate :admin</code> " \
+         "(signed-in admins) in config/initializers, or <code>config.#{name}.public = true</code> (docs/modules.md).</p></body></html>\", status: 404\n  end\n\n"
     c << "  def rusp_tool_refuse(msg)\n    render html: \"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"robots\\\" content=\\\"noindex\\\">" \
          "<title>Not allowed</title></head><body style=\\\"font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px\\\">" \
          "<h1>Not allowed</h1><p>\" + Rusp.escape_html(msg) + \"</p></body></html>\", status: 403\n  end\n"
