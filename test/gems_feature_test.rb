@@ -362,6 +362,150 @@ class GemsTest < Minitest::Test
     assert_match "hi from mattry\nhello from mattry", out
   end
 
+  # ---- bcrypt: provided by Rusp, compatible with bcrypt-ruby 3.1 -------------
+  #
+  # `gem "bcrypt"` resolves to lib/rusp/provided/bcrypt.rb (no C-extension
+  # build). Its hashes are bcrypt-ruby's both ways: the binary reads hashes
+  # bcrypt-ruby 3.1.22 made (test/fixtures/bcrypt_ruby_vectors.rb), and
+  # bcrypt-ruby reads the binary's (checked when the gem loads here).
+  BCRYPT_VECTORS = File.join(ROOT, "test/fixtures/bcrypt_ruby_vectors.rb")
+  $bcrypt_run = nil
+
+  # The binary's report, built once: "READ <ok> <version> <cost> <kind>" per
+  # bcrypt-ruby hash, "MADE <version> <cost> <kind> <secret dump> <hash>"
+  # per hash it makes, then the API's answers.
+  def bcrypt_report
+    return $bcrypt_run if $bcrypt_run
+    need_spinel
+    dir = app("bcryptprov", "gem \"bcrypt\"\n", [])
+    FileUtils.cp(BCRYPT_VECTORS, File.join(dir, "vectors.rb"))
+    File.write(File.join(dir, "app.rb"), <<~'RUBY')
+      require_relative "RUSP_LIB"
+      require "bcrypt"
+      require_relative "vectors"
+
+      def kind(s)
+        s.empty? ? "empty" : (s.bytesize > 72 ? "long" : (s.bytesize == 72 ? "max" : "plain"))
+      end
+
+      if ARGV[0] == "check"
+        VECTORS.each do |s, h|
+          pw = BCrypt::Password.new(h)
+          ok = pw == s && pw.is_password?(s) && !(pw == s + "x") && BCrypt::Engine.hash_secret(s, pw.salt) == h
+          ok = !(pw == s[0, s.bytesize - 1].to_s) if ok && s.bytesize <= 72 && !s.empty?
+          puts "READ #{ok} #{pw.version} #{pw.cost} #{kind(s)}"
+          made = BCrypt::Engine.hash_secret(s, BCrypt::Engine.generate_salt(pw.cost).sub("$2a$", "$#{pw.version}$"))
+          puts "MADE #{pw.version} #{pw.cost} #{kind(s)} #{s.dump} #{made}"
+        end
+        p1 = BCrypt::Password.create("password", cost: 4)
+        puts "CREATE #{p1.cost} #{p1.version} #{p1.salt.size} #{p1.checksum.size} #{p1 == "password"} #{p1.is_password?("nope")} #{p1.is_a?(String)} #{p1.to_s.size} #{p1.to_s == p1.salt + p1.checksum}"
+        puts "CONSTS #{BCrypt::Engine::DEFAULT_COST} #{BCrypt::Engine::MIN_COST} #{BCrypt::Engine::MAX_COST} #{BCrypt::Engine.cost}"
+        BCrypt::Engine.cost = 5
+        puts "COSTSET #{BCrypt::Engine.cost} #{BCrypt::Password.create("a").cost}"
+        BCrypt::Engine.cost = nil
+        puts "SALT #{BCrypt::Engine.generate_salt(3)[0, 7]} #{BCrypt::Engine.generate_salt(4).size} #{BCrypt::Engine.valid_salt?("$2a$04$" + "a" * 22)} #{BCrypt::Engine.valid_salt?("$2a$4$abc")} #{BCrypt::Engine.valid_salt?("$2a$04$" + "a" * 21)} #{BCrypt::Password.valid_hash?("plain")}"
+        begin
+          BCrypt::Password.new("bad")
+        rescue BCrypt::Errors::InvalidHash => e
+          puts "ERR InvalidHash #{e.message} #{e.is_a?(BCrypt::Error)}"
+        end
+        begin
+          BCrypt::Engine.hash_secret("x", "bad")
+        rescue BCrypt::Errors::InvalidSalt => e
+          puts "ERR InvalidSalt #{e.message}"
+        end
+        begin
+          BCrypt::Engine.generate_salt(0)
+        rescue BCrypt::Errors::InvalidCost => e
+          puts "ERR InvalidCost #{e.message}"
+        end
+        begin
+          BCrypt::Password.create("x", cost: 32)
+        rescue ArgumentError
+          puts "ERR ArgumentError"
+        end
+      end
+      Rusp.routes do
+      end
+      Rusp.run
+    RUBY
+    File.write(File.join(dir, "app.rb"), File.read(File.join(dir, "app.rb")).sub("RUSP_LIB", File.join(ROOT, "lib/rusp")))
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    run, st = Open3.capture2e(File.join(dir, "build/app"), "check", chdir: dir)
+    assert st.success?, run
+    $bcrypt_run = [out, run]
+  end
+
+  def bcrypt_read(pattern)
+    lines = bcrypt_report[1].lines.grep(/\AREAD /).select { |l| l.match?(pattern) }
+    refute_empty lines
+    lines.each { |l| assert l.start_with?("READ true "), l }
+  end
+
+  # bcrypt-ruby, when it loads here: it reads the binary's hashes.
+  def bcrypt_made(pattern)
+    lines = bcrypt_report[1].lines.grep(/\AMADE /).select { |l| l.match?(pattern) }
+    refute_empty lines
+    begin
+      require "bcrypt"
+    rescue LoadError
+      skip "the bcrypt gem is not installed here: bcrypt-ruby's side unchecked"
+    end
+    lines.each do |l|
+      m = l.chomp.match(/\AMADE \S+ \S+ \S+ (".*") (\S+)\z/)
+      secret = m[1].undump
+      assert ::BCrypt::Password.new(m[2]) == secret, l
+      refute ::BCrypt::Password.new(m[2]) == secret + "x", l
+    end
+  end
+
+  def test_bcrypt_provided_resolves_without_a_c_extension
+    out = bcrypt_report[0]
+    assert_match(/ok\s+bcrypt: provided by Rusp \(its 3\.1\.22 API\)/, out)
+    refute_match(/C extension/, out)
+  end
+
+  def test_bcrypt_2a_hashes_both_ways
+    bcrypt_read(/ 2a /)
+    bcrypt_made(/\AMADE 2a /)
+  end
+
+  def test_bcrypt_2b_hashes_both_ways
+    bcrypt_read(/ 2b /)
+    bcrypt_made(/\AMADE 2b /)
+  end
+
+  def test_bcrypt_costs_4_to_12_both_ways
+    (4..12).each do |c|
+      bcrypt_read(/ #{c} \w+\n\z/)
+      bcrypt_made(/\AMADE \S+ #{c} /)
+    end
+  end
+
+  def test_bcrypt_secret_longer_than_72_bytes
+    bcrypt_read(/ long\n\z/)
+    bcrypt_read(/ max\n\z/)
+    bcrypt_made(/ long /)
+  end
+
+  def test_bcrypt_empty_secret
+    bcrypt_read(/ empty\n\z/)
+    bcrypt_made(/ empty /)
+  end
+
+  def test_bcrypt_api
+    run = bcrypt_report[1]
+    assert_match "CREATE 4 2a 29 31 true false true 60 true", run
+    assert_match "CONSTS 12 4 31 12", run
+    assert_match "COSTSET 5 5", run
+    assert_match "SALT $2a$04$ 29 true false false false", run
+    assert_match "ERR InvalidHash invalid hash true", run
+    assert_match "ERR InvalidSalt invalid salt", run
+    assert_match "ERR InvalidCost cost must be numeric and > 0", run
+    assert_match "ERR ArgumentError", run
+  end
+
   # A gem's settings on the application's configuration, read and written
   # by method (config.configy.greeting = "hello", opts.name!): the build
   # gives the settings class a reader, writer and bang reader for each name

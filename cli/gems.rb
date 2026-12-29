@@ -206,7 +206,8 @@ module RuspCLI
     ["actiontext", "rich text is Rusp::RichText"],
     ["actionmailbox", "inbound mail is Rusp::Mailbox"],
     ["zeitwerk", "a gem's loader is resolved at build time into requires of its files (cli/lowering.rb, lib/rusp/provided/zeitwerk.rb)"],
-    ["rack", "Rack::Request, Rack::Response, Rack::Utils for the middleware chain Rusp compiles (lib/rusp/provided/rack.rb, cli/rack.rb)"]
+    ["rack", "Rack::Request, Rack::Response, Rack::Utils for the middleware chain Rusp compiles (lib/rusp/provided/rack.rb, cli/rack.rb)"],
+    ["bcrypt", "BCrypt::Password and BCrypt::Engine, compatible with bcrypt-ruby 3.1 (lib/rusp/provided/bcrypt.rb over Rusp's own bcrypt): no C-extension build"]
   ]
 
   # The version of that API Rusp answers a gemspec's requirement with
@@ -216,10 +217,12 @@ module RuspCLI
   GEMS_RUSP_ZEITWERK_VERSION = "2.7.0"
   # ...and of Rack's.
   GEMS_RUSP_RACK_VERSION = "3.1.0"
+  # ...and of bcrypt-ruby's.
+  GEMS_RUSP_BCRYPT_VERSION = "3.1.22"
 
   # The libraries whose features lib/rusp/provided stands for: a gem's
   # `require "action_dispatch/..."` of a file it does not hold resolves there.
-  GEMS_PROVIDED_FEATURES = %w[rack zeitwerk rails active_support action_controller action_dispatch action_view abstract_controller
+  GEMS_PROVIDED_FEATURES = %w[rack zeitwerk bcrypt rails active_support action_controller action_dispatch action_view abstract_controller
                               active_record active_model active_job action_mailer action_cable active_storage action_text action_mailbox]
 
   # The hooks Ruby calls on a mixin or a subclass: a `base.include M` in
@@ -927,7 +930,7 @@ module RuspCLI
   # loads `rails` ahead of the gems and runs Rails.rusp_boot.
   #: (Array[RuspCLI::GemFound]) -> bool
   def self.gems_rails_provided?(found)
-    found.any? { |g| g.origin == "provided" && g.name != "zeitwerk" && g.name != "rack" }
+    found.any? { |g| g.origin == "provided" && g.name != "zeitwerk" && g.name != "rack" && g.name != "bcrypt" }
   end
 
   # Does the build resolve a gem against Rusp's provided API?
@@ -1052,6 +1055,7 @@ module RuspCLI
         g.version = case name
                     when "zeitwerk" then GEMS_RUSP_ZEITWERK_VERSION
                     when "rack" then GEMS_RUSP_RACK_VERSION
+                    when "bcrypt" then GEMS_RUSP_BCRYPT_VERSION
                     else GEMS_RUSP_API_VERSION
                     end
         unless reqs.empty? || gems_satisfies?(g.version, reqs)
@@ -1608,6 +1612,7 @@ module RuspCLI
     case top
     when "zeitwerk" then "zeitwerk"
     when "rack" then "rack"
+    when "bcrypt" then "bcrypt"
     when "rails" then "rails"
     when "active_support" then "active_support"
     when "action_controller", "action_dispatch", "abstract_controller" then "action_controller"

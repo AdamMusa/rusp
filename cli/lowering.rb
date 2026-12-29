@@ -586,7 +586,7 @@ module RuspCLI
       end
       hi = h[1].to_s
       text = h[4].to_s.lines.map { |l| l.start_with?(hi) ? l[hi.length..].to_s : l }.join
-      const = "RUSP_EVAL_" + name.upcase
+      const = "RUSPEVAL_" + name.upcase
       stamp = +"\n#{ind}#{const} = %w[#{values.join(" ")}].freeze\n"
       stamp << "#{ind}#{const}.each do |#{param}|\n"
       stamp << "#{ind}  class_eval <<-#{h[2]}, __FILE__, __LINE__ + 1\n"
