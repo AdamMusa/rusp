@@ -8,12 +8,17 @@
 #   tmp/rusp_dev/check.txt   the errors the language server's checks find
 #                            (Blog.ne: did you mean 'new'?), one per line;
 #                            warnings.txt their warnings (the terminal only)
-#   tmp/rusp_dev/change.txt  "<n> css" or "<n> full": the last change, so a
-#                            stylesheet-only edit swaps stylesheets in the page
+#   tmp/rusp_dev/change.txt  "<n> <kind>": the last change, its kind "css",
+#                            "js", "view", "code" or "full" (dev_change_kind),
+#                            so the page does no more than that change needs;
+#                            changed.txt its files, one per line
 #
 # The app (development builds only) reads these: pages get the live-reload
 # client, an HTML request while build.txt or boot.txt exists gets the
-# development error page, and /rusp/dev/live answers the client.
+# development error page, and /rusp/dev/live answers the client. When any
+# of them changes, `rusp server` posts /rusp/dev/notify to the app
+# (dev_push_poll), which pushes the news to every open page over its
+# WebSocket: nothing travels while nothing changes.
 module RuspCLI
   DEV_STATE = "tmp/rusp_dev"
   $rusp_cli_dev_check_pid = 0
@@ -24,7 +29,14 @@ module RuspCLI
   $rusp_cli_dev_views_failed = false # build.txt holds the views' error (`rusp build --views`), not the sources'
 
   # Folders whose classes a method edit can patch in place.
-  DEV_PATCHABLE = %w[app/controllers/ app/helpers/ app/models/ app/jobs/ app/mailers/ app/channels/ app/components/].freeze
+  DEV_PATCHABLE = %w[app/controllers/ app/helpers/ app/models/ app/jobs/ app/mailers/ app/channels/ app/components/ app/live/].freeze
+
+  # Templates a running app loads again (`rusp build --views`): the views,
+  # and the live views' and components' beside their classes.
+  #: (String) -> bool
+  def self.dev_template?(f)
+    f.end_with?(".erb") && (f.start_with?("app/views/") || f.start_with?("app/live/") || f.start_with?("app/components/"))
+  end
 
   # Remembers the app's Ruby as the app now runs it (after a full build).
   #: () -> void
@@ -98,7 +110,6 @@ module RuspCLI
     names = b[1..].to_a.map { |x| x[3].to_s }
     a[1..].to_a.all? { |x| names.include?(x[3].to_s) }
   end
-
   # build/dev_patch.rb: every method of the patched files, each in its
   # class or module, as the running app loads it.
   #: () -> void
@@ -139,9 +150,24 @@ module RuspCLI
   #: () -> void
   def self.dev_loop_env
     ENV["RUSP_LIVE_RELOAD"] = "1" unless ENV["RUSP_LIVE_RELOAD"].to_s == "0"
+    require "net/http" # (dev_push, once: not on the first change)
+    # The pages' socket idles with one heartbeat every 30 s instead of every 3,
+    # unless a cable client that calls a socket stale after 6 s without one
+    # listens (see dev_stale_clients?).
+    ENV["RUSP_CABLE_PING_MS"] = "30000" if ENV["RUSP_CABLE_PING_MS"].to_s.empty? && !dev_stale_clients?
     mkdir_p(DEV_STATE)
     ENV["RUSP_DEV_CHECK_LOG"] = dev_state_path("boot.log")
     %w[build.txt boot.txt check.txt warnings.txt boot.log].each { |f| dev_state_clear(f) }
+  end
+
+  # Does the app have a cable client that wants the 3 s heartbeat (it calls
+  # a socket stale after 6 s without one): turbo_stream_from in a view, or a
+  # consumer of the stock cable client (createConsumer) in its scripts?
+  #: () -> bool
+  def self.dev_stale_clients?
+    return true if app_glob("app/views/**/*.erb").any? { |f| File.read(f).include?("turbo_stream_from") }
+    scripts = Dir.glob("{app/javascript,app/frontend,vendor/javascript}/**/*.{js,mjs,ts,jsx,tsx}") + Dir.glob("package.json")
+    scripts.any? { |f| File.file?(f) && File.read(f).match?(/actioncable|createConsumer/) }
   end
 
   # `rusp build --sources`, its output shown as it was printed; on failure
@@ -167,9 +193,12 @@ module RuspCLI
 
   # What changed between two dev_stamp values: "css" when only stylesheets
   # under app/assets were edited (the app serves them from disk in
-  # development: nothing to rebuild, the page swaps them), "view" when only
+  # development: nothing to rebuild, the page swaps them), "js" when only
+  # scripts under app/javascript were (served from disk too: the page
+  # registers an edited Stimulus controller again), "view" when only
   # existing templates were (the views are written again and the running
-  # app loads them: no restart), else "full" (rebuild and reload the app).
+  # app loads them: no restart), "code" when only method bodies were (see
+  # dev_patchable?), else "full" (rebuild and reload the app).
   #: (String, String) -> String
   def self.dev_change_kind(before, after)
     a = before.split("\n")
@@ -179,19 +208,22 @@ module RuspCLI
     files_a = a.map { |l| l.split(" ")[0].to_s }
     files_b = b.map { |l| l.split(" ")[0].to_s }
     css = true
+    js = true
     view = true
     code = true
     changed.each do |l|
       f = l.split(" ")[0].to_s
       return "full" unless files_a.include?(f) && files_b.include?(f) # a new or deleted file
       css = false unless f.start_with?("app/assets/") && f.end_with?(".css")
-      view = false unless f.start_with?("app/views/") && f.end_with?(".erb")
+      js = false unless f.start_with?("app/javascript/") && (f.end_with?(".js") || f.end_with?(".mjs"))
+      view = false unless dev_template?(f)
       if code
         old = $rusp_cli_dev_texts[f]
         code = !old.nil? && f.end_with?(".rb") && DEV_PATCHABLE.any? { |d| f.start_with?(d) } && dev_patchable?(old, File.read(f))
       end
     end
     return "css" if css
+    return "js" if js
     return "view" if view
     return "code" if code
     "full"
@@ -215,10 +247,9 @@ module RuspCLI
     if kind == "view"
       mkdir_p(DEV_STATE)
       log = dev_state_path("build.log")
-      pid = Process.spawn(*cli, "build", "--views", out: log, err: [:child, :out])
-      _, st = Process.wait2(pid)
+      ok = dev_compile_views(cli, log)
       out = File.exist?(log) ? File.read(log) : ""
-      unless st.success?
+      unless ok
         print out
         dev_state_write("build.txt", out.empty? ? "rusp build --views failed" : out)
         $rusp_cli_dev_views_failed = true
@@ -243,10 +274,42 @@ module RuspCLI
       dev_write_patch
       dev_check_start
     end
-    dev_note_change(kind)
-    what = { "css" => "stylesheets (served from disk)", "view" => "views (no restart)", "code" => "methods (no restart)" }[kind].to_s
+    dev_note_change(kind, dev_changed_files(before, after))
+    what = { "css" => "stylesheets (served from disk)", "js" => "scripts (served from disk)", "view" => "views (no restart)", "code" => "methods (no restart)" }[kind].to_s
     status("reloaded", "#{what} in #{((Time.now - t0) * 1000).round} ms")
     true
+  end
+
+  # `rusp build --views` (the views, and the live views' templates), its
+  # output in `log`; true when it succeeded. In a fork of this process where
+  # there is one: no Ruby to start and no CLI to load, a few hundred
+  # milliseconds less between a save and the page.
+  #: (Array[String], String) -> bool
+  def self.dev_compile_views(cli, log)
+    unless Process.respond_to?(:fork) && !windows_host?
+      pid = Process.spawn(*cli, "build", "--views", out: log, err: [:child, :out])
+      _, st = Process.wait2(pid)
+      return st.success?
+    end
+    pid = fork do
+      code = 1
+      begin
+        $stdout.reopen(log, "w")
+        $stderr.reopen($stdout)
+        compile_views
+        compile_live(dashboard_compiled?("app", true)) if File.exist?("build/live.rb")
+        code = 0
+      rescue SystemExit => e
+        code = e.status
+      rescue Exception => e # (anything: the child reports it and ends)
+        $stderr.puts "#{e.class}: #{e.message}"
+      ensure
+        $stdout.flush
+        exit!(code) # (none of this process's at_exit handlers: they are the server's)
+      end
+    end
+    _, st = Process.wait2(pid)
+    st.success?
   end
 
   #: (String, String) -> Array[String]
@@ -258,10 +321,59 @@ module RuspCLI
     out
   end
 
-  #: (String) -> void
-  def self.dev_note_change(kind)
+  # The change the page hears: its files first, then its number and kind.
+  #: (String, Array[String]) -> void
+  def self.dev_note_change(kind, files)
     $rusp_cli_dev_changes += 1
+    dev_state_write("changed.txt", files.empty? ? "" : files.join("\n") + "\n")
     dev_state_write("change.txt", "#{$rusp_cli_dev_changes} #{kind}\n")
+  end
+
+  # ---- the push: the app told when the state above changed --------------------------
+
+  DEV_PUSHED = %w[change.txt build.txt boot.txt check.txt].freeze
+  $rusp_cli_dev_pushed = ""
+  $rusp_cli_dev_push_thread = nil
+  $rusp_cli_dev_push_again = false
+
+  # The state files' sizes and times: another value whenever one changed.
+  #: () -> String
+  def self.dev_push_stamp
+    s = +""
+    DEV_PUSHED.each do |f|
+      p = dev_state_path(f)
+      s << f << ":" << File.size(p).to_s << ":" << File.mtime(p).to_f.to_s << ";" if File.exist?(p)
+    end
+    s
+  end
+
+  # From the watch loop: when the state changed, POST /rusp/dev/notify to
+  # the app (in a thread: the loop never waits on it), which pushes the news
+  # to the open pages. A change while a post is on its way posts again once
+  # it is done.
+  #: () -> void
+  def self.dev_push_poll
+    now = dev_push_stamp
+    if now != $rusp_cli_dev_pushed
+      $rusp_cli_dev_pushed = now
+      $rusp_cli_dev_push_again = true
+    end
+    return unless $rusp_cli_dev_push_again
+    t = $rusp_cli_dev_push_thread
+    return if t && t.alive?
+    $rusp_cli_dev_push_again = false
+    $rusp_cli_dev_push_thread = Thread.new { dev_push }
+  end
+
+  #: () -> void
+  def self.dev_push
+    host = ENV["HOST"].to_s
+    host = "127.0.0.1" if host.empty? || host == "0.0.0.0"
+    host = "::1" if host == "::"
+    port = ENV["PORT"].to_s.empty? ? 3000 : ENV["PORT"].to_i
+    Net::HTTP.start(host, port, open_timeout: 1, read_timeout: 5) { |h| h.post("/rusp/dev/notify", "", { "Accept" => "*/*" }) }
+  rescue StandardError
+    nil # (the app is not up: the pages catch up when they connect again)
   end
 
   # ---- the checks: undefined methods and constants, wrong arity... --------------

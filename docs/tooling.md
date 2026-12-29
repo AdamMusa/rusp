@@ -860,41 +860,74 @@ change writes the sources again and reloads the app (above). Around that:
   the new code doesn't boot on a reload, the previous version keeps
   serving and every page request gets that error instead, until a save
   fixes it. A broken file never stops `rusp server`.
-* **Live reload.** Every HTML page gets a small script
+* **Live reload, pushed.** Every HTML page gets a small script
   (`/rusp/dev/live.js`, with the response's CSP nonce when the policy uses
-  one) that asks `/rusp/dev/live` twice a second. When the app has
-  reloaded after a change to Ruby, a view, the routes, the locales or the
-  config, the page reloads by itself and keeps its scroll position; a
-  change to stylesheets only swaps the page's stylesheets, without a
-  reload; when an error appears or is fixed, the page shows or clears it;
-  while the server is restarting, a small badge says so. What the checks
-  found shows in a panel at the bottom of the page (×  hides it). These
-  requests write no log line. `RUSP_LIVE_RELOAD=0` turns it off. Only
-  `rusp server`'s sources load it (lib/rusp/server/dev_loop.rb and
+  one). It opens one WebSocket (`/rusp/dev/socket`, the cable protocol)
+  and then waits: `rusp server` tells the app when something happened (a
+  file saved, a reload started or done, an error that appeared or went
+  away, what the checks found), and the app pushes that to every open
+  page, once per save. Nothing else travels: an idle page sends no
+  request, and its socket carries one heartbeat every 30 s (every 3 s
+  when the app also has Turbo's or Action Cable's own consumer, which
+  calls a socket stale after 6 s; `RUSP_CABLE_PING_MS` sets it). A hidden
+  tab closes its socket and catches up when it shows again. When the
+  server restarts, the page connects again (25 ms, 100 ms, 400 ms... up to
+  5 s apart) and, if the app runs a new program with no edit behind it,
+  reloads once; a small badge says when the server is away. On a page
+  with live views (Rusp::Live) the client rides the live views' socket
+  instead of opening its own. Where no WebSocket gets through (a proxy),
+  it waits on `/rusp/dev/live?since=<sig>`, which the server holds until
+  the status changes or 30 s went by: never a request on a timer. What a
+  change does to the page:
+
+  | change | the page |
+  |---|---|
+  | a stylesheet (app/assets) | each stylesheet loaded again beside the old one, which is switched off once the new one applies: no reload, nothing lost |
+  | a template, partial or layout; a method body; any other Ruby (after the reload) | Turbo 8's page refresh with morphing (`Turbo.session.refresh`, as hotwire-spark refreshes a Rails page): the scroll position, the focus, an open `<details>`, and the text typed in fields (or a box ticked) the user changed are kept; a full reload on a page without Turbo, or when the page's tracked assets changed |
+  | a Stimulus controller (app/javascript/controllers) | its module imported again and registered again under its identifier (`window.Stimulus`, which a new app sets); a full reload for any other script |
+  | a live view's template or method (app/live) | the view renders again on the server with its state and sends only what changed over its socket (statics included): no request for the page, the count it holds and a value typed and not sent survive. A view that no longer renders loads its page again |
+  | an error (the sources don't build, the new code doesn't boot) | the error page at once; the next good build takes it away, without a reload by hand |
+
+  The stylesheets and scripts served from disk keep their plain URLs in
+  the pages under `rusp server` (`/assets/application.css`), so their
+  edits change nothing Turbo tracks. What the checks found shows in a
+  panel at the bottom of the page (×  hides it). None of this writes a
+  request log line. `RUSP_LIVE_RELOAD=0` turns it off. Only `rusp
+  server`'s sources load it (lib/rusp/server/dev_loop.rb and
   dev_reload.rb): a compiled build, release or `--dev`, has none of it.
 * **No restart for method edits.** An edit inside the methods of a
-  controller, helper, model, job or mailer (the file's other lines
-  unchanged, no method removed: the usual fix, like `Blog.ne` to
+  controller, helper, model, job, mailer or live view (the file's other
+  lines unchanged, no method removed: the usual fix, like `Blog.ne` to
   `Blog.new`) is checked with `ruby -c` and written to
   build/dev_patch.rb, each method in its class; each worker loads it
-  before its next request (a worker forked later too), and the page puts
-  the body rendered again in place. Anything else in a Ruby file (a new
-  callback, an association, a new file, config/, the routes) reloads the
-  whole app, and that reload starts from the files as they are.
-* **No restart for templates and stylesheets.** A template edit writes
-  build/views.rb alone (`rusp build --views`, about 50 ms) and the running
-  workers load it before their next request; the page puts the body
-  rendered again in place, without a reload. A stylesheet under
-  app/assets is served from the disk in development, so an edit rebuilds
-  nothing and the page swaps its stylesheets. Measured from the save to
-  the change on screen, on a scaffolded app on a loaded machine: a
-  template 0.21 s, a stylesheet 0.26 s, a method edit 0.28 s, any other
-  Ruby change 2.4 s (writing the sources 0.75 s, the new code's boot check
-  about 0.9 s, the new workers and the page). `RUSP_HOT_VIEWS=0` reloads the whole app for every
-  change (templates, stylesheets and methods too).
+  before its next request (a worker forked later too) and before its live
+  views render again, and the page refreshes. Anything else in a Ruby file
+  (a new callback, an association, a new file, config/, the routes)
+  reloads the whole app, and that reload starts from the files as they
+  are.
+* **No restart for templates, stylesheets and scripts.** A template edit
+  writes build/views.rb (and build/live.rb, the live views' templates)
+  alone, in a fork of `rusp server` (`rusp build --views`, about 50 ms),
+  and the running workers load them before their next request. A
+  stylesheet under app/assets and a script under app/javascript or
+  vendor/javascript are served from the disk in development, so their
+  edits rebuild nothing. Measured from the save to the change on screen,
+  in a headless Chromium on a scaffolded app, on a busy machine
+  (test/browser/live_push.mjs): a stylesheet 0.15-0.2 s, a Stimulus
+  controller 0.15-0.2 s, a template 0.4-0.55 s (the page's 3 KB fetched
+  again), a method edit 0.4-0.6 s, a live view's template 0.25-0.3 s (519
+  bytes over its socket, no request), any other Ruby change 1.7-3.5 s
+  (writing the sources about 1 s, the new code's boot check, the new
+  workers, the page). Before the push, the same page asked
+  `/rusp/dev/live` 385 times a minute (173 KB) while idle, and a template
+  edit took 0.63 s with the typed text, the focus and an open `<details>`
+  lost. `RUSP_HOT_VIEWS=0` reloads the whole app for
+  every change (templates, stylesheets, scripts and methods too).
 
 The state is in tmp/rusp_dev/ (`build.txt`, `boot.txt`, `check.txt`,
-`change.txt`), written by `rusp server` and by the reload's boot check.
+`change.txt`, `changed.txt`), written by `rusp server` and by the reload's
+boot check; `rusp server` posts `/rusp/dev/notify` to the app when it
+changes.
 
 ### `rusp console`
 

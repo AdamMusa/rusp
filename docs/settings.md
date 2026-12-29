@@ -200,7 +200,7 @@ has a `config.<tool>.*` setting that writes the variable.
 
 | Variable | Default | |
 |---|---|---|
-| `RUSP_CABLE_PING_MS` | `3000` | ping interval (`0` = off) |
+| `RUSP_CABLE_PING_MS` | `3000` | ping interval (`0` = off); under `rusp server` `30000` unless the app has Turbo's or Action Cable's own consumer (`turbo_stream_from`, `createConsumer`), so an idle page's live-reload socket hears one heartbeat every 30 s |
 | `RUSP_CABLE_PING_BUDGET_MS` | `10` | most of a 100 ms tick a loop spends sending pings; what is left goes in the next ticks (the interval stretches under overload instead of starving handshakes) |
 | `RUSP_FANOUT_BURST` | `512` | sockets a loop writes a broadcast frame to per pass; the rest go 1 ms later (`0` = no limit). Simultaneous bursts to tens of thousands of sockets overran loopback's input queue (docs/performance-scale.md) |
 | `RUSP_IO_STATS` | unset | `1`: each loop logs once a second its shared writes, EAGAIN, ENOBUFS and retries (profiling) |
@@ -231,8 +231,8 @@ Read by `rusp build`, not by the app:
 | `RUSP_INTEGRATIONS_PATH` | more directories to find integrations in |
 | `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
-| `RUSP_LIVE_RELOAD` | `rusp server` sets it to `1`: development pages get the live-reload client (reload after each change, stylesheets swapped, errors shown and cleared without a refresh; [tooling.md](tooling.md#the-development-loop-in-the-browser)). `0` before `rusp server` turns it off. A release build has none of it |
-| `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet or method edit too, instead of loading the views and the edited methods in place and serving stylesheets from disk |
+| `RUSP_LIVE_RELOAD` | `rusp server` sets it to `1`: development pages get the live-reload client, which hears each change over one WebSocket, pushed, and asks nothing while idle (stylesheets swapped, templates and Ruby morphed in with Turbo, Stimulus controllers registered again, live views rendered again with their state, errors shown and cleared without a refresh; [tooling.md](tooling.md#the-development-loop-in-the-browser)). `0` before `rusp server` turns it off. A release build has none of it |
+| `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script or method edit too, instead of loading the views and the edited methods in place and serving stylesheets and scripts from disk |
 | `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) at boot and on each change |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |

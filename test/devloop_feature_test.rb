@@ -7,7 +7,13 @@
 #   exception, the file and line with the code, the suggestion, the
 #   backtrace), with the live-reload client; JSON and curl get text.
 # * /rusp/dev/live answers the client (boot, state, change, problems) and
-#   writes no log line; pages carry /rusp/dev/live.js with their CSP nonce.
+#   writes no log line; pages carry /rusp/dev/live.js with their CSP nonce;
+#   /rusp/dev/live?since=<sig> is held until the status changes.
+# * In a browser (test/browser/live_push.mjs): no request to /rusp/dev/*
+#   while idle (the news comes over one WebSocket, pushed), a stylesheet
+#   edit swaps it without a page load, template and Ruby edits morph the
+#   page, a Stimulus controller edit registers it again, and a live view
+#   renders again over its own socket keeping its state and a typed value.
 # * Fixing the file reloads the app (a new boot) and clears the problems;
 #   a view that doesn't build makes every page the build error, and the
 #   previous version keeps serving; a stylesheet-only change is a "css"
@@ -21,6 +27,7 @@ require "open3"
 require "json"
 require "net/http"
 require "timeout"
+require "socket"
 
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
@@ -39,6 +46,15 @@ unless ENV["RUSP_DEVLOOP_APP"]
   out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "new", "blogapp", chdir: WORK)
   raise "rusp new failed:\n#{out}" unless st.success?
   sh(RUSP, "generate", "scaffold", "Blog", "title:string", "body:text")
+  sh(RUSP, "generate", "stimulus", "hello")
+  # a live page (Rusp::Live): a count the server keeps and a field
+  FileUtils.mkdir_p(File.join(APP, "app/live"))
+  File.write(File.join(APP, "app/live/counter_live.rb"), "class CounterLive < Rusp::Live\n  def mount(params)\n    @count = 0\n  end\n\n  def inc(params)\n    @count += 1\n  end\nend\n")
+  File.write(File.join(APP, "app/live/counter_live.html.erb"), "<h1>Counter</h1>\n<p>Count: <output id=\"count\"><%= @count %></output></p>\n<button id=\"inc\" rusp-click=\"inc\">+1</button>\n<input id=\"note\" name=\"note\" type=\"text\">\n")
+  routes = File.join(APP, "config/routes.rb")
+  File.write(routes, File.read(routes).sub("Rusp.routes do\n", "Rusp.routes do\n  live \"/counter\", CounterLive\n  cable \"/cable\"\n"))
+  layout = File.join(APP, "app/views/layouts/application.html.erb")
+  File.write(layout, File.read(layout).sub("<%= javascript_importmap_tags %>\n", "<%= javascript_importmap_tags %>\n  <%= rusp_javascript_tag %>\n"))
   sh(RUSP, "db:migrate")
 end
 CONTROLLER = File.join(APP, "app/controllers/blogs_controller.rb")
@@ -113,15 +129,17 @@ class DevLoopTest < Minitest::Test
     r = get("/blogs")
     assert_equal "200", r.code
     assert_match(%r{<script id="rusp-live" data-turbo-permanent src="/rusp/dev/live.js"[^>]* data-boot="[^"]+"}, r.body)
-    before = File.read(LOG).scan("/rusp/dev/live").size
+    before = File.binread(LOG).scan("/rusp/dev/live").size
     s = live
     assert s["boot"].is_a?(String) && !s["boot"].empty?
     assert_equal "", s["state"]
     js = get("/rusp/dev/live.js", "*/*")
     assert_match "javascript", js["content-type"]
     assert_match "sessionStorage", js.body
+    assert_match "/rusp/dev/socket", js.body # pushed over a WebSocket...
+    refute_match(/setTimeout\(poll/, js.body) # ...never asked for on a timer
     sleep 0.5
-    assert_equal before, File.read(LOG).scan("/rusp/dev/live").size, "no request log lines for the client's polls"
+    assert_equal before, File.binread(LOG).scan("/rusp/dev/live").size, "no request log lines for the client's polls"
   end
 
   # The fix of the typo is a method edit: patched into the running app.
@@ -260,6 +278,55 @@ class DevLoopTest < Minitest::Test
     assert_match "text/html", r["content-type"]
     refute File.exist?(File.join(APP, "tmp/rusp_dev/boot.txt"))
     refute File.exist?(File.join(APP, "tmp/rusp_dev/build.txt"))
+  end
+
+  # The held request (the client's fallback where no WebSocket connects):
+  # answered at once for another status, held while nothing changes, and
+  # answered when something does.
+  def test_m_the_held_request
+    sleep 1
+    s = wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
+    assert_match(/\A\h+\z/, s["sig"])
+    assert_equal s["boot"], JSON.parse(get("/rusp/dev/live?since=other", "application/json").body)["boot"]
+    sock = TCPSocket.new("127.0.0.1", PORT)
+    sock.write("GET /rusp/dev/live?since=#{s["sig"]} HTTP/1.1\r\nHost: 127.0.0.1\r\nAccept: application/json\r\nConnection: close\r\n\r\n")
+    t = Time.now
+    reply = +""
+    reply << sock.readpartial(65_536) until reply.include?("\r\n\r\n") # (the head goes out at once, the body when there is news)
+    assert_nil IO.select([sock], nil, nil, 2), "held while nothing changes"
+    css = Dir.glob(File.join(APP, "app/assets/stylesheets/*.css")).first
+    good = File.read(css)
+    File.write(css, good + "\n.rusp-devloop-held { color: blue; }\n")
+    refute_nil IO.select([sock], nil, nil, 20), "answered once something changed"
+    while (chunk = (sock.readpartial(65_536) rescue nil))
+      reply << chunk
+    end
+    took = Time.now - t
+    assert_operator took, :>=, 2
+    st = JSON.parse(reply[/\{"boot".*\}/m].to_s)
+    assert_match(/\A\d+ css\z/, st["change"])
+    refute_equal s["sig"], st["sig"]
+  ensure
+    sock&.close
+    File.write(css, good) if css && good
+  end
+
+  # In a browser, measured as DevTools counts it: nothing to /rusp/dev/*
+  # while idle, a stylesheet edit without a page load, template, Stimulus
+  # and Ruby edits in place, errors shown and cleared, and a live view
+  # rendered again over its socket with its state (test/browser/live_push.mjs).
+  def test_n_pushed_changes_in_a_browser
+    node = `command -v node`.strip
+    skip "no node" if node.empty?
+    sleep 1
+    wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
+    out, st = Open3.capture2e(node, File.join(ROOT, "test/browser/live_push.mjs"), "--url", "http://127.0.0.1:#{PORT}",
+                              "--app", APP, "--idle", (ENV["RUSP_DEVLOOP_IDLE"] || "10"), "--live", "/counter", "--assert")
+    out = out.force_encoding(Encoding::UTF_8).scrub
+    skip out.strip if st.exitstatus == 2
+    puts "\n" + out.lines.grep(/\A(time|idle|live template)/).map { |l| "  " + l }.join
+    assert st.success?, out
+    assert_match "PASS", out
   end
 
   # The dashboard names the app by its folder (the interpreter runs
