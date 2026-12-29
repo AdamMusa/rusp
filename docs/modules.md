@@ -450,7 +450,20 @@ server's, both per event):
 
 | Event | Before (page load or poll) | Live |
 |---|---|---|
-LIVE_TABLE_PLACEHOLDER
+| a record changed elsewhere (`/admin/posts` open) | reload: 15,013 B, 3.6M instructions | push: 962 B, 8.6M |
+| next page or another sort | page load: 10,611 B, 2.9M | live patch: 18,946 B down, 72 B up, 5.9M |
+| a search keystroke | (submit) page load: 5,077 B, 2.1M | 5,454 B down, 88 B up, 3.4M |
+| a job enqueued, run and failed (`/jobs` open) | reload: 16,659 B, 3.0M | three pushes: 29,676 B, 10.3M |
+| a mail delivered (`/mail` open) | a 48 B poll every 2 s (0.8M each), then a 5,989 B reload | push: 14,420 B, 11.3M |
+| the dashboard, per second | 29 B up (tick), 7,572 B down | 0 B up, 126 B down |
+
+The live pages carry the new look (icons, badges), so a page is larger
+than the old one; an update that changes a row sends that row, but one
+that changes most of the page (another page of a list, a new message at
+the top of the inbox, which moves the selection) sends most of it, and
+each render runs the page through the app in process. The join's reply
+is the page again (25-35 KB for these pages): the price of the page's
+first diff.
 
 ## One look
 
