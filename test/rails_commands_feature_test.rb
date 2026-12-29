@@ -221,7 +221,13 @@ class RailsCommandsTest < Minitest::Test
     rusp!("generate", "helper", "Formatting")
     assert_match "module FormattingHelper", read("app/helpers/formatting_helper.rb")
     File.write(File.join(APP, "app/helpers/formatting_helper.rb"), "changed\n")
-    assert_match "skip", rusp!("generate", "helper", "Formatting")
+    # a file that exists with other content: a conflict, kept, and the
+    # command fails; --skip keeps it without failing, --force replaces it
+    out, st = rusp("generate", "helper", "Formatting")
+    refute st.success?
+    assert_match "conflict  app/helpers/formatting_helper.rb", out
+    assert_equal "changed\n", read("app/helpers/formatting_helper.rb")
+    assert_match "skip", rusp!("generate", "helper", "Formatting", "--skip")
     assert_equal "changed\n", read("app/helpers/formatting_helper.rb")
     rusp!("generate", "helper", "Formatting", "--force")
     assert_match "module FormattingHelper", read("app/helpers/formatting_helper.rb")
