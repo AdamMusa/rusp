@@ -71,9 +71,11 @@ MAIN = <<~YAML
 YAML
 PRODUCTION = "api_key: sk_live_production\naws:\n  access_key_id: AKIAPRODUCTION\n"
 
-# The commands never see these unless a test sets them.
+# The commands never see these unless a test sets them. (RUSP_NESTED: no
+# closing "done in" line on standard error, which the outputs compared here
+# would carry; launcher_feature_test tests that line.)
 CLEAN_ENV = { "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil, "RUSP_MASTER_KEY_FILE" => nil,
-              "RUSP_ENV" => nil, "VISUAL" => nil, "EDITOR" => nil }.freeze
+              "RUSP_ENV" => nil, "VISUAL" => nil, "EDITOR" => nil, "RUSP_NESTED" => "1" }.freeze
 
 def rusp(*args, env: {}, dir: APP)
   out, st = Open3.capture2e(CLEAN_ENV.merge(env), RUSP, *args, chdir: dir)
