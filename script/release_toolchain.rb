@@ -208,17 +208,51 @@ unless opts["no-spinel"]
   puts "built      #{sp} (#{keep.size} files)"
 end
 
+# rusp-lsp's answers (stdout) to initialize, shutdown and exit written to its
+# stdin, read for up to two minutes; what it printed so far when it doesn't end.
+def lsp_session(bin, app)
+  root = "file://" + (app.start_with?("/") ? "" : "/") + app
+  msgs = [
+    { "jsonrpc" => "2.0", "id" => 1, "method" => "initialize", "params" => { "processId" => nil, "rootUri" => root, "capabilities" => {} } },
+    { "jsonrpc" => "2.0", "method" => "initialized", "params" => {} },
+    { "jsonrpc" => "2.0", "id" => 2, "method" => "shutdown" },
+    { "jsonrpc" => "2.0", "method" => "exit" }
+  ].map { |m| j = JSON.generate(m); "Content-Length: #{j.bytesize}\r\n\r\n#{j}" }
+  out = +""
+  Open3.popen3(bin, "--home", ROOT, chdir: app) do |i, o, e, w|
+    Thread.new { e.read }
+    reader = Thread.new { out << o.read.to_s }
+    i.binmode
+    msgs.each { |m| i.write(m); i.flush; sleep 0.5 }
+    i.close
+    unless reader.join(120)
+      Process.kill("KILL", w.pid) rescue nil
+      reader.join(5)
+      return out + "\n(no exit after 120 s)"
+    end
+    w.value
+  end
+  out
+end
+
 # The language server, compiled by that Spinel as `rusp lsp` would compile
 # it in a checkout (gems/rusp_lsp/lsp.rb with Rusp's lib/ on the path), then
 # started once with --version to check it runs.
 unless opts["no-lsp"]
   Dir.mktmpdir("rusp-lsp") do |dir|
     bin = File.join(dir, exe("rusp-lsp"))
-    out, st = Open3.capture2e(spinel_bin, File.join(ROOT, "gems/rusp_lsp/lsp.rb"), "-I", File.join(ROOT, "lib"), "-o", bin)
+    # (Windows: Rusp's POSIX headers first on the include path, as `rusp build`
+    # gives them to an app: the server's C includes sys/epoll.h)
+    cc = WINDOWS ? ["--cc=gcc -I#{File.join(ROOT, "lib/rusp/win32")}"] : []
+    out, st = Open3.capture2e(spinel_bin, File.join(ROOT, "gems/rusp_lsp/lsp.rb"), "-I", File.join(ROOT, "lib"), *cc, "-o", bin)
     FileUtils.mv("#{bin}.exe", bin) if WINDOWS && !File.file?(bin) && File.file?("#{bin}.exe") # (a compiler that adds .exe itself)
     abort "release_toolchain: compiling rusp-lsp failed:\n#{out}" unless st.success? && File.file?(bin)
     probe, pst = Open3.capture2e(bin, "--home", ROOT, "--check", File.join(ROOT, "examples/blog"), "--errors")
     abort "release_toolchain: rusp-lsp does not run:\n#{probe}" unless pst.success?
+    # and as an editor runs it: initialize, shutdown and exit over its stdin
+    # (the loop waits on stdin with IO.select), each answered on stdout
+    answers = lsp_session(bin, File.join(ROOT, "examples/blog"))
+    abort "release_toolchain: rusp-lsp does not answer an editor over stdin:\n#{answers}" unless answers.include?('"capabilities"') && answers.include?('"id":2')
     lsp = tarball(File.join(OUT, "rusp-lsp-#{VERSION}-#{PLATFORM}.tar.gz"), [[exe("rusp-lsp"), bin]])
     built << ["lsp", PLATFORM, record(lsp)]
     puts "built      #{lsp}"

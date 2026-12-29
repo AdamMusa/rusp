@@ -7654,7 +7654,8 @@ module RuspCLI
       File.delete(bin) if File.exist?(bin) # a fresh file: macOS can SIGKILL a binary overwritten in place
       # (Spinel's output goes to stderr: stdout is the editor's LSP channel)
       log = bin + ".log"
-      pid = Process.spawn(spinel_bin, File.join(dir, "lsp.rb"), "-I", File.join(RUSP_HOME, "lib"), "-o", bin, out: log, err: [:child, :out])
+      # (Windows: Rusp's POSIX headers first, as for an app: the server's C includes sys/epoll.h)
+      pid = Process.spawn(spinel_bin, File.join(dir, "lsp.rb"), "-I", File.join(RUSP_HOME, "lib"), *(windows_host? ? [windows_cc] : []), "-o", bin, out: log, err: [:child, :out])
       Process.wait(pid)
       STDERR.puts File.read(log).lines.reject { |l| l.include?("inline RBS") }.join if File.exist?(log)
       die("rusp lsp: the language server did not compile (above)") unless File.exist?(bin)
