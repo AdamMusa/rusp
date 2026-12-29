@@ -373,10 +373,9 @@ module RuspCLI
     # The login form: answer the user, or nil.
     Rusp::Admin.sign_in_with do |controller, email, password|
       user = User.find_by(email: email.to_s.strip.downcase)
-      if user && user.authenticate(password.to_s) && !user.two_factor_enabled?
-        controller.start_new_session_for(user)
-        user
-      end
+      ok = !user.nil? && user.authenticate(password.to_s) && !user.two_factor_enabled?
+      controller.start_new_session_for(user) if ok
+      ok ? user : nil
     end
     Rusp::Admin.sign_out_with { |controller| controller.terminate_session }
 
