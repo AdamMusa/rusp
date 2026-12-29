@@ -943,7 +943,7 @@ module RuspCLI
   end
 
   def self.gen_admin(name)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     models = admin_models
     die("no models in app/models (rusp generate model Post title:string first)") if models.empty?
     picked = models

@@ -259,7 +259,7 @@ class FrameworkRulesTest < Minitest::Test
                     mailer/mailer.rb:size net/x509.rb:size net/x509.rb:count net/x509.rb:include?
                     server/params.rb:empty? server/params.rb:size server/server.rb:size server/server.rb:empty?
                     server/stream.rb:length storage/image.rb:self.size storage/mirror.rb:exists? storage/storage.rb:exists? storage/storage.rb:self.exists?
-                    view/i18n.rb:self.exists? view/qr_code.rb:size],
+                    view/i18n.rb:self.exists? view/qr_code.rb:size stdlib/digest.rb:length stdlib/digest.rb:size],
     WRAPPER => %w[storage/storage.rb:count storage/storage.rb:size storage/storage.rb:empty? storage/storage.rb:first
                   storage/storage.rb:to_a storage/storage.rb:each storage/storage.rb:map
                   support/notifications.rb:limit support/notifications.rb:find support/notifications.rb:to_a
@@ -271,7 +271,7 @@ class FrameworkRulesTest < Minitest::Test
                     server/rack.rb:each server/rack.rb:include?],
     RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
                     cable/cable.rb:reject],
-    ARITY => %w[controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
+    ARITY => %w[stdlib/digest.rb:update stdlib/digest/sha2.rb:update controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
                 jobs/scheduler.rb:offset mailer/mailer.rb:from mailer/mailbox.rb:from
                 cable/presence.rb:self.update cable/presence.rb:self.count jobs/jobs.rb:self.lock],
     CLASS_LEVEL => %w[admin/admin.rb:self.sort admin/admin.rb:self.readonly auth/oauth.rb:self.find

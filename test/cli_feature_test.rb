@@ -38,6 +38,39 @@ rusp("generate", "validator", "Sku")
 rusp("generate", "integration_test", "Storefront")
 rusp("generate", "system_test", "Browsing")
 File.write(File.join(APP, "db/seeds.rb"), "Product.create!(name: \"Seeded\", price: 3)\nputs \"seeded \#{Product.count}\"\n")
+# A gem that requires the standard libraries Rusp implements itself
+# (lib/rusp/stdlib): its `require "digest/sha2"`, "base64",
+# "securerandom" get Rusp's, compiled (bin/shop db:seed, test_d) and on
+# Fluxpinel (rusp runner, test_e2), instead of Spinel's packages over them.
+FileUtils.mkdir_p(File.join(APP, "vendor/stdprobe/lib"))
+File.write(File.join(APP, "vendor/stdprobe/stdprobe.gemspec"),
+           "Gem::Specification.new do |s|\n  s.name = \"stdprobe\"\n  s.version = \"0.1.0\"\n  s.summary = \"probe\"\n  s.authors = [\"x\"]\n" \
+           "  s.files = [\"lib/stdprobe.rb\"]\n  s.require_paths = [\"lib\"]\nend\n")
+File.write(File.join(APP, "vendor/stdprobe/lib/stdprobe.rb"), <<~'PROBE')
+  require "digest/sha2"
+  require "digest/md5"
+  require "base64"
+  require "securerandom"
+
+  module Stdprobe
+    def self.check
+      d = Digest::SHA256.new
+      d << "a"
+      d.update("bc")
+      parts = []
+      parts << (d.hexdigest == Digest::SHA256.hexdigest("abc") ? "sha256-ok" : "sha256-BAD")
+      parts << (Digest::SHA2.new(512).hexdigest("abc") == Digest::SHA512.hexdigest("abc") ? "sha2-ok" : "sha2-BAD")
+      parts << Digest::MD5.hexdigest("abc")
+      parts << Base64.strict_encode64("hi")
+      parts << SecureRandom.uuid_v7.size.to_s
+      parts.join(" ")
+    end
+  end
+PROBE
+File.write(File.join(APP, "Gemfile"), File.read(File.join(APP, "Gemfile")) + "\ngem \"stdprobe\", path: \"vendor/stdprobe\"\n")
+# (the db: tasks under Fluxpinel load no gems: only the compiled binary's db:seed has it)
+File.write(File.join(APP, "db/seeds.rb"), File.read(File.join(APP, "db/seeds.rb")) + "puts Stdprobe.check if defined?(Stdprobe)\n")
+PROBE_OUT = "sha256-ok sha2-ok 900150983cd24fb0d6963f7d28e17f72 aGk= 36"
 
 class CliTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
@@ -134,6 +167,7 @@ class CliTest < Minitest::Test
     assert_match(/down\s+\d+\s+add sku to products/, out)
     out, = run.call("db:seed")
     assert_match "seeded 1", out
+    assert_match PROBE_OUT, out # the gem's stdlib requires, compiled
     out, = run.call("db:reset")
     assert_match "dropped", out
     assert_match "seeded 1", out
@@ -167,6 +201,15 @@ class CliTest < Minitest::Test
     assert_match "Perhaps you passed the wrong key?", out
   end
 
+  # The same gem on Fluxpinel: Rusp's Digest, Base64 and SecureRandom,
+  # no Spinel package loaded over them.
+  def test_e2_a_gems_stdlib_requires_on_fluxpinel
+    env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3") }
+    out, st = rusp("runner", "puts Stdprobe.check; puts $LOADED_FEATURES.grep(%r{/packages/(digest|base64|securerandom)/}).size", env: env)
+    assert st.success?, out
+    assert_match "#{PROBE_OUT}\n0\n", out
+  end
+
   # rusp console: IRB on Fluxpinel with the app's models (skipped where
   # Fluxpinel is not built).
   def test_e3_console
@@ -189,6 +232,34 @@ class CliTest < Minitest::Test
     assert_match(/^1\n200\ntrue\n/, out) # the count, app.get's status, the body has the row
     out = console.call("Product.pluck(:name)\n", "-e", "development")
     assert_match(/\["Kept"\]/, out) # the sandboxed row was rolled back
+  end
+
+  # IRB as a terminal starts it (TEST_IRB_FORCE_INTERACTIVE: its completor
+  # is built): the regexp completor, no gem of the machine's Ruby (whose
+  # repl_type_completor loaded rbs, whose `require "digest/sha2"` met
+  # Rusp's Digest: "SHA256 is not a class"), and a `require "digest/sha2"`
+  # after Rusp booted gets Rusp's Digest with CRuby's API.
+  def test_e4_console_completor_and_stdlib_requires
+    spinel = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s
+    interp = ENV["RUSP_INTERPRETER"] || File.join(File.dirname(spinel), "fluxpinel/build/fluxpinel")
+    skip "Fluxpinel is not built" unless File.exist?(interp)
+    env = { "RUSP_SKIP_SPINEL_CHECK" => "1", "DATABASE_PATH" => File.join(WORK, "console.sqlite3"),
+            "TEST_IRB_FORCE_INTERACTIVE" => "1", "TERM" => "xterm", "IRB_COMPLETOR" => nil }
+    input = "puts IRB.conf[:COMPLETOR].inspect\nputs ENV[\"GEM_PATH\"].inspect\n" \
+            "require \"digest/sha2\"\nputs Digest::SHA2.new(256).update(\"ab\").update(\"c\").hexdigest\n" \
+            "puts $LOADED_FEATURES.grep(%r{/packages/digest/}).size\n" \
+            "puts \"tools=\#{$LOAD_PATH.grep(/rusp_(linter|lsp|console)/).size}\"\nexit\n"
+    out, st = Open3.capture2e(env, RUSP, "console", stdin_data: input, chdir: APP)
+    assert st.success?, out
+    refute_match "is not a class", out
+    refute_match "TypeCompletor", out
+    assert_match(/^:regexp\r?$/, out)
+    assert_match(/^""\r?$/, out) # GEM_PATH: nothing of the machine's Ruby
+    assert_match "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", out
+    assert_match(/^0\r?$/, out)
+    # the gems of the last resolution, said nothing of; no development tool in the app
+    refute_match(/^\s*gems\s/, out)
+    assert_match "tools=0", out
   end
 
   def test_f_destroy
@@ -243,6 +314,144 @@ class CliTest < Minitest::Test
     assert_match "STEP=n", out
     _out, st = rusp("no-such-command")
     refute st.success?
+  end
+
+  # An app command run from a folder inside the app works on the app, as
+  # in its root (cli/app_root.rb); a path argument is read from the folder
+  # it was typed in. Outside any app: what was looked for, and `rusp new`.
+  def test_g2_app_commands_from_a_subfolder
+    out, st = rusp("routes", dir: File.join(APP, "app/controllers"))
+    assert st.success?, out
+    refute_match(/^\s*gems\s/, out) # (only rusp build resolves and lists the gems)
+    assert_match "Controller#Action", out
+    path = File.join(APP, "test/models/subfolder_test.rb")
+    File.write(path, "class SubfolderTest < Rusp::TestCase\n  def test_one\n    assert_equal 2, 1 + 1\n  end\nend\n")
+    out, st = rusp("test", "models/subfolder_test.rb", dir: File.join(APP, "test"))
+    assert st.success?, out
+    assert_match "1 runs, 1 assertions, 0 failures, 0 errors", out
+    out, st = rusp("generate", "job", "Subfolder", dir: File.join(APP, "app/models"))
+    assert st.success?, out
+    assert File.exist?(File.join(APP, "app/jobs/subfolder_job.rb")), out
+    refute Dir.exist?(File.join(APP, "app/models/app")), "nothing generated in the subfolder"
+    out, st = rusp("routes", dir: WORK)
+    refute st.success?
+    assert_match "not in a Rusp app: no config/routes.rb (or one-file app.rb) in #{File.realpath(WORK)} or any folder above it", out
+    assert_match "`rusp new NAME` creates an app", out
+  ensure
+    File.delete(path) if path && File.exist?(path)
+    rusp("destroy", "job", "Subfolder")
+  end
+
+  # A generator's name is checked before anything is written: a field
+  # (the name forgotten), a setting, a keyword, a class Ruby has.
+  def test_g3_generator_names_are_checked_first
+    before = Dir.glob(File.join(APP, "**/*"), File::FNM_DOTMATCH).reject { |f| f.include?("/build/") || f.include?("/log/") || f.include?("/tmp/") }.sort
+    [%w[model title:string body:text], %w[scaffold title:string], %w[migration a=b], %w[controller class index],
+     %w[job Object], %w[mailer 9lives], %w[channel title:string], %w[resource name:string], %w[admin x:y]].each do |args|
+      out, st = rusp("generate", *args)
+      refute st.success?, "generate #{args.join(" ")}: #{out}"
+      assert_match "generate #{args[0]}: `#{args[1]}` is not a valid name", out
+      assert_match "  rusp generate #{args[0]} ", out
+    end
+    out, = rusp("generate", "model", "title:string", "body:text")
+    assert_match "it looks like a field (NAME:TYPE); the name comes first, then the fields", out
+    assert_match "rusp generate model Article title:string body:text", out
+    after = Dir.glob(File.join(APP, "**/*"), File::FNM_DOTMATCH).reject { |f| f.include?("/build/") || f.include?("/log/") || f.include?("/tmp/") }.sort
+    assert_equal before, after, "nothing written"
+    out, st = rusp("destroy", "model", "title:string")
+    refute st.success?
+    assert_match "destroy model: `title:string` is not a valid name", out
+    # files an older Rusp generated under such a name are still removed
+    File.write(File.join(APP, "app/models/title:string.rb"), "class Title:string < ApplicationRecord\nend\n")
+    out, st = rusp("destroy", "model", "title:string")
+    assert st.success?, out
+    refute File.exist?(File.join(APP, "app/models/title:string.rb"))
+  end
+
+  # The db: tasks load the models and migrations without the Gemfile's
+  # gems (nothing resolved, no gems line); an app error that stops a
+  # command is reported with the app's file and line, the code and a
+  # hint, and --trace gives the raw backtrace.
+  def test_g4_db_tasks_without_gems_and_app_errors_reported
+    env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3") }
+    out, st = rusp("db:status", env: env)
+    assert st.success?, out
+    refute_match(/^\s*gems\s/, out)
+    assert_match "Migration ID", out
+    refute_match "stdprobe", File.read(File.join(APP, "build/db_main.rb"))
+    path = File.join(APP, "app/models/broken.rb")
+    File.write(path, "class Broken < ApplicationRecord\n  validates :name, presence: true\n  NOPE.call\nend\n")
+    out, st = rusp("db:migrate", env: env)
+    refute st.success?
+    assert_match "rusp: NameError: uninitialized constant Broken::NOPE", out
+    assert_match "  app/models/broken.rb:3\n", out
+    assert_match(/^  > 3 \|   NOPE\.call$/, out)
+    assert_match(/^    2 \|   validates :name/, out)
+    assert_match "hint: Broken::NOPE is not defined", out
+    refute_match "build/", out
+    out, = rusp("runner", "puts 1", "--trace", env: env)
+    assert_match "build/models/broken.rb:3", out # --trace: Ruby's own backtrace
+    out, = rusp("db:status", env: env.merge("RUSP_TRACE" => "1"))
+    assert_match "build/db_main.rb", out
+  ensure
+    File.delete(path) if path && File.exist?(path)
+  end
+
+  # A generator whose migration's name is taken stops before it writes
+  # anything (--force replaces that migration, --skip keeps it); another
+  # file that exists with other content is a conflict, kept, and fails the
+  # command unless --skip.
+  def test_g5_generators_and_existing_files
+    out, st = rusp("generate", "scaffold", "Gadget", "name:string")
+    assert st.success?, out
+    first = Dir.glob(File.join(APP, "db/migrate/*_create_gadgets.rb"))
+    assert_equal 1, first.size
+    model = File.read(File.join(APP, "app/models/gadget.rb"))
+    out, st = rusp("generate", "scaffold", "Gadget", "name:string", "size:integer")
+    refute st.success?
+    assert_match "Another migration is already named create_gadgets: db/migrate/#{File.basename(first[0])}. " \
+                 "Use --force to replace this migration or --skip to ignore conflicted file.", out
+    assert_equal first, Dir.glob(File.join(APP, "db/migrate/*_create_gadgets.rb"))
+    assert_equal model, File.read(File.join(APP, "app/models/gadget.rb")), "nothing written"
+    out, st = rusp("generate", "scaffold", "Gadget", "name:string", "--skip")
+    assert st.success?, out
+    assert_match "identical  app/models/gadget.rb", out
+    assert_match "skip  db/migrate/#{File.basename(first[0])} (another migration is named create_gadgets)", out
+    out, st = rusp("generate", "controller", "Gadgets", "index")
+    refute st.success?
+    assert_match "conflict  app/controllers/gadgets_controller.rb", out
+    assert_match "already exist with other content and were left as they are", out
+    out, st = rusp("generate", "scaffold", "Gadget", "name:string", "size:integer", "--force")
+    assert st.success?, out
+    assert_match "remove  db/migrate/#{File.basename(first[0])}", out
+    now = Dir.glob(File.join(APP, "db/migrate/*_create_gadgets.rb"))
+    assert_equal 1, now.size
+    refute_equal first, now
+    assert_match "size", File.read(now[0])
+  ensure
+    rusp("destroy", "scaffold", "Gadget")
+  end
+
+  # create_table on a table that exists stops the migration, with the
+  # migration's file and line; if_not_exists: true leaves the table.
+  def test_g6_create_table_on_an_existing_table
+    env = { "DATABASE_PATH" => File.join(WORK, "tables.sqlite3") }
+    a = File.join(APP, "db/migrate/20991230000000_create_widgets.rb")
+    b = File.join(APP, "db/migrate/20991231000000_create_widgets_again.rb")
+    File.write(a, "class CreateWidgets < ActiveRecord::Migration[8.1]\n  def change\n    create_table :widgets do |t|\n      t.string :name\n    end\n  end\nend\n")
+    File.write(b, "class CreateWidgetsAgain < ActiveRecord::Migration[8.1]\n  def change\n    create_table :widgets do |t|\n      t.string :name\n    end\n  end\nend\n")
+    out, st = rusp("db:migrate:up", "VERSION=20991230000000", env: env)
+    assert st.success?, out
+    out, st = rusp("db:migrate:up", "VERSION=20991231000000", env: env)
+    refute st.success?
+    assert_match "table \"widgets\" already exists", out
+    assert_match "db/migrate/20991231000000_create_widgets_again.rb:3", out
+    assert_match "if_not_exists: true", out # (the hint)
+    File.write(b, File.read(b).sub("create_table :widgets do", "create_table :widgets, if_not_exists: true do"))
+    out, st = rusp("db:migrate:up", "VERSION=20991231000000", env: env)
+    assert st.success?, out
+  ensure
+    [a, b].each { |f| File.delete(f) if f && File.exist?(f) }
   end
 
   # Colour and the Unicode marks: on a terminal in a UTF-8 locale, never in

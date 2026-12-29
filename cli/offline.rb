@@ -161,7 +161,7 @@ module RuspCLI
 
   # `rusp generate pwa` / `rusp generate offline`.
   def self.gen_pwa
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     write("app/views/pwa/manifest.json.erb", offline_manifest(app_name))
     write("app/views/pwa/service-worker.js", OFFLINE_SW)
     write("app/javascript/offline_config.js", OFFLINE_CONFIG)

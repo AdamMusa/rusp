@@ -580,6 +580,10 @@ module RuspLauncher
   end
 
   def self.main(argv)
+    # run from a folder inside an app: its folder, whose rusp.lock picks the
+    # version and the Spinel (cli/app_root.rb; the command calls it too)
+    require File.join(ROOT, "cli/app_root")
+    argv = RuspAppRoot.enter(argv)
     cmd = argv[0].to_s
     if %w[upgrade update].include?(cmd)
       at_exit { say_time($!.nil? || ($!.is_a?(SystemExit) && $!.success?)) }

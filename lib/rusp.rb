@@ -38,7 +38,11 @@ require_relative "rusp/telemetry/telemetry" # telemetry: events, metrics, traces
 
 # Rusp implements these itself (lib/rusp/{json,base64,digest,secure_random}.rb,
 # Ruby over OS APIs, no Spinel packages); application code reaches them
-# under the names it knows.
+# under the names it knows, and a `require "base64"` (securerandom,
+# digest, digest/sha1, digest/sha2, digest/md5) in the app or a gem
+# resolves to them too (lib/rusp/stdlib, first on the build's feature path).
+# (`require "json"` stays Spinel's json package: Spinel compiles a core
+# value's #to_json as a builtin of that package.)
 JSON = Rusp::JSON
 Base64 = Rusp::Base64
 Digest = Rusp::Digest

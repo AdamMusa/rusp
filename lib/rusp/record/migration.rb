@@ -559,7 +559,10 @@ module Rusp
         t = TableBuilder.new(name.to_s, id: id, primary_key: primary_key)
         block.call(t) unless block.nil?
         DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name) + (DB.kind == 1 ? " CASCADE" : "")) if force
-        DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
+        # (a table that exists stops the migration: it was not written for
+        # this database; if_not_exists: true leaves the table as it is)
+        raise Error, "table \"#{name}\" already exists" if !force && !if_not_exists && DB.table_exists?(name.to_s)
+        DB.execute("CREATE TABLE " + (if_not_exists ? "IF NOT EXISTS " : "") + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
         t.indexes.each_with_index do |cols, i|
           add_index(name, cols, unique: t.index_uniques[i], name: t.index_names[i], where: t.index_wheres[i].empty? ? nil : t.index_wheres[i])
         end
@@ -581,22 +584,24 @@ module Rusp
     end
 
     # create_join_table :books, :categories  -> books_categories (book_id, category_id)
-    def create_join_table(a, b, table_name: nil, **_o)
+    def create_join_table(a, b, table_name: nil, if_not_exists: false, **_o)
       ta = a.to_s
       tb = b.to_s
       jt = table_name.nil? ? [ta, tb].sort.join("_") : table_name.to_s
+      create = if_not_exists ? "CREATE TABLE IF NOT EXISTS " : "CREATE TABLE "
       return record(MigrationOp.new("drop_join_table", jt, ta, tb)) if @recording
       said = rusp_op_begin("create_join_table(#{rusp_arg(a)}, #{rusp_arg(b)})")
       begin
         ca = Inflect.singularize(ta) + "_id"
         cb = Inflect.singularize(tb) + "_id"
+        raise Error, "table \"#{jt}\" already exists" if !if_not_exists && DB.table_exists?(jt)
         if DB.kind == 2
-          DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+          DB.execute(create + DB.quote_name(jt) + " (" +
                      DB.quote_name(ca) + " bigint NOT NULL, " + DB.quote_name(cb) + " bigint NOT NULL, " +
                      "FOREIGN KEY (" + DB.quote_name(ca) + ")" + TableBuilder.references_sql(ta, :cascade) + ", " +
                      "FOREIGN KEY (" + DB.quote_name(cb) + ")" + TableBuilder.references_sql(tb, :cascade) + ")")
         else
-          DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+          DB.execute(create + DB.quote_name(jt) + " (" +
                      DB.quote_name(ca) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(ta, :cascade) + ", " +
                      DB.quote_name(cb) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(tb, :cascade) + ")")
         end

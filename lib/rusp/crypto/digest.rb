@@ -1,10 +1,20 @@
-# Rusp::Digest -- SHA-1, SHA-256, SHA-384, SHA-512 and MD5, with the
-# digest gem's class-method API (the framework's ETags, WebSocket accept
-# keys, HMAC, token digests and TLS all go through here):
+# Rusp::Digest -- SHA-1, SHA-256, SHA-384, SHA-512 and MD5, with CRuby's
+# digest API (the framework's ETags, WebSocket accept keys, HMAC, token
+# digests and TLS all go through here):
 #
 #   Digest::SHA256.hexdigest(data)   # 64 hex characters
 #   Digest::SHA256.digest(data)      # 32 raw bytes (binary String)
 #   Digest::SHA1.base64digest(data)
+#   d = Digest::SHA256.new           # incremental (require "digest"): update / <<,
+#   d << part1 << part2              # then digest, hexdigest, base64digest
+#   d.hexdigest
+#   Digest::SHA256.file(path).hexdigest
+#
+# The classes are CRuby's shape (Digest::Class, Digest::Base,
+# Digest::Instance, Digest.hexencode), so a gem's `require "digest"`
+# (or "digest/sha1", "digest/sha2", "digest/md5") gets this module:
+# lib/rusp/stdlib holds those features, ahead of Spinel's own on the
+# build's feature path.
 #
 # On macOS the hashes come from CommonCrypto (CC_SHA256 and friends, part
 # of libSystem: nothing extra to link); elsewhere from the portable C below
@@ -33,23 +43,7 @@ module Rusp
       static uint64_t fd_be64(const uint8_t *p) { return (uint64_t)fd_be32(p) << 32 | fd_be32(p + 4); }
       static uint32_t fd_le32(const uint8_t *p) { return (uint32_t)p[3] << 24 | (uint32_t)p[2] << 16 | (uint32_t)p[1] << 8 | p[0]; }
 
-      /* Merkle-Damgard padding shared by all five: runs `block` over the
-         message, then over the padded tail (length in bits, big- or
-         little-endian, in the last 8 or 16 bytes). */
       typedef void (*fd_block_fn)(void *st, const uint8_t *p);
-      static void fd_run(void *st, fd_block_fn block, size_t bs, int le, const uint8_t *m, size_t n) {
-        size_t full = n - n % bs;
-        for (size_t i = 0; i < full; i += bs) block(st, m + i);
-        uint8_t tail[256]; memset(tail, 0, sizeof tail);
-        size_t r = n - full; memcpy(tail, m + full, r); tail[r] = 0x80;
-        size_t lenpos = bs - (bs == 128 ? 16 : 8);
-        size_t total = r + 1 > lenpos ? 2 * bs : bs;
-        uint64_t bits = (uint64_t)n * 8;
-        for (int k = 0; k < 8; k++)
-          tail[le ? total - 8 + k : total - 1 - k] = (uint8_t)(bits >> (8 * k));
-        block(st, tail);
-        if (total == 2 * bs) block(st, tail + bs);
-      }
 
       static void fd_sha1_block(void *sv, const uint8_t *p) {
         uint32_t *h = (uint32_t *)sv, w[80];
@@ -157,56 +151,169 @@ module Rusp
       }
       #endif
 
-      /* alg: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512, 5 MD5. Writes the
-         digest to out and answers its length (-1: unknown alg). */
-      intptr_t rusp_digest(intptr_t alg, const char *data, intptr_t n, void *out) {
-        const uint8_t *m = (const uint8_t *)data;
-        uint8_t *o = (uint8_t *)out;
+      /* A running hash (alg: 1 SHA-1, 2 SHA-256, 3 SHA-384, 4 SHA-512,
+         5 MD5): the one-shot digests and Digest instances' update/finish
+         both go through it. */
+      #ifdef RUSP_CC_DIGEST
+      typedef union { CC_SHA1_CTX s1; CC_SHA256_CTX s256; CC_SHA512_CTX s512; CC_MD5_CTX md5; } rusp_dg;
+      #else
+      typedef struct { union { uint32_t w[16]; uint64_t d[8]; } h; uint64_t total; uint8_t buf[128]; uint32_t used; } rusp_dg;
+      static const uint32_t fd_iv1[5] = {0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0};
+      static const uint32_t fd_iv256[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
+      static const uint64_t fd_iv384[8] = {0xcbbb9d5dc1059ed8ULL,0x629a292a367cd507ULL,0x9159015a3070dd17ULL,0x152fecd8f70e5939ULL,
+                                           0x67332667ffc00b31ULL,0x8eb44a8768581511ULL,0xdb0c2e0d64f98fa7ULL,0x47b5481dbefa4fa4ULL};
+      static const uint64_t fd_iv512[8] = {0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
+                                           0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL};
+      static fd_block_fn fd_block_of(intptr_t alg) {
+        return alg == 1 ? fd_sha1_block : alg == 2 ? fd_sha256_block : alg == 5 ? fd_md5_block : fd_sha512_block;
+      }
+      #endif
+
+      /* The digest's length in bytes (0: unknown alg). */
+      static intptr_t rusp_dg_size(intptr_t alg) {
+        return alg == 1 ? 20 : alg == 2 ? 32 : alg == 3 ? 48 : alg == 4 ? 64 : alg == 5 ? 16 : 0;
+      }
+
+      static void rusp_dg_init(intptr_t alg, rusp_dg *c) {
+        memset(c, 0, sizeof *c);
       #ifdef RUSP_CC_DIGEST
       #pragma clang diagnostic push
       #pragma clang diagnostic ignored "-Wdeprecated-declarations"
         switch (alg) {
-          case 1: CC_SHA1(m, (CC_LONG)n, o); return 20;
-          case 2: CC_SHA256(m, (CC_LONG)n, o); return 32;
-          case 3: CC_SHA384(m, (CC_LONG)n, o); return 48;
-          case 4: CC_SHA512(m, (CC_LONG)n, o); return 64;
-          case 5: CC_MD5(m, (CC_LONG)n, o); return 16;
+          case 1: CC_SHA1_Init(&c->s1); break;
+          case 2: CC_SHA256_Init(&c->s256); break;
+          case 3: CC_SHA384_Init(&c->s512); break;
+          case 4: CC_SHA512_Init(&c->s512); break;
+          case 5: CC_MD5_Init(&c->md5); break;
         }
       #pragma clang diagnostic pop
-        return -1;
       #else
-        size_t len = (size_t)n;
-        if (alg == 1) {
-          uint32_t h[5] = {0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0};
-          fd_run(h, fd_sha1_block, 64, 0, m, len);
-          for (int i = 0; i < 20; i++) o[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
-          return 20;
-        }
-        if (alg == 2) {
-          uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-          fd_run(h, fd_sha256_block, 64, 0, m, len);
-          for (int i = 0; i < 32; i++) o[i] = (uint8_t)(h[i / 4] >> (24 - 8 * (i % 4)));
-          return 32;
-        }
-        if (alg == 3 || alg == 4) {
-          uint64_t h384[8] = {0xcbbb9d5dc1059ed8ULL,0x629a292a367cd507ULL,0x9159015a3070dd17ULL,0x152fecd8f70e5939ULL,
-                              0x67332667ffc00b31ULL,0x8eb44a8768581511ULL,0xdb0c2e0d64f98fa7ULL,0x47b5481dbefa4fa4ULL};
-          uint64_t h512[8] = {0x6a09e667f3bcc908ULL,0xbb67ae8584caa73bULL,0x3c6ef372fe94f82bULL,0xa54ff53a5f1d36f1ULL,
-                              0x510e527fade682d1ULL,0x9b05688c2b3e6c1fULL,0x1f83d9abfb41bd6bULL,0x5be0cd19137e2179ULL};
-          uint64_t *h = alg == 3 ? h384 : h512;
-          fd_run(h, fd_sha512_block, 128, 0, m, len);
-          int outn = alg == 3 ? 48 : 64;
-          for (int i = 0; i < outn; i++) o[i] = (uint8_t)(h[i / 8] >> (56 - 8 * (i % 8)));
-          return outn;
-        }
-        if (alg == 5) {
-          uint32_t h[4] = {0x67452301,0xefcdab89,0x98badcfe,0x10325476};
-          fd_run(h, fd_md5_block, 64, 1, m, len);
-          for (int i = 0; i < 16; i++) o[i] = (uint8_t)(h[i / 4] >> (8 * (i % 4)));
-          return 16;
-        }
-        return -1;
+        if (alg == 1) memcpy(c->h.w, fd_iv1, sizeof fd_iv1);
+        else if (alg == 2) memcpy(c->h.w, fd_iv256, sizeof fd_iv256);
+        else if (alg == 3) memcpy(c->h.d, fd_iv384, sizeof fd_iv384);
+        else if (alg == 4) memcpy(c->h.d, fd_iv512, sizeof fd_iv512);
+        else if (alg == 5) { c->h.w[0] = 0x67452301; c->h.w[1] = 0xefcdab89; c->h.w[2] = 0x98badcfe; c->h.w[3] = 0x10325476; }
       #endif
+      }
+
+      static void rusp_dg_update(intptr_t alg, rusp_dg *c, const uint8_t *m, size_t n) {
+      #ifdef RUSP_CC_DIGEST
+      #pragma clang diagnostic push
+      #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        while (n > 0) {
+          CC_LONG k = n > 0x40000000 ? 0x40000000 : (CC_LONG)n; /* (CC_LONG is 32 bits) */
+          switch (alg) {
+            case 1: CC_SHA1_Update(&c->s1, m, k); break;
+            case 2: CC_SHA256_Update(&c->s256, m, k); break;
+            case 3: CC_SHA384_Update(&c->s512, m, k); break;
+            case 4: CC_SHA512_Update(&c->s512, m, k); break;
+            case 5: CC_MD5_Update(&c->md5, m, k); break;
+          }
+          m += k; n -= k;
+        }
+      #pragma clang diagnostic pop
+      #else
+        fd_block_fn block = fd_block_of(alg);
+        size_t bs = alg == 3 || alg == 4 ? 128 : 64, i = 0;
+        c->total += n;
+        if (c->used > 0) {
+          size_t take = bs - c->used < n ? bs - c->used : n;
+          memcpy(c->buf + c->used, m, take);
+          c->used += (uint32_t)take;
+          i = take;
+          if (c->used < bs) return;
+          block(&c->h, c->buf);
+          c->used = 0;
+        }
+        for (; i + bs <= n; i += bs) block(&c->h, m + i);
+        memcpy(c->buf, m + i, n - i);
+        c->used = (uint32_t)(n - i);
+      #endif
+      }
+
+      /* Writes the digest to out and answers its length (0: unknown alg). */
+      static intptr_t rusp_dg_final(intptr_t alg, rusp_dg *c, uint8_t *o) {
+      #ifdef RUSP_CC_DIGEST
+      #pragma clang diagnostic push
+      #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        switch (alg) {
+          case 1: CC_SHA1_Final(o, &c->s1); break;
+          case 2: CC_SHA256_Final(o, &c->s256); break;
+          case 3: CC_SHA384_Final(o, &c->s512); break;
+          case 4: CC_SHA512_Final(o, &c->s512); break;
+          case 5: CC_MD5_Final(o, &c->md5); break;
+          default: return 0;
+        }
+      #pragma clang diagnostic pop
+        return rusp_dg_size(alg);
+      #else
+        /* Merkle-Damgard padding: 0x80, zeros, the length in bits (big-
+           or, for MD5, little-endian) in the last 8 bytes of the block */
+        intptr_t outn = rusp_dg_size(alg);
+        if (outn == 0) return 0;
+        size_t bs = alg == 3 || alg == 4 ? 128 : 64, r = c->used;
+        uint8_t tail[256]; memset(tail, 0, sizeof tail);
+        memcpy(tail, c->buf, r); tail[r] = 0x80;
+        size_t lenpos = bs - (bs == 128 ? 16 : 8);
+        size_t total = r + 1 > lenpos ? 2 * bs : bs;
+        uint64_t bits = c->total * 8;
+        int le = alg == 5;
+        for (int k = 0; k < 8; k++)
+          tail[le ? total - 8 + k : total - 1 - k] = (uint8_t)(bits >> (8 * k));
+        fd_block_fn block = fd_block_of(alg);
+        block(&c->h, tail);
+        if (total == 2 * bs) block(&c->h, tail + bs);
+        for (intptr_t i = 0; i < outn; i++) {
+          if (alg == 3 || alg == 4) o[i] = (uint8_t)(c->h.d[i / 8] >> (56 - 8 * (i % 8)));
+          else if (le) o[i] = (uint8_t)(c->h.w[i / 4] >> (8 * (i % 4)));
+          else o[i] = (uint8_t)(c->h.w[i / 4] >> (24 - 8 * (i % 4)));
+        }
+        return outn;
+      #endif
+      }
+
+      /* Writes the digest of data to out and answers its length (-1:
+         unknown alg). */
+      intptr_t rusp_digest(intptr_t alg, const char *data, intptr_t n, void *out) {
+        if (rusp_dg_size(alg) == 0) return -1;
+      #ifdef RUSP_CC_DIGEST
+      #pragma clang diagnostic push
+      #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        const uint8_t *m = (const uint8_t *)data;
+        uint8_t *o = (uint8_t *)out;
+        if (n <= 0x40000000) {
+          switch (alg) {
+            case 1: CC_SHA1(m, (CC_LONG)n, o); return 20;
+            case 2: CC_SHA256(m, (CC_LONG)n, o); return 32;
+            case 3: CC_SHA384(m, (CC_LONG)n, o); return 48;
+            case 4: CC_SHA512(m, (CC_LONG)n, o); return 64;
+            case 5: CC_MD5(m, (CC_LONG)n, o); return 16;
+          }
+        }
+      #pragma clang diagnostic pop
+      #endif
+        rusp_dg c;
+        rusp_dg_init(alg, &c);
+        rusp_dg_update(alg, &c, (const uint8_t *)data, (size_t)n);
+        return rusp_dg_final(alg, &c, (uint8_t *)out);
+      }
+
+      /* A Digest instance's running state, in and out as a binary String
+         (an empty one: a fresh hash). Each update answers a new state, so
+         an instance's dup keeps its own. */
+      static _Thread_local rusp_dg rusp_dg_state;
+      static void rusp_dg_load(intptr_t alg, const char *st, intptr_t slen) {
+        if (slen == (intptr_t)sizeof(rusp_dg)) memcpy(&rusp_dg_state, st, sizeof(rusp_dg));
+        else rusp_dg_init(alg, &rusp_dg_state);
+      }
+
+      const char *rusp_digest_update_bin(intptr_t alg, const char *st, intptr_t slen, const char *data, intptr_t n) {
+        sp_ffi_bin_len = 0;
+        if (rusp_dg_size(alg) == 0 || n < 0) return (const char *)&rusp_dg_state;
+        rusp_dg_load(alg, st, slen);
+        rusp_dg_update(alg, &rusp_dg_state, (const uint8_t *)data, (size_t)n);
+        sp_ffi_bin_len = (int)sizeof(rusp_dg);
+        return (const char *)&rusp_dg_state;
       }
 
       /* The digest as a binary String (:binstr): no buffer crosses the
@@ -214,6 +321,15 @@ module Rusp
       static _Thread_local char rusp_digest_out[64];
       const char *rusp_digest_bin(intptr_t alg, const char *data, intptr_t n) {
         intptr_t k = rusp_digest(alg, data, n, rusp_digest_out);
+        sp_ffi_bin_len = k > 0 ? (int)k : 0;
+        return rusp_digest_out;
+      }
+
+      /* The digest of a state (rusp_digest_update_bin's), as a binary
+         String; the state itself is left as it is. */
+      const char *rusp_digest_final_bin(intptr_t alg, const char *st, intptr_t slen) {
+        rusp_dg_load(alg, st, slen);
+        intptr_t k = rusp_dg_final(alg, &rusp_dg_state, (uint8_t *)rusp_digest_out);
         sp_ffi_bin_len = k > 0 ? (int)k : 0;
         return rusp_digest_out;
       }
@@ -279,6 +395,8 @@ module Rusp
     ffi_func :rusp_digest_bin, [:long, :str, :long], :binstr
     ffi_func :rusp_ws_accept_bin, [:str, :long], :binstr
     ffi_func :rusp_hmac_bin, [:long, :str, :long, :str, :long], :binstr
+    ffi_func :rusp_digest_update_bin, [:long, :str, :long, :str, :long], :binstr
+    ffi_func :rusp_digest_final_bin, [:long, :str, :long], :binstr
 
     # The raw digest of `data` under algorithm `alg` (see rusp_digest).
     #: (Integer, String, Integer) -> String
@@ -300,7 +418,25 @@ module Rusp
       bin.unpack1("H*").to_s
     end
 
-    module SHA1
+    # CRuby's class tree: Digest::Instance (the instance methods over
+    # update, reset and finish), Digest::Class (the class methods over an
+    # instance's) and Digest::Base (the built-in digests). The one-shot
+    # class methods below are all the framework uses; the rest of the
+    # API (new, update, <<, digest, hexdigest, file, Digest::SHA2,
+    # Digest.hexencode) is lib/rusp/stdlib/digest.rb, loaded by a program
+    # that requires "digest" (a gem, or the build for an app that uses it:
+    # cli/compat.rb), so a binary without one carries none of it.
+    module Instance
+    end
+
+    class Class
+      include Instance
+    end
+
+    class Base < Class
+    end
+
+    class SHA1 < Base
       #: (String) -> String
       def self.digest(data) = Digest.raw(1, data, 20)
       #: (String) -> String
@@ -309,7 +445,7 @@ module Rusp
       def self.base64digest(data) = Base64.strict_encode64(Digest.raw(1, data, 20))
     end
 
-    module SHA256
+    class SHA256 < Base
       #: (String) -> String
       def self.digest(data) = Digest.raw(2, data, 32)
       #: (String) -> String
@@ -318,25 +454,31 @@ module Rusp
       def self.base64digest(data) = Base64.strict_encode64(Digest.raw(2, data, 32))
     end
 
-    module SHA384
+    class SHA384 < Base
       #: (String) -> String
       def self.digest(data) = Digest.raw(3, data, 48)
       #: (String) -> String
       def self.hexdigest(data) = Digest.hex(Digest.raw(3, data, 48))
+      #: (String) -> String
+      def self.base64digest(data) = Base64.strict_encode64(Digest.raw(3, data, 48))
     end
 
-    module SHA512
+    class SHA512 < Base
       #: (String) -> String
       def self.digest(data) = Digest.raw(4, data, 64)
       #: (String) -> String
       def self.hexdigest(data) = Digest.hex(Digest.raw(4, data, 64))
+      #: (String) -> String
+      def self.base64digest(data) = Base64.strict_encode64(Digest.raw(4, data, 64))
     end
 
-    module MD5
+    class MD5 < Base
       #: (String) -> String
       def self.digest(data) = Digest.raw(5, data, 16)
       #: (String) -> String
       def self.hexdigest(data) = Digest.hex(Digest.raw(5, data, 16))
+      #: (String) -> String
+      def self.base64digest(data) = Base64.strict_encode64(Digest.raw(5, data, 16))
     end
   end
 end

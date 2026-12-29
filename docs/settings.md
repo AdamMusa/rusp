@@ -252,6 +252,7 @@ marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` o
 |---|---|
 | `NO_COLOR` | set (to anything but an empty value): no colour ([no-color.org](https://no-color.org)) |
 | `RUSP_NO_COLOR` | the same, for `rusp` alone |
+| `RUSP_TRACE` | `1` (or `--trace` on the command): an app error that stops a command (`rusp db:migrate`, `runner`, `routes`, `test`, `console`) shows Ruby's full backtrace, through the generated files in build/, instead of the message, the app file and line, the code around it and a hint |
 
 ## Installing and upgrading
 
@@ -292,7 +293,11 @@ RubyGems' paths, `File::PATH_SEPARATOR`-separated), `RUSP_NESTED` (a
 `rusp` command run by another, which says the time instead),
 `RUSP_STARTED_AT` (when the command started, for `rusp console`'s
 "ready in"), `RUSP_CONSOLE_ARGV`
-(`rusp console`'s arguments, for `reload!`), `RUSP_SQLITE_DIR` (where
+(`rusp console`'s arguments, for `reload!`), `RUSP_CONSOLE_ENV` (the
+GEM_HOME, GEM_PATH and IRB_COMPLETOR `rusp console` replaced for its
+Fluxpinel, which `reload!` puts back), `RUSP_CLI_REPORT` (`1`: the app
+Fluxpinel runs reports an error that stops it as `rusp` does,
+lib/rusp/support/cli_report.rb), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
 `RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL` and `RUSP_LSP_TEST_CMD` are read by Rusp's own test suites.
 `RUSP_RELEASE_WORK` (the work directory of `script/release_build.sh`,
@@ -302,7 +307,7 @@ check that the fork tags the pin, for an offline dry run) are read by the
 release scripts.
 `RUSP_DEV_CHECK_LOG` (set by `rusp server`): the file a reload's boot check
 writes its output to, which the development error page shows.
-`RUSP_GEMS_PROBE`, `RUSP_GEMS_PROBE_DIRS` and `RUSP_GEMS_PROBE_STDLIB` (`rusp gems:check` probing a gem
+`RUSP_GEMS_PROBE` and `RUSP_GEMS_PROBE_DIRS` (`rusp gems:check` probing a gem
 with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
 `TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,
 `RUSP_VITE_ROOT`, `RUSP_VITE_USER_CONFIG` (what `rusp` hands the Vite build) are
