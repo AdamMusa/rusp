@@ -16,7 +16,7 @@
 # thumbnail in tens of milliseconds.
 module Rusp
   module Image
-    ffi_source <<~C
+    ffi_source <<-C
       /* Rusp::Image -- decode PNG, JPEG, GIF and WebP (lossless), resize, and
          encode PNG, JPEG, GIF or WebP (lossless). Pure C over libc: no zlib, no
          system image framework, no external tool.

@@ -920,9 +920,10 @@ module RuspCLI
   end
 
   # Manifest lines: the library before config/app.rb ...
-  def self.admin_requires(m, lib)
+  # (the db: tasks: only the audit table's migration)
+  def self.admin_requires(m, lib, db = false)
     return unless admin_used?
-    m << "require_relative #{File.join(lib, "rusp/admin/admin").dump}\n"
+    m << "require_relative #{File.join(lib, db ? "rusp/admin/audit_migration" : "rusp/admin/admin").dump}\n"
   end
 
   # ... and, after the models and controllers, app/admin, config/admin.rb

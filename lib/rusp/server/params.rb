@@ -23,7 +23,7 @@ module Rusp
   # decline (rusp_pa_res() -1), and Params decodes in Ruby as before, which
   # raises the same errors it always did.
   module ParamsNative
-    ffi_source <<~'C'
+    ffi_source <<-'C'
       #include <stdint.h>
       #include <stdlib.h>
       #include <string.h>

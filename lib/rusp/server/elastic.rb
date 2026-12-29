@@ -58,7 +58,7 @@
 #   RUSP_ELASTIC_LOG=1     log every change
 module Rusp
   module ElasticNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/types.h>
       #include <sys/socket.h>
       #include <sys/uio.h>

@@ -2033,6 +2033,10 @@ module Rusp
   # is; RUSP_DB_LOCAL overrides where the database is thought to be. The database's max_connections must allow one connection per
   # worker.
   def self.default_workers
+    if Rusp.dev_workers? # one web worker in development (lib/rusp.rb)
+      $rusp_db_banner = "development: 1 worker (RUSP_WORKERS sets more)" unless DB.kind == 0
+      return 1
+    end
     n = Native.rusp_ncpu
     return n if DB.kind == 0
     given = ENV["RUSP_DB_WORKERS_PER_CORE"].to_s

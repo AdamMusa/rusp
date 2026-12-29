@@ -825,7 +825,7 @@ module Rusp
   # slot only cost each other a miss. Reading it is one load; nothing is
   # allocated.
   module CacheGenerations
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <stdio.h>
       #define RUSP_CG_SLOTS 65536

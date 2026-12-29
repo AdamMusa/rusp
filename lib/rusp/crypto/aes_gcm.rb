@@ -14,7 +14,7 @@ require_relative "../server/native"
 
 module Rusp
   module Crypto
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <string.h>
       #include <stdlib.h>

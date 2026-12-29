@@ -22,7 +22,7 @@
 # \x1f (text written into the slots never contains either byte).
 module Rusp
   module TelemetryNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/types.h>
       #include <inttypes.h>
       #include <sys/mman.h>
@@ -43,6 +43,8 @@ module Rusp
       #include <fcntl.h>
       #ifdef __APPLE__
       #include <mach/mach.h>
+      #include <mach/mach_vm.h>
+      #include <mach/shared_region.h>
       #endif
 
       #define TM_MAGIC 0x31544d5446ULL
@@ -117,7 +119,7 @@ module Rusp
       typedef struct { uint64_t hash; int64_t subs; uint64_t msgs; char name[96]; } tm_stream;
 
       typedef struct {
-        int64_t pid, kind, idx, started_us, heartbeat_us, rss, cpu_user_us, cpu_sys_us, restarts;
+        int64_t pid, kind, idx, started_us, heartbeat_us, rss, cpu_user_us, cpu_sys_us, restarts, priv;
         int64_t req, err5, err4, ws_open, ws_connects, ws_disconnects, ws_msgs, ws_subs, bcast, hit, miss,
                 mails, jobs_enq, jobs_ok, jobs_fail, jobs_retry, db_n, db_us, renders, render_us, kept;
         int64_t status[6];
@@ -453,6 +455,7 @@ module Rusp
         int64_t pid = getpid();
         if (tm_me->pid != 0 && tm_me->pid != pid) tm_me->restarts++;
         tm_me->pid = pid; tm_me->kind = idx < 0 ? 2 : 1; tm_me->idx = idx;
+        tm_me->priv = 0; /* (this process's own, at its first sample) */
         tm_me->started_us = tm_wall_us(); tm_me->heartbeat_us = tm_me->started_us;
         tm_wall_off = tm_wall_us() - tm_mono_us();
         tm_active = 0; tm_depth = 0;
@@ -465,6 +468,57 @@ module Rusp
         tm_slow_us = slow_us > 0 ? slow_us : 500000;
         return 1;
       }
+
+      /* The resident memory only this process holds: RSS counts every page a
+         process has in memory, also those it shares with its master since
+         the fork (copy-on-write) and with the other workers, so the RSS of
+         the processes added up counts the shared pages once per process.
+         macOS: the regions' pages as top(1) counted its RPRVT -- a private
+         region's resident pages, and of a copy-on-write region still shared
+         the pages this process has copied. Linux: smaps_rollup's
+         Private_Clean + Private_Dirty, else statm's resident less shared.
+         -1 when it cannot be read. */
+      static int64_t tm_private_bytes(void) {
+      #ifdef __APPLE__
+        mach_vm_address_t a = 0;
+        mach_vm_size_t sz = 0;
+        int64_t prv = 0, ps = (int64_t)vm_page_size;
+        for (int n = 0; n < 100000; n++) {
+          vm_region_extended_info_data_t e;
+          mach_msg_type_number_t cnt = VM_REGION_EXTENDED_INFO_COUNT;
+          mach_port_t obj = MACH_PORT_NULL;
+          if (mach_vm_region(mach_task_self(), &a, &sz, VM_REGION_EXTENDED_INFO, (vm_region_info_t)&e, &cnt, &obj) != KERN_SUCCESS) break;
+          /* (the system's shared library cache is every process's: not this one's) */
+          int shlib = a >= SHARED_REGION_BASE && a < SHARED_REGION_BASE + SHARED_REGION_SIZE;
+          if (!shlib) {
+            if (e.share_mode == SM_PRIVATE || e.share_mode == SM_PRIVATE_ALIASED || e.share_mode == SM_LARGE_PAGE ||
+                (e.share_mode == SM_COW && e.ref_count == 1)) prv += (int64_t)e.pages_resident * ps;
+            else if (e.share_mode == SM_COW) prv += (int64_t)e.pages_shared_now_private * ps;
+          }
+          a += sz;
+        }
+        return prv;
+      #else
+        FILE *f = fopen("/proc/self/smaps_rollup", "r");
+        if (f) {
+          char line[256];
+          int64_t kb = 0, v = 0;
+          int seen = 0;
+          while (fgets(line, sizeof line, f)) {
+            if (sscanf(line, "Private_Clean: %" SCNd64, &v) == 1 || sscanf(line, "Private_Dirty: %" SCNd64, &v) == 1) { kb += v; seen++; }
+          }
+          fclose(f);
+          if (seen > 0) return kb * 1024;
+        }
+        f = fopen("/proc/self/statm", "r");
+        if (!f) return -1;
+        intptr_t pages = 0, res = 0, shr = 0;
+        int got = fscanf(f, "%" SCNdPTR " %" SCNdPTR " %" SCNdPTR, &pages, &res, &shr);
+        fclose(f);
+        return got == 3 ? (int64_t)(res - shr) * sysconf(_SC_PAGESIZE) : -1;
+      #endif
+      }
+      static int tm_priv_every;
 
       /* CPU time, resident memory and a heartbeat for this process. */
       intptr_t rusp_tm_sample(void) {
@@ -482,6 +536,8 @@ module Rusp
         FILE *f = fopen("/proc/self/statm", "r");
         if (f) { intptr_t a = 0, b = 0; if (fscanf(f, "%" SCNdPTR " %" SCNdPTR, &a, &b) == 2) tm_me->rss = (int64_t)b * sysconf(_SC_PAGESIZE); fclose(f); }
       #endif
+        /* (a walk of the process's regions: every fifth sample) */
+        if (tm_priv_every-- <= 0 || tm_me->priv == 0) { tm_me->priv = tm_private_bytes(); tm_priv_every = 4; }
         tm_me->heartbeat_us = tm_wall_us();
         tm_wall_off = tm_me->heartbeat_us - tm_mono_us();
         tm_sec_tick(tm_me->heartbeat_us / 1000000);
@@ -1178,7 +1234,7 @@ module Rusp
           tm_put("%lld" TM_US "%lld" TM_US "%lld" TM_US "%d" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US
                  "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US
                  "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US
-                 "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_RS,
+                 "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_US "%lld" TM_RS,
                  (long long)i, (long long)s->kind, (long long)s->pid, tm_alive(s->pid), (long long)s->started_us,
                  (long long)s->heartbeat_us, (long long)s->rss, (long long)s->cpu_user_us, (long long)s->cpu_sys_us,
                  (long long)s->restarts, (long long)s->req, (long long)s->err5, (long long)s->err4, (long long)s->ws_open,
@@ -1187,7 +1243,7 @@ module Rusp
                  (long long)s->jobs_ok, (long long)s->jobs_fail, (long long)s->jobs_retry, (long long)s->db_n,
                  (long long)s->db_us, (long long)s->renders, (long long)s->render_us, (long long)s->kept,
                  (long long)s->status[1], (long long)s->status[2], (long long)s->status[3], (long long)s->status[4],
-                 (long long)s->status[5], (long long)s->idx);
+                 (long long)s->status[5], (long long)s->idx, (long long)s->priv);
         }
         return tm_out;
       }

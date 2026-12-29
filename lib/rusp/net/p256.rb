@@ -30,7 +30,7 @@ require_relative "../crypto/digest"
 
 module Rusp
   module P256
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <string.h>
       #include <pthread.h>

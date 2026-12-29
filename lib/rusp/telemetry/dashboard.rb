@@ -268,6 +268,17 @@ module Rusp
       format("%.2f GB", n / 1073741824.0)
     end
 
+    # A process's private memory (TelemetryReport::P_PRIV), "-" when unknown.
+    #: (Array[String]) -> String
+    def self.priv_cell(p)
+      v = TelemetryReport.int(p, TelemetryReport::P_PRIV)
+      v > 0 ? bytes(v) : "-"
+    end
+
+    MEMORY_NOTE = "RSS counts every page a process has in memory, also the ones it shares with the others " \
+                  "(the program image the workers were forked from); Private is what the process alone holds. " \
+                  "The memory total adds each process's private memory and the shared pages once."
+
     #: (Integer) -> String
     def self.num(n)
       return n.to_s if n.abs < 10_000
@@ -492,8 +503,8 @@ module Rusp
       out << card("Swap used", swap >= 0 ? bytes(swap * 1024) : "?")
       out << card("Disk", disk[0] > 0 ? bytes(disk[0] * 1024) : "?")
       out << card("Disk free", disk[1] >= 0 ? bytes(disk[1] * 1024) : "?")
-      out << card("Server memory", bytes(TelemetryReport.total(procs, TelemetryReport::P_RSS)))
-      out << "</div><h2>Processes</h2><table><tr><th>Process</th><th class=\"n\">PID</th><th class=\"n\">RSS</th>" \
+      out << card("Server memory", bytes(TelemetryReport.memory_total(procs)))
+      out << "</div><h2>Processes</h2><table><tr><th>Process</th><th class=\"n\">PID</th><th class=\"n\">RSS</th><th class=\"n\">Private</th>" \
              "<th class=\"n\">CPU time</th><th class=\"n\">Open sockets</th><th class=\"n\">WebSockets</th><th class=\"n\">Requests</th></tr>"
       procs.each do |p|
         next unless TelemetryReport.int(p, TelemetryReport::P_ALIVE) == 1
@@ -501,12 +512,12 @@ module Rusp
         socks = OSData.sockets(pid)
         cpu = TelemetryReport.int(p, TelemetryReport::P_CPU_USER) + TelemetryReport.int(p, TelemetryReport::P_CPU_SYS)
         out << "<tr><td>#{h(TelemetryReport.process_name(p))}</td><td class=\"n\">#{pid}</td>" \
-               "<td class=\"n\">#{bytes(TelemetryReport.int(p, TelemetryReport::P_RSS))}</td><td class=\"n\">#{cpu > 0 ? dur(cpu.to_f) : "-"}</td>" \
+               "<td class=\"n\">#{bytes(TelemetryReport.int(p, TelemetryReport::P_RSS))}</td><td class=\"n\">#{priv_cell(p)}</td><td class=\"n\">#{cpu > 0 ? dur(cpu.to_f) : "-"}</td>" \
                "<td class=\"n\">#{socks >= 0 ? socks.to_s : "-"}</td><td class=\"n\">#{TelemetryReport.int(p, TelemetryReport::P_WS_OPEN)}</td>" \
                "<td class=\"n\">#{num(TelemetryReport.int(p, TelemetryReport::P_REQ))}</td></tr>"
       end
       out << "</table><p class=\"muted\">Open sockets count each process's TCP connections (HTTP keep-alive and WebSockets), " \
-             "its listening socket and its channel to the supervisor.</p>"
+             "its listening socket and its channel to the supervisor. #{MEMORY_NOTE}</p>"
       out
     end
 
@@ -521,6 +532,7 @@ module Rusp
         alive = TelemetryReport.int(p, TelemetryReport::P_ALIVE) == 1
         { "name" => TelemetryReport.process_name(p), "pid" => pid, "alive" => alive,
           "rss" => TelemetryReport.int(p, TelemetryReport::P_RSS),
+          "private" => TelemetryReport.int(p, TelemetryReport::P_PRIV),
           "cpu_us" => TelemetryReport.int(p, TelemetryReport::P_CPU_USER) + TelemetryReport.int(p, TelemetryReport::P_CPU_SYS),
           "requests" => TelemetryReport.int(p, TelemetryReport::P_REQ), "errors_5xx" => TelemetryReport.int(p, TelemetryReport::P_ERR5),
           "websockets" => TelemetryReport.int(p, TelemetryReport::P_WS_OPEN), "restarts" => TelemetryReport.int(p, TelemetryReport::P_RESTARTS),
@@ -576,7 +588,7 @@ module Rusp
       out << card("Environment", ENV["RUSP_ENV"].to_s.empty? ? "production" : ENV["RUSP_ENV"].to_s)
       out << card("Workers", TelemetryReport.int(head, 1).to_s)
       out << card("Requests", num(TelemetryReport.total(procs, TelemetryReport::P_REQ)))
-      out << card("Memory (all)", bytes(TelemetryReport.total(procs, TelemetryReport::P_RSS)))
+      out << card("Memory (all)", bytes(TelemetryReport.memory_total(procs)))
       out << card("Binary", bytes(size)) unless Native::INTERPRETED # (no binary under `rusp server`)
       out << card("OS", "#{TelemetryReport.str(head, 4)} #{TelemetryReport.str(head, 5)}")
       out << card("Arch / CPUs", "#{TelemetryReport.str(head, 6)} / #{TelemetryReport.str(head, 10)}")
@@ -594,7 +606,7 @@ module Rusp
         out << series_charts(rows, 1, ["throughput", "latency"])
       end
       out << "<h2>Processes</h2><table><tr><th>Process</th><th class=\"n\">PID</th><th>State</th><th class=\"n\">Up</th>" \
-             "<th class=\"n\">RSS</th><th class=\"n\">CPU time</th><th class=\"n\">CPU %</th><th class=\"n\">Requests</th>" \
+             "<th class=\"n\">RSS</th><th class=\"n\">Private</th><th class=\"n\">CPU time</th><th class=\"n\">CPU %</th><th class=\"n\">Requests</th>" \
              "<th class=\"n\">5xx</th><th class=\"n\">WebSockets</th><th class=\"n\">Restarts</th><th class=\"n\">Heartbeat</th></tr>"
       procs.each do |p|
         alive = TelemetryReport.int(p, TelemetryReport::P_ALIVE) == 1
@@ -606,14 +618,14 @@ module Rusp
         rss = TelemetryReport.int(p, TelemetryReport::P_RSS)
         out << "<tr><td>#{h(TelemetryReport.process_name(p))}</td><td class=\"n\">#{TelemetryReport.int(p, TelemetryReport::P_PID)}</td>" \
                "<td class=\"#{alive ? "ok" : "bad"}\">#{alive ? "running" : "gone"}</td><td class=\"n\">#{span_s(life / 1_000_000)}</td>" \
-               "<td class=\"n\">#{rss > 0 ? bytes(rss) : "-"}</td><td class=\"n\">#{cpu > 0 ? dur(cpu.to_f) : "-"}</td>" \
+               "<td class=\"n\">#{rss > 0 ? bytes(rss) : "-"}</td><td class=\"n\">#{rss > 0 ? priv_cell(p) : "-"}</td><td class=\"n\">#{cpu > 0 ? dur(cpu.to_f) : "-"}</td>" \
                "<td class=\"n\">#{format("%.1f", pct)}</td><td class=\"n\">#{num(TelemetryReport.int(p, TelemetryReport::P_REQ))}</td>" \
                "<td class=\"n\">#{num(TelemetryReport.int(p, TelemetryReport::P_ERR5))}</td>" \
                "<td class=\"n\">#{TelemetryReport.int(p, TelemetryReport::P_WS_OPEN)}</td>" \
                "<td class=\"n\">#{TelemetryReport.int(p, TelemetryReport::P_RESTARTS)}</td>" \
                "<td class=\"n\">#{hb > 0 ? ago(hb, now) : "-"}</td></tr>"
       end
-      out << "</table><p class=\"muted\">Master PID #{TelemetryReport.int(head, 3)}; this page was rendered by PID #{TelemetryReport.int(head, 12)}.</p>"
+      out << "</table><p class=\"muted\">Master PID #{TelemetryReport.int(head, 3)}; this page was rendered by PID #{TelemetryReport.int(head, 12)}. #{MEMORY_NOTE}</p>"
       out
     end
 

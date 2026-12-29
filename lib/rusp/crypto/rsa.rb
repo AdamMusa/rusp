@@ -42,7 +42,7 @@ module Rusp
     SHA384 = 3
     SHA512 = 4
 
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <string.h>
       #include <stdlib.h>

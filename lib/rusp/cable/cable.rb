@@ -1050,7 +1050,7 @@ module Rusp
   end
 
   module CableNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/types.h>
       #include <sys/socket.h>
       #include <sys/mman.h>

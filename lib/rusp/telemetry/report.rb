@@ -39,6 +39,7 @@ module Rusp
     P_KEPT = 30
     P_STATUS1 = 31
     P_IDX = 36
+    P_PRIV = 37 # resident bytes only this process holds (RSS less what it shares)
 
     # rusp_tm_series fields
     S_T = 0
@@ -151,6 +152,30 @@ module Rusp
       n
     end
 
+    # The memory of every process with the pages they share counted once:
+    # each one's private pages, plus the largest share any one of them
+    # holds (RSS less private: the pages of the image the workers were
+    # forked from, or of the binary, which every process maps). The sum of
+    # the RSS counts those once per process. A process whose private
+    # memory is not known counts its RSS.
+    #: (Array[Array[String]]) -> Integer
+    def self.memory_total(procs)
+      n = 0
+      shared = 0
+      procs.each do |p|
+        next unless int(p, P_ALIVE) == 1
+        rss = int(p, P_RSS)
+        prv = int(p, P_PRIV)
+        if prv <= 0 || prv > rss
+          n += rss
+        else
+          n += prv
+          shared = rss - prv if rss - prv > shared
+        end
+      end
+      n + shared
+    end
+
     # ---- Prometheus text format (0.0.4) ----------------------------------------------
 
     #: (String) -> String
@@ -185,6 +210,7 @@ module Rusp
       out << "# HELP rusp_info Rusp and Spinel versions.\n# TYPE rusp_info gauge\n"
       out << "rusp_info{version=\"#{prom_escape(Rusp::VERSION)}\",spinel=\"#{prom_escape(Telemetry.spinel_revision)}\"} 1\n"
       proc_metric(out, procs, "rusp_process_resident_memory_bytes", "gauge", "Resident memory of each process.", P_RSS, 1.0)
+      proc_metric(out, procs, "rusp_process_private_memory_bytes", "gauge", "Resident memory only this process holds (not shared with the others).", P_PRIV, 1.0)
       proc_metric(out, procs, "rusp_process_cpu_seconds_total", "counter", "CPU time of each process (user + system).", -1, 1.0)
       proc_metric(out, procs, "rusp_process_restarts_total", "counter", "Times the supervisor restarted this process.", P_RESTARTS, 1.0)
       proc_metric(out, procs, "rusp_process_requests_total", "counter", "Requests each process answered.", P_REQ, 1.0)

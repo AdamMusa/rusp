@@ -15,7 +15,7 @@
 # docs/windows.md
 module Rusp
   module WindowsSupervisor
-    ffi_source <<~C
+    ffi_source <<-C
       #ifdef _WIN32
       #include <windows.h>
       #include <stdlib.h>

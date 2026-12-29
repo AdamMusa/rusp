@@ -19,7 +19,7 @@ module Rusp
     # signed URL is encoded or decoded on most requests. Each call writes
     # into a per-thread buffer that the :binstr return copies out, so the
     # same code runs compiled and under an interpreter.
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <stdlib.h>
       #include <string.h>

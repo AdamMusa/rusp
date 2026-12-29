@@ -462,7 +462,7 @@ end
 
 module Rusp
   module HTTPNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/types.h>
       #include <sys/socket.h>
       #include <netinet/in.h>

@@ -619,7 +619,7 @@ module RuspCLI
       # the compiled rows: C functions over Rusp's SQLite and buffer helpers
       mod = +"# Compiled streamed rows (`rusp build`, stream_loop).\nmodule RuspRows\n"
       STREAM_CONSTS.each { |c| mod << c }
-      mod << "  ffi_source <<~'C'\n"
+      mod << "  ffi_source <<-'C'\n"
       mod << "    #include <string.h>\n    #ifdef SP_RUNTIME_H\n    extern void *rusp_out_handle(const char *dst);\n    extern char *rusp_out_at(void *h);\n"
       mod << "    extern char *rusp_out_need(void *h, char *w, intptr_t more);\n    extern void rusp_out_done(void *h, char *end);\n"
       mod << "    extern char *rusp_row_cell(void *h, char *w, intptr_t st, int col);\n    extern char *rusp_row_slice(void *h, char *w, intptr_t st, int col, intptr_t a, intptr_t b);\n"
@@ -1445,6 +1445,8 @@ module RuspCLI
     blobs.clear
     blob_of = [0]
     blob_of.clear
+    blob_files = [""] # (each blob's own file: what the interpreter reads, asset_files_code)
+    blob_files.clear
     unless bodies.none? { |b| b.bytesize > BLOB_MIN }
       mkdir_p("build/blobs")
       Dir.glob("build/blobs/*").each { |old| File.delete(old) }
@@ -1455,12 +1457,17 @@ module RuspCLI
         File.binwrite(snap, b)
         blob_of << blobs.size
         blobs << snap
+        blob_files << sources[blob_of.size - 1].to_s
       else
         blob_of << -1
       end
     end
-    fe.each { |e| blobs << File.expand_path(e[2].to_s) unless e[2].to_s.empty? }
-    code << asset_blobs_code(blobs) unless blobs.empty?
+    fe.each do |e|
+      next if e[2].to_s.empty?
+      blobs << File.expand_path(e[2].to_s)
+      blob_files << File.expand_path(e[2].to_s)
+    end
+    code << ($rusp_cli_interpreted ? asset_files_code(blob_files) : asset_blobs_code(blobs)) unless blobs.empty?
     embeds.each do |e|
       k = sources.index(File.expand_path(e[1].to_s)).to_i
       body = bodies[k].to_s
@@ -1549,7 +1556,7 @@ module RuspCLI
   # The C (an `.incbin` per file, read by the assembler at compile time) and
   # the reader of embedded asset blobs: RuspAssetBlobs.rusp_asset_blob(i).
   def self.asset_blobs_code(paths)
-    c = +"module RuspAssetBlobs\n  ffi_source <<~'C'\n"
+    c = +"module RuspAssetBlobs\n  ffi_source <<-'C'\n"
     # (ELF: .pushsection/.popsection put the compiler's own section back
     # after the blobs; left in .rodata, GNU as stops on the debug line
     # labels of the C that follows under -g, as Fluxpinel compiles it).
@@ -1573,6 +1580,19 @@ module RuspCLI
     c << "      sp_ffi_bin_len = (int)rusp_blob_lens[i];\n      return rusp_blob_ptrs[i];\n    }\n"
     c << "  C\n  ffi_func :rusp_asset_blob, [:long], :binstr\nend\n"
     c << "Rusp.asset_loader { |i| RuspAssetBlobs.rusp_asset_blob(i) }\n"
+    c
+  end
+
+  # The blobs of the sources the interpreter runs (`rusp server`, the
+  # db: tasks): read from their files when first served. As C (.incbin),
+  # every edit of an asset gave the program other C, which Fluxpinel
+  # compiled again (seconds) on the next start of the server or a db: task.
+  #: (Array[String]) -> String
+  def self.asset_files_code(paths)
+    c = +"module RuspAssetBlobs\n  FILES = [\n"
+    paths.each { |p| c << "    " << File.expand_path(p).dump << ",\n" }
+    c << "  ].freeze\nend\n"
+    c << "Rusp.asset_loader { |i| i >= 0 && i < RuspAssetBlobs::FILES.size ? File.binread(RuspAssetBlobs::FILES[i]) : \"\" }\n"
     c
   end
 
@@ -4623,7 +4643,9 @@ module RuspCLI
     models = ruby_files("app/models", "application_record.rb")
     migrations = migration_files
     uses_db = !models.empty? || !migrations.empty?
-    tools = tools_compiled(mode, dev, uses_db) # the tools config/routes.rb mounts (cli/modules.rb)
+    # the tools config/routes.rb mounts (cli/modules.rb); none for the db:
+    # tasks (the admin's audit table comes with its migration: admin_requires)
+    tools = db ? [""].first(0) : tools_compiled(mode, dev, uses_db)
     tools_auth = uses_db && authorization_used?(tools)
     $rusp_cli_rt_sites = [["", "", "", ""]].first(0) # computed names' sites (cli/runtime_names.rb)
     $rusp_cli_rt_used = [false, false, false]
@@ -4644,6 +4666,9 @@ module RuspCLI
       # this app uses are switched on here instead.
       m << "RUSP_SPA = true\n" if spa_used?("")
       m << "RUSP_ERROR_PAGES = true\n" unless Dir.glob("public/{400,404,422,500}.html").empty?
+      # (the lean master is a C constructor, which a program on the
+      # interpreter does not have: its ~90 KB are not loaded)
+      m << "RUSP_LEAN_MASTER = false\n"
     end
     m << windows_headers
     m << "require_relative #{File.join(lib, "rusp/support/environment").dump}\n"
@@ -4657,11 +4682,11 @@ module RuspCLI
     # (before anything draws routes: config/routes.rb has no /up line, cli/modules.rb)
     m << "Rusp.health_check(false)\n" if health_check_off?
     # development builds: their detailed error pages answer only this machine (lib/rusp/server/peer.rb)
-    m << "require_relative #{File.join(lib, "rusp/server/peer").dump}\n" if dev
+    m << "require_relative #{File.join(lib, "rusp/server/peer").dump}\n" if dev && !db
     # `rusp server`'s sources: the error page, the live-reload client, /rusp/dev/live and
     # the views and stylesheets reloaded in place (cli/devloop.rb); not compiled builds
-    m << "require_relative #{File.join(lib, "rusp/server/dev_loop").dump}\n" if dev && !compile
-    m << "require_relative #{File.join(lib, "rusp/server/dev_reload").dump}\n" if dev && !compile
+    m << "require_relative #{File.join(lib, "rusp/server/dev_loop").dump}\n" if dev && !compile && !db
+    m << "require_relative #{File.join(lib, "rusp/server/dev_reload").dump}\n" if dev && !compile && !db
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) unless db # Gemfile: check, -I roots, requires (cli/gems.rb)
@@ -4703,7 +4728,7 @@ module RuspCLI
     tm_cfg = compile_telemetry(dashboard, uses_db)
     telemetry_requires(m, lib, root, uses_db, dashboard, tm_cfg)
     integrations_requires(m, lib, uses_db) # lib/rusp/integrations/* the app uses (cli/integrations.rb)
-    admin_requires(m, lib) if uses_db
+    admin_requires(m, lib, db) if uses_db
     offline_requires(m, lib, root, uses_db) # Rusp.offline, app/views/pwa (cli/offline.rb)
     tools_requires(m, lib, tools, tools_auth) # the job monitor, the mail inbox, Rusp::Authorization (cli/modules.rb)
     ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Rusp.use (before config/app)
@@ -4800,8 +4825,8 @@ module RuspCLI
     end
     m << "require_relative #{File.join(root, "build/locales").dump}\n"
     m << "require_relative #{File.join(root, "build/assets").dump}\n"
-    m << "require_relative #{File.join(root, "build/importmap").dump}\n"
-    m << "require_relative #{File.join(root, "build/vite").dump}\n" if vite_used?
+    m << "require_relative #{File.join(root, "build/importmap").dump}\n" unless db
+    m << "require_relative #{File.join(root, "build/vite").dump}\n" if vite_used? && !db
     migrations.each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
     if uses_db
       $rusp_cli_named_dbs.each do |nd|
@@ -6439,8 +6464,40 @@ module RuspCLI
     unless arg.start_with?("stub")
       return false unless need_sqlite("the app's database is SQLite")
     end
-    return system("sh", script) ? true : false if arg.empty?
-    system("sh", script, *arg.split(" ")) ? true : false
+    # The script checks its output by a checksum of the 9 MB amalgamation
+    # (~90 ms, on every db: task and server start): what it found the last
+    # time is kept, keyed by the files' sizes and times.
+    quick = sqlite_quick_stamp(arg, script)
+    mark = File.join(sqlite_dir, "checked." + (arg.empty? ? "static" : arg.tr(" ", "_")))
+    return true if !quick.empty? && File.exist?(mark) && File.read(mark) == quick
+    ok = arg.empty? ? system("sh", script) : system("sh", script, *arg.split(" "))
+    if ok
+      quick = sqlite_quick_stamp(arg, script)
+      File.write(mark, quick) unless quick.empty?
+    end
+    ok ? true : false
+  end
+
+  # The sizes and times of what vendor/sqlite/build.sh `arg` reads and
+  # writes, and the compiler it would use; "" while an output is missing.
+  #: (String, String) -> String
+  def self.sqlite_quick_stamp(arg, script)
+    dir = sqlite_dir
+    stub = arg.start_with?("stub")
+    src = File.join(RUSP_HOME, stub ? "vendor/sqlite/stub.c" : "vendor/sqlite/sqlite3.c")
+    out = stub ? File.join(dir, "stub") : (arg.include?("nofts") ? File.join(dir, "nofts") : dir)
+    outs = if arg.include?("shared")
+             %w[librusp_sqlite3.dylib librusp_sqlite3.so librusp_sqlite3.dll].map { |n| File.join(out, n) }.select { |f| File.exist?(f) } + [File.join(out, "stamp.shared")]
+           else
+             [File.join(out, "librusp_sqlite3.a"), File.join(out, "librusp_sqlite3.a.stamp")]
+           end
+    s = +"#{ENV["CC"]}\n"
+    ([script, src] + outs).each do |f|
+      next if f == src && !File.exist?(f) # (the gem's prebuilt SQLite: no amalgamation)
+      return "" unless File.exist?(f)
+      s << f << " " << File.size(f).to_s << " " << File.mtime(f).to_f.to_s << "\n"
+    end
+    s
   end
 
   # librusp_sqlite3.a in sqlite_dir, compiled from the vendored
@@ -7827,9 +7884,40 @@ module RuspCLI
     return [build("app", true)] if (mode == "app" || mode == "db") && dev_compiled? # (Windows without Fluxpinel)
     interp = dev_runner
     interpreter_env(interp)
+    # The db: tasks' sources are written again only when something they are
+    # written from changed (db_sources_stamp): a db: task in a row runs on
+    # the ones already there.
+    stamp = mode == "db" ? db_sources_stamp : ""
+    stamp_file = File.join("build", "db_main.stamp")
+    if mode == "db" && File.exist?("build/db_main.rb") && File.exist?(stamp_file) && File.read(stamp_file) == stamp
+      return [interp, File.join(Dir.pwd, "build/db_main.rb")]
+    end
+    File.delete(stamp_file) if mode == "db" && File.exist?(stamp_file)
     what = mode == "db" ? "models, migrations" : "views, routes, models"
     script = with_spinner("Writing the app's Ruby for Fluxpinel (#{what})") { build(mode, mode == "app" || mode == "db", false) }
+    File.write(stamp_file, stamp) if mode == "db"
     [interp, File.join(Dir.pwd, script)]
+  end
+
+  # What the db: tasks' sources are written from, as one String: the
+  # app's files (app/, config/, db/ but its databases, lib/, public/,
+  # vendor/javascript, the Gemfile, rusp.lock, .env) and Rusp's own (cli/,
+  # lib/) with their sizes and times, and the RUSP_ and DATABASE_
+  # settings. Any change gives another String.
+  #: () -> String
+  def self.db_sources_stamp
+    s = +"#{RUSP_VERSION} #{RUSP_HOME}\n"
+    ENV.keys.sort.each { |k| s << k << "=" << ENV[k].to_s << "\n" if k.start_with?("RUSP_") || k.start_with?("DATABASE_") }
+    files = Dir.glob("{app,config,db,lib,public,vendor/javascript}/**/*") + Dir.glob("{Gemfile,Gemfile.lock,rusp.lock,.env,.env.*}")
+    files.sort.each do |f|
+      next if f.start_with?("db/") && f.match?(/\.(sqlite3?|db)(-wal|-shm|-journal)?\z/)
+      next unless File.file?(f)
+      s << f << " " << File.size(f).to_s << " " << File.mtime(f).to_f.to_s << "\n"
+    end
+    Dir.glob(File.join(RUSP_HOME, "{cli,lib}/**/*.{rb,js,css,svg}")).sort.each do |f|
+      s << f << " " << File.mtime(f).to_f.to_s << "\n"
+    end
+    s
   end
 
   # The app's command on the interpreter, waited for (not exec'd: the

@@ -15,7 +15,7 @@
 # app without those pages has none of it.
 module Rusp
   module Peer
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/socket.h>
       #include <netinet/in.h>
       #include <string.h>

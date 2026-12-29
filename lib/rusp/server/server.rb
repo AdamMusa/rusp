@@ -4820,6 +4820,7 @@ module Rusp
           SupervisionNative.rusp_sv_sleep(@wake_r, 50) # (a request to the master ends it early)
         end
         Rusp.master_tick(Native.rusp_now_ms) unless Rusp.stopping? || @ckpt_process
+        Telemetry.master_tick(Native.rusp_now_ms) if $rusp_telemetry # (its memory for the dashboard)
         while true
           pid = SupervisionNative.rusp_sv_reap # (pid and status as integers: typed code, a smaller binary)
           if pid < 0

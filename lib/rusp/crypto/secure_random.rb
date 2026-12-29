@@ -14,7 +14,7 @@ require_relative "base64"
 
 module Rusp
   module SecureRandom
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <stddef.h>
       #include <errno.h>

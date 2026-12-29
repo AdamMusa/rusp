@@ -29,7 +29,7 @@ module Rusp
   # ends the rows (EOF/OK, ERR), a packet of 16 MB or more and a FLOAT
   # column stop the parser and are read in Ruby.
   module MyNative
-    ffi_source <<~'C'
+    ffi_source <<-'C'
       #include <stdint.h>
       #include <string.h>
       #include <stdio.h>

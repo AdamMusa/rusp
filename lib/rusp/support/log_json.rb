@@ -14,7 +14,7 @@ module Rusp
   # per tick of the loop (10 a second under load), at 32 KB, before any
   # other log line and at exit; with several loops, each at once.
   module LogNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdlib.h>
       #include <string.h>
       #include <time.h>

@@ -43,7 +43,7 @@
 # lean master (docs/settings.md).
 module Rusp
   module LeanMaster
-    ffi_source <<~C
+    ffi_source <<-C
       #ifdef SP_RUNTIME_H
       #include <stdint.h>
       #include <inttypes.h>

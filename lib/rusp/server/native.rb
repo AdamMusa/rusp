@@ -9,7 +9,7 @@
 require "io/buffer" # built into compiled Spinel; an interpreter loads it
 module Rusp
   module Native
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/types.h>
       #include <sys/socket.h>
       #include <sys/ioctl.h>

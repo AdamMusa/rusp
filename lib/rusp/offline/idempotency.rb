@@ -26,7 +26,7 @@
 # every operation is a lock, a scan of 8 slots and a memcpy.
 module Rusp
   module IdempotencyTable
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <stdlib.h>
       #include <string.h>

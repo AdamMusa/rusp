@@ -38,7 +38,7 @@ $rusp_eager_retire = false # the default pool: workers past 0 stop after RUSP_WO
 
 module Rusp
   module Memory
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdlib.h>
       #include <inttypes.h>
       #include <stdio.h>
