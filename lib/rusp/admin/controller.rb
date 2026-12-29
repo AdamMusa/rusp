@@ -74,7 +74,7 @@ module Rusp
       def adm_bare_page(title, msg)
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" \
           "<meta name=\"robots\" content=\"noindex\"><title>" + Admin.h(title) + "</title><link rel=\"stylesheet\" href=\"" +
-          Admin.h(Rusp.asset_path("/rusp-admin.css")) + "\"></head><body><main class=\"bare\"><h1>" + Admin.h(title) + "</h1><p>" +
+          Admin.h(Rusp.asset_path("/rusp-tools.css")) + "\"></head><body><main class=\"bare\"><h1>" + Admin.h(title) + "</h1><p>" +
           Admin.h(msg) + "</p></main></body></html>\n"
       end
 

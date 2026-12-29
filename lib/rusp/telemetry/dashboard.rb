@@ -25,6 +25,7 @@ require_relative "os_data"
 require_relative "../server/peer"
 require_relative "../routing/mounts"
 require_relative "../view/live_blocks"
+require_relative "../view/tool_ui"
 
 $rusp_dashboard_mounted = false # config/routes.rb mounts Rusp::Dashboard (`rusp build` sets it before config/app.rb runs)
 
@@ -120,6 +121,7 @@ module Rusp
       b = Dashboard.base # (reads RUSP_DASHBOARD_PATH while not yet mounted)
       DASHBOARD_STATE[0] = 1
       Telemetry.enable!
+      ToolShell.register("Dashboard", "activity", b)
       Rusp.routes do
         cable b + "/cable"
         get b, to: "rusp/dashboard#index"
@@ -203,6 +205,7 @@ module Rusp
       return if ENV["RUSP_DASHBOARD"] == "0"
       DASHBOARD_STATE[0] = 1
       Telemetry.enable!
+      ToolShell.register("Dashboard", "activity", b)
       Rusp.tool_warn_public("the dashboard", b, "config.dashboard.public") if Dashboard.public?
       r.cable b + "/cable"
       r.get b, to: "rusp_dashboard#index"
@@ -1030,25 +1033,23 @@ module Rusp
 
     # ---- the layout ----------------------------------------------------------------------------
 
+    ICONS = { "home" => "home", "metrics" => "activity", "requests" => "list", "traces" => "code", "database" => "database",
+              "websockets" => "refresh", "cache" => "grid", "logs" => "file", "errors" => "alert", "jobs" => "layers",
+              "supervision" => "shield", "os" => "table" }
+
     #: (String, String, String, String) -> String
     def self.layout(page, body, csrf, notice)
-      out = +"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-      out << "<title>#{h(PAGES.find { |p| p[0] == page }.to_a[1].to_s)} · Rusp dashboard</title>"
-      out << "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">"
-      out << "<meta name=\"robots\" content=\"noindex\">"
-      out << "<link rel=\"stylesheet\" href=\"#{Rusp.asset_path("/rusp/dashboard.css")}\">"
-      out << "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
-      out << "</head><body><header><span class=\"brand\">Rusp<small>#{h(app_name)}</small></span><nav>"
+      nav = [["", "", "", ""]]
+      nav.clear
       PAGES.each do |p|
-        on = p[0] == page ? " class=\"on\"" : ""
         href = p[0] == "home" ? Dashboard.base : "#{Dashboard.base}/#{p[0]}"
-        out << "<a#{on} href=\"#{href}\">#{h(p[1].to_s)}</a>"
+        nav << [p[1].to_s, ICONS[p[0].to_s].to_s, href, p[0] == page ? "1" : ""]
       end
-      out << "</nav></header><main>"
-      out << "<div class=\"notice\">#{h(notice)}</div>" unless notice.empty?
-      out << body
-      out << "</main></body></html>"
-      out
+      extra = "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">" \
+              "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
+      top = "<span class=\"who\">#{ToolIcons.svg("activity")} #{h(app_name)}</span>"
+      title = PAGES.find { |p| p[0] == page }.to_a[1].to_s
+      ToolShell.page(title, "Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + body + "</div>", notice, extra, "") + "</body></html>"
     end
 
     OPTION_KEYS = %w[window sort q status min_ms kind level state queue trace job]

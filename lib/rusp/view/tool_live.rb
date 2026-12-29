@@ -26,6 +26,7 @@
 # `rusp build` compiles this file in only for an app that has one of these
 # tools (cli/rusp.rb: tool_live_used?).
 require_relative "live_blocks"
+require_relative "tool_ui"
 
 $rusp_tool_quiet_writes = false
 $rusp_tool_origin = "" # the view whose form is running (its own broadcasts do not refresh it)
@@ -124,7 +125,7 @@ module Rusp
       @tl_hold = false
       @tl_pending = false
       @tl_last = 0
-      @tl_id = "#{Process.pid}-#{SecureRandom.hex(6)}"
+      @tl_id = "#{Native.rusp_getpid}-#{SecureRandom.hex(6)}"
       jar = Params.table
       r = request
       ToolLive.parse_cookies(r.header("cookie").to_s, jar)

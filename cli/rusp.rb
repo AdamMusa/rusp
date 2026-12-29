@@ -1374,8 +1374,11 @@ module RuspCLI
       builtin << ["/rusp.js", File.join(RUSP_HOME, "lib/rusp/assets/rusp.js")]
     end
     if dashboard
-      builtin << ["/rusp/dashboard.css", File.join(RUSP_HOME, "lib/rusp/assets/dashboard.css")]
       builtin << ["/rusp/dashboard.js", File.join(RUSP_HOME, "lib/rusp/assets/dashboard.js")]
+    end
+    if dashboard || $rusp_cli_tool_live == true || admin_used? # the tools' one stylesheet and script (lib/rusp/view/tool_ui.rb)
+      builtin << ["/rusp-tools.css", File.join(RUSP_HOME, "lib/rusp/assets/tools.css")]
+      builtin << ["/rusp-tools.js", File.join(RUSP_HOME, "lib/rusp/assets/tools.js")]
     end
     if srcs.include?("rich_text_area") # the rich-text editor's script and styles
       builtin << ["/rusp-rich-text.js", File.join(RUSP_HOME, "lib/rusp/assets/rich_text.js")]
@@ -1387,9 +1390,7 @@ module RuspCLI
     if srcs.include?("turbo_include_tag")
       builtin << ["/turbo.min.js", File.join(RUSP_HOME, "lib/rusp/assets/turbo.min.js")]
     end
-    if admin_used? # the admin panel's stylesheet and script (+ rusp.js for its Turbo Streams)
-      builtin << ["/rusp-admin.css", File.join(RUSP_HOME, "lib/rusp/assets/admin.css")]
-      builtin << ["/rusp-admin.js", File.join(RUSP_HOME, "lib/rusp/assets/admin.js")]
+    if admin_used? # rusp.js for the panel's live view and Turbo Streams
       unless builtin.any? { |b| b[0] == "/rusp.js" }
         builtin << ["/rusp.js", File.join(RUSP_HOME, "lib/rusp/assets/rusp.js")]
       end

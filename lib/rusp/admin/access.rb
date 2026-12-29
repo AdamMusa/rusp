@@ -69,6 +69,7 @@ module Rusp
       return if ENV["RUSP_ADMIN"] == "0"
       MOUNTED[0] = 1
       r.cable p + "/cable" # the panel's live view (Rusp::ToolLive)
+      ToolShell.register("Admin", "shield", p)
       r.get p + "/login", to: "rusp_admin#login"
       r.post p + "/login", to: "rusp_admin#login_create"
       r.post p + "/logout", to: "rusp_admin#logout"
@@ -145,7 +146,7 @@ module Rusp
       def adm_login_page(email, error)
         o = +"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
         o << "<meta name=\"color-scheme\" content=\"light dark\"><meta name=\"robots\" content=\"noindex\"><title>Log in · " << Admin.h(Admin.config.brand)
-        o << "</title><link rel=\"stylesheet\" href=\"" << Admin.h(Rusp.asset_path("/rusp-admin.css")) << "\"></head><body><main class=\"bare\">"
+        o << "</title><link rel=\"stylesheet\" href=\"" << Admin.h(Rusp.asset_path("/rusp-tools.css")) << "\"></head><body><main class=\"bare\">"
         o << "<h1>" << Admin.h(Admin.config.brand) << "</h1>"
         o << "<div class=\"flash err\" role=\"alert\">" << Admin.h(error) << "</div>" unless error.empty?
         n = flash.alert
