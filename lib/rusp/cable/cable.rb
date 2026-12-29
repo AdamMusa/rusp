@@ -1298,12 +1298,14 @@ module Rusp
 
       /* A non-blocking, close-on-exec pipe: [read fd, write fd] into out. */
       /* rusp_hub_get for an interpreter: the bytes come back as :binstr. */
-      static char rusp_hub_rd[65536];
+      void *rusp_lazy_buf(void **slot, size_t n); /* native.rb */
+      static char *rusp_hub_rd_p;
       const char *rusp_hub_get_bin(intptr_t base, intptr_t cons, intptr_t prod, intptr_t cap) {
-        if (cap > (intptr_t)sizeof rusp_hub_rd) cap = (intptr_t)sizeof rusp_hub_rd;
-        intptr_t n = rusp_hub_get(base, cons, prod, rusp_hub_rd, cap);
+        char *b = (char *)rusp_lazy_buf((void **)&rusp_hub_rd_p, 65536);
+        if (cap > 65536) cap = 65536;
+        intptr_t n = rusp_hub_get(base, cons, prod, b, cap);
         sp_ffi_bin_len = n > 0 ? (int)n : 0;
-        return rusp_hub_rd;
+        return b;
       }
 
       /* ---- the cable message scanner, in C (Rusp::CableScanner#message) ----

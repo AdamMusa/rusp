@@ -25,11 +25,15 @@ require_relative "rusp/server/server"
 require_relative "rusp/support/logging"
 require_relative "rusp/support/request_log" # request logs (Started ... Completed), the instrumentation events gems subscribe to (before rusp/support/events, which redefines its event-bus hooks)
 require_relative "rusp/support/maintenance"
-require_relative "rusp/routing/redirect_controller"
+# rusp build leaves out what an app does not use: -D RUSP_REDIRECTS=false
+# (no `redirect(...)` route), -D RUSP_LIVE=false (no live view).
+RUSP_REDIRECTS = true unless defined?(RUSP_REDIRECTS)
+RUSP_LIVE = true unless defined?(RUSP_LIVE)
+require_relative "rusp/routing/redirect_controller" if RUSP_REDIRECTS
 require_relative "rusp/view/i18n"
 require_relative "rusp/view/helpers"
 require_relative "rusp/view/turbo"
-require_relative "rusp/view/live"
+require_relative "rusp/view/live" if RUSP_LIVE
 require_relative "rusp/telemetry/telemetry" # telemetry: events, metrics, traces (off unless enabled)
 
 # Rusp implements these itself (lib/rusp/{json,base64,digest,secure_random}.rb,
@@ -280,6 +284,21 @@ module Rusp
     nil
   end
 
+  # The lazily started job runner's flags, for the lean master's hand-off
+  # (rusp/jobs redefines these).
+  def self.jobs_lazy?
+    false
+  end
+
+  #: (bool) -> void
+  def self.jobs_lazy!(on)
+    nil
+  end
+
+  def self.jobs_listening?
+    false
+  end
+
   # Called in the master before each fork (rusp/record closes its
   # database connection, which a child must not inherit).
   def self.before_fork
@@ -304,6 +323,17 @@ module Rusp
 
   def self.run_checkpointer
     nil
+  end
+
+  # What the lean master (lib/rusp/server/lean_master.rb) watches to know
+  # when the checkpointer has work: the WAL's path ("" none), and how often
+  # it looks (ms).
+  def self.checkpoint_wal
+    ""
+  end
+
+  def self.checkpoint_ms
+    0
   end
 
   # Around each controller action (Controller#rusp_process): rusp/record
@@ -488,6 +518,7 @@ module Rusp
       exit(CONFIG_ERROR_STATUS)
     end
     return Supervision.command(ARGV) if Supervision.command?(ARGV) # bin/<app> supervisor
+    log("RUSP_PARK=1 ignored: this binary was built without parked requests (rusp build found no park point; rebuild with RUSP_COROUTINES=1)") if !RUSP_COROUTINES && ENV["RUSP_PARK"] == "1"
     dev = ENV["RUSP_ENV"] == "development"
     # RUSP_LOG / RUSP_SHOW_EXCEPTIONS (config.log_requests / show_exceptions) override the environment's default
     APP.log_requests = ENV["RUSP_LOG"] == "1" || (dev && ENV["RUSP_LOG"] != "0")

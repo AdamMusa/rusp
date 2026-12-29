@@ -152,8 +152,10 @@ class OpsTest < Minitest::Test
     bin = File.join(@dir, "app")
     deploy(bin)
     master, log = start({ "RUSP_WORKERS" => "2" }, port, bin: bin)
-    sleep 0.3
-    before = `pgrep -P #{master}`.split.map(&:to_i).sort
+    before = []
+    Timeout.timeout(10) do # (each boots on its own: on a loaded machine not within a fixed 0.3 s)
+      sleep 0.1 until (before = `pgrep -P #{master}`.split.map(&:to_i).sort).size >= 3
+    end
     assert_equal 3, before.size, "2 workers + the job runner"
     stop = false
     errors = []

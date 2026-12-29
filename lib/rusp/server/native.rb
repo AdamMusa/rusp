@@ -229,12 +229,24 @@ module Rusp
          O_NONBLOCK), which saves three syscalls per connection. Looked
          at once, on its first connection: 0 not yet, 1 yes, 2 no (set
          them on each). */
-      static unsigned char rusp_acc_inherits[4096];
+      /* A buffer allocated on first use, for the C blocks' large buffers:
+         as static arrays they sit between the small written globals and
+         spread them over more pages, each of which a process is charged
+         for once it writes there (most are untouched in a given process). */
+      #include <stdlib.h>
+      void *rusp_lazy_buf(void **slot, size_t n) {
+        if (!*slot) {
+          *slot = calloc(1, n);
+          if (!*slot) abort();
+        }
+        return *slot;
+      }
+      static unsigned char *rusp_acc_inherits_p;
       intptr_t rusp_accept(intptr_t lfd) {
         int c = accept((int)lfd, NULL, NULL);
         if (c < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED || errno == EINTR) ? -1 : -2;
         int one = 1;
-        unsigned char *inh = lfd >= 0 && lfd < 4096 ? &rusp_acc_inherits[lfd] : NULL;
+        unsigned char *inh = lfd >= 0 && lfd < 4096 ? (unsigned char *)rusp_lazy_buf((void **)&rusp_acc_inherits_p, 4096) + lfd : NULL;
         if (inh && *inh == 0) {
           int nd = 0, np = 0; socklen_t l = sizeof nd;
           getsockopt(c, IPPROTO_TCP, TCP_NODELAY, &nd, &l);
@@ -313,21 +325,25 @@ module Rusp
          FFI passes no buffer to C: the bytes stay in C's own buffers and
          come back as a binary String (:binstr) or packed integers. The
          compiled build reads into IO::Buffers as before (no extra copy). */
-      static int32_t rusp_ev_out[2 * 1024];
+      static int32_t *rusp_ev_out_p;
+      #define RUSP_EV_OUT ((int32_t *)rusp_lazy_buf((void **)&rusp_ev_out_p, sizeof(int32_t) * 2 * 1024))
       intptr_t rusp_wait_ev(intptr_t pfd, intptr_t max, intptr_t timeout_ms) {
-        return rusp_wait(pfd, rusp_ev_out, max, timeout_ms);
+        return rusp_wait(pfd, RUSP_EV_OUT, max, timeout_ms);
       }
       /* Event i of the last rusp_wait_ev: fd in the low 32 bits, kind above. */
       intptr_t rusp_ev(intptr_t i) {
-        return (intptr_t)(((uint64_t)(uint32_t)rusp_ev_out[2 * i + 1] << 32) | (uint32_t)rusp_ev_out[2 * i]);
+        int32_t *ev = RUSP_EV_OUT;
+        return (intptr_t)(((uint64_t)(uint32_t)ev[2 * i + 1] << 32) | (uint32_t)ev[2 * i]);
       }
-      static char rusp_rd_buf[65536];
+      #define RUSP_RD_CAP 65536
+      static char *rusp_rd_buf_p;
       static intptr_t rusp_rd_res;
       const char *rusp_read_bin(intptr_t fd, intptr_t cap) {
-        if (cap > (intptr_t)sizeof rusp_rd_buf) cap = (intptr_t)sizeof rusp_rd_buf;
-        rusp_rd_res = rusp_read(fd, rusp_rd_buf, cap);
+        char *b = (char *)rusp_lazy_buf((void **)&rusp_rd_buf_p, RUSP_RD_CAP);
+        if (cap > RUSP_RD_CAP) cap = RUSP_RD_CAP;
+        rusp_rd_res = rusp_read(fd, b, cap);
         sp_ffi_bin_len = rusp_rd_res > 0 ? (int)rusp_rd_res : 0;
-        return rusp_rd_buf;
+        return b;
       }
       /* What the last rusp_read_bin's read returned (bytes, -1 again, -2 error). */
       intptr_t rusp_read_res(void) { return rusp_rd_res; }
@@ -392,6 +408,8 @@ module Rusp
       }
 
       intptr_t rusp_close(intptr_t fd) { return close((int)fd); }
+      /* Bytes the kernel holds for a socket, not yet read (-1: unknown). */
+      intptr_t rusp_pending(intptr_t fd) { int n = 0; return ioctl((int)fd, FIONREAD, &n) == 0 ? (intptr_t)n : -1; }
 
       /* Bytes the kernel still holds in fd's send queue (not yet sent or
          acknowledged); -1 if unknown. */
@@ -480,26 +498,37 @@ module Rusp
       #endif
       #define RUSP_SHM_TAGS 64
       #define RUSP_SHM_IV 128
-      #define RUSP_SHM_SV 8
+      #define RUSP_SHM_SV 4
+      #define RUSP_SHM_SMALL 8192
       #define RUSP_SHM_FDS 512
       #define RUSP_SHM_ENV 65536
+      #define RUSP_SHM_PAGE ((int64_t)16384)
       typedef struct { char tag[24]; int64_t off, size; } rusp_shm_tag;
+      /* The region's first page: what every process reads (the hand-off's
+         numbers and strings, the tags), and the small mappings themselves
+         (the elastic board), so a process that reads them touches one page. */
       typedef struct {
         uint64_t magic;
         volatile int64_t lock; /* the holder's pid */
-        int64_t brk, ntags;
-        rusp_shm_tag tags[RUSP_SHM_TAGS];
+        int64_t brk, ntags, small_used, pad[3];
         int64_t iv[RUSP_SHM_IV];
         char sv[RUSP_SHM_SV][1024];
+        rusp_shm_tag tags[RUSP_SHM_TAGS];
+        char small[RUSP_SHM_SMALL] __attribute__((aligned(64)));
+      } rusp_shm_head;
+      typedef char rusp_shm_head_fits[sizeof(rusp_shm_head) <= RUSP_SHM_PAGE ? 1 : -1];
+      /* Pages of their own after it: what only the master reads, once, at
+         the hand-off (it unmaps them then: rusp_lm_handoff_drop). */
+      typedef struct {
         int64_t nfds;
         int32_t fds[RUSP_SHM_FDS], fdfl[RUSP_SHM_FDS];
         int64_t env_len;
         char env[RUSP_SHM_ENV];
-      } rusp_shm_head;
+      } rusp_shm_handoff;
       char *rusp_lm_arena = NULL;      /* set before the program starts (lean_master.rb) */
       size_t rusp_lm_arena_size = 0;
-      #define RUSP_SHM_PAGE ((int64_t)16384)
       static int64_t rusp_shm_round(int64_t n) { return (n + RUSP_SHM_PAGE - 1) / RUSP_SHM_PAGE * RUSP_SHM_PAGE; }
+      static rusp_shm_handoff *rusp_shm_ho(void) { return (rusp_shm_handoff *)(rusp_lm_arena + RUSP_SHM_PAGE); }
       static void rusp_shm_lock(rusp_shm_head *h) {
         int64_t me = (int64_t)getpid();
         for (int spins = 0;; spins++) {
@@ -518,7 +547,7 @@ module Rusp
       intptr_t rusp_shm_init(void *at, intptr_t size) {
         rusp_shm_head *h = (rusp_shm_head *)at;
         h->magic = 0x527573705348ULL;
-        h->brk = rusp_shm_round((int64_t)sizeof(rusp_shm_head));
+        h->brk = RUSP_SHM_PAGE + rusp_shm_round((int64_t)sizeof(rusp_shm_handoff));
         rusp_lm_arena = (char *)at;
         rusp_lm_arena_size = (size_t)size;
         return 0;
@@ -536,7 +565,16 @@ module Rusp
               break;
             }
           }
-          if (!p && h->ntags < RUSP_SHM_TAGS && h->brk + rusp_shm_round((int64_t)n) <= (int64_t)rusp_lm_arena_size) {
+          int64_t small = ((int64_t)n + 63) / 64 * 64;
+          if (!p && h->ntags < RUSP_SHM_TAGS && h->small_used + small <= RUSP_SHM_SMALL) {
+            /* a small one: on the first page, beside what every process reads */
+            rusp_shm_tag *t = &h->tags[h->ntags++];
+            snprintf(t->tag, sizeof t->tag, "%s", tag);
+            t->off = (int64_t)(h->small - rusp_lm_arena) + h->small_used;
+            t->size = (int64_t)n;
+            h->small_used += small;
+            p = rusp_lm_arena + t->off;
+          } else if (!p && h->ntags < RUSP_SHM_TAGS && h->brk + rusp_shm_round((int64_t)n) <= (int64_t)rusp_lm_arena_size) {
             rusp_shm_tag *t = &h->tags[h->ntags++];
             snprintf(t->tag, sizeof t->tag, "%s", tag);
             t->off = h->brk;
@@ -568,7 +606,7 @@ module Rusp
       }
       /* Every descriptor this process holds (but `skip`), with its flags:
          what a fork of it would inherit. */
-      static void rusp_lm_fd_note(rusp_shm_head *h, int fd, int skip) {
+      static void rusp_lm_fd_note(rusp_shm_handoff *h, int fd, int skip) {
         if (fd < 3 || fd == skip || h->nfds >= RUSP_SHM_FDS) return;
         int fl = fcntl(fd, F_GETFD);
         if (fl < 0) return;
@@ -576,8 +614,8 @@ module Rusp
         h->fdfl[h->nfds++] = fl;
       }
       intptr_t rusp_lm_fds_note(int skip) {
-        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
-        if (!h) return 0;
+        if (!rusp_lm_arena) return 0;
+        rusp_shm_handoff *h = rusp_shm_ho();
         h->nfds = 0;
         /* The open descriptors as the kernel lists them: a loop up to the
            descriptor limit (65,536 under a load generator) took a syscall
@@ -617,15 +655,15 @@ module Rusp
       #endif
         return (intptr_t)h->nfds;
       }
-      intptr_t rusp_lm_nfds(void) { return rusp_lm_arena ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->nfds : 0; }
-      intptr_t rusp_lm_fd_at(intptr_t i) { return rusp_lm_arena ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->fds[i] : -1; }
-      intptr_t rusp_lm_fd_flags(intptr_t i) { return rusp_lm_arena ? (intptr_t)((rusp_shm_head *)rusp_lm_arena)->fdfl[i] : 0; }
+      intptr_t rusp_lm_nfds(void) { return rusp_lm_arena ? (intptr_t)rusp_shm_ho()->nfds : 0; }
+      intptr_t rusp_lm_fd_at(intptr_t i) { return rusp_lm_arena ? (intptr_t)rusp_shm_ho()->fds[i] : -1; }
+      intptr_t rusp_lm_fd_flags(intptr_t i) { return rusp_lm_arena ? (intptr_t)rusp_shm_ho()->fdfl[i] : 0; }
       /* The environment as the first process left it (.env, config/app.rb),
          which the master and every later process take. */
       extern char **environ;
       intptr_t rusp_lm_env_save(void) {
-        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
-        if (!h) return 0;
+        if (!rusp_lm_arena) return 0;
+        rusp_shm_handoff *h = rusp_shm_ho();
         size_t k = 0;
         for (char **e = environ; *e; e++) {
           size_t l = strlen(*e) + 1;
@@ -636,38 +674,79 @@ module Rusp
         h->env_len = (int64_t)k;
         return (intptr_t)k;
       }
-      intptr_t rusp_lm_env_apply(void) {
-        rusp_shm_head *h = (rusp_shm_head *)rusp_lm_arena;
-        if (!h || h->env_len <= 0) return 0;
-        /* names not in the saved block are removed (RUSP_LISTEN_FD, ...) */
-        for (;;) {
-          int gone = 0;
-          for (char **e = environ; *e; e++) {
-            const char *eq = strchr(*e, '=');
-            size_t nl = eq ? (size_t)(eq - *e) : strlen(*e);
-            int found = 0;
-            for (int64_t k = 0; k < h->env_len; k += (int64_t)strlen(h->env + k) + 1)
-              if (strncmp(h->env + k, *e, nl) == 0 && h->env[k + (int64_t)nl] == '=') { found = 1; break; }
-            if (!found) {
-              char name[256];
-              if (nl >= sizeof name) continue;
-              memcpy(name, *e, nl); name[nl] = 0;
-              unsetenv(name);
-              gone = 1;
-              break;
-            }
-          }
-          if (!gone) break;
+      /* Names hashed into a table of entry numbers + 1 (0: empty): the
+         master compares ~100 variables against ~100 once, and pairwise
+         that was ~0.5 M instructions of every start. */
+      #define RUSP_ENV_SLOTS 1024
+      static uint64_t rusp_env_hash(const char *s, size_t n) {
+        uint64_t h = 1469598103934665603ULL;
+        for (size_t i = 0; i < n; i++) { h ^= (unsigned char)s[i]; h *= 1099511628211ULL; }
+        return h;
+      }
+      static size_t rusp_env_name_len(const char *e) { const char *eq = strchr(e, '='); return eq ? (size_t)(eq - e) : strlen(e); }
+      /* the entry of `tab` (entries ents) named name[0, n), or -1 */
+      static intptr_t rusp_env_find(const int *tab, const char *const *ents, const char *name, size_t n) {
+        for (uint64_t i = rusp_env_hash(name, n) & (RUSP_ENV_SLOTS - 1); tab[i]; i = (i + 1) & (RUSP_ENV_SLOTS - 1)) {
+          const char *e = ents[tab[i] - 1];
+          if (strncmp(e, name, n) == 0 && e[n] == '=') return tab[i] - 1;
         }
-        for (int64_t k = 0; k < h->env_len; k += (int64_t)strlen(h->env + k) + 1) {
-          const char *v = h->env + k, *eq = strchr(v, '=');
-          if (!eq || (size_t)(eq - v) >= 256) continue;
+        return -1;
+      }
+      static void rusp_env_add(int *tab, const char *const *ents, intptr_t k) {
+        uint64_t i = rusp_env_hash(ents[k], rusp_env_name_len(ents[k])) & (RUSP_ENV_SLOTS - 1);
+        while (tab[i]) i = (i + 1) & (RUSP_ENV_SLOTS - 1);
+        tab[i] = (int)k + 1;
+      }
+      intptr_t rusp_lm_env_apply(void) {
+        if (!rusp_lm_arena) return 0;
+        rusp_shm_handoff *h = rusp_shm_ho();
+        if (h->env_len <= 0) return 0;
+        static const char *saved[RUSP_ENV_SLOTS / 2], *mine[RUSP_ENV_SLOTS / 2];
+        static int stab[RUSP_ENV_SLOTS], mtab[RUSP_ENV_SLOTS];
+        intptr_t ns = 0, nm = 0;
+        for (int64_t k = 0; k < h->env_len && ns < RUSP_ENV_SLOTS / 2; k += (int64_t)strlen(h->env + k) + 1) saved[ns++] = h->env + k;
+        for (char **e = environ; *e && nm < RUSP_ENV_SLOTS / 2; e++) mine[nm++] = *e;
+        memset(stab, 0, sizeof stab); memset(mtab, 0, sizeof mtab);
+        for (intptr_t k = 0; k < ns; k++) rusp_env_add(stab, saved, k);
+        for (intptr_t k = 0; k < nm; k++) rusp_env_add(mtab, mine, k);
+        /* names not in the saved block are removed (RUSP_LISTEN_FD, ...);
+           collected first, as unsetenv moves environ's entries */
+        static intptr_t gone[RUSP_ENV_SLOTS / 2];
+        intptr_t ng = 0;
+        for (intptr_t k = 0; k < nm; k++) {
+          size_t n = rusp_env_name_len(mine[k]);
+          if (n < 256 && rusp_env_find(stab, saved, mine[k], n) < 0) gone[ng++] = k;
+        }
+        /* new or changed values: setenv (it may replace entries of mine, so after the comparisons) */
+        static intptr_t chg[RUSP_ENV_SLOTS / 2];
+        intptr_t nc = 0;
+        for (intptr_t k = 0; k < ns; k++) {
+          const char *eq = strchr(saved[k], '=');
+          if (!eq || (size_t)(eq - saved[k]) >= 256) continue;
+          intptr_t m = rusp_env_find(mtab, mine, saved[k], (size_t)(eq - saved[k]));
+          if (m < 0 || strcmp(mine[m] + (eq - saved[k]) + 1, eq + 1) != 0) chg[nc++] = k;
+        }
+        for (intptr_t i = 0; i < ng; i++) { /* (unsetenv frees only the entry it removes) */
+          char name[256];
+          size_t n = rusp_env_name_len(mine[gone[i]]);
+          memcpy(name, mine[gone[i]], n); name[n] = 0;
+          unsetenv(name);
+        }
+        for (intptr_t i = 0; i < nc; i++) {
+          const char *v = saved[chg[i]], *eq = strchr(v, '=');
           char name[256];
           memcpy(name, v, (size_t)(eq - v)); name[eq - v] = 0;
-          const char *cur = getenv(name);
-          if (!cur || strcmp(cur, eq + 1) != 0) setenv(name, eq + 1, 1);
+          setenv(name, eq + 1, 1);
         }
         return 1;
+      }
+
+      /* The master, once it has read the hand-off: its pages leave its
+         address space, so it is not charged for them (no later process
+         reads them: each takes the master's environment and descriptors). */
+      intptr_t rusp_lm_handoff_drop(void) {
+        if (!rusp_lm_arena) return 0;
+        return munmap(rusp_lm_arena + RUSP_SHM_PAGE, (size_t)rusp_shm_round((int64_t)sizeof(rusp_shm_handoff))) == 0 ? 1 : 0;
       }
 
       /* Rate-limit counters in memory shared by every worker process
@@ -1019,6 +1098,38 @@ module Rusp
       #endif
       }
 
+      /* UTC calendar fields of a second, by arithmetic: the first gmtime_r
+         (or localtime_r) of a process loads a zone file (~0.85 M
+         instructions, a sixth of the master's whole start). Days to a
+         civil date as in the proleptic Gregorian calendar; tm_isdst 0. */
+      void rusp_gmtime(intptr_t t, struct tm *g) {
+        intptr_t days = t / 86400, rem = t % 86400;
+        if (rem < 0) { rem += 86400; days--; }
+        memset(g, 0, sizeof *g);
+        g->tm_hour = (int)(rem / 3600); g->tm_min = (int)(rem % 3600 / 60); g->tm_sec = (int)(rem % 60);
+        g->tm_wday = (int)((days % 7 + 11) % 7); /* (1970-01-01 was a Thursday) */
+        intptr_t z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097;
+        intptr_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365, doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        intptr_t mp = (5 * doy + 2) / 153, d = doy - (153 * mp + 2) / 5 + 1, m = mp < 10 ? mp + 3 : mp - 9, y = yoe + era * 400 + (m <= 2);
+        g->tm_year = (int)(y - 1900); g->tm_mon = (int)(m - 1); g->tm_mday = (int)d;
+        g->tm_yday = (int)(doy >= 306 ? doy - 306 : doy + 59 + ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0));
+      }
+
+      /* The HTTP Date (RFC 1123, GMT) of this second, without libc's zone
+         set-up (rusp_gmtime): Time#httpdate paid it on each worker's first
+         answer. */
+      static const char *const rusp_wday[] = { "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat" };
+      static const char *const rusp_mon[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+      const char *rusp_http_date(void) {
+        static char out[40];
+        time_t t = time(NULL);
+        struct tm g;
+        rusp_gmtime((intptr_t)t, &g);
+        snprintf(out, sizeof out, "%s, %02d %s %04d %02d:%02d:%02d GMT", rusp_wday[g.tm_wday], g.tm_mday, rusp_mon[g.tm_mon],
+                 g.tm_year + 1900, g.tm_hour, g.tm_min, g.tm_sec);
+        return out;
+      }
+
       intptr_t rusp_now_ms(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
         return (intptr_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
@@ -1096,6 +1207,7 @@ module Rusp
     ffi_func :rusp_writev2, [:long, :str, :long, :long, :str, :long, :long], :long
     ffi_func :rusp_write_all, [:ptr, :long, :str, :long, :ptr], :long
     ffi_func :rusp_close, [:long], :long
+    ffi_func :rusp_pending, [:long], :long
     ffi_func :rusp_unsent, [:long], :long
     ffi_func :rusp_shutdown, [:long], :long
     ffi_func :rusp_wait_beat, [:long], :long
@@ -1127,6 +1239,7 @@ module Rusp
     ffi_func :rusp_text_open, [], :long
     ffi_func :rusp_text_release, [], :long
     ffi_func :rusp_now_ms, [], :long
+    ffi_func :rusp_http_date, [], :str
     ffi_func :rusp_now_us, [], :long
     ffi_func :rusp_waited_us, [], :long
     ffi_func :rusp_pass_max_us, [], :long

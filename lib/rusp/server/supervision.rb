@@ -142,6 +142,7 @@ module Rusp
       #include <stdlib.h>
       #include <sys/wait.h>
       #include <sys/stat.h>
+      #include <fcntl.h>
       #include <stdio.h>
       #include <sched.h>
       #include <fcntl.h>
@@ -178,15 +179,25 @@ module Rusp
         volatile int64_t claimed; /* unique tasks ever claimed (0: the table was never used) */
         int64_t pad;
         volatile int64_t wbeats[SV_WORKERS]; /* each worker's last loop tick (its monotonic ms; 0 = none yet) */
-        volatile int64_t beats[SV_BEATS]; /* last heartbeat (monotonic ms, +1; 0 = none) */
+        char text[SV_TEXT]; /* (a server's published tree is a few KB: on the page above) */
         char reason[SV_REASON];
-        char text[SV_TEXT];
+        volatile int64_t beats[SV_BEATS]; /* last heartbeat (monotonic ms, +1; 0 = none) */
         sv_req reqs[SV_REQS];
         sv_task tasks[SV_TASKS];
       } sv_board;
 
-      static char sv_out[SV_TEXT + 1];
-      static char sv_small[4][1100];
+      /* The large buffers are allocated on first use: as static arrays they
+         spread the small globals around them over more pages, each of which
+         a process that writes one of those globals is charged for. */
+      static void *sv_alloc(size_t n) {
+        void *p = calloc(1, n);
+        if (!p) abort();
+        return p;
+      }
+      static char *sv_out_p;
+      #define sv_out (sv_out_p ? sv_out_p : (sv_out_p = (char *)sv_alloc(SV_TEXT + 1)))
+      static char (*sv_small_p)[1100];
+      #define sv_small (sv_small_p ? sv_small_p : (sv_small_p = (char (*)[1100])sv_alloc(4 * 1100)))
 
       static int64_t sv_now_ms(void) {
         struct timespec ts;
@@ -533,7 +544,7 @@ module Rusp
         o[0] = 0;
         if (!base || i < 0 || i >= SV_REQS) return o;
         sv_req *r = &((sv_board *)(intptr_t)base)->reqs[i];
-        sv_copy_str(o, sizeof sv_small[0], which == 0 ? r->group : which == 1 ? r->id : which == 2 ? r->arg : r->err);
+        sv_copy_str(o, 1100, which == 0 ? r->group : which == 1 ? r->id : which == 2 ? r->arg : r->err);
         return o;
       }
       const char *rusp_sv_req_group(intptr_t base, intptr_t i) { return sv_req_field(base, i, 0); }
@@ -680,7 +691,8 @@ module Rusp
       static const char *SV_POLICY[] = { "permanent", "transient", "temporary" };
       static const char *SV_KIND[] = { "worker", "jobs", "service", "task", "process", "group", "step", "dynamic" };
       static const char *SV_STATE[] = { "running", "restarting", "stopping", "held", "exited", "idle", "waiting", "stopped", "done", "failed" };
-      static char sv_pub[SV_TEXT + 1];
+      static char *sv_pub_p;
+      #define sv_pub (sv_pub_p ? sv_pub_p : (sv_pub_p = (char *)sv_alloc(SV_TEXT + 1)))
       static size_t sv_pub_len;
       static const char *sv_name(const char **t, intptr_t n, intptr_t i) { return i >= 0 && i < n ? t[i] : "?"; }
       static void sv_put(const char *fmt, ...) {
@@ -728,34 +740,56 @@ module Rusp
       /* Into the shared mapping, and into the state file when `path` is
          not empty (written beside it, then renamed): -1 if the file could
          not be written. */
+      /* The file is written in place, on a descriptor kept open: creating a
+         file beside it and renaming it over cost ~1.7 M instructions a time
+         on APFS, several times at every start and stop; a write costs ~0.05
+         M. A shorter text leaves blank lines behind it, which readers skip. */
+      static int sv_file_fd = -1;
+      static size_t sv_file_len;
+      static char sv_file_path[1100];
       static intptr_t rusp_sv_out_publish(intptr_t base, const char *reason, intptr_t failed, const char *path) {
         rusp_sv_publish(base, sv_pub, (intptr_t)sv_pub_len, reason, (intptr_t)strlen(reason), failed);
         if (!path[0]) return 0;
-        char tmp[1100];
-        snprintf(tmp, sizeof tmp, "%s.%" PRIdPTR, path, (intptr_t)getpid());
-        FILE *f = fopen(tmp, "w");
-        if (!f) {
-          /* the directory may not exist yet (tmp/) */
-          char dir[1100];
-          snprintf(dir, sizeof dir, "%s", path);
-          char *slash = strrchr(dir, '/');
-          if (slash && slash != dir) { *slash = 0; mkdir(dir, 0755); f = fopen(tmp, "w"); }
-          if (!f) return -1;
+        if (sv_file_fd < 0 || strcmp(sv_file_path, path) != 0) {
+          if (sv_file_fd >= 0) close(sv_file_fd);
+          int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+          if (fd < 0) {
+            /* the directory may not exist yet (tmp/) */
+            char dir[1100];
+            snprintf(dir, sizeof dir, "%s", path);
+            char *slash = strrchr(dir, '/');
+            if (slash && slash != dir) { *slash = 0; mkdir(dir, 0755); fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0644); }
+          }
+          sv_file_fd = fd;
+          if (fd < 0) return -1;
+          snprintf(sv_file_path, sizeof sv_file_path, "%s", path);
+          if (ftruncate(fd, 0) != 0) return -1;
+          sv_file_len = 0;
         }
-        size_t w = fwrite(sv_pub, 1, sv_pub_len, f);
-        if (fclose(f) != 0 || w != sv_pub_len) { unlink(tmp); return -1; }
-        return rename(tmp, path) == 0 ? 0 : -1;
+        if (pwrite(sv_file_fd, sv_pub, sv_pub_len, 0) != (ssize_t)sv_pub_len) return -1;
+        if (sv_pub_len < sv_file_len) {
+          char nl[512];
+          memset(nl, '\\n', sizeof nl);
+          for (size_t off = sv_pub_len; off < sv_file_len; ) {
+            size_t k = sv_file_len - off < sizeof nl ? sv_file_len - off : sizeof nl;
+            if (pwrite(sv_file_fd, nl, k, (off_t)off) != (ssize_t)k) return -1;
+            off += k;
+          }
+        } else sv_file_len = sv_pub_len;
+        return 0;
       }
 
       /* ---- `bin/<app> supervisor`: the published text as a table ---- */
-      static char sv_rend[SV_TEXT * 2 + 1];
+      #define SV_REND_CAP (SV_TEXT * 2 + 1)
+      static char *sv_rend_p;
+      #define sv_rend (sv_rend_p ? sv_rend_p : (sv_rend_p = (char *)sv_alloc(SV_REND_CAP)))
       static size_t sv_rend_len;
       static void sv_r(const char *fmt, ...) {
-        if (sv_rend_len >= sizeof sv_rend - 1) return;
+        if (sv_rend_len >= SV_REND_CAP - 1) return;
         va_list ap; va_start(ap, fmt);
-        int n = vsnprintf(sv_rend + sv_rend_len, sizeof sv_rend - sv_rend_len, fmt, ap);
+        int n = vsnprintf(sv_rend + sv_rend_len, SV_REND_CAP - sv_rend_len, fmt, ap);
         va_end(ap);
-        if (n > 0) { sv_rend_len += (size_t)n; if (sv_rend_len > sizeof sv_rend - 1) sv_rend_len = sizeof sv_rend - 1; }
+        if (n > 0) { sv_rend_len += (size_t)n; if (sv_rend_len > SV_REND_CAP - 1) sv_rend_len = SV_REND_CAP - 1; }
       }
       static void sv_span(char *out, size_t cap, intptr_t ms) {
         intptr_t s = ms / 1000;
@@ -790,7 +824,8 @@ module Rusp
       #define SV_COLS 10
       typedef struct { char c[SV_COLS][300]; int group; } sv_row;
       const char *rusp_sv_render(const char *text, intptr_t now) {
-        static sv_row rows[600];
+        static sv_row *rows;
+        if (!rows) rows = (sv_row *)sv_alloc(sizeof(sv_row) * 600);
         int nr = 0;
         sv_rend_len = 0; sv_rend[0] = 0;
         size_t tl = strlen(text);
@@ -916,7 +951,7 @@ module Rusp
       typedef struct {
         int64_t live, gi, kind, idx, policy, shutdown_ms, hb_ms, beat, hub, pid, state, started_ms, started_wall, restarts,
                 backoff, restart_at, kill_at, stop, exited_wall, exited_ms, batch, sub, step_ms, ready_ms, app, ev,
-                stall_mark, stall_beat, stall_cpu, next, prev;
+                stall_mark, stall_beat, stall_cpu, next, prev, stall_look;
         char id[128], owner[128], reason[320];
       } sv_ch;
       #define SV_NF 31
@@ -937,12 +972,14 @@ module Rusp
       static int64_t sv_nc, sv_capc;
       static sv_gr *sv_g;
       static int64_t sv_ng, sv_capg;
-      static int64_t sv_wci[SV_WORKERS]; /* a worker slot's child, +1 (0: none) */
+      static int64_t *sv_wci_p; /* a worker slot's child, +1 (0: none) */
+      #define sv_wci (sv_wci_p ? sv_wci_p : (sv_wci_p = (int64_t *)sv_alloc(sizeof(int64_t) * SV_WORKERS)))
       static sv_board *sv_b;
       static intptr_t sv_base;
       static int64_t sv_stall, sv_tel, sv_dirty = 1, sv_hb, sv_pub_ms, sv_shut, sv_t0;
       static int64_t sv_crash, sv_dbst, sv_retire, sv_recycle, sv_poison, sv_memcap;
-      static sv_ev sv_evs[64];
+      static sv_ev *sv_evs_p;
+      #define sv_evs (sv_evs_p ? sv_evs_p : (sv_evs_p = (sv_ev *)sv_alloc(sizeof(sv_ev) * 64)))
       static int64_t sv_ev_n, sv_ev_first;
       static sv_qe *sv_q, sv_qcur, sv_qnone;
       static int64_t sv_qn, sv_qh, sv_qcap;
@@ -1511,8 +1548,13 @@ module Rusp
                alone. (No heartbeat yet: still starting.) */
             int64_t beat = rusp_sv_wbeat_at(sv_base, c->idx);
             if (beat > 0 && now - beat > 200) {
-              int64_t cpu = rusp_sv_cpu_ms(c->pid);
-              if (c->stall_mark == 0 || c->stall_beat != beat) {
+              /* (the CPU time is a syscall: read once per window, at most four
+                 times per RUSP_WORKER_STALL_MS and once a second, not every turn) */
+              int64_t every = sv_stall / 4 < 1000 ? sv_stall / 4 : 1000;
+              int64_t cpu = -1;
+              int first = c->stall_mark == 0 || c->stall_beat != beat;
+              if (first || now - c->stall_look >= every) { cpu = rusp_sv_cpu_ms(c->pid); c->stall_look = now; }
+              if (first) {
                 c->stall_mark = now; c->stall_beat = beat; c->stall_cpu = cpu;
               } else if (cpu >= 0 && c->stall_cpu >= 0 && cpu - c->stall_cpu >= sv_stall) {
                 sv_log(2, "%s (pid %lld) stalled: %lld ms of CPU without a loop pass (RUSP_WORKER_STALL_MS=%lld); killed, a fresh worker replaces it",
@@ -1624,6 +1666,8 @@ module Rusp
          something changed (and once a second while children report
          heartbeats): 1 published, 0 nothing to do, -1 the file could not
          be written. */
+      /* The next rusp_sv_pub_tree publishes even if nothing changed. */
+      intptr_t rusp_sv_touch(void) { sv_dirty = 1; return 0; }
       intptr_t rusp_sv_pub_tree(intptr_t port, const char *path) {
         int64_t now = sv_now_ms();
         if (!sv_dirty && !(sv_hb && now - sv_pub_ms >= 1000)) return 0;

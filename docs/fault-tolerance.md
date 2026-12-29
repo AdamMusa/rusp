@@ -281,7 +281,10 @@ raises. With `RUSP_WORKERS=0` (one process) the block simply runs.
 ## Shutdown and reloads
 
 SIGTERM or SIGINT to the master stops the tree in reverse order, one step at
-a time: all the workers together (they stop accepting and drain), then the
+a time: all the workers together (they stop accepting and drain: requests in
+flight finish, idle keep-alive connections close, and a connection whose
+request is on the way -- bytes not yet read, or accepted in the last second
+and not yet written to -- is answered with `Connection: close`), then the
 job runner, then your groups (last group first, last child first), then the
 system group. A child still running at the end of its shutdown timeout is
 killed (`... did not stop within 1000ms; killed`). Under systemd use
@@ -340,7 +343,8 @@ are rolled back by the database.
 `bin/<app> supervisor` (or `rusp supervisor` in development) prints the
 running server's tree, from the state file the master keeps
 (`tmp/supervisor.txt` in its working directory, `RUSP_SUPERVISOR_FILE` to
-move it, `""` for none):
+move it, `""` for none; a master in C writes it from a second after the
+start):
 
 ```
 Supervision tree: master pid 4242, port 3000, up 2h 05m

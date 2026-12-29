@@ -58,6 +58,12 @@ $rusp_sql_watched = false
 $rusp_request_watched = false
 
 module Rusp
+  # rusp build leaves the request log out (-D RUSP_REQUEST_LOG=false) of a
+  # release build that neither configures it (config.log_requests, RUSP_LOG
+  # or RUSP_REQUEST_LOG=1 at build time) nor loads a part that listens to
+  # its events: each hook below is then an empty method, ~50 KB less code.
+  RUSP_REQUEST_LOG = true unless defined?(RUSP_REQUEST_LOG)
+
   module RequestLog
     EVENT_NAMES = ["process_action.action_controller", "start_processing.action_controller",
                    "redirect_to.action_controller", "sql.active_record", "render_template.action_view",
@@ -132,6 +138,11 @@ module Rusp
     # From Rusp.run, once the environment is read: what is logged, and how.
     #: (bool, bool) -> void
     def self.boot(log_requests, dev)
+      unless RUSP_REQUEST_LOG
+        # (requests are then logged one line each, as with RUSP_LOG_FORMAT=json: Logging.request)
+        Rusp.log("requests are logged one line each: this binary was built without the multi-line request log (rebuild with RUSP_REQUEST_LOG=1, or set config.log_requests)") if log_requests && !$rusp_log_json
+        return nil
+      end
       $rusp_rlog = log_requests && !$rusp_log_json
       $rusp_rl_raw = dev
       sql = ENV["RUSP_LOG_SQL"].to_s
@@ -228,6 +239,7 @@ module Rusp
     # App#call: the request starts (only while $rusp_rl_on).
     #: (Rusp::Request) -> void
     def self.start(req)
+      return nil unless RUSP_REQUEST_LOG
       e = Entry.new(Native.rusp_now_us, Native.rusp_gc_us)
       $rusp_rl = e
       return nil unless $rusp_rlog && Logging.enabled?(Logging::INFO)
@@ -239,6 +251,7 @@ module Rusp
     # App#dispatch: a route was found.
     #: (Rusp::Route, Rusp::Request, Hash[String, String]) -> void
     def self.processing(route, req, route_params)
+      return nil unless RUSP_REQUEST_LOG
       e = $rusp_rl
       return nil if e.nil?
       e.routed = true
@@ -274,6 +287,7 @@ module Rusp
 
     #: (String, Rusp::Request, Integer) -> void
     def self.redirect(url, req, status)
+      return nil unless RUSP_REQUEST_LOG
       e = $rusp_rl
       return nil if e.nil?
       full = url.start_with?("/") && !url.start_with?("//") ? req.base_url + url : url
@@ -290,6 +304,7 @@ module Rusp
     # frame when none is the app's.
     #: (Exception) -> void
     def self.exception(ex)
+      return nil unless RUSP_REQUEST_LOG
       e = $rusp_rl
       return nil if e.nil?
       bt = ex.backtrace || []
@@ -308,6 +323,7 @@ module Rusp
     # App#call: the request has its response.
     #: (Rusp::Request, Rusp::Response, String) -> void
     def self.finish(req, res, rid)
+      return nil unless RUSP_REQUEST_LOG
       e = $rusp_rl
       $rusp_rl = nil
       return nil if e.nil?
@@ -329,7 +345,7 @@ module Rusp
       return nil if e.quiet && st < 400
       if Logging.enabled?(Logging::INFO)
         e.add(Logging::INFO, "No route matches [#{req.request_method}] \"#{req.path}\"") if !e.routed && st == 404
-        reason = REASONS[st] || ""
+        reason = Rusp.reason_phrase(st)
         s = +"Completed #{st} #{reason} in #{(total + 500) / 1000}ms ("
         s << "Views: #{ms1(e.view_us)}ms | " if e.viewed
         if $rusp_rl_db
@@ -352,6 +368,7 @@ module Rusp
     # An exception escaped the request (Rusp.log_escape): what it logged so
     # far goes out, and the request is no longer the one being logged.
     def self.abandon
+      return nil unless RUSP_REQUEST_LOG
       e = $rusp_rl
       $rusp_rl = nil
       RequestLog.flush(e, "") if !e.nil? && $rusp_rlog
@@ -399,6 +416,7 @@ module Rusp
     # free text.)
     #: (Integer, String) -> bool
     def self.capture(lvl, msg)
+      return false unless RUSP_REQUEST_LOG
       e = $rusp_rl
       return false if e.nil? || !$rusp_rlog
       e.add(lvl, Telemetry.filter_secrets(msg))
@@ -507,6 +525,7 @@ module Rusp
     # when it started).
     #: (String, Array[untyped], Integer) -> void
     def self.sql(sql, binds, t0)
+      return nil unless RUSP_REQUEST_LOG
       d = Native.rusp_now_us - t0
       model = $rusp_rl_load
       $rusp_rl_load = ""
@@ -527,6 +546,7 @@ module Rusp
     # A query answered by the query cache (Record.rusp_rows_of).
     #: (String, String, Array[untyped]) -> void
     def self.sql_cached(model, sql, binds)
+      return nil unless RUSP_REQUEST_LOG
       e = $rusp_rl
       unless e.nil?
         e.queries += 1
@@ -743,6 +763,7 @@ module Rusp
     # from here on are the template's.
     #: (Rusp::RequestLog::Entry, String) -> void
     def self.view_begin(e, name)
+      return nil unless RUSP_REQUEST_LOG
       e.v_t0 = Native.rusp_now_us
       e.v_g0 = Native.rusp_gc_us
       e.v_d0 = e.db_us
@@ -753,6 +774,7 @@ module Rusp
     # The template has rendered (before its layout, which renders next).
     #: (Rusp::RequestLog::Entry, String, String) -> void
     def self.view_mid(e, name, layout)
+      return nil unless RUSP_REQUEST_LOG
       now = Native.rusp_now_us
       gc = Native.rusp_gc_us
       file = RequestLog.template_file(name, false)
@@ -772,6 +794,7 @@ module Rusp
     # share inside it left out).
     #: (Rusp::RequestLog::Entry, String) -> void
     def self.view_end(e, layout)
+      return nil unless RUSP_REQUEST_LOG
       now = Native.rusp_now_us
       gc = Native.rusp_gc_us
       e.viewed = true
@@ -787,6 +810,7 @@ module Rusp
     # it ends. Answers the source to go back to then.
     #: (Rusp::RequestLog::Entry, String) -> String
     def self.partial_begin(e, name)
+      return "" unless RUSP_REQUEST_LOG
       prev = e.frame
       e.frame = "app/views/" + RequestLog.template_file(name, true) if $rusp_rl_sql
       prev
@@ -797,6 +821,7 @@ module Rusp
     # its own).
     #: (Rusp::RequestLog::Entry, String, Integer, Integer, String, bool) -> void
     def self.partial_done(e, name, t0, gc0, prev, skip)
+      return nil unless RUSP_REQUEST_LOG
       e.frame = prev
       return nil if skip
       now = Native.rusp_now_us
@@ -813,6 +838,7 @@ module Rusp
     # cached collection, so many items came from the cache).
     #: (Rusp::RequestLog::Entry, String, Integer, Integer, Integer, Integer) -> void
     def self.collection_done(e, name, count, hits, t0, gc0)
+      return nil unless RUSP_REQUEST_LOG
       now = Native.rusp_now_us
       file = RequestLog.template_file(name, true)
       if $rusp_rl_events && RequestLog.listening?("render_collection.action_view")
@@ -828,6 +854,7 @@ module Rusp
     # Fragment caching: "Read fragment" / "Write fragment" (debug).
     #: (String, String, Integer) -> void
     def self.fragment(verb, key, t0)
+      return nil unless RUSP_REQUEST_LOG
       e = $rusp_rl
       return nil if e.nil? || !$rusp_rlog || !Logging.enabled?(Logging::DEBUG)
       e.add(Logging::DEBUG, "  #{verb} fragment #{key} (#{ms1(Native.rusp_now_us - t0)}ms)")
@@ -838,6 +865,7 @@ module Rusp
 
     #: (String, Integer, String, String) -> void
     def self.enqueued(job, id, queue, args_json)
+      return nil unless RUSP_REQUEST_LOG
       if $rusp_rl_events && RequestLog.listening?("enqueue.active_job")
         RequestLog.publish("enqueue.active_job", { "job" => job, "job_id" => id, "queue" => queue }, 0)
       end
@@ -850,6 +878,7 @@ module Rusp
     # A job is about to run: its start time (Native.rusp_now_us).
     #: (String, Integer, String, untyped) -> Integer
     def self.performing(job, id, queue, args)
+      return 0 unless RUSP_REQUEST_LOG
       if $rusp_rlog && Logging.enabled?(Logging::INFO)
         a = JSON.generate(args)
         a = a == "{}" ? "" : " with arguments: #{a}"
@@ -860,6 +889,7 @@ module Rusp
 
     #: (String, Integer, String, Integer, String) -> void
     def self.performed(job, id, queue, t0, error)
+      return nil unless RUSP_REQUEST_LOG
       d = Native.rusp_now_us - t0
       if $rusp_rl_events && RequestLog.listening?("perform.active_job")
         h = { "job" => job, "job_id" => id, "queue" => queue }
@@ -877,6 +907,7 @@ module Rusp
 
     #: (String, Integer) -> void
     def self.mail(subject, t0)
+      return nil unless RUSP_REQUEST_LOG
       d = Native.rusp_now_us - t0
       if $rusp_rl_events && RequestLog.listening?("deliver.action_mailer")
         RequestLog.publish("deliver.action_mailer", { "subject" => subject }, d)
@@ -892,6 +923,7 @@ module Rusp
     # action ran), what (the path, stream or action), channel (its class).
     #: (Integer, String, String) -> void
     def self.cable(kind, what, channel)
+      return nil unless RUSP_REQUEST_LOG
       return nil unless $rusp_rlog
       lvl = kind == 7 ? Logging::DEBUG : Logging::INFO
       return nil unless Logging.enabled?(lvl)

@@ -1,37 +1,113 @@
 module Rusp
-  STATUS_CODES = {
-    continue: 100, ok: 200, created: 201, accepted: 202, non_authoritative_information: 203,
-    no_content: 204, reset_content: 205, partial_content: 206,
-    multiple_choices: 300, moved_permanently: 301, found: 302, see_other: 303, not_modified: 304,
-    temporary_redirect: 307, permanent_redirect: 308,
-    bad_request: 400, unauthorized: 401, payment_required: 402, forbidden: 403,
-    not_found: 404, method_not_allowed: 405, not_acceptable: 406, request_timeout: 408, conflict: 409,
-    gone: 410, length_required: 411, precondition_failed: 412, payload_too_large: 413,
-    content_too_large: 413, uri_too_long: 414, unsupported_media_type: 415,
-    range_not_satisfiable: 416, expectation_failed: 417, misdirected_request: 421,
-    unprocessable_entity: 422, unprocessable_content: 422, locked: 423, precondition_required: 428,
-    too_many_requests: 429, request_header_fields_too_large: 431, unavailable_for_legal_reasons: 451,
-    internal_server_error: 500, not_implemented: 501, bad_gateway: 502,
-    service_unavailable: 503, gateway_timeout: 504, http_version_not_supported: 505
-  }
+  # The status a symbol names (render status: :not_found): -1 for none.
+  # `case` expressions, so they cost nothing at load (a table of these
+  # was ~0.2 M instructions of each process's start).
+  #: (untyped) -> Integer
+  def self.status_code(sym)
+    case sym
+    when :continue then 100
+    when :ok then 200
+    when :created then 201
+    when :accepted then 202
+    when :non_authoritative_information then 203
+    when :no_content then 204
+    when :reset_content then 205
+    when :partial_content then 206
+    when :multiple_choices then 300
+    when :moved_permanently then 301
+    when :found then 302
+    when :see_other then 303
+    when :not_modified then 304
+    when :temporary_redirect then 307
+    when :permanent_redirect then 308
+    when :bad_request then 400
+    when :unauthorized then 401
+    when :payment_required then 402
+    when :forbidden then 403
+    when :not_found then 404
+    when :method_not_allowed then 405
+    when :not_acceptable then 406
+    when :request_timeout then 408
+    when :conflict then 409
+    when :gone then 410
+    when :length_required then 411
+    when :precondition_failed then 412
+    when :payload_too_large then 413
+    when :content_too_large then 413
+    when :uri_too_long then 414
+    when :unsupported_media_type then 415
+    when :range_not_satisfiable then 416
+    when :expectation_failed then 417
+    when :misdirected_request then 421
+    when :unprocessable_entity then 422
+    when :unprocessable_content then 422
+    when :locked then 423
+    when :precondition_required then 428
+    when :too_many_requests then 429
+    when :request_header_fields_too_large then 431
+    when :unavailable_for_legal_reasons then 451
+    when :internal_server_error then 500
+    when :not_implemented then 501
+    when :bad_gateway then 502
+    when :service_unavailable then 503
+    when :gateway_timeout then 504
+    when :http_version_not_supported then 505
+    else -1
+    end
+  end
 
-  REASONS = {
-    100 => "Continue", 200 => "OK", 201 => "Created", 202 => "Accepted",
-    203 => "Non-Authoritative Information", 204 => "No Content", 205 => "Reset Content",
-    206 => "Partial Content", 300 => "Multiple Choices",
-    301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified",
-    307 => "Temporary Redirect", 308 => "Permanent Redirect",
-    400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden",
-    404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable", 408 => "Request Timeout",
-    409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed",
-    413 => "Content Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type",
-    416 => "Range Not Satisfiable", 417 => "Expectation Failed", 421 => "Misdirected Request",
-    422 => "Unprocessable Content", 423 => "Locked", 428 => "Precondition Required",
-    429 => "Too Many Requests", 431 => "Request Header Fields Too Large",
-    451 => "Unavailable For Legal Reasons",
-    500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway",
-    503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported"
-  }
+  # The reason phrase of a status code: "" for one it does not know.
+  #: (Integer) -> String
+  def self.reason_phrase(code)
+    case code
+    when 100 then "Continue"
+    when 200 then "OK"
+    when 201 then "Created"
+    when 202 then "Accepted"
+    when 203 then "Non-Authoritative Information"
+    when 204 then "No Content"
+    when 205 then "Reset Content"
+    when 206 then "Partial Content"
+    when 300 then "Multiple Choices"
+    when 301 then "Moved Permanently"
+    when 302 then "Found"
+    when 303 then "See Other"
+    when 304 then "Not Modified"
+    when 307 then "Temporary Redirect"
+    when 308 then "Permanent Redirect"
+    when 400 then "Bad Request"
+    when 401 then "Unauthorized"
+    when 402 then "Payment Required"
+    when 403 then "Forbidden"
+    when 404 then "Not Found"
+    when 405 then "Method Not Allowed"
+    when 406 then "Not Acceptable"
+    when 408 then "Request Timeout"
+    when 409 then "Conflict"
+    when 410 then "Gone"
+    when 411 then "Length Required"
+    when 412 then "Precondition Failed"
+    when 413 then "Content Too Large"
+    when 414 then "URI Too Long"
+    when 415 then "Unsupported Media Type"
+    when 416 then "Range Not Satisfiable"
+    when 417 then "Expectation Failed"
+    when 421 then "Misdirected Request"
+    when 422 then "Unprocessable Content"
+    when 423 then "Locked"
+    when 428 then "Precondition Required"
+    when 429 then "Too Many Requests"
+    when 431 then "Request Header Fields Too Large"
+    when 451 then "Unavailable For Legal Reasons"
+    when 500 then "Internal Server Error"
+    when 501 then "Not Implemented"
+    when 502 then "Bad Gateway"
+    when 503 then "Service Unavailable"
+    when 504 then "Gateway Timeout"
+    when 505 then "HTTP Version Not Supported"
+    else ""
+    end
+  end
 
   # Status lines for the common codes are literals (no table lookup).
   #: (Integer) -> String
@@ -44,7 +120,9 @@ module Rusp
     when 303 then "HTTP/1.1 303 See Other\r\n"
     when 304 then "HTTP/1.1 304 Not Modified\r\n"
     when 404 then "HTTP/1.1 404 Not Found\r\n"
-    else "HTTP/1.1 " + code.to_s + " " + (REASONS[code] || "Unknown") + "\r\n"
+    else
+      why = reason_phrase(code)
+      "HTTP/1.1 " + code.to_s + " " + (why.empty? ? "Unknown" : why) + "\r\n"
     end
   end
 
@@ -371,16 +449,16 @@ module Rusp
       h
     end
 
-    # The codes of STATUS_CODES, in order (an Integer status is answered
+    # The codes of Rusp.status_code, in order (an Integer status is answered
     # from here, not as it came: see code_for).
     KNOWN_CODES = [100, 200, 201, 202, 203, 204, 205, 206, 300, 301, 302, 303, 304, 307, 308, 400, 401, 402, 403, 404, 405, 406, 408, 409, 410, 411, 412, 413, 414, 415, 416, 417, 421, 422, 423, 428, 429, 431, 451, 500, 501, 502, 503, 504, 505]
 
     # :ok -> 200, 404 -> 404. Every answer is an Integer literal or one read
     # from KNOWN_CODES, never the value given: a status arrives untyped, and
     # handing it back (or `.to_i` on it, whose candidates are every class's
-    # to_i) would box the Integer Response keeps; STATUS_CODES' values are
-    # boxed too (a Symbol-keyed Hash's). The Symbol arms are STATUS_CODES'
-    # entries, one per line (test/typing_feature_test.rb checks they match).
+    # to_i) would box the Integer Response keeps. The Symbol arms are
+    # Rusp.status_code's, one per line (test/typing_feature_test.rb checks
+    # KNOWN_CODES matches them).
     #: (untyped) -> Integer
     def self.code_for(status)
       return code_for_symbol(status) if status.is_a?(Symbol)
@@ -396,56 +474,9 @@ module Rusp
 
     #: (Symbol) -> Integer
     def self.code_for_symbol(status)
-      case status
-      when :continue then 100
-      when :ok then 200
-      when :created then 201
-      when :accepted then 202
-      when :non_authoritative_information then 203
-      when :no_content then 204
-      when :reset_content then 205
-      when :partial_content then 206
-      when :multiple_choices then 300
-      when :moved_permanently then 301
-      when :found then 302
-      when :see_other then 303
-      when :not_modified then 304
-      when :temporary_redirect then 307
-      when :permanent_redirect then 308
-      when :bad_request then 400
-      when :unauthorized then 401
-      when :payment_required then 402
-      when :forbidden then 403
-      when :not_found then 404
-      when :method_not_allowed then 405
-      when :not_acceptable then 406
-      when :request_timeout then 408
-      when :conflict then 409
-      when :gone then 410
-      when :length_required then 411
-      when :precondition_failed then 412
-      when :payload_too_large then 413
-      when :content_too_large then 413
-      when :uri_too_long then 414
-      when :unsupported_media_type then 415
-      when :range_not_satisfiable then 416
-      when :expectation_failed then 417
-      when :misdirected_request then 421
-      when :unprocessable_entity then 422
-      when :unprocessable_content then 422
-      when :locked then 423
-      when :precondition_required then 428
-      when :too_many_requests then 429
-      when :request_header_fields_too_large then 431
-      when :unavailable_for_legal_reasons then 451
-      when :internal_server_error then 500
-      when :not_implemented then 501
-      when :bad_gateway then 502
-      when :service_unavailable then 503
-      when :gateway_timeout then 504
-      when :http_version_not_supported then 505
-      else raise ArgumentError, "unknown status: #{status.inspect}"
-      end
+      c = Rusp.status_code(status)
+      raise ArgumentError, "unknown status: #{status.inspect}" if c < 0
+      c
     end
 
     # The commonest response -- 200, no fields of its own, no cookies, kept
