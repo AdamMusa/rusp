@@ -936,6 +936,53 @@ class ModulesNewOptionsTest < Minitest::Test
     assert_loads_no_module_code(File.join(app, "build/release_main.rb"))
   end
 
+  # An app with the tools' settings in their older places: rusp check reports
+  # each (deprecated, still working) with where it moves, and --fix moves
+  # them: the health check into the routes, authenticate :admin into an
+  # authenticate block, the admin's hooks into its controller.
+  def test_check_reports_and_fix_moves_the_older_places
+    app = new_app("olden")
+    routes = File.read(File.join(app, "config/routes.rb"))
+    # (the routes of an app from before: the health line in its old form, no probes)
+    File.write(File.join(app, "config/routes.rb"), routes.sub(/  # Health status on \/up.*?\n(  #.*\n)*/, "").gsub(/^  # health_probe.*\n/, "")
+                                                     .sub("get \"up\" => \"rusp/health#show\", as: :rusp_health_check", "get \"/up\", to: \"rusp/health#show\", as: \"health_check\""))
+    File.write(File.join(app, "config/application.rb"), File.read(File.join(app, "config/application.rb")) +
+               "Rusp.health_check \"/up\", database: true\nRusp.health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n")
+    FileUtils.mkdir_p(File.join(app, "config/initializers"))
+    File.write(File.join(app, "config/initializers/tools.rb"), "Rusp::Dashboard.authenticate :admin\nRusp::Jobs.authenticate :admin\n")
+    FileUtils.rm_f(File.join(app, "app/controllers/admin/application_controller.rb"))
+    File.write(File.join(app, "config/admin.rb"), <<~RUBY)
+      Rusp::Admin.brand "Olden admin"
+
+      # The login form: answer the user, or nil.
+      Rusp::Admin.sign_in_with do |controller, email, password|
+        user = User.find_by(email: email.to_s.strip.downcase)
+        if user && user.authenticate(password.to_s) && !user.two_factor_enabled?
+          controller.start_new_session_for(user)
+          user
+        end
+      end
+      Rusp::Admin.sign_out_with { |controller| controller.terminate_session }
+      Rusp::Admin.authorize { |request, user| Rusp::Authorization.staff?(user) }
+    RUBY
+    out, = rusp("check", dir: app)
+    %w[Rusp.health_check Rusp.health_probe Rusp::Dashboard.authenticate Rusp::Jobs.authenticate Rusp::Admin.sign_in_with
+       Rusp::Admin.sign_out_with Rusp::Admin.authorize].each { |x| assert_match(/#{Regexp.escape(x)}.*deprecated; still works/, out, x) }
+    assert_match(/sign_in_with block ends in an `if` with no `else`/, out, "the security problem")
+    out, = rusp("check", "--fix", dir: app)
+    routes = File.read(File.join(app, "config/routes.rb"))
+    assert_includes routes, "get \"up\" => \"rusp/health#show\", as: :rusp_health_check\n  health_probe :database\n  health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n"
+    assert_includes routes, "  authenticate :user, ->(u) { u.admin? } do\n    mount Rusp::Dashboard => \"/dashboard\"\n    mount Rusp::Jobs => \"/jobs\"\n  end\n"
+    refute_match(/^Rusp\./, File.read(File.join(app, "config/application.rb")))
+    refute File.exist?(File.join(app, "config/initializers/tools.rb")), "an initializer left with nothing goes"
+    ctrl = File.read(File.join(app, "app/controllers/admin/application_controller.rb"))
+    assert_includes ctrl, "def sign_in_admin(email, password)"
+    assert_includes ctrl, "Rusp::Authorization.staff?(user)"
+    assert_equal "Rusp::Admin.brand \"Olden admin\"\n", File.read(File.join(app, "config/admin.rb")).lines.reject { |l| l.strip.empty? || l.start_with?("#") }.join
+    out, = rusp("check", dir: app)
+    refute_match(/deprecated|security/, out, "nothing left in the older places")
+  end
+
   def test_admin_create_needs_the_admin_mounted
     app = new_app("noadmin", "--skip-admin")
     out, st = rusp("admin:create", "x@example.com", dir: app)

@@ -239,7 +239,7 @@ module RuspCLI
            "<body style=\\\"font:16px/1.5 system-ui,sans-serif;max-width:600px;margin:15vh auto;padding:0 20px\\\">" \
            "<h1>#{what} is closed here</h1><p>It opens without a sign-in only in development and test. Elsewhere, let people in " \
            "from <code>config/routes.rb</code>:</p><pre style=\\\"background:#f4f4f5;padding:12px;border-radius:8px;overflow:auto\\\">" \
-           "authenticate :user, ->(u) { u.admin? } do\\n  mount #{const} =&gt; \\\"#{path}\\\"\\nend</pre>" \
+           "authenticate :user, -&gt;(u) { u.admin? } do\\n  mount #{const} =&gt; \\\"#{path}\\\"\\nend</pre>" \
            "<p>(or a <code>constraints</code> block around the mount line; docs/modules.md)</p></body></html>\", status: 404\n  end\n\n"
     end
     c << "  def rusp_tool_refuse(msg)\n    render html: \"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"robots\\\" content=\\\"noindex\\\">" \
