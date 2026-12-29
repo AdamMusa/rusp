@@ -16,6 +16,7 @@ require "digest"
 require "tmpdir"
 require "timeout"
 require "uri"
+require "open3"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/ui")
@@ -1006,6 +1007,90 @@ class LiveRouteTest < Minitest::Test
     m = ws.live(id, action: "nav", u: "http://ui.example.com/helpers")
     assert_equal "http://ui.example.com/helpers", m["redirect"], "not a live route: loaded"
     ws.close
+  end
+end
+
+# `live "/live/parity", ParityLive`: the encoding of every JS command,
+# change tracking (an event that changes @a does not evaluate a slot that
+# reads only @b), exec_js, push_event and reply over the socket; then the
+# commands and bindings in a real browser (test/browser/live_js.mjs).
+class LiveParityTest < Minitest::Test
+  URL = "http://ui.example.com/live/parity"
+  ENCODED = [
+    '[["show",{"to":"#x","transition":["a","b","c"],"time":100,"display":"flex"}]]',
+    '[["hide",{"to":{"inner":".y"},"transition":["fade","",""],"blocking":false}]]',
+    '[["toggle",{"to":{"closest":".z"},"in":["i","i0","i1"],"out":["o","",""],"display":"grid"}]]',
+    '[["add_class",{"to":"#x","names":"p q","transition":["r","s","t"],"time":50}]]',
+    '[["remove_class",{"names":"p q"}]]',
+    '[["toggle_class",{"to":"#x","names":"on"}]]',
+    '[["transition",{"to":"#x","transition":["shake","",""],"time":300}]]',
+    '[["set_attr",{"attr":["aria-busy","true"]}]]',
+    '[["remove_attr",{"to":"#x","attr":"disabled"}]]',
+    '[["toggle_attr",{"attr":["open","true"]}]]',
+    '[["ignore_attrs",{"to":"details","attrs":["open","data-*"]}]]',
+    '[["focus",{"to":"#x"}],["focus_first",{"to":{"inner":"form"}}],["push_focus",{}],["pop_focus",{}]]',
+    '[["dispatch",{"to":"#x","event":"click","bubbles":false,"blocking":true}]]',
+    '[["push",{"event":"save","value":{"id":5},"target":"#form","loading":".spin","page_loading":true}]]',
+    '[["exec",{"to":{"closest":".modal"},"attr":"data-confirm"}]]',
+    '[["navigate",{"href":"/a","replace":true}],["patch",{"href":"/b"}]]',
+    "[]",
+  ].freeze
+
+  def unescape(s)
+    s.gsub("&quot;", "\"").gsub("&#39;", "'").gsub("&lt;", "<").gsub("&gt;", ">").gsub("&amp;", "&")
+  end
+
+  def join(ws)
+    html = get("/live/parity").body
+    token = html[/rusp-live="ParityLive" rusp-token="([^"]+)"/, 1]
+    refute_nil token, html[0, 800]
+    id, first = ws.live_join(token, URL)
+    [id, LiveDoc.new.apply(first)]
+  end
+
+  def test_js_command_encodings
+    got = get("/live/parity").body.scan(%r{<li data-js="([^"]*)"></li>}).map { |m| unescape(m[0]) }
+    assert_equal ENCODED, got
+    ENCODED.each { |e| JSON.parse(e) }
+  end
+
+  def test_change_tracking_skips_what_the_event_did_not_change
+    ws = WSClient.new
+    id, doc = join(ws)
+    assert_includes doc.html, '<output id="b">b=0</output>'
+    assert_includes doc.apply(ws.live(id, action: "e", e: "touch_b")).html, '<output id="b">b=1</output>'
+    3.times do |i|
+      m = ws.live(id, action: "e", e: "touch_a")
+      assert_equal 1, m.keys.size, "only the slot reading @a: #{m.inspect}"
+      assert_includes doc.apply(m).html, %(<output id="a">#{i + 1}</output>)
+    end
+    # the join and touch_b evaluated the slot reading @b (and @probe); the
+    # three touch_a did not
+    m = ws.live(id, action: "e", e: "report")
+    assert_includes doc.apply(m).html, '<output id="report">2</output>'
+    m = ws.live(id, action: "e", e: "patch_all")
+    assert_includes doc.apply(m).html, 'data-tick="1"'
+    refute_includes m.values.join, "b=", "a slot reading @b is not sent: #{m.inspect}"
+    ws.close
+  end
+
+  def test_exec_js_push_event_and_reply
+    ws = WSClient.new
+    id, = join(ws)
+    m = ws.live(id, action: "e", e: "server_js")
+    assert_equal [["#srv", [["add_class", { "names" => "from-server" }]]]], m["x"]
+    assert_equal [["hello", { "n" => 1 }]], m["e"]
+    assert_equal({ "r" => { "pong" => "7" } }, ws.live(id, action: "e", e: "ping", v: { n: "7" }))
+    ws.close
+  end
+
+  def test_in_a_browser
+    node = `command -v node`.strip
+    skip "no node on this machine" if node.empty?
+    out, st = Open3.capture2e(node, File.join(ROOT, "test/browser/live_js.mjs"), "--url", "http://127.0.0.1:#{PORT}")
+    skip out.lines.last.to_s if st.exitstatus == 2
+    assert st.success?, out
+    assert_includes out, "PASS"
   end
 end
 
