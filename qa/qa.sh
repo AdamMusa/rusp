@@ -1,5 +1,5 @@
 #!/bin/bash
-# Rusp alpha5 release-gate QA: every command of the installed gem, end to end,
+# Rusp alpha5 (and alpha5.1) release-gate QA: every command of the installed gem, end to end,
 # on a clean HOME/GEM_HOME. Usage: bash qa.sh RELEASE_DIR [PORT] [CONVERT_SRC]
 # RELEASE_DIR: the dry run's `release` artifact (gems, toolchain.json, assets).
 # Prints one "RESULT|name|PASS/FAIL|seconds|detail" line per check, and a table.
