@@ -1004,16 +1004,16 @@ measured 2026-12-29 on a loaded machine, change tracking on):
 
 | view | server | update bytes | event bytes | mount bytes | instructions/event | p50 µs |
 |---|---|---:|---:|---:|---:|---:|
-| counter | Rusp | 67 | 28 | 240 | 81k | 125 |
+| counter | Rusp | 67 | 28 | 240 | 84k | 80 |
 | counter | Phoenix LiveView | 93 | 85 | 300 | 378k | 202 |
-| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.48M | 452 |
+| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.48M | 471 |
 | rows (loop) | Phoenix LiveView | 121 | 94 | 49,846 | 6.32M | 2,420 |
-| rows (stream) | Rusp | 123 | 44 | 35,919 | 100k | 156 |
+| rows (stream) | Rusp | 123 | 44 | 35,919 | 97k | 100 |
 | rows (stream) | Phoenix LiveView | 204 | 94 | 88,769 | 430k | 321 |
-| form | Rusp | 89 | 82 | 360 | 195k | 120 |
+| form | Rusp | 89 | 82 | 360 | 194k | 119 |
 | form | Phoenix LiveView | 318 | 166 | 479 | 613k | 497 |
-| dashboard (a counter beside the rows) | Rusp | 67 | 28 | 27,994 | 82k (2.41M without change tracking) | 148 |
-| noop (an event that changes nothing) | Rusp | 60 | 29 | 240 | 77k | 105 |
+| dashboard (a counter beside the rows) | Rusp | 67 | 28 | 27,994 | 79k (2.41M without change tracking) | 88 |
+| noop (an event that changes nothing) | Rusp | 60 | 29 | 240 | 74k | 90 |
 
 A `Rusp::Live.broadcast` to 100 subscribed views costs each view 70 bytes
 down, none up and 36k server instructions (150 bytes down, 36 up and 112k
@@ -1034,7 +1034,7 @@ asks for it.
 A loop re-renders all its items to find the ones that changed (one hash
 per item; an unchanged item costs no more); a stream renders only what
 was inserted, so an event that changes one row of a stream costs about
-what a counter's does. The noop row is the floor of an event: 77k
+what a counter's does. The noop row is the floor of an event: 74k
 instructions with no render at all, 59% of its CPU time in the kernel's
 socket work (the read, the write and the event loop's wakeup); a
 counter's render adds about 4k.
