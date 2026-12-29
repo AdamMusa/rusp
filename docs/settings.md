@@ -54,7 +54,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file `bin/<app> supervisor` reads (`""`: none) |
 | `RUSP_GC_BUSY_KB` | `0` | the collector's floor while a loop is answering requests ([performance-memory.md](performance-memory.md)) |
 | `RUSP_GC_PCT`, `RUSP_GC_HEADROOM_KB` | `25`, `2048` | the collector's next trigger: what survived a collection plus this percent of it, at least this many KB more; `RUSP_GC_PCT=0` = the runtime's own rule (twice the survivors) ([performance-memory.md](performance-memory.md), round 4) |
-| `RUSP_TEXT_RELEASE` | off | `1`: each process maps the binary's text segment again over itself (macOS), dropping text pages it touched once from its resident set; lowers RSS only (footprint unchanged); remaps the running program's own code, so opt-in ([performance-memory.md](performance-memory.md), round 4) |
+| `RUSP_TEXT_RELEASE` | off, but for a solo process (`RUSP_SOLO`): once, at its first quiet moment after the boot | `1`: each process maps the binary's text segment again over itself (macOS), dropping text pages it touched once from its resident set; lowers RSS only (footprint unchanged); remaps the running program's own code, so opt-in beyond solo, whose one thread runs only the event loop by then ([performance-memory.md](performance-memory.md), round 4 and section 17); `0`: not in a solo process either |
 | `RUSP_MAX_CONNECTIONS` | `100000` | open connections per event loop |
 | `RUSP_MAX_BODY_BYTES` | 8 MiB | request body (413 beyond) |
 | `RUSP_MAX_HEADER_BYTES`, `RUSP_MAX_HEADER_FIELDS` | 32 KiB, `100` | request headers (431 beyond) |

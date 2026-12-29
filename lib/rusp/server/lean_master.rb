@@ -887,7 +887,9 @@ module Rusp
       }
 
       /* ---- the program's side of solo ---- */
-      intptr_t rusp_lm_solo_arm(intptr_t lfd, intptr_t stall_ms) {
+      intptr_t rusp_lm_solo_arm(intptr_t lfd, intptr_t stall_ms, intptr_t log_level, intptr_t log_json) {
+        lm_log_level = log_level;
+        lm_log_json = log_json;
         lm_solo_lfd = (int)lfd;
         lm_solo_stall_ms = stall_ms;
         lm_solo_path();
@@ -981,6 +983,9 @@ module Rusp
         }
         return lm_solo_nolds;
       }
+      /* A solo process's own lines, as the master writes its: the first line
+         Logging writes loads the time zone's file (~0.85 M instructions). */
+      intptr_t rusp_lm_log(intptr_t lvl, const char *msg) { lm_log(lvl, msg); return 0; }
       /* the first child of a master that starts alone (a solo process went quiet): it hands off and stops */
       intptr_t rusp_lm_idle(void) { return lm_idle_start; }
 
@@ -1304,7 +1309,8 @@ module Rusp
       intptr_t rusp_lm_idx(void) { return -1; }
       intptr_t rusp_lm_handoff(void) { return 0; }
       intptr_t rusp_lm_fallback(void) { return 0; }
-      intptr_t rusp_lm_solo_arm(intptr_t lfd, intptr_t stall_ms) { (void)lfd; (void)stall_ms; return 0; }
+      intptr_t rusp_lm_solo_arm(intptr_t lfd, intptr_t stall_ms, intptr_t log_level, intptr_t log_json) { (void)lfd; (void)stall_ms; (void)log_level; (void)log_json; return 0; }
+      intptr_t rusp_lm_log(intptr_t lvl, const char *msg) { (void)lvl; (void)msg; return 0; }
       intptr_t rusp_lm_solo_beat(intptr_t idle) { (void)idle; return 0; }
       intptr_t rusp_lm_solo_exec(intptr_t mode) { (void)mode; return -1; }
       intptr_t rusp_lm_solo_handover(intptr_t mode) { (void)mode; return -1; }
@@ -1317,7 +1323,8 @@ module Rusp
     ffi_func :rusp_lm_idx, [], :long
     ffi_func :rusp_lm_handoff, [], :long, blocking: true
     ffi_func :rusp_lm_fallback, [], :long
-    ffi_func :rusp_lm_solo_arm, [:long, :long], :long
+    ffi_func :rusp_lm_solo_arm, [:long, :long, :long, :long], :long
+    ffi_func :rusp_lm_log, [:long, :str], :long
     ffi_func :rusp_lm_solo_beat, [:long], :long
     ffi_func :rusp_lm_solo_exec, [:long], :long
     ffi_func :rusp_lm_solo_handover, [:long], :long
@@ -1482,16 +1489,12 @@ module Rusp
       $rusp_solo_recycle_s = cfg.recycle_idle_s
       $rusp_solo_settle = ENV["RUSP_TEXT_RELEASE"] != "0"
       $rusp_hub_slot = 0
-      LeanMaster.rusp_lm_solo_arm(@lfd, Supervision.env_i("RUSP_WORKER_STALL_MS", 10_000))
-      old = ENV["RUSP_OLD_PIDS"].to_s
-      ENV.delete("RUSP_OLD_PIDS")
-      if old.empty?
-        Rusp.boot_log(cfg)
-      else
-        # (a SIGHUP: the old generation drains already; reaped by solo_tick)
-        old.split(",").each { |pid| LeanMaster.rusp_lm_solo_old(pid.to_i) }
-        Rusp.log("reloaded; the previous process (#{old}) drains")
-      end
+      $rusp_solo_stall_ms = Supervision.env_i("RUSP_WORKER_STALL_MS", 10_000)
+      $rusp_solo_boot_line = Rusp.boot_line(cfg)
+      # (its crash handlers, the boot lines and the old generation: after
+      # the loop's first pass -- EventLoop#solo_started -- not on the way to
+      # the first answer, as under the master)
+      $rusp_solo_pending = true
       cfg.workers = 0 # (the event loop of a lone process: no master to watch for)
       begin
         Server.new(@app, @lfd, cfg).run
@@ -1508,7 +1511,7 @@ module Rusp
         Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
         exit!(1)
       end
-      Rusp.log("shut down cleanly")
+      LeanMaster.rusp_lm_log(1, "shut down cleanly")
       exit!(0)
     end
 

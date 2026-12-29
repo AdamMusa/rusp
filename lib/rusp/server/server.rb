@@ -28,6 +28,9 @@ $rusp_solo_retire_s = 0
 $rusp_solo_recycle_kb = 0
 $rusp_solo_recycle_s = 0
 $rusp_solo_settle = false # (solo_settle: once, at the first quiet moment)
+$rusp_solo_pending = false # (solo_started: after the loop's first pass)
+$rusp_solo_stall_ms = 0
+$rusp_solo_boot_line = ""
 
 # Listening sockets besides the main one (RUSP_PORTS, see Rusp.extra_listeners).
 $rusp_extra_lfds = [0]
@@ -470,6 +473,8 @@ module Rusp
       @solo_busy = 0
       @solo_next = 0
       @solo_base_kb = -1
+      @solo_served = false
+      @solo_boot_ms = 0
       # The collector's floor while busy (GC_BUSY_KB), back to the runtime's
       # own when a second passes without a request.
       @gc_busy = false
@@ -901,6 +906,7 @@ module Rusp
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
         park_pass(now) if RUSP_COROUTINES && @park_n > 0
+        solo_started if RUSP_LEAN_MASTER && $rusp_solo_pending
         route_drain if RUSP_LIVE && !@route_q.empty?
         uncork if !@corked.empty? || (RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0)
         pass_release(false, false) if @passed_head < @passed_fd.size
@@ -1752,7 +1758,12 @@ module Rusp
         retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
       end
       solo_tick(now) if RUSP_LEAN_MASTER && $rusp_solo
-      solo_settle if $rusp_solo_settle && @idle_waits > 0 && @conns.size == 0
+      if $rusp_solo_settle
+        @solo_served = true if @worked
+        @solo_boot_ms = now if @solo_boot_ms == 0
+        # (after the first requests, or a second of nothing: never on the way to the first answer)
+        solo_settle if @idle_waits > 0 && @conns.size == 0 && (@solo_served || now - @solo_boot_ms >= 1000)
+      end
       if @accepting && Rusp.stopping? && @drain_at == 0
         @drain_at = now + @cfg.drain_delay_ms
         if @cfg.drain_delay_ms > 0
@@ -2052,6 +2063,25 @@ module Rusp
     # again in this process on the same socket.
 
     SOLO_GROW_CONNS = 16 # connections that make the master fork every worker (LM_GROW_CONNS)
+
+    # After the first pass (the first answer written): the crash handlers
+    # and the stall watchdog, the boot lines (in C, as the master writes
+    # them), and after a SIGHUP the old generation to reap.
+    def solo_started
+      $rusp_solo_pending = false
+      LeanMaster.rusp_lm_solo_arm(@lfd, $rusp_solo_stall_ms, $rusp_log_level, $rusp_log_json ? 1 : 0)
+      old = ENV["RUSP_OLD_PIDS"].to_s
+      ENV.delete("RUSP_OLD_PIDS")
+      if old.empty?
+        w = Rusp.secret_warning
+        LeanMaster.rusp_lm_log(1, w) unless w.empty?
+        LeanMaster.rusp_lm_log(1, $rusp_solo_boot_line)
+      else
+        # (the old generation drains already; reaped by solo_tick)
+        old.split(",").each { |pid| LeanMaster.rusp_lm_solo_old(pid.to_i) }
+        LeanMaster.rusp_lm_log(1, "reloaded; the previous process (#{old}) drains")
+      end
+    end
 
     #: (Integer) -> void
     def solo_tick(now)
