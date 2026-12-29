@@ -254,7 +254,7 @@ class LeanMasterTest < Minitest::Test
       assert_equal ["200", '{"id":"42","name":"User 42"}'], get(port, "/users/42")
       w = watchdog(pid)
       rss = `ps -o rss= -p #{w}`.to_i
-      assert_operator rss, :<, 1536, "the watchdog is small (#{rss} KB)"
+      assert_operator rss, :<, 2048, "the watchdog is small (#{rss} KB): an empty process"
       assert_match(/\[rusp #{pid}\] Rusp .* listening on/, File.read(log))
       Process.kill("TERM", pid)
       _, st = Timeout.timeout(20) { Process.wait2(pid) }

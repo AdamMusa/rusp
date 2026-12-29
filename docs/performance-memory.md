@@ -1114,6 +1114,92 @@ min 8.0), Rust 7.8 ms (p25 6.1, min 5.0). The scoreboard's startup row:
 11.6 / 18.7 ms against Rust's 8.2 / 7.8; idle 3.3 / 3.4 MB (Rust 2.8);
 15 s after the load 1.3 / 1.3 MB (Rust 4.6 / 4.1).
 
+### 17. Solo: one process until the master's work begins; what hello compiles in
+
+**Solo** (`RUSP_SOLO`, lib/rusp/server/lean_master.rb). A lean-master
+release build of an app with no database and no WebSockets (`rusp build`
+passes `-DRUSP_SOLO_BUILD=1`) no longer forks at start: the constructor
+returns, the original process boots and serves, and it is its own
+supervisor until the master has work. Each hand-over runs the program
+again by exec in the same process, on the same listening socket, so the pid
+a process manager watches stays the server's and the kernel queues
+connections meanwhile:
+
+* more load than one worker serves (16 connections, a loop saturated twice
+  or busy four times in a row, as the master's on-demand rules): a fork
+  keeps serving and drains what the process held, the process runs the
+  program under the master, which grows workers;
+* SIGHUP: the same, the new binary checked first, solo again;
+* `RUSP_WORKER0_IDLE_S` of quiet: the master alone (its first child hands
+  off and stops at once);
+* a fatal signal, a loop that has not turned for `RUSP_WORKER_STALL_MS` (an
+  interval timer armed while the loop works, off while it idles), an
+  exception out of the loop: the program under the master;
+* what no handler catches (SIGKILL, the OOM killer): a watchdog, a process
+  forked at the first quiet moment after the first answers (or a quarter
+  second into a busy start) and exec'd at once, whose constructor only
+  waits, in C, on a socket the server keeps across its execs, runs the
+  program again, solo, in its own process on the same socket. None under systemd or as a container's PID 1, whose
+  runtime restarts the process (`RUSP_SOLO_WATCHDOG`).
+
+The crash handlers, the boot lines (written in C, as the master writes
+them: Logging's first line loads the time zone's file) and the watchdog
+come after the first pass's answers are out. At the first quiet moment
+after the first requests the text the boot ran through is released
+(`rusp_text_release`, one thread, the event loop only by then).
+
+A race the solo idle hand-over exposed: the master checked its first
+child's exit status before reading its hand-off, so a first child that
+handed off and stopped at once (the master starting alone) made the
+master exit with the child's status. It reads what was sent first now.
+
+Measured with interleaved rounds under bench/lock.sh (load average 10-30;
+"to the first answer": the server tree's own counters read by the client
+the moment the first 200 arrives):
+
+| | to the first answer: CPU, cycles | idle RSS (median, min) | idle footprint |
+|---|--:|--:|--:|
+| Rusp alpha4-final (lean master) | 7.3 ms, 21.1 M | 5.48 MB, 4.53 | 3.72 MB |
+| Rusp, `RUSP_SOLO=0` | 7.1-7.3 ms, 20.4-22.2 M | 6.16 MB, 4.05 | 3.45 MB |
+| Rusp solo, no watchdog | 5.8-6.9 ms, 16.3-20.0 M | 1.89 MB, 1.52 | 2.05 MB |
+| Rusp solo + watchdog | 5.8-7.0 ms, 16.3-19.9 M | 3.33 MB, 1.66 | 3.16 MB |
+| Rust (actix) | 5.8-6.7 ms, 15.7-18.4 M | 2.41-4.41 MB, 2.16 | 2.75-2.80 MB |
+| C | 4.8-5.2 ms, 13.3-14.7 M | 0.80 MB | 1.47 MB |
+
+Rust's idle RSS moves between 2.2 and 4.4 MB from round to round with
+how much of it the machine has compressed, ours with it; footprints are
+steadier. The watchdog costs ~0.85 MB RSS and ~1.15 MB footprint, an
+exec'd image or a plain fork of the server alike: what any macOS process
+costs (`/bin/sleep`: 0.96 MB RSS, 1.0 MB footprint; a C program that only
+reads: 1.5 MB, 1.1 MB), dyld's and libSystem's own pages. The exec'd one
+keeps no copy-on-write share of the server's memory. SIGKILL of the solo process with 8
+keep-alive clients sending requests: served again in 6.6-7.0 ms, the 8
+requests in flight on the dead process lost (worker 0 killed under the
+master: 6.5-9.3 ms, 8 lost).
+
+Where a solo start's instructions go (marks reading the process's own
+counters, one build): ~20 M before any initializer of the program (exec,
+dyld, libSystem: the same for any program spawned the same way), 0.37 M
+of constructors, 0.93 M in Spinel's `main` before the program's first
+line, 0.25 M for rusp/support/environment, ~0.8 M for the rest of the
+framework's and the app's top-level code and routes, 0.25 M for
+`App#boot!`, 0.17 M (0.45-0.77 M cycles: socket, bind, listen) to open the
+listener, 0.12 M to the event loop, 0.4 M for the first request.
+
+**What hello compiles in.** Release builds leave out, where no file of
+the program names them (`part_used?` in cli/rusp.rb; `RUSP_<name>=1`
+keeps one): parked requests for an app with no database and no park point
+(`RUSP_COROUTINES`), live views (`RUSP_LIVE`), turbo streams
+(`RUSP_TURBO`), redirect routes (`RUSP_REDIRECTS`), and the multi-line
+request log unless it is configured (`RUSP_REQUEST_LOG`; `RUSP_LOG=1` then
+logs one line per request). hello: 2.81 MB (alpha4-final 2.77) to 2.61
+MB, 2.64 MB with solo's code; rust-actix is 2.71 MB, alpha3's hello 2.44.
+What is left of the growth since alpha3 is mostly the lean master
+(~45 KB, C and the Ruby hand-off) and the elastic workers' connection
+sharing (~40 KB), and Spinel's `-falign-functions=64 -falign-loops=64`
+pads every function: compiled without them hello is 83 KB smaller (a
+flag `--cc` cannot override, as Spinel's own flags come after it).
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the

@@ -897,9 +897,10 @@ module Rusp
       /* ---- solo's watchdog ----
          What no signal handler can catch -- a SIGKILL, the kernel's OOM
          kill -- leaves a solo process nothing to restart it. So it is
-         watched from outside, by a fork made at the first quiet moment after
-         the first answers (off the way to them), which stays in C and only
-         waits: its resident
+         watched from outside, by a process forked at the first quiet moment
+         after the first answers (off the way to them) and exec'd at once,
+         whose constructor only waits, in C, before the runtime starts: its
+         resident
          set is the few pages it touches. It holds the other end of a
          socket the server keeps across its execs, and the listening
          socket; a 'Q' means the server stops (or hands over to the master,
@@ -959,7 +960,15 @@ module Rusp
           for (int fd = 3; fd <= (int)maxfd + 2; fd++) if (fd != (int)lfd && fd != ws[1]) close(fd);
           for (int fd = 200; fd < 216; fd++) if (fd != ws[1] && fd != (int)lfd) close(fd);
           close(ws[0]);
-          lm_watchdog(ws[1], (int)lfd);
+          /* exec'd at once: a fresh image (no copied page tables, no
+             copy-on-write share of the server's heap) whose constructor runs
+             lm_watchdog before the runtime starts (rusp_lm_start) */
+          char v[64];
+          snprintf(v, sizeof v, "%d:%d", ws[1], (int)lfd);
+          setenv("RUSP_LM_WATCHDOG_RUN", v, 1);
+          lm_solo_path();
+          execv(lm_solo_bin, lm_argv);
+          lm_watchdog(ws[1], (int)lfd); /* (the exec failed: wait here, a larger process) */
         }
         close(ws[1]);
         lm_wd_fd = ws[0];
@@ -1280,6 +1289,17 @@ module Rusp
         (void)envp;
       #endif
         if (argc != 1) return; /* a command (routes, db:..., --check): no server */
+        /* a solo server's watchdog (rusp_lm_watchdog_start): only the wait */
+        const char *wr = getenv("RUSP_LM_WATCHDOG_RUN");
+        if (wr) {
+          int cfd = atoi(wr), wlfd = -1;
+          const char *colon = strchr(wr, ':');
+          if (colon) wlfd = atoi(colon + 1);
+          unsetenv("RUSP_LM_WATCHDOG_RUN");
+          lm_argv0 = argv[0];
+          lm_argv = argv;
+          lm_watchdog(cfd, wlfd);
+        }
         const char *v = getenv("RUSP_LEAN_MASTER");
         if (v && strcmp(v, "0") == 0) return;
         v = getenv("RUSP_WORKERS");
