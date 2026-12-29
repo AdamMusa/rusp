@@ -31,7 +31,7 @@ module Rusp
     # the runner reports itself once something starts it)
     if defined?(RUNNER_HOOKS)
       RUNNER_HOOKS << proc { Telemetry.runner_tick }
-      $rusp_runner_quiet_hooks += 1
+      $rusp_runner_quiet_hooks = $rusp_runner_quiet_hooks.to_i + 1
     end
   end
 end
