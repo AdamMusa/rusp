@@ -49,7 +49,8 @@ class LeanMasterTest < Minitest::Test
     log = File.join(DIR, "server-#{port}.log")
     # (the master's own behaviour: RUSP_SOLO=0; the solo tests below set it to 1)
     pid = Process.spawn({ "PORT" => port.to_s, "SECRET_KEY_BASE" => "e" * 64, "RUSP_ELASTIC_LOG" => "1", "RUSP_SOLO" => "0" }.merge(env),
-                        [BIN, BIN], out: log, err: log, chdir: DIR)
+                        [BIN, BIN], out: log, err: log, chdir: DIR, pgroup: true)
+    (@groups ||= []) << pid # (teardown: whatever of it is left -- a solo server's watchdog)
     Timeout.timeout(30) do
       begin
         TCPSocket.new("127.0.0.1", port).close
@@ -59,6 +60,10 @@ class LeanMasterTest < Minitest::Test
       end
     end
     [pid, log]
+  end
+
+  def teardown
+    (@groups || []).each { |g| Process.kill("KILL", -g) rescue nil }
   end
 
   def stop(pid)
@@ -236,17 +241,26 @@ class LeanMasterTest < Minitest::Test
     start(port, { "RUSP_SOLO" => "1" }.merge(env))
   end
 
+  # A solo server's watchdog: its one child while it serves alone, small.
+  def watchdog(pid)
+    Timeout.timeout(10) { sleep 0.02 until kids(pid).size == 1 }
+    kids(pid).first
+  end
+
   def test_solo_one_process_serves_and_stops
     port = BASE + 8
     pid, log = solo_start(port)
     begin
       assert_equal ["200", '{"id":"42","name":"User 42"}'], get(port, "/users/42")
-      assert_empty kids(pid), "one process"
+      w = watchdog(pid)
+      rss = `ps -o rss= -p #{w}`.to_i
+      assert_operator rss, :<, 1536, "the watchdog is small (#{rss} KB)"
       assert_match(/\[rusp #{pid}\] Rusp .* listening on/, File.read(log))
       Process.kill("TERM", pid)
       _, st = Timeout.timeout(20) { Process.wait2(pid) }
       assert st.success?, "it exits 0"
       assert_match(/shut down cleanly/, File.read(log))
+      Timeout.timeout(5) { sleep 0.05 while (Process.kill(0, w) rescue false) && `ps -o stat= -p #{w}`.strip !~ /Z/ }
     ensure
       Process.kill("KILL", pid) rescue nil
     end
@@ -278,7 +292,7 @@ class LeanMasterTest < Minitest::Test
       Process.kill("HUP", pid)
       Timeout.timeout(60) { sleep 0.2 until File.read(log).include?("reloaded; the previous process") }
       assert_equal "200", get(port)[0]
-      Timeout.timeout(20) { sleep 0.2 until kids(pid).empty? } # (the old generation drained and was reaped)
+      Timeout.timeout(20) { sleep 0.2 until kids(pid).size == 1 } # (the old generation drained and was reaped; the watchdog stays)
       Process.kill("TERM", pid)
       _, st = Timeout.timeout(20) { Process.wait2(pid) }
       assert st.success?
@@ -315,8 +329,7 @@ class LeanMasterTest < Minitest::Test
       rescue Timeout::Error
         flunk "no quiet hand-over in 20 s (kids #{kids(pid).inspect}):\n#{File.read(log)}\n#{`sample #{pid} 1 2>/dev/null`[0, 4000]}"
       end
-      sleep 0.3
-      assert_empty kids(pid)
+      Timeout.timeout(10) { sleep 0.05 until kids(pid).empty? } # (the master supervises: the watchdog left)
       st, body = Timeout.timeout(10) { get(port, "/json") }
       assert_equal "200", st, "the next request forks worker 0, which serves it"
       assert_equal '{"message":"Hello, World!"}', body
@@ -345,6 +358,37 @@ class LeanMasterTest < Minitest::Test
       Timeout.timeout(15) { Process.wait(pid) }
     ensure
       stop(pid) rescue nil
+    end
+  end
+
+  def test_solo_killed_with_sigkill_its_watchdog_serves
+    port = BASE + 14
+    pid, log = solo_start(port, "RUSP_WORKER0_IDLE_S" => "0")
+    begin
+      assert_equal "200", get(port)[0]
+      w = watchdog(pid)
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      st = Timeout.timeout(10) do
+        loop do
+          r = begin
+            get(port, "/json")[0]
+          rescue SystemCallError, NoMethodError
+            nil
+          end
+          break r if r
+          sleep 0.002
+        end
+      end
+      ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000
+      assert_equal "200", st
+      assert_operator ms, :<, 2000, "served again in #{ms.round(1)} ms"
+      assert_match(/solo: the process was killed; its watchdog serves under the master/, File.read(log))
+      assert_equal 1, kids(w).size, "the watchdog is the master now, with worker 0"
+      pid = w
+    ensure
+      stop(pid)
     end
   end
 end

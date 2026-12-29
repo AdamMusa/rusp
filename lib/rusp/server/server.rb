@@ -28,6 +28,8 @@ $rusp_solo_retire_s = 0
 $rusp_solo_recycle_kb = 0
 $rusp_solo_recycle_s = 0
 $rusp_solo_settle = false # (solo_settle: once, at the first quiet moment)
+$rusp_solo_watch = false # (its watchdog not forked yet: tick)
+$rusp_solo_text = false # (solo_settle drops the boot's text pages: RUSP_TEXT_RELEASE=0 keeps them)
 $rusp_solo_pending = false # (solo_started: after the loop's first pass)
 $rusp_solo_stall_ms = 0
 $rusp_solo_boot_line = ""
@@ -906,10 +908,10 @@ module Rusp
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
         park_pass(now) if RUSP_COROUTINES && @park_n > 0
-        solo_started if RUSP_LEAN_MASTER && $rusp_solo_pending
         route_drain if RUSP_LIVE && !@route_q.empty?
         uncork if !@corked.empty? || (RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0)
         pass_release(false, false) if @passed_head < @passed_fd.size
+        solo_started if RUSP_LEAN_MASTER && $rusp_solo_pending # (the pass's answers are out)
         if @el_gated && now >= @el_gate_next
           # (every 2 ms at most: under load a pass takes microseconds, and
           # a poll and a board read on each one cost the busy loop)
@@ -1764,6 +1766,13 @@ module Rusp
         # (after the first requests, or a second of nothing: never on the way to the first answer)
         solo_settle if @idle_waits > 0 && @conns.size == 0 && (@solo_served || now - @solo_boot_ms >= 1000)
       end
+      # The watchdog, for what no handler catches (a SIGKILL, the OOM
+      # killer): forked once the boot's text went (it inherits less), or a
+      # quarter second into a start that is busy from the first request.
+      if RUSP_LEAN_MASTER && $rusp_solo_watch && !$rusp_solo_pending && (!$rusp_solo_settle || now - @solo_boot_ms >= 250)
+        $rusp_solo_watch = false
+        LeanMaster.rusp_lm_watchdog_start(@lfd, @by_fd.size)
+      end
       if @accepting && Rusp.stopping? && @drain_at == 0
         @drain_at = now + @cfg.drain_delay_ms
         if @cfg.drain_delay_ms > 0
@@ -2127,14 +2136,14 @@ module Rusp
       end
     end
 
-    # The first quiet moment after the boot: the text pages the boot ran
-    # through (most of the binary, run once) are dropped from the resident
-    # set; what the requests run faults back in (Native.rusp_text_release).
-    # One process alone, before any other thread: RUSP_TEXT_RELEASE=0 keeps
-    # them.
+    # The first quiet moment after the first requests: the text pages the
+    # boot ran through (most of the binary, run once) are dropped from the
+    # resident set; what the requests run faults back in
+    # (Native.rusp_text_release). One process alone, before any other
+    # thread: RUSP_TEXT_RELEASE=0 keeps them.
     def solo_settle
       $rusp_solo_settle = false
-      Native.rusp_text_release if Native.rusp_text_open == 1
+      Native.rusp_text_release if $rusp_solo_text && Native.rusp_text_open == 1
     end
 
     #: (Integer, Integer) -> void

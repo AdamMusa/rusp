@@ -321,7 +321,7 @@ module Rusp
       }
       static char **lm_argv;
       /* solo (below): how the program ran before this exec, if it was a solo process (RUSP_LM_FROM) */
-      enum { SOLO_GROW = 1, SOLO_RELOAD = 2, SOLO_IDLE = 3, SOLO_CRASH = 4, SOLO_FRESH = 5, SOLO_LEAN = 6 };
+      enum { SOLO_GROW = 1, SOLO_RELOAD = 2, SOLO_IDLE = 3, SOLO_CRASH = 4, SOLO_FRESH = 5, SOLO_LEAN = 6, SOLO_KILLED = 7 };
       static int lm_from_mode, lm_from_sig;
       static int lm_idle_start; /* (the first child hands off and stops: the master starts alone) */
       /* It could not take this program (telemetry on, ...): run it again
@@ -759,6 +759,8 @@ module Rusp
       #define RUSP_SOLO_BUILD 0
       #endif
       static int lm_solo_lfd = -1;
+      static int lm_wd_fd = -1; /* (solo's watchdog, below) */
+      static void lm_watchdog_quit(void);
       static intptr_t lm_solo_stall_ms, lm_solo_armed_at;
       static int lm_solo_alarm_on;
       static char lm_solo_bin[4096];
@@ -799,7 +801,7 @@ module Rusp
         char **out = calloc(n + 8, sizeof *out);
         if (!out) return NULL;
         size_t k = 0;
-        static const char *drop[] = { "RUSP_LISTEN_FD=", "RUSP_OLD_PIDS=", "RUSP_LM_FROM=", "RUSP_LM_NOSOLO=" };
+        static const char *drop[] = { "RUSP_LISTEN_FD=", "RUSP_OLD_PIDS=", "RUSP_LM_FROM=", "RUSP_LM_NOSOLO=", "RUSP_LM_WATCHDOG=" };
         for (size_t i = 0; i < n; i++) {
           int skip = 0;
           for (size_t d = 0; d < sizeof drop / sizeof drop[0]; d++) if (strncmp(env[i], drop[d], strlen(drop[d])) == 0) skip = 1;
@@ -812,6 +814,9 @@ module Rusp
         else if (mode == SOLO_IDLE) out[k++] = "RUSP_LM_FROM=idle";
         else if (mode == SOLO_CRASH) out[k++] = lm_solo_crash_var;
         else if (mode == SOLO_LEAN) out[k++] = "RUSP_LM_FROM=lean";
+        else if (mode == SOLO_KILLED) out[k++] = "RUSP_LM_FROM=killed";
+        /* (solo again: the watchdog goes on watching this process) */
+        if ((mode == SOLO_RELOAD || mode == SOLO_FRESH) && lm_wd_fd >= 0) { snprintf(v, sizeof v, "RUSP_LM_WATCHDOG=%d", lm_wd_fd); out[k++] = strdup(v); }
         out[k] = NULL;
         return out;
       }
@@ -825,6 +830,9 @@ module Rusp
         for (int i = 0; i < LM_SOLO_NSIGS; i++) { sigaction(lm_solo_sigs[i], &ign, NULL); sigaction(lm_solo_sigs[i], &dfl, NULL); }
         int fl = fcntl(lm_solo_lfd, F_GETFD);
         if (fl >= 0) fcntl(lm_solo_lfd, F_SETFD, fl & ~FD_CLOEXEC);
+        int again = 0; /* (the program solo again: the watchdog stays) */
+        for (char **e = env; *e; e++) if (strncmp(*e, "RUSP_LM_WATCHDOG=", 17) == 0) again = 1;
+        if (!again) lm_watchdog_quit();
         /* TERM, INT and HUP stay blocked across it: the new program's handlers take them */
         sigset_t held; sigemptyset(&held);
         sigaddset(&held, SIGTERM); sigaddset(&held, SIGINT); sigaddset(&held, SIGHUP);
@@ -885,6 +893,86 @@ module Rusp
         al.sa_handler = lm_solo_alarm; al.sa_flags = SA_RESTART;
         sigaction(SIGALRM, &al, NULL);
       }
+
+      /* ---- solo's watchdog ----
+         What no signal handler can catch -- a SIGKILL, the kernel's OOM
+         kill -- leaves a solo process nothing to restart it. So it is
+         watched from outside, by a fork made at the first quiet moment after
+         the first answers (off the way to them), which stays in C and only
+         waits: its resident
+         set is the few pages it touches. It holds the other end of a
+         socket the server keeps across its execs, and the listening
+         socket; a 'Q' means the server stops (or hands over to the master,
+         which supervises from then on) and the watchdog exits; an end of
+         file means the server died without a word, and the watchdog runs
+         the program in its own process, under the master, on the same
+         socket -- the kernel queued the connections meanwhile. */
+      static void lm_watchdog(int fd, int lfd) {
+        signal(SIGHUP, SIG_IGN); /* (a reload is the server's) */
+        signal(SIGPIPE, SIG_IGN);
+        pid_t server = getppid();
+        for (;;) {
+          char b = 0;
+          char cbuf[CMSG_SPACE(sizeof(int))];
+          struct iovec io = { &b, 1 };
+          struct msghdr mh; memset(&mh, 0, sizeof mh);
+          mh.msg_iov = &io; mh.msg_iovlen = 1; mh.msg_control = cbuf; mh.msg_controllen = sizeof cbuf;
+          ssize_t n = recvmsg(fd, &mh, 0);
+          if (n < 0) { if (errno == EINTR) continue; _exit(1); }
+          if (n == 0) break;
+          for (struct cmsghdr *c = CMSG_FIRSTHDR(&mh); c; c = CMSG_NXTHDR(&mh, c)) {
+            if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS) continue;
+            int got; memcpy(&got, CMSG_DATA(c), sizeof got);
+            if (lfd >= 0 && lfd != got) close(lfd);
+            lfd = got;
+          }
+          if (b == 'Q') _exit(0);
+        }
+        if (lfd < 0) _exit(0);
+        lm_solo_say("rusp: the solo process (pid ", (int)server, ") is gone; serving under the master in this one");
+        lm_solo_lfd = lfd;
+        lm_wd_fd = -1;
+        close(fd);
+        lm_solo_path();
+        char **env = lm_solo_env(SOLO_KILLED, 0);
+        if (env) lm_solo_exec(env);
+        _exit(1);
+      }
+      /* The server's side, after its first pass: the watchdog forked, with
+         the listening socket and nothing else (maxfd: above every descriptor
+         the server holds). Not again once it has one (a SIGHUP keeps it). */
+      intptr_t rusp_lm_watchdog_start(intptr_t lfd, intptr_t maxfd) {
+        if (lm_wd_fd >= 0) return 0;
+        int ws[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, ws) != 0) return -1;
+        for (int k = 0; k < 2; k++) { int hi = fcntl(ws[k], F_DUPFD, 200); if (hi >= 0) { close(ws[k]); ws[k] = hi; } }
+        fcntl(ws[0], F_SETFD, 0); /* (the server's end stays across its own execs) */
+        fflush(stderr);
+        pid_t wd = fork();
+        if (wd < 0) { close(ws[0]); close(ws[1]); return -1; }
+        if (wd == 0) {
+          struct itimerval z; memset(&z, 0, sizeof z); setitimer(ITIMER_REAL, &z, NULL);
+          int sigs[] = { SIGTERM, SIGINT, SIGALRM, SIGCHLD, SIGUSR1, SIGUSR2, SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP };
+          for (size_t i = 0; i < sizeof sigs / sizeof sigs[0]; i++) signal(sigs[i], SIG_DFL);
+          sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, NULL);
+          for (int fd = 3; fd <= (int)maxfd + 2; fd++) if (fd != (int)lfd && fd != ws[1]) close(fd);
+          for (int fd = 200; fd < 216; fd++) if (fd != ws[1] && fd != (int)lfd) close(fd);
+          close(ws[0]);
+          lm_watchdog(ws[1], (int)lfd);
+        }
+        close(ws[1]);
+        lm_wd_fd = ws[0];
+        return wd;
+      }
+      /* The watchdog's job ends (a stop, or the master from now on); async-signal-safe. */
+      static void lm_watchdog_quit(void) {
+        if (lm_wd_fd < 0) return;
+        char q = 'Q';
+        ssize_t w = write(lm_wd_fd, &q, 1); (void)w;
+        close(lm_wd_fd);
+        lm_wd_fd = -1;
+      }
+      intptr_t rusp_lm_watchdog_quit(void) { lm_watchdog_quit(); return 0; }
 
       /* ---- the program's side of solo ---- */
       intptr_t rusp_lm_solo_arm(intptr_t lfd, intptr_t stall_ms, intptr_t log_level, intptr_t log_json) {
@@ -949,6 +1037,7 @@ module Rusp
         if (k == 0) {
           close(pp[1]);
           lm_solo_disarm();
+          if (lm_wd_fd >= 0) { close(lm_wd_fd); lm_wd_fd = -1; } /* (the old generation is not watched) */
           /* on once the exec has closed the other end; a byte: it failed */
           char b; ssize_t r;
           while ((r = read(pp[0], &b, 1)) < 0 && errno == EINTR) {}
@@ -999,7 +1088,9 @@ module Rusp
           if (r < 0 && errno != EINTR) return -1;
           if (lm_sig_stop) { kill(c0, SIGTERM); lm_sig_stop = 0; lm_stop_passed = 1; }
           int st;
-          if (waitpid(c0, &st, WNOHANG) == c0) lm_mirror(st);
+          /* (what it sent is read first: a first child that hands off and
+             stops at once -- a master that starts alone -- may be gone by now) */
+          if (r <= 0 && waitpid(c0, &st, WNOHANG) == c0) lm_mirror(st);
           if (r <= 0) continue;
           char byte = 0;
           char cbuf[CMSG_SPACE(sizeof(int) * 32)];
@@ -1121,6 +1212,8 @@ module Rusp
           else if (lm_from_sig > 0) snprintf(m, sizeof m, "solo: the process crashed (signal %d); serving under the master from now on", lm_from_sig);
           else snprintf(m, sizeof m, "solo: the event loop crashed; serving under the master from now on");
           lm_log(2, m);
+        } else if (lm_from_mode == SOLO_KILLED) {
+          lm_log(2, "solo: the process was killed; its watchdog serves under the master from now on");
         } else if (lm_from_mode == SOLO_IDLE) {
           if (lm_verbose) lm_log(1, "solo: the master alone");
         } else {
@@ -1207,16 +1300,20 @@ module Rusp
           else if (strcmp(v, "idle") == 0) lm_from_mode = SOLO_IDLE;
           else if (strncmp(v, "crash:", 6) == 0) { lm_from_mode = SOLO_CRASH; lm_from_sig = atoi(v + 6); }
           else if (strcmp(v, "lean") == 0) lm_from_mode = SOLO_LEAN;
+          else if (strcmp(v, "killed") == 0) lm_from_mode = SOLO_KILLED;
           unsetenv("RUSP_LM_FROM");
         }
         lm_idle_start = lm_from_mode == SOLO_IDLE;
       #if RUSP_SOLO_BUILD
         v = getenv("RUSP_SOLO");
         if (lm_from_mode == 0 && !(v && strcmp(v, "0") == 0)) {
-          /* solo: no fork; the program serves here (Supervisor#lean_solo) */
+          /* solo: the program serves here (Supervisor#lean_solo), watched */
           rusp_lm_role_v = R_SOLO;
           rusp_lm_idx_v = 0;
           if (!getenv("SPINEL_WORKERS")) setenv("SPINEL_WORKERS", "1", 1);
+          /* (solo again after a SIGHUP: the watchdog goes on watching) */
+          const char *w = getenv("RUSP_LM_WATCHDOG");
+          if (w) { lm_wd_fd = atoi(w); unsetenv("RUSP_LM_WATCHDOG"); }
           return;
         }
       #endif
@@ -1317,6 +1414,8 @@ module Rusp
       intptr_t rusp_lm_solo_old(intptr_t pid) { (void)pid; return 0; }
       intptr_t rusp_lm_solo_reap(void) { return 0; }
       intptr_t rusp_lm_idle(void) { return 0; }
+      intptr_t rusp_lm_watchdog_start(intptr_t lfd, intptr_t maxfd) { (void)lfd; (void)maxfd; return 0; }
+      intptr_t rusp_lm_watchdog_quit(void) { return 0; }
       #endif
     C
     ffi_func :rusp_lm_role, [], :long
@@ -1331,6 +1430,8 @@ module Rusp
     ffi_func :rusp_lm_solo_old, [:long], :long
     ffi_func :rusp_lm_solo_reap, [], :long
     ffi_func :rusp_lm_idle, [], :long
+    ffi_func :rusp_lm_watchdog_start, [:long, :long], :long
+    ffi_func :rusp_lm_watchdog_quit, [], :long
 
     BOOT = 0
     WORKER = 1 # a worker, or the job runner (Supervisor::JOBS_IDX)
@@ -1487,7 +1588,14 @@ module Rusp
       $rusp_solo_retire_s = on_demand ? cfg.worker0_idle_s : 0
       $rusp_solo_recycle_kb = cfg.recycle_mb * 1024
       $rusp_solo_recycle_s = cfg.recycle_idle_s
-      $rusp_solo_settle = ENV["RUSP_TEXT_RELEASE"] != "0"
+      $rusp_solo_settle = true
+      # (a process manager that restarts it -- systemd, which sets
+      # INVOCATION_ID, or a container's runtime when it is PID 1 -- needs no
+      # watchdog beside it; RUSP_SOLO_WATCHDOG=1/0 decides)
+      wd = ENV["RUSP_SOLO_WATCHDOG"].to_s
+      managed = !ENV["INVOCATION_ID"].to_s.empty? || Native.rusp_getpid == 1
+      $rusp_solo_watch = wd == "1" || (wd != "0" && !managed)
+      $rusp_solo_text = ENV["RUSP_TEXT_RELEASE"] != "0"
       $rusp_hub_slot = 0
       $rusp_solo_stall_ms = Supervision.env_i("RUSP_WORKER_STALL_MS", 10_000)
       $rusp_solo_boot_line = Rusp.boot_line(cfg)
@@ -1511,6 +1619,7 @@ module Rusp
         Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
         exit!(1)
       end
+      LeanMaster.rusp_lm_watchdog_quit
       LeanMaster.rusp_lm_log(1, "shut down cleanly")
       exit!(0)
     end
