@@ -63,6 +63,18 @@ module Rusp
       @performed = true
     end
 
+    # ActionController::Base.helpers: the view helpers outside a request
+    # (helpers.tag, Rusp's tag builder).
+    class HelperProxy
+      def tag
+        Rusp::TAG_BUILDER
+      end
+    end
+
+    def self.helpers
+      HelperProxy.new
+    end
+
     # main_app.new_session_url(...): the app's route helpers are the
     # controller's own.
     def main_app

@@ -336,7 +336,12 @@ module RuspCLI
         src = File.read(f)
         blocks = lower_controller_blocks(src, cb_key(f)) # a concern's callbacks given as blocks
         blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
-        blocks = lower_mattr(blocks) if blocks.match?(/^\s*(mattr|cattr)_(accessor|reader|writer)\b/)
+        blocks = lower_mattr(blocks) if blocks.match?(/^\s*(thread_)?(mattr|cattr)_(accessor|reader|writer)\b/)
+        blocks = lower_hash_keys(blocks) if blocks.include?(".keys")
+        # (a compiled program has no source locations; an identity Hash keyed by
+        # classes or symbols is the equality Hash)
+        blocks = blocks.gsub(/\.instance_method\(([^()]*)\)\.source_location\b/, " && nil") if blocks.include?(".source_location")
+        blocks = blocks.gsub(/\.compare_by_identity\b/, "") if blocks.include?(".compare_by_identity")
         blocks = lower_openssl(blocks) if ossl
         blocks = lower_class_settings(blocks)
         blocks = lower_guarded_requires(blocks, roots) if blocks.include?("if defined?(")
@@ -544,6 +549,32 @@ module RuspCLI
     out
   end
 
+  # `NAMES = DEFAULTS.keys.freeze` / `attr_accessor(*DEFAULTS.keys)`, where
+  # DEFAULTS is a Hash literal of the same file: the keys spelled out
+  # (`%i[a b]`), the literal list Spinel's define_method / attr loops take.
+  #: (String) -> String
+  def self.lower_hash_keys(src)
+    out = src
+    src.scan(/^([ \t]*)([A-Z][A-Z0-9_]*)\s*=\s*\{[ \t]*\n/).each do |d|
+      ind = d[0].to_s
+      const = d[1].to_s
+      start = src.index(Regexp.new("^" + ind + const + "\\s*=\\s*\\{[ \\t]*\\n"))
+      next if start.nil?
+      body_from = src.index("\n", start).to_i + 1
+      fin = src.index(Regexp.new("^" + ind + "\\}"), body_from)
+      next if fin.nil?
+      body = src[body_from...fin].to_s
+      kind = ind + "  "
+      keys = [""].first(0)
+      body.each_line { |l| (km = l.match(Regexp.new("\\A" + kind + "(\\w+):\\s"))) && keys << km[1].to_s }
+      next if keys.empty?
+      lit = "%i[#{keys.join(" ")}]"
+      out = out.gsub(Regexp.new("\\b" + const + "\\.keys(?:\\.freeze)?\\b")) { lit + ".freeze" }
+      out = out.gsub(Regexp.new("attr_accessor\\(\\*" + Regexp.escape(lit) + "\\.freeze\\)")) { "attr_accessor(" + keys.map { |k| ":" + k }.join(", ") + ")" }
+    end
+    out
+  end
+
   # A method that defines methods from text: `def self.add(name)` whose body
   # is `class_eval <<-RUBY ... #{name} ... RUBY`, run at boot for each value
   # the program passes it. Spinel compiles a string class_eval only in a
@@ -720,7 +751,7 @@ module RuspCLI
     out = +""
     src.each_line do |raw|
       code = gen_strip_comment(raw.chomp)
-      m = code.match(/\A(\s*)(mattr|cattr)_(accessor|reader|writer)\s*\(?\s*(.*?)\)?\s*\z/)
+      m = code.match(/\A(\s*)(?:thread_)?(mattr|cattr)_(accessor|reader|writer)\s*\(?\s*(.*?)\)?\s*\z/)
       if m.nil? || code.include?(" do") || code.include?("{")
         out << raw
         next

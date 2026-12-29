@@ -2059,6 +2059,11 @@ module RuspCLI
     # (the framework the provided API stands for loads erb: a gem written for
     # it uses ERB::Util without requiring it)
     lines << "require \"erb\"\n" if gems_rails_provided?(found) && gem_files.any? { |f| File.read(f).match?(/\bERB(?:::|\.)/) }
+    lines << "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/erb_util").dump}\n" if gems_rails_provided?(found) && gem_files.any? { |f| File.read(f).include?("ERB::Util.json_escape") }
+    # (a single-file app has no database: a gem's while_preventing_writes just runs its block)
+    if gems_rails_provided?(found) && !File.exist?(File.join(root, "config/routes.rb")) && gem_files.any? { |f| File.read(f).include?("while_preventing_writes") }
+      lines << "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/no_db_writes").dump}\n"
+    end
     found.each do |g|
       r = gems_autorequire(g)
       lines << "require #{r.dump}\n" unless r.empty?
