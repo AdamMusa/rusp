@@ -495,8 +495,10 @@ class RailsCommandsTest < Minitest::Test
   # development commands run the Fluxpinel beside it, each with its own
   # cache of the framework's C.
   def test_z_an_explicit_spinel_wins_for_every_stage
-    real = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s
-    skip "no Spinel (cli/config.rb)" unless File.executable?(real)
+    # (the Spinel the suite runs with, whose revision its apps are locked to; else cli/config.rb's)
+    real = ENV["SPINEL"].to_s
+    real = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s if real.empty?
+    skip "no Spinel (SPINEL, cli/config.rb)" unless File.executable?(real)
     fakes = %w[a b].map do |n|
       dir = File.join(WORK, "spinel-#{n}")
       FileUtils.mkdir_p(File.join(dir, "bin"))
