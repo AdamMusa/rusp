@@ -169,6 +169,17 @@ def text(html)
   CGI.unescapeHTML(html.gsub(/<(script|style)[^>]*>.*?<\/\1>/m, "").gsub(/<[^>]+>/, " ")).gsub(/\s+/, " ")
 end
 
+# The HTML a live diff carries (its strings, in order): the dashboard's
+# diff is a list of blocks (Rusp::LiveBlocks), not one slot.
+def diff_html(d)
+  case d
+  when String then d
+  when Array then d.map { |x| diff_html(x) }.join
+  when Hash then d.values.map { |x| diff_html(x) }.join
+  else ""
+  end
+end
+
 # A browser session on the dashboard: basic auth, the session cookie, the
 # CSRF token of the last page.
 class Dash
@@ -423,9 +434,9 @@ class TelemetryTest < Minitest::Test
     assert_match(/create notes up/, db)
     assert_includes db, "notes"
     assert_equal "404", get("/rusp/dashboard/nope").code
-    # Assets are embedded, fingerprinted, no CDN.
+    # Assets are embedded, fingerprinted, no CDN (the tools' one stylesheet).
     page = get("/rusp/dashboard").body
-    css = page[/href="(\/rusp\/dashboard[^"]*\.css)"/, 1]
+    css = page[/href="(\/rusp-tools-[0-9a-f]{16}\.css)"/, 1]
     assert css
     assert_equal "200", get(css, auth: false).code
     refute_match(%r{https?://}, page.gsub(%r{http://www\.w3\.org/2000/svg}, ""))
@@ -457,14 +468,22 @@ class TelemetryTest < Minitest::Test
     end
     assert confirmed
     assert first, "the component renders on subscribe"
-    # (a live view without a compiled template is one slot: its HTML is slot "0" of the diff)
-    assert_includes first["0"], "Routes"
+    # (the page's HTML as blocks: slot "0" holds the list, Rusp::LiveBlocks)
+    assert_includes diff_html(first["0"]), "Routes"
+    # Pushed by the server once a second, unasked (the browser sends no
+    # tick), and only the blocks that changed.
     hit("/ops/pid")
-    sleep 1.1
-    ws.json({ "command" => "message", "identifier" => ident, "data" => JSON.generate({ "action" => "event", "event" => "tick", "value" => {} }) })
-    m = ws.message
-    assert m && m["message"] && m["message"]["0"], "a tick re-renders"
-    refute_equal first["0"], m["message"]["0"]
+    push = nil
+    5.times do
+      m = ws.message(3)
+      next unless m && m["message"]
+      d = m["message"].is_a?(Array) ? m["message"].first : m["message"]
+      push = d if d.is_a?(Hash) && d["0"]
+      break if push
+    end
+    assert push, "the server pushes the page's changes"
+    refute_empty diff_html(push["0"])
+    assert_operator JSON.generate(push).bytesize, :<, JSON.generate(first).bytesize, "a diff of the blocks that changed, not the page"
     ws.close
     # A forged token gets nothing.
     bad = WSClient.new("/rusp/dashboard/cable")
