@@ -6,7 +6,7 @@
 #   rusp new myapp --database mysql       the rusp_mysql gem, nothing else
 #   rusp new demo                         SQLite, nothing else
 #   rusp generate scaffold Post title:string   nothing
-#   rusp generate scaffold User (has_secure_password)
+#   rusp generate scaffold Account (has_secure_password; rusp new has a User)
 #   rusp db:migrate                       Spinel with Fluxpinel
 # then rusp console (expressions, a query, bcrypt), rusp server (on PORT + 1: / and /posts fetched, a view edited and the
 # edit served), rusp build (no SQLite compiled), the binary started, /up and
@@ -127,15 +127,17 @@ if [ "${INSTALL_TEST_CRLF:-}" = "1" ]; then
   done
   grep -c "$(printf '\r')$" config/routes.rb
 fi
-step "rusp generate scaffold User email:string password_digest:string, with has_secure_password (bcrypt)"
-rusp generate scaffold User email:string password_digest:string
+# (not User: rusp new's authentication has it, and a second create_users
+# migration stops the generator, as in Rails)
+step "rusp generate scaffold Account email:string password_digest:string, with has_secure_password (bcrypt)"
+rusp generate scaffold Account email:string password_digest:string
 # (plain sh: a stock container image may have no awk)
 while IFS= read -r line; do
   printf '%s\n' "$line"
-  case "$line" in "class User < ApplicationRecord"*) echo "  has_secure_password" ;; esac
-done < app/models/user.rb > app/models/user.rb.new
-mv app/models/user.rb.new app/models/user.rb
-grep -q has_secure_password app/models/user.rb || { cat app/models/user.rb; fail "could not add has_secure_password"; }
+  case "$line" in "class Account < ApplicationRecord"*) echo "  has_secure_password" ;; esac
+done < app/models/account.rb > app/models/account.rb.new
+mv app/models/account.rb.new app/models/account.rb
+grep -q has_secure_password app/models/account.rb || { cat app/models/account.rb; fail "could not add has_secure_password"; }
 STEP="rusp db:migrate"
 step "$STEP: Spinel, the first command that runs the app"
 rusp db:migrate 2>&1 | tee "$WORK/migrate.log"
@@ -146,7 +148,7 @@ expect spinel yes
 step "rusp console (IRB on Fluxpinel: the toolchain's own irb, reline and prism, not the host Ruby's gems)"
 START=$(date +%s)
 printf '%s\n' '21 * 2' '"posts=#{Post.count}"' \
-  'u = User.create!(email: "a@example.com", password: "s3cret-pass", password_confirmation: "s3cret-pass")' \
+  'u = Account.create!(email: "a@example.com", password: "s3cret-pass", password_confirmation: "s3cret-pass")' \
   '"auth=#{!!u.authenticate("s3cret-pass")} wrong=#{!!u.authenticate("nope")}"' | rusp console > "$WORK/console.log" 2>&1 \
   || { cat "$WORK/console.log"; fail "rusp console exited with an error"; }
 cat "$WORK/console.log"
@@ -181,7 +183,7 @@ until curl -fsS "http://127.0.0.1:$DEV_PORT/posts" 2>/dev/null | grep -q Posts; 
   sleep 1
 done
 curl -fsS -o /dev/null "http://127.0.0.1:$DEV_PORT/" || { tail -100 "$WORK/dev.log"; fail "rusp server: GET /"; }
-curl -fsS "http://127.0.0.1:$DEV_PORT/users" | grep -q a@example.com || { tail -100 "$WORK/dev.log"; fail "rusp server: GET /users (the has_secure_password model)"; }
+curl -fsS "http://127.0.0.1:$DEV_PORT/accounts" | grep -q a@example.com || { tail -100 "$WORK/dev.log"; fail "rusp server: GET /accounts (the has_secure_password model)"; }
 elapsed "GET / and GET /posts from rusp server: 200" "$START"
 grep -q "^ready in " "$WORK/dev.log" || { tail -40 "$WORK/dev.log"; fail "rusp server did not say when it was ready"; }
 START=$(date +%s)
