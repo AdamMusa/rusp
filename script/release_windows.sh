@@ -2,7 +2,7 @@
 # The Windows release build (windows-x86_64), run in MSYS2's UCRT64 shell:
 # Spinel at the pin built with MinGW-w64 gcc against the UCRT (Spinel's
 # win32.mk: programs link statically, so neither spinel.exe nor an app
-# built with it needs a MinGW DLL), Fluxpinel, and SQLite, with
+# built with it needs a MinGW DLL), Fluxpinel, SQLite and rusp-lsp, with
 # toolchain-windows-x86_64.json, as on the other platforms (the rusp command
 # is the gem's Ruby). Then every .exe and .dll is checked to load only
 # Windows' own DLLs.

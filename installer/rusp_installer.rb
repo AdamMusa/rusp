@@ -110,6 +110,11 @@ module RuspInstaller
       s["key"] && s[platform] ? [s["key"].to_s, s[platform]] : nil
     end
 
+    # The prebuilt language server (rusp-lsp) for a platform, or nil.
+    def lsp(platform)
+      @data.dig("assets", "lsp", platform)
+    end
+
     # The Spinel asset of a revision (full or abbreviated) for a platform.
     def spinel_asset(rev, platform)
       (@data.dig("assets", "spinel") || {}).each do |r, by_platform|
@@ -529,7 +534,8 @@ module RuspInstaller
   # Each piece is installed when a command first needs it, or all at once by
   # `rusp check --fix`: Spinel with Fluxpinel (rusp build, server, console,
   # test, routes, db:...), the prebuilt SQLite (an app whose database is
-  # SQLite), the SQLite source (only where no prebuilt SQLite fits). A
+  # SQLite), the SQLite source (only where no prebuilt SQLite fits), the
+  # language server (rusp lsp, an app with rusp_lsp in its Gemfile). A
   # download says what it is, its size and why, shows its progress, and is
   # checked against the gem's toolchain.json before it is put in place.
   module Setup
@@ -686,6 +692,25 @@ module RuspInstaller
       raise Error, notes.last.to_s unless RuspInstaller.get(asset, from, dest, notes, version, "SQLite")
       item "ok", "SQLite: downloaded, sha256 verified (no compile)#{took}"
       true
+    end
+
+    # The prebuilt language server for this platform into dest (rusp-lsp,
+    # or rusp-lsp.exe, inside). Answers its path; nil when the toolchain
+    # lists none for this platform; raises Error when the download fails.
+    def lsp!(tc, dest, why, version, from: "", quiet: false)
+      asset = tc.lsp(RuspInstaller.platform)
+      return nil unless asset
+      bin = File.join(dest, RuspInstaller.exe("rusp-lsp"))
+      return bin if File.file?(bin)
+      private_dir(File.dirname(dest))
+      start_clock
+      announce("the language server, rusp-lsp", asset, why) unless quiet
+      notes = []
+      FileUtils.rm_rf(dest)
+      raise Error, notes.last.to_s unless RuspInstaller.get(asset, from, dest, notes, version, "rusp-lsp")
+      raise Error, "#{asset["name"]} holds no #{File.basename(bin)}" unless File.file?(bin)
+      item "ok", "rusp-lsp: downloaded, sha256 verified (no compile)#{took}" unless quiet
+      bin
     end
 
     # The SQLite source (vendor/sqlite/sqlite3.c and sqlite3.h, which the

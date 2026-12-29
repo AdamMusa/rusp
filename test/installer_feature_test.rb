@@ -13,7 +13,10 @@
 #     build: without a terminal both commands are printed; on one, the
 #     choice is offered and a source build shows its stages;
 #   - an asset that does not match the gem's checksum is refused, with a
-#     hint, and nothing half installed is left.
+#     hint, and nothing half installed is left;
+#   - `rusp lsp` downloads the prebuilt language server once (never
+#     compiles it), saying so on stderr only: its stdout is the editor's
+#     LSP channel.
 #
 #   ruby test/installer_feature_test.rb
 require "minitest/autorun"
@@ -107,7 +110,9 @@ module Inst
                                          "bin/fluxpinel" => [0o755, "#!/bin/sh\n"], "noise" => [0o644, noise.(3)]) } },
       "sqlite" => { "key" => "0123456789abcdef", PLAT => tar("sqlite-0123456789abcdef-#{PLAT}.tar.gz",
                                                              "librusp_sqlite3.a" => [0o644, noise.(4)], "nofts/librusp_sqlite3.a" => [0o644, "x"],
-                                                             "librusp_sqlite3.dylib" => [0o644, "x"], "librusp_sqlite3.so" => [0o644, "x"]) }
+                                                             "librusp_sqlite3.dylib" => [0o644, "x"], "librusp_sqlite3.so" => [0o644, "x"]) },
+      "lsp" => { PLAT => tar("rusp-lsp-#{V}-#{PLAT}.tar.gz", RuspInstaller.exe("rusp-lsp") => [0o755, "#!/bin/sh\necho \"stand-in lsp $*\"\n"],
+                             "noise" => [0o644, noise.(5)]) }
     } }
     File.write(File.join(GEM, "installer/toolchain.json"), JSON.pretty_generate(tc))
     fake_adapter_gem("rusp_pg")
@@ -296,5 +301,31 @@ class InstallerTest < Minitest::Test
     assert_match "The file is not the one this gem expects", out
     refute File.exist?(File.join(Inst.cache(h), "sqlite/librusp_sqlite3.a")), "nothing half installed"
     assert st, out
+  end
+
+  def test_f_lsp_downloads_the_prebuilt_server_once
+    h = Inst.home("f")
+    Inst::RULES["rusp-lsp-#{Inst::V}-#{Inst::PLAT}.tar.gz"] = [:partial, 1]
+    out, err, st = Open3.capture3(Inst.env(h), RbConfig.ruby, File.join(Inst::GEM, "exe/rusp"), "lsp", "--check", ".", chdir: h)
+    err = err.force_encoding("UTF-8")
+    assert st.success?, out + err
+    assert_match(/\Astand-in lsp --cli .* --home \S*#{Regexp.escape(File.basename(File.dirname(Inst::GEM)))}\/gem --version #{Inst::V} --cache \S+\/lsp --check \.\n/, out, "stdout: the server's alone")
+    assert_match(/^Downloading the language server, rusp-lsp \(\d+ KB\): the editor's language server$/, err)
+    assert_match(/rusp-lsp: .*retrying \(2\/3\)/, err)
+    assert_match "rusp-lsp: downloaded, sha256 verified (no compile)", err
+    refute_match "compiling", err
+    # the next start from the editor execs the recorded server before the command loads
+    assert File.file?(File.join(Inst.cache(h), "lsp/launch.txt"))
+    out, err, st = Open3.capture3(Inst.env(h), RbConfig.ruby, File.join(Inst::GEM, "exe/rusp"), "lsp", "--stdio", chdir: h)
+    assert st.success?, out + err
+    assert_match(/\Astand-in lsp --cli .* --version #{Inst::V} --cache \S+ --stdio\n\z/, out)
+    assert_empty err
+    # installed: the next start downloads nothing, and --build prints where it is
+    out, err, st = Open3.capture3(Inst.env(h), RbConfig.ruby, File.join(Inst::GEM, "exe/rusp"), "lsp", "--build", chdir: h)
+    assert st.success?, out + err
+    refute_match "Downloading", out + err
+    bin = out.lines.first.to_s.strip
+    assert bin.start_with?(File.join(Inst.cache(h), "lsp", "rusp-lsp-")), out
+    assert File.executable?(bin), bin
   end
 end

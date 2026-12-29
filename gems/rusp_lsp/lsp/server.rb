@@ -1,7 +1,9 @@
 # The language server: JSON-RPC 2.0 over stdin/stdout with LSP's
-# Content-Length framing, one thread. Between messages it waits on stdin
-# with a timeout, so the background analysis and the debounced rechecks
-# run without blocking a keystroke.
+# Content-Length framing, one thread. An edit is checked at once (the
+# edited file only); the other files the edit may affect wait in a queue,
+# checked one file at a time while no message is waiting, so a keystroke
+# never waits for more than one file's checks. Between messages it waits on
+# stdin with a timeout, so the background analysis runs without blocking.
 module RuspLsp
   # Reading untyped JSON values (Rusp::JSON.parse gives Hash[String, untyped]).
   module J
@@ -33,12 +35,22 @@ module RuspLsp
 
   class Server
     VERSION_NAME = "rusp-lsp"
+    # The commands of the quick fixes: create a file the client's edits
+    # can't (and apply the rest), and open a created file.
+    CMD_APPLY = "rusp.lsp.applyFix"
+    CMD_OPEN = "rusp.lsp.open"
 
-    #: (String, String, String) -> void
-    def initialize(cli, spinel, rusp_home)
+    # How long the editor stays quiet before the queued files (other files an
+    # edit may affect) are checked, in seconds: while the user types, the
+    # edited file alone is checked, at once; the rest waits for a pause.
+    QUIET = 0.2
+
+    #: (String, String, String, String) -> void
+    def initialize(cli, spinel, rusp_home, cache)
       @cli = cli
       @spinel = spinel
       @rusp_home = rusp_home
+      @cache = cache
       @buf = (+"").force_encoding("BINARY")
       @root = ""
       @index = AppIndex.new("", rusp_home)
@@ -55,10 +67,14 @@ module RuspLsp
       @pending = Text.strs # documents edited since their last check (a burst of keystrokes: one check)
       @progress_ok = false # the client takes window/workDoneProgress
       @progress_shown = false
-      @recheck_at = -1.0
+      @queue = Text.strs # files to check again once the editor is quiet (what an edit may affect)
+      @queue_at = -1.0 # when the queue may start (a burst of keystrokes: after it)
       @shutdown = false
       @seen_generation = 0
       @last_check_ms = 0.0
+      @create_ok = false # the client's workspace edits can create files (resourceOperations "create")
+      @show_ok = false # the client opens a file the server names (window/showDocument)
+      @requests = 0 # requests of ours to the client (workspace/applyEdit, window/showDocument)
       @log_path = ENV["RUSP_LSP_LOG"].to_s
       @is_app = false
     end
@@ -91,8 +107,8 @@ module RuspLsp
     #: () -> Float
     def next_timeout
       t = @analysis.timeout
-      if @recheck_at >= 0
-        r = @recheck_at - @analysis.now
+      unless @queue.empty?
+        r = @queue_at - @analysis.now
         r = 0.0 if r < 0
         t = r if t < 0 || r < t
       end
@@ -105,13 +121,13 @@ module RuspLsp
       if @analysis.poll || @analysis.generation != @seen_generation
         @seen_generation = @analysis.generation
         publish_all
+      end
+      unless @analysis.log.empty?
         @analysis.log.each { |l| log(l) }
         @analysis.log.clear
       end
-      if @recheck_at >= 0 && @analysis.now >= @recheck_at
-        @recheck_at = -1.0
-        recheck_all
-      end
+      # one queued file per turn: the loop looks at stdin between two
+      check_queued if !@queue.empty? && @analysis.now >= @queue_at
     end
 
     # One framed message from the buffer, parsed; nil when incomplete.
@@ -217,6 +233,8 @@ module RuspLsp
         respond(id, symbols(params))
       when "textDocument/codeAction"
         respond(id, code_actions(params))
+      when "workspace/executeCommand"
+        respond(id, execute_command(params))
       when "textDocument/references"
         respond(id, references(params))
       when "textDocument/prepareRename"
@@ -270,8 +288,13 @@ module RuspLsp
 
     #: (Hash[String, untyped]) -> Hash[String, untyped]
     def initialize_result(params)
-      win = J.h(J.h(params["capabilities"])["window"])
+      caps = J.h(params["capabilities"])
+      win = J.h(caps["window"])
       @progress_ok = win["workDoneProgress"] == true
+      @show_ok = J.h(win["showDocument"])["support"] == true
+      we = J.h(J.h(caps["workspace"])["workspaceEdit"])
+      ops = we["resourceOperations"]
+      @create_ok = we["documentChanges"] == true && ops.is_a?(Array) && ops.any? { |o| J.s(o) == "create" }
       root = J.s(params["rootUri"])
       root = J.s(params["rootPath"]) if root.empty?
       folders = params["workspaceFolders"]
@@ -301,6 +324,7 @@ module RuspLsp
           "documentFormattingProvider" => true,
           "semanticTokensProvider" => { "legend" => { "tokenTypes" => Features::TOKEN_TYPES.map { |x| x }, "tokenModifiers" => Features::TOKEN_MODIFIERS.map { |x| x } }, "full" => true },
           "codeActionProvider" => { "codeActionKinds" => ["quickfix"] },
+          "executeCommandProvider" => { "commands" => [CMD_APPLY, CMD_OPEN] },
           "workspace" => { "workspaceFolders" => { "supported" => true, "changeNotifications" => true } }
         },
         "serverInfo" => { "name" => VERSION_NAME, "version" => RuspLsp.version }
@@ -328,6 +352,7 @@ module RuspLsp
       @analysis.cancel
       @root = r.delete_suffix("/")
       @index = AppIndex.new(@root, @rusp_home)
+      @index.rusp_cache = @cache
       @analysis = Analysis.new(@index, @cli, @spinel, @rusp_home)
       @pure.clear
       if @ready
@@ -353,7 +378,9 @@ module RuspLsp
       @uris.each_key { |rel| @index.changed(rel) }
       t1 = @analysis.now
       log("indexed #{@root} in #{((t1 - t0) * 1000).round}ms: #{@index.models.size} models, #{@index.controllers.size} controllers, #{@index.routes.size} routes, #{@index.views.size + @index.partials.size + @index.layouts.size} templates")
-      recheck_all
+      # the open documents now, every other file in the background
+      @uris.each_key { |rel| check(rel, @index.text(rel)) }
+      recheck_later(AppIndex::SCOPE_ALL, 0.0)
       @analysis.probe_commands
       @analysis.request_all
     end
@@ -392,7 +419,8 @@ module RuspLsp
     end
 
     # An edit: its text is kept now and checked once the messages already
-    # waiting are read (a burst of keystrokes is checked once, at its end).
+    # waiting are read (a burst of keystrokes is checked once, at its end);
+    # the other files it may affect wait in the queue (recheck_later).
     #: (String, String) -> void
     def edited(uri, text)
       return unless in_app?(uri)
@@ -409,21 +437,55 @@ module RuspLsp
       @pending.clear
       list.each do |rel|
         t0 = @analysis.now
-        @index.changed(rel) unless rel.end_with?(".erb")
+        # (a template's edit changes no other file's checks until it is saved)
+        scope = rel.end_with?(".erb") ? AppIndex::SCOPE_FILE : @index.changed(rel)
         check(rel, @index.text(rel))
         @last_check_ms = (@analysis.now - t0) * 1000.0
         log("checks of #{rel} took #{@last_check_ms.round(1)}ms") if @last_check_ms > 50.0
-        # other files' diagnostics may depend on this one (a model's columns, a route)
-        @recheck_at = @analysis.now + 0.5 unless rel.end_with?(".erb")
+        recheck_later(scope, QUIET)
       end
+    end
+
+    # Queues the other files an edit may affect (scope: AppIndex::SCOPE_*):
+    # the open documents first. They are checked one at a time from delay
+    # seconds on, while no message waits (check_queued).
+    #: (String, Float) -> void
+    def recheck_later(scope, delay)
+      if scope == AppIndex::SCOPE_FILE
+        @queue_at = @analysis.now + delay unless @queue.empty? # (still typing: the queue waits)
+        return
+      end
+      files = Text.strs
+      @uris.each_key { |k| files << k }
+      if scope == AppIndex::SCOPE_VIEWS
+        @index.view_files.each { |f| files << f }
+      else
+        @index.ruby_files.each { |f| files << f }
+        @index.view_files.each { |f| files << f }
+      end
+      files << @index.routes_file
+      fresh = Text.strs
+      files.each { |f| fresh << f unless fresh.include?(f) }
+      @queue.each { |f| fresh << f unless fresh.include?(f) }
+      @queue = fresh
+      @queue_at = @analysis.now + delay
+    end
+
+    # The next queued file's checks, published.
+    #: () -> void
+    def check_queued
+      f = @queue.shift
+      return if f.nil?
+      @pure[f] = Checks.run(@index, f, @index.text(f))
+      publish(f)
     end
 
     #: (String) -> void
     def saved(uri)
       return unless in_app?(uri)
       rel = rel_of(uri)
-      @index.changed(rel)
-      @recheck_at = @analysis.now + 0.05
+      @index.refresh_files # (a file created outside the editor shows up here too)
+      recheck_later(@index.changed(rel), QUIET)
       @analysis.request(rel)
     end
 
@@ -435,17 +497,21 @@ module RuspLsp
       @versions.delete(rel)
       @pending.delete(rel)
       @index.forget_text(rel)
-      @index.changed(rel)
-      @recheck_at = @analysis.now + 0.05
+      recheck_later(@index.changed(rel), QUIET)
+      check(rel, @index.text(rel)) # (the file as it is on disk now)
     end
 
     #: (String, Integer) -> void
     def watched(uri, type)
       return unless in_app?(uri)
       rel = rel_of(uri)
-      @index.changed(rel) unless @uris.key?(rel)
-      @index.load_views if rel.start_with?("app/views/") && type != 2
-      @recheck_at = @analysis.now + 0.1
+      scope = @uris.key?(rel) ? AppIndex::SCOPE_FILE : @index.changed(rel)
+      if rel.start_with?("app/views/") && type != 2
+        @index.load_views
+        scope = AppIndex::SCOPE_ALL
+      end
+      recheck_later(scope, 0.1)
+      check(rel, @index.text(rel)) unless @uris.key?(rel) # (as it is on disk now; deleted: none)
       @analysis.request(rel) if type == 2 && !@uris.key?(rel) && (rel == "Gemfile" || rel == "Gemfile.lock")
     end
 
@@ -455,16 +521,6 @@ module RuspLsp
     def check(rel, text)
       @pure[rel] = Checks.run(@index, rel, text)
       publish(rel)
-    end
-
-    # Every app file: after a save, a rename, a model or routes change.
-    #: () -> void
-    def recheck_all
-      files = @index.ruby_files + @index.view_files
-      files << @index.routes_file unless files.include?(@index.routes_file)
-      @uris.each_key { |k| files << k unless files.include?(k) }
-      files.each { |f| @pure[f] = Checks.run(@index, f, @index.text(f)) }
-      publish_all
     end
 
     #: () -> void
@@ -621,26 +677,98 @@ module RuspLsp
       lines = Text.lines(@index.text(rel))
       @pure[rel] = Checks.run(@index, rel, @index.text(rel)) # (fixes from the files as they are now)
       diags_of(rel).each do |d|
-        next if d.fix_title.empty? || d.line > el || d.end_line < sl
-        action = { "title" => d.fix_title, "kind" => "quickfix", "diagnostics" => [diag_json_in(d, lines)], "isPreferred" => true }
-        if !d.fix_file.empty?
-          target = Text.path_to_uri(@index.abs(d.fix_file))
-          changes = [{ "kind" => "create", "uri" => target, "options" => { "ignoreIfExists" => true } }]
-          unless d.fix_file_text.empty?
-            changes << { "textDocument" => { "uri" => target, "version" => nil },
-                         "edits" => [{ "range" => J.range(0, 0, 0, 0), "newText" => d.fix_file_text }] }
+        next if d.fixes.empty? || d.line > el || d.end_line < sl
+        d.fixes.each_with_index do |f, i|
+          action = { "title" => f.title, "kind" => "quickfix", "diagnostics" => [diag_json_in(d, lines)], "isPreferred" => i == 0 }
+          if !f.create_file.empty? && !@create_ok
+            # a client that can't create files: the server writes it (CMD_APPLY)
+            action["command"] = { "title" => f.title, "command" => CMD_APPLY, "arguments" => [fix_json(rel, f)] }
+          elsif !f.create_file.empty?
+            target = Text.path_to_uri(@index.abs(f.create_file))
+            changes = [{ "kind" => "create", "uri" => target, "options" => { "ignoreIfExists" => true } }]
+            unless f.create_text.empty?
+              changes << { "textDocument" => { "uri" => target, "version" => nil },
+                           "edits" => [{ "range" => J.range(0, 0, 0, 0), "newText" => f.create_text }] }
+            end
+            edits_by_file(rel, f).each { |u, list| changes << { "textDocument" => { "uri" => u, "version" => nil }, "edits" => list } }
+            action["edit"] = { "documentChanges" => changes }
+            action["command"] = { "title" => "Open #{f.create_file}", "command" => CMD_OPEN, "arguments" => [target] } if @show_ok
+          else
+            action["edit"] = { "changes" => edits_by_file(rel, f) }
           end
-          action["edit"] = { "documentChanges" => changes }
-        elsif !d.fix_edit_file.empty?
-          target = @uris[d.fix_edit_file] || Text.path_to_uri(@index.abs(d.fix_edit_file))
-          action["edit"] = { "changes" => { target => [{ "range" => J.range(d.fix_edit_line, 0, d.fix_edit_line, 0), "newText" => d.fix_edit_text }] } }
-        else
-          range = J.range(d.line, utf16_col(lines, d.line, d.col), d.end_line, utf16_col(lines, d.end_line, d.end_col))
-          action["edit"] = { "changes" => { uri => [{ "range" => range, "newText" => d.fix_text }] } }
+          out << action
         end
-        out << action
       end
       out
+    end
+
+    # A fix's edits as LSP TextEdits, by document (columns in UTF-16 units).
+    #: (String, Fix) -> Hash[String, untyped]
+    def edits_by_file(rel, f)
+      out = { "" => [{ "range" => J.range(0, 0, 0, 0), "newText" => "" }] }
+      out.delete("")
+      f.edits.each do |e|
+        file = e.file.empty? ? rel : e.file
+        lines = Text.lines(@index.text(file))
+        u = uri_of(file)
+        list = (out[u] ||= [{ "range" => J.range(0, 0, 0, 0), "newText" => "" }].first(0))
+        list << { "range" => J.range(e.line, utf16_col(lines, e.line, e.col), e.end_line, utf16_col(lines, e.end_line, e.end_col)), "newText" => e.text }
+      end
+      out
+    end
+
+    # A fix as CMD_APPLY's argument.
+    #: (String, Fix) -> Hash[String, untyped]
+    def fix_json(rel, f)
+      { "create" => f.create_file, "text" => f.create_text, "changes" => edits_by_file(rel, f) }
+    end
+
+    # workspace/executeCommand: CMD_APPLY writes the file a fix creates (when
+    # it doesn't exist), sends the fix's other edits as workspace/applyEdit
+    # and opens the file; CMD_OPEN opens a file.
+    #: (Hash[String, untyped]) -> untyped
+    def execute_command(params)
+      cmd = J.s(params["command"])
+      args = params["arguments"]
+      arg = args.is_a?(Array) && !args.empty? ? args[0] : nil
+      if cmd == CMD_OPEN
+        show(J.s(arg))
+      elsif cmd == CMD_APPLY
+        h = J.h(arg)
+        file = J.s(h["create"])
+        target = ""
+        unless file.empty? || file.include?("..") || file.start_with?("/")
+          path = @index.abs(file)
+          unless File.exist?(path)
+            mkdirs(File.dirname(path))
+            File.write(path, J.s(h["text"]))
+          end
+          target = Text.path_to_uri(path)
+          watched(target, 1)
+        end
+        changes = J.h(h["changes"])
+        unless changes.empty?
+          @requests += 1
+          send_json({ "jsonrpc" => "2.0", "id" => "rusp-edit-#{@requests}", "method" => "workspace/applyEdit", "params" => { "label" => "Rusp", "edit" => { "changes" => changes } } })
+        end
+        show(target) unless target.empty?
+      end
+      nil
+    end
+
+    # Asks the client to open a document (window/showDocument), when it can.
+    #: (String) -> void
+    def show(uri)
+      return if uri.empty? || !@show_ok
+      @requests += 1
+      send_json({ "jsonrpc" => "2.0", "id" => "rusp-show-#{@requests}", "method" => "window/showDocument", "params" => { "uri" => uri, "takeFocus" => true } })
+    end
+
+    #: (String) -> void
+    def mkdirs(dir)
+      return if dir.empty? || Dir.exist?(dir)
+      mkdirs(File.dirname(dir))
+      Dir.mkdir(dir)
     end
 
     # ---- the rest of the protocol (lsp/features.rb) ------------------------------------

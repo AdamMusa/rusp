@@ -129,11 +129,16 @@ module RuspLsp
     attr_reader :rusp_consts #: Hash[String, bool]
     attr_reader :app_consts #: Hash[String, String]
     attr_reader :rusp_aliases #: Hash[String, String]
+    attr_accessor :rusp_cache #: String
 
     #: (String, String) -> void
     def initialize(root, rusp_home)
       @root = root
       @rusp_home = rusp_home
+      @rusp_cache = "" # a folder for what load_rusp read (load_rusp_cached); "" for none
+      @ruby_list = Text.strs # ruby_files and view_files, as refresh_files last saw the disk
+      @view_list = Text.strs
+      @listed = false
       @texts = { "" => "" } # open documents: rel -> unsaved text
       @texts.delete("")
       @file_classes = { "" => [ClassInfo.new("", "", true, "", 0, 0)] }
@@ -191,6 +196,10 @@ module RuspLsp
       @api_cache.delete("")
       @file_consts = { "" => Text.strs } # rel -> "NAME\tline\tcol" of each NAME = ... it assigns
       @file_consts.delete("")
+      @file_summaries = { "" => "" } # rel -> what other files see of it (summary_of)
+      @file_summaries.delete("")
+      @file_local_keys = { "" => Text.strs } # rel -> the keys its render / locals: lines pass
+      @file_local_keys.delete("")
     end
 
     # ---- reading ----------------------------------------------------------------
@@ -224,13 +233,26 @@ module RuspLsp
       @texts.delete(rel)
     end
 
+    # The app's Ruby files (app/, lib/, a one-file app.rb), as of the last
+    # look at the disk (refresh_files).
     #: () -> Array[String]
     def ruby_files
-      out = Text.strs
-      Dir.glob(File.join(@root, "app/**/*.rb")).sort.each { |f| out << rel(f) }
-      Dir.glob(File.join(@root, "lib/**/*.rb")).sort.each { |f| out << rel(f) }
-      out << "app.rb" if single_file?
-      out
+      refresh_files unless @listed
+      @ruby_list.dup
+    end
+
+    # Looks at the disk again for the app's files: at startup, when a file
+    # the lists don't know changes (created) or one they know is gone, and
+    # on each save.
+    #: () -> void
+    def refresh_files
+      @ruby_list.clear
+      Dir.glob(File.join(@root, "app/**/*.rb")).sort.each { |f| @ruby_list << rel(f) }
+      Dir.glob(File.join(@root, "lib/**/*.rb")).sort.each { |f| @ruby_list << rel(f) }
+      @ruby_list << "app.rb" if single_file?
+      @view_list.clear
+      Dir.glob(File.join(@root, "app/views/**/*.erb")).sort.each { |f| @view_list << rel(f) }
+      @listed = true
     end
 
     # A one-file app (examples/blog): its routes, models and controllers in app.rb.
@@ -241,17 +263,18 @@ module RuspLsp
 
     #: () -> Array[String]
     def view_files
-      out = Text.strs
-      Dir.glob(File.join(@root, "app/views/**/*.erb")).sort.each { |f| out << rel(f) }
-      out
+      refresh_files unless @listed
+      @view_list.dup
     end
 
     # Everything, from scratch.
     #: () -> void
     def load_all
-      load_rusp if @rusp_defs.empty?
+      load_rusp_cached if @rusp_defs.empty?
+      refresh_files
       @file_classes.clear
       @file_consts.clear
+      @file_summaries.clear
       ruby_files.each { |f| read_ruby(f) }
       load_config_consts
       load_routes
@@ -261,38 +284,108 @@ module RuspLsp
       derive
     end
 
-    # A file changed (saved, created, deleted or edited in the editor).
-    #: (String) -> void
+    # What a change to one file can alter in other files' checks.
+    SCOPE_FILE = "file"   # nothing: only the file's own checks
+    SCOPE_VIEWS = "views" # what reads a controller's text: the templates and the routes file
+    SCOPE_ALL = "all"     # the index changed: every file
+
+    # A file changed (saved, created, deleted or edited in the editor): the
+    # index takes what it says, and answers which other files' checks may
+    # differ now (a SCOPE_ constant). Only the changed file is read again.
+    #: (String) -> String
     def changed(rel)
       if rel == @routes_file
         load_routes
+        return SCOPE_ALL unless rel == "app.rb"
       elsif rel.start_with?("db/")
         load_schema
-        return
+        return SCOPE_ALL
       elsif rel.start_with?("config/locales/")
         load_locales
-        return
+        return SCOPE_ALL
       end
       if rel.end_with?(".rb") && (rel.start_with?("app/") || rel.start_with?("lib/") || rel == "app.rb")
+        refresh_files if @listed && @ruby_list.include?(rel) != File.file?(abs(rel))
+        moved = true
         if File.file?(abs(rel)) || @texts.key?(rel)
-          read_ruby(rel)
+          moved = read_ruby(rel)
         else
           @file_classes.delete(rel)
           @file_consts.delete(rel)
+          @file_summaries.delete(rel)
         end
-        load_routes if rel == "app.rb"
-        derive
+        keys = update_local_keys(rel)
+        if rel == "app.rb"
+          load_routes
+          moved = true
+        end
+        derive if moved
+        return SCOPE_ALL if moved || keys
+        return controller_file?(rel) ? SCOPE_VIEWS : SCOPE_FILE
       elsif rel.start_with?("app/views/")
-        load_views
-        derive
+        listed = @views.values.any? { |v| v.file == rel } || @partials.values.any? { |v| v.file == rel } || @layouts.values.any? { |v| v.file == rel }
+        there = File.file?(abs(rel)) || @texts.key?(rel)
+        refresh_files if @listed && @view_list.include?(rel) != File.file?(abs(rel))
+        if listed != there
+          load_views
+          derive
+          return SCOPE_ALL
+        end
+        return update_local_keys(rel) ? SCOPE_ALL : SCOPE_FILE
       end
+      SCOPE_ALL
     end
 
-    #: (String) -> void
+    # Reads a Ruby file into the index; true when what other files see of it
+    # (its summary) changed.
+    #: (String) -> bool
     def read_ruby(rel)
       lines = Text.lines(text(rel))
-      @file_classes[rel] = Outline.scan(rel, lines)
-      @file_consts[rel] = consts_of(lines)
+      classes = Outline.scan(rel, lines)
+      consts = consts_of(lines)
+      sum = summary_of(classes, consts, lines)
+      return false if @file_summaries[rel] == sum && @file_classes.key?(rel)
+      @file_summaries[rel] = sum
+      @file_classes[rel] = classes
+      @file_consts[rel] = consts
+      true
+    end
+
+    # What other files' checks see of a Ruby file: its outline (classes,
+    # methods, class-body calls, with their positions), the constants it
+    # assigns and its table_name / abstract_class lines. An edit that keeps
+    # it changes no other file's diagnostics, save what reads the text of a
+    # controller (controller_file?).
+    #: (Array[ClassInfo], Array[String], Array[String]) -> String
+    def summary_of(classes, consts, lines)
+      s = +""
+      classes.each do |c|
+        s << "C " << c.name << " < " << c.parent << (c.is_module ? " m " : " c ") << c.line.to_s << " " << c.col.to_s << " " << c.end_line.to_s << " " << c.indent.to_s << "\n"
+        c.methods_list.each do |m|
+          s << " D " << m.name << " " << m.line.to_s << " " << m.col.to_s << " " << m.end_line.to_s << " " << m.visibility << (m.singleton ? " s " : " i ")
+          s << m.params << "|" << m.ivars.join(",") << "|" << m.calls.join(",") << "\n"
+        end
+        c.macros.each { |mc| s << " M " << mc.name << " " << mc.line.to_s << " " << mc.col.to_s << " " << mc.args_col.to_s << " " << mc.args << "\n" }
+      end
+      consts.each { |x| s << "K " << x << "\n" }
+      lines.each { |l| s << "T " << l << "\n" if l.include?("self.") && l.match?(/self\.(table_name|abstract_class)\b/) }
+      s
+    end
+
+    # Does the file define a controller, or a class or module in a
+    # controller's chain (its ancestors and concerns)? The checks of
+    # templates and of the routes read such a file's text.
+    #: (String) -> bool
+    def controller_file?(rel)
+      return true if rel.start_with?("app/controllers/")
+      list = @file_classes[rel]
+      return false if list.nil? || list.empty?
+      names = Text.strs
+      list.each { |c| names << c.name }
+      @controllers.each_key do |n|
+        chain(n).each { |k| return true if names.include?(k.name) }
+      end
+      false
     end
 
     # The constants a file assigns (`NAME = ...`, `Name = Struct.new(...)`).
@@ -362,14 +455,40 @@ module RuspLsp
         end
       end
       # every key a render, locals: or broadcast passes: partials read them as locals
-      @local_keys.clear
-      (view_files + ruby_files).each do |f|
-        text(f).each_line do |line|
-          next unless line.match?(/\brender\b|locals:|turbo_stream\.|broadcast_\w+|\bcomponent\b/)
-          line.scan(/(?<![:\w])([a-z_]\w*):(?!:)/).each { |k| @local_keys[k[0].to_s] = true }
-          line.scan(/\bas:\s*:(\w+)/).each { |k| @local_keys[k[0].to_s] = true }
-        end
+      @file_local_keys.clear
+      (view_files + ruby_files).each { |f| @file_local_keys[f] = local_keys_of(text(f)) }
+      merge_local_keys
+    end
+
+    # The keys a file's render, locals: and broadcast lines pass.
+    #: (String) -> Array[String]
+    def local_keys_of(text)
+      out = Text.strs
+      text.each_line do |line|
+        next unless line.match?(/\brender\b|locals:|turbo_stream\.|broadcast_\w+|\bcomponent\b/)
+        line.scan(/(?<![:\w])([a-z_]\w*):(?!:)/).each { |k| out << k[0].to_s unless out.include?(k[0].to_s) }
+        line.scan(/\bas:\s*:(\w+)/).each { |k| out << k[0].to_s unless out.include?(k[0].to_s) }
       end
+      out
+    end
+
+    # One file's keys read again; true when the app's set changed.
+    #: (String) -> bool
+    def update_local_keys(rel)
+      keys = File.file?(abs(rel)) || @texts.key?(rel) ? local_keys_of(text(rel)) : Text.strs
+      old = @file_local_keys[rel]
+      return false if (old.nil? && keys.empty?) || old == keys
+      @file_local_keys[rel] = keys
+      before = Text.strs
+      @local_keys.each_key { |k| before << k }
+      merge_local_keys
+      before.size != @local_keys.size || before.any? { |k| !@local_keys.key?(k) }
+    end
+
+    #: () -> void
+    def merge_local_keys
+      @local_keys.clear
+      @file_local_keys.each_value { |list| list.each { |k| @local_keys[k] = true } }
     end
 
     #: () -> void
@@ -377,6 +496,82 @@ module RuspLsp
       @locale_keys.clear
       (Dir.glob(File.join(@root, "config/locales/**/*.yml")) + Dir.glob(File.join(@root, "config/locales/**/*.yaml"))).sort.each do |f|
         Locales.read(text(rel(f)), rel(f), @locale_keys)
+      end
+    end
+
+    # Rusp's own API (load_rusp) from the cache folder's rusp-api.txt when
+    # that was written from the same framework files (their sizes and
+    # times), else read from them and written there: reading a few thousand
+    # lines instead of the framework's sources makes the server's first
+    # diagnostics come several times sooner.
+    #: () -> void
+    def load_rusp_cached
+      if @rusp_cache.empty?
+        load_rusp
+        return
+      end
+      path = File.join(@rusp_cache, "rusp-api.txt")
+      stamp = rusp_stamp
+      if File.file?(path)
+        lines = File.read(path).split("\n")
+        if !lines.empty? && lines[0] == stamp
+          read_rusp_api(lines)
+          return
+        end
+      end
+      load_rusp
+      write_rusp_api(path, stamp)
+    end
+
+    # The framework files load_rusp reads: names, sizes and times.
+    #: () -> String
+    def rusp_stamp
+      s = +"rusp-api 1 #{@rusp_home}"
+      Dir.glob(File.join(@rusp_home, "lib/rusp/**/*.rb")).sort.each do |f|
+        s << ";" << f.delete_prefix(@rusp_home) << ":" << File.size(f).to_s << ":" << File.mtime(f).to_f.to_s
+      end
+      s
+    end
+
+    #: (String, String) -> void
+    def write_rusp_api(path, stamp)
+      out = +""
+      out << stamp << "\n"
+      @rusp_defs.each { |k, v| out << "D\t" << k << "\t" << v << "\n" }
+      @rusp_singletons.each { |k, h| h.each_key { |m| out << "S\t" << k << "\t" << m << "\n" } }
+      @rusp_instance.each { |k, h| h.each_key { |m| out << "I\t" << k << "\t" << m << "\n" } }
+      @rusp_parents.each { |k, v| out << "P\t" << k << "\t" << v << "\n" }
+      @rusp_mixins.each { |k, list| list.each { |v| out << "M\t" << k << "\t" << v << "\n" } }
+      @rusp_consts.each_key { |k| out << "C\t" << k << "\n" }
+      @rusp_aliases.each { |k, v| out << "A\t" << k << "\t" << v << "\n" }
+      @rusp_ivars.each_key { |k| out << "V\t" << k << "\n" }
+      @view_helpers.each { |n| out << "H\t" << n << "\n" }
+      Dir.mkdir(@rusp_cache) unless Dir.exist?(@rusp_cache)
+      tmp = path + ".tmp-" + (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1_000_000).to_i.to_s
+      File.write(tmp, out)
+      File.rename(tmp, path)
+    rescue StandardError
+      nil
+    end
+
+    #: (Array[String]) -> void
+    def read_rusp_api(lines)
+      lines.each_with_index do |l, i|
+        next if i == 0
+        parts = l.split("\t")
+        k = parts[1].to_s
+        v = parts[2].to_s
+        case parts[0].to_s
+        when "D" then @rusp_defs[k] = v
+        when "S" then (@rusp_singletons[k] ||= { v => true })[v] = true
+        when "I" then (@rusp_instance[k] ||= { v => true })[v] = true
+        when "P" then @rusp_parents[k] = v
+        when "M" then (@rusp_mixins[k] ||= Text.strs) << v
+        when "C" then @rusp_consts[k] = true
+        when "A" then @rusp_aliases[k] = v
+        when "V" then @rusp_ivars[k] = true
+        when "H" then @view_helpers << k
+        end
       end
     end
 

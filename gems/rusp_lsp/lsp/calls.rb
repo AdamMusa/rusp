@@ -215,7 +215,7 @@ module RuspLsp
           close = Text.closest(n, known)
           next if close.empty? # maybe a gem's: quiet
           d = Checks.at(sp, from, from + n.length, Diag::ERROR, "uninitialized constant #{n}; did you mean #{close}?", "rusp/undefined-constant")
-          out << d.replace_with("Change to #{close}", close)
+          out << d.replace_with("Replace with #{close}", close)
         end
       end
     end

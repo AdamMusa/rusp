@@ -16,8 +16,11 @@ code --install-extension rusp.vsix
 The extension runs the app's own `bin/rusp lsp` (every Rusp app has one;
 it finds the rusp that made the app), so it works when VS Code is started
 from the Dock or Finder, which don't see the PATH a shell profile sets.
-If the server can't start, VS Code says so and the Output panel ("Rusp")
-shows why.
+A start that takes more than a moment (the first one installs the
+server, once per Rusp version) shows a progress notification; if the
+server can't start, VS Code says so and the Output panel ("Rusp") shows
+why. The folder must be trusted: in Restricted Mode VS Code says the
+extension is off, since it runs the app's bin/rusp.
 
 Settings: `rusp.path` (the rusp command, default `rusp`: the app's
 bin/rusp, else `rusp` on PATH),

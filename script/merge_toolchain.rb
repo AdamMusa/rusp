@@ -12,8 +12,9 @@
 # version fetches) are written beside OUT.
 #
 # They must agree on the version, the Spinel revision and repository, and
-# the SQLite key; each platform's Spinel and SQLite entries, and the SQLite
-# source, are taken from the file that has them. (Since 0.1.0.alpha4 the gem
+# the SQLite key; each platform's Spinel, SQLite and rusp-lsp entries, and
+# the SQLite source, are taken from the file that has them; every platform
+# with a Spinel has its rusp-lsp. (Since 0.1.0.alpha4 the gem
 # carries the framework and the rusp command: no framework or command asset.)
 require "json"
 
@@ -44,6 +45,7 @@ inputs.each do |path|
   (a["spinel"] || {}).each do |rev, by_plat|
     by_plat.each { |plat, rec| ((merged["assets"]["spinel"] ||= {})[rev] ||= {})[plat] = rec }
   end
+  (a["lsp"] || {}).each { |plat, rec| (merged["assets"]["lsp"] ||= {})[plat] = rec }
   s = a["sqlite"] || {}
   next if s.empty?
   m = merged["assets"]["sqlite"] ||= {}
@@ -51,6 +53,9 @@ inputs.each do |path|
   m.merge!(s)
 end
 abort "merge_toolchain: no SQLite source asset in #{inputs.join(", ")} (release_toolchain.rb --sqlite-source)" unless merged.dig("assets", "sqlite", "source")
+(merged.dig("assets", "spinel", merged["spinel"].to_s) || {}).each_key do |plat|
+  abort "merge_toolchain: no rusp-lsp for #{plat} (release_toolchain.rb builds it beside Spinel)" unless merged.dig("assets", "lsp", plat)
+end
 merged["signing_keys"] = ((merged["signing_keys"] || []) + [key.public_to_pem]).uniq if key
 json = JSON.pretty_generate(merged) + "\n"
 File.write(out, json)
@@ -62,4 +67,4 @@ if key
 end
 plats = (merged.dig("assets", "spinel", merged["spinel"].to_s) || {}).keys.sort
 puts "merged     #{out}: Rusp #{merged["version"]}, Spinel #{merged["spinel"].to_s[0, 12]} (#{merged["spinel_repo"]}), " \
-     "Spinel and SQLite for #{plats.join(", ")}, the SQLite source"
+     "Spinel, SQLite and rusp-lsp for #{plats.join(", ")}, the SQLite source"

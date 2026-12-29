@@ -1,5 +1,5 @@
 # A release, from a v* tag (v0.1.0.alpha1): the assets Rusp downloads when a
-# command first needs them (Spinel with Fluxpinel, SQLite), built on each
+# command first needs them (Spinel with Fluxpinel, SQLite, rusp-lsp), built on each
 # platform, and the SQLite source; the gems (rusp carries the rusp command
 # and the framework, in Ruby), with the merged toolchain.json inside; an install test of the gem on each platform; and only when all of
 # them pass, a *draft* GitHub release with everything attached. Then the
@@ -70,7 +70,7 @@ jobs:
         with:
           path: tmp/release/static
           key: static-${{ matrix.platform }}-${{ hashFiles('script/release_static_deps.sh') }}
-      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION) and SQLite for ${{ matrix.platform }}; every binary checked to load on a stock system"
+      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION), SQLite and rusp-lsp (the language server) for ${{ matrix.platform }}; every binary checked to load on a stock system"
         if: runner.os != 'Windows'
         run: |
           if [ "${{ runner.os }}" = Linux ]; then
@@ -84,7 +84,7 @@ jobs:
           msystem: UCRT64
           update: false
           install: make diffutils git patch tar mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf
-      - name: "Spinel at the pin (SPINEL_VERSION) and SQLite for windows-x86_64; every program checked to load only Windows' DLLs"
+      - name: "Spinel at the pin (SPINEL_VERSION), SQLite and rusp-lsp (the language server) for windows-x86_64; every program checked to load only Windows' DLLs"
         if: runner.os == 'Windows'
         shell: msys2 {0}
         run: sh script/release_windows.sh pkg

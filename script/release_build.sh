@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds this machine's release assets into OUT (default pkg/): Spinel and
-# Fluxpinel at the pin, and SQLite, with
+# Fluxpinel at the pin, SQLite and rusp-lsp (the language server), with
 # toolchain-<platform>.json; then checks that every binary in them loads
 # on a stock system (script/release_audit.rb). Release CI runs it on macOS
 # directly and on Linux inside the manylinux_2_28 container

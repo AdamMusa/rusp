@@ -418,6 +418,7 @@ needs it, and only then:
 | `spinel-<rev>-<platform>.tar.gz` | Spinel, Fluxpinel and the runtime they compile with (`lib/`, `include/`, `builtins/`, `packages/`), with Spinel's MIT license | the first command that compiles or runs the app: `build`, `server`, `console`, `test`, `runner`, `routes`, `db:*`... | `~/.cache/rusp/spinel/<rev>/` |
 | `sqlite-<key>-<platform>.tar.gz` | the vendored SQLite compiled exactly as `vendor/sqlite/build.sh` does: the archive with FTS5, the one without, and the shared library `rusp server` loads, with the script's stamps | `rusp new` (SQLite, the default), or the first build of an app whose `config/database.yml` names a SQLite database | `~/.cache/rusp/<version>/sqlite/` |
 | `sqlite-<key>-source.tar.gz` | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, which the gem leaves out | only where no prebuilt SQLite fits (another platform, musl) | the gem's `vendor/sqlite/` |
+| `rusp-lsp-<version>-<platform>.tar.gz` | `rusp-lsp`, the language server (gems/rusp_lsp) compiled by that Spinel | the editor's first `rusp lsp`, or ahead: `rusp check --fix` in an app whose Gemfile has `rusp_lsp`, an app's bin/setup, `rusp lsp --build` | `~/.cache/rusp/<version>/lsp/` |
 
 and from RubyGems, `rusp_pg` or `rusp_mysql`, the adapter of an app whose
 database is PostgreSQL or MySQL: `rusp new demo --database postgresql`
@@ -848,8 +849,8 @@ change writes the sources again and reloads the app (above). Around that:
          check  1 error, 1 warning, found before any request reaches them (the page shows the errors too)
   ```
 
-  They use the compiled server when `rusp lsp` has built it for this
-  version (about 0.2 s on a scaffolded app), else its sources on Ruby
+  They use the server's binary when `rusp lsp` has installed it for this
+  version (about 0.1 s on a scaffolded app), else its sources on Ruby
   (about a second). `RUSP_DEV_CHECK=0` turns them off.
 * **The error page.** In development, an HTML request that raises gets
   the error page: the exception and its message, the app's file and line
@@ -1161,7 +1162,8 @@ What you see, described:
 * **A partial that isn't there.** In `app/views/posts/index.html.erb`,
   `<%= render "sidebar" %>` underlines `sidebar`: *missing partial
   posts/sidebar: app/views/posts/_sidebar.html.erb doesn't exist*, with
-  the quick fix *Create app/views/posts/_sidebar.html.erb*.
+  the quick fix *Create partial app/views/posts/_sidebar.html.erb*, which
+  creates it and opens it.
 * **An instance variable the action never sets.** `<% @postz.each do |post| %>`
   gets a yellow underline: *@postz is never set by PostsController#index
   (nor its callbacks or the methods they call): it is nil here*, and *Change
@@ -1213,9 +1215,9 @@ DiagnosticTag.Unnecessary.
 | `rusp/missing-partial` | warning | `render "form"`, `render partial: "shared/nav"`, `render layout: "boxed"` in a template, helper or controller naming a partial that doesn't exist (fix: create it) |
 | `rusp/missing-layout` | warning | `layout "admin"` or `render layout: "admin"` in a controller with no app/views/layouts/admin.html.erb (fix: the closest layout, or create it) |
 | `rusp/unknown-route-helper` | warning | a `*_path` / `*_url` call that config/routes.rb doesn't define and no method of the app or Rusp is named (fix: the closest route helper) |
-| `rusp/missing-view` | warning | a routed action with no template of its name (any format, in its controller's folder or an ancestor's) that doesn't render, redirect or head, itself, through the methods it calls or a callback (fix: create the view, as `rusp generate controller` writes it) |
-| `rusp/unrouted-action` | warning | a public controller method no route reaches (make it private if it isn't an action) |
-| `rusp/missing-action`, `rusp/missing-controller` | warning | a route (on its line in config/routes.rb) going to an action the controller doesn't define (and has no template for), or to a controller that doesn't exist; a `resources` line lists every missing action and suggests `only:` / `except:` |
+| `rusp/missing-view` | warning | a routed action with no template of its name (any format, in its controller's folder or an ancestor's) that doesn't render, redirect or head, itself, through the methods it calls or a callback; or whose `respond_to` has a bare `format.html` / `format.turbo_stream` without that format's template (fix: create the view, as `rusp generate controller` writes it; one per missing format) |
+| `rusp/unrouted-action` | warning | a public controller method no route reaches (make it private if it isn't an action) (fixes: *Add route*, the action added to the `only:` of the controller's `resources` when it is one of the seven, else the `get` line `rusp generate controller` writes; *Make it private*, the method moved below `private`) |
+| `rusp/missing-action`, `rusp/missing-controller` | warning | a route (on its line in config/routes.rb) going to an action the controller doesn't define (and has no template for), or to a controller that doesn't exist; a `resources` line lists every missing action and suggests `only:` / `except:` (fixes: add the actions above the controller's `private`; create the controller with every action routed to it) |
 | `rusp/unknown-action` | warning | `only:` / `except:` of a `before_action` naming an action the controller doesn't have |
 | `rusp/unknown-column` | error | `where(col:)`, `find_by`, `create`, `new`, `order(:col)`, `pluck`, `group`, ... on a model (from the model constant, or bare in the model's own file) and `validates :col` naming a column the schema (db/schema.rb, else the migrations) doesn't have, nor an attribute, association or method of the model (fix: the closest column) |
 | `rusp/missing-model` | error | `has_many` / `has_one` / `belongs_to` / `has_and_belongs_to_many` whose model (inferred, or `class_name:`) doesn't exist (polymorphic ones aren't checked) |
@@ -1234,6 +1236,15 @@ DiagnosticTag.Unnecessary.
 | `rusp/build` | error | what `rusp build` itself stops on (an unclosed `<%`, a bad route) |
 | `rusp check/...` | error / warning | from `rusp check --json`, when this rusp has it: gems Spinel can't compile (on their Gemfile line), config files |
 | lint rules | as the rule | from `rusp lint --json` on the saved file, when the app's Gemfile has the `rusp_linter` gem: every rule of `rusp lint` (listed with the gem), not repeated here |
+
+**Quick fixes** (the light bulb, Cmd+. / Ctrl+.) come with the
+diagnostics above that name one: a misspelling is replaced (*Change to
+title*, *Replace with Comment*), what is missing is created with what
+`rusp generate` writes (cli/stubs.rb, shared by both) or added where it
+goes. A fix that creates a file is a workspace edit that creates it, and
+the file opens (`window/showDocument`) when the editor supports it; an
+editor whose workspace edits can't create files gets a command instead
+(`workspace/executeCommand`), and the server writes the file.
 
 `rusp lsp --check DIR` prints every file's diagnostics (the same checks, no
 editor needed) and exits 1 when there is an error (`--errors`: the errors
@@ -1305,10 +1316,19 @@ only, as `rusp server` prints them); the example apps give none.
 ### How it works
 
 * **Written in Ruby, compiled by Spinel.** The server is a Spinel program
-  (gems/rusp_lsp/lsp.rb). `rusp lsp` compiles it into the per-user cache
-  the first time (about 25 s of CPU; `rusp lsp --build` does it ahead of
-  time) and runs that binary from then on: it starts in milliseconds and
-  checks a file in a few milliseconds. Spinel suits it: the index is
+  (gems/rusp_lsp/lsp.rb), compiled when Rusp is released, for each
+  platform (rusp-lsp in the release's assets, beside Spinel). `rusp lsp`
+  downloads it the first time, checks it against the sha256 the gem's
+  toolchain.json lists and keeps it in the per-user cache; `rusp check
+  --fix` and an app's bin/setup install it ahead (`rusp lsp --build` does
+  it alone), so an editor's first start doesn't wait for it. It is never
+  compiled on a user's machine: only a clone of Rusp, whose toolchain.json
+  lists no assets, compiles it from its sources (about 25 s of CPU, again
+  when they change). The binary starts in milliseconds and checks a file
+  in a few milliseconds. What it reads of Rusp's own sources at startup
+  is kept in the cache too (rusp-api.txt, read again when they change),
+  and `rusp lsp` remembers the server it ran, so the next start runs it
+  before the rest of the rusp command loads. Spinel suits it: the index is
   ordinary classes holding Strings, Arrays and Hashes of one type each,
   which Spinel types and compiles well; the only untyped data is the JSON
   of the protocol, read at the edge with Rusp's own JSON (`Rusp::JSON`,
@@ -1326,17 +1346,26 @@ only, as `rusp server` prints them); the example apps give none.
   checks follow unsaved edits; a saved, created or deleted file updates
   its part of the index (VS Code sends the file events; other editors send
   saves).
-* **Every keystroke**: the changed file's checks run against the index
-  (`textDocument/didChange` with the whole text; the edits already waiting
-  when the server reads are checked once, at the end of the burst). The
-  diagnostics carry the document's version, and their columns count UTF-16
-  units as editors do. On examples/campfire (15
-  models, 34 controllers, 98 routes, 41 templates, 123 files) the slowest
-  file takes under 10 ms of CPU (`rusp lsp --check examples/campfire
-  --time`; test/lsp_feature_test.rb asserts under 50 ms), and indexing the
-  whole app at startup about 100 ms. Half a second after an edit to a
-  model, controller or the routes, every file is checked again (a column
-  removed in a migration shows up in the controllers that use it).
+* **Every keystroke**: the edited file's part of the index is read again
+  (that file only), and its checks run against the index at once
+  (`textDocument/didChange`; the edits already waiting when the server
+  reads are checked once, at the end of the burst). The diagnostics carry
+  the document's version, and their columns count UTF-16 units as editors
+  do. Other files' diagnostics are checked again only when the edit can
+  change them: when what the index takes from the file changed (a class,
+  a method, a `has_many`, a constant, a route, a column, a locale key)
+  every file is, and an edit inside a controller's method its templates
+  and the routes are. They wait in a queue until the typing pauses
+  (200 ms), then are checked one file at a time while no message waits,
+  each published when it is done, so a keystroke never waits for more
+  than one file's checks. On examples/campfire (15 models, 34
+  controllers, 98 routes, 41 templates, 123 files) a keystroke's
+  diagnostics arrive in about 5 ms (the slowest file takes under 10 ms of
+  CPU, `rusp lsp --check examples/campfire --time`), a completion answers
+  in about 1 ms, and the first file opened gets its diagnostics about
+  0.2 s after the server starts; test/lsp_feature_test.rb asserts under
+  100 ms at the 95th percentile for keystrokes and completions, and under
+  a second for the first diagnostics.
 * **On save, in the background**: Spinel's analysis of the whole program,
   as `rusp build` would compile it. The server copies the app into
   build/lsp/<app>/ (rsync; build/, tmp/, log/, storage/ and node_modules
@@ -1378,8 +1407,12 @@ code --install-extension rusp.vsix
 
 The extension runs the app's own `bin/rusp lsp` (every Rusp app has
 one), so it starts even when VS Code was opened from the Dock or Finder
-and doesn't see the PATH a shell profile sets; when the server can't
-start, VS Code says why and the Output panel ("Rusp") has the details.
+and doesn't see the PATH a shell profile sets. A start that takes more
+than a moment (the first one installs the server) shows a progress
+notification; when the server can't start, VS Code says why and the
+Output panel ("Rusp") has the details. The folder must be trusted (in
+Restricted Mode VS Code says why the extension is off: it runs the app's
+bin/rusp).
 Without an LSP client for Rusp (this extension, or the setups below) the
 editor shows no Rusp diagnostics at all: `rusp lint` and `rusp server`
 report the same checks in the terminal.
