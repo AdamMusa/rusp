@@ -204,7 +204,12 @@ module Rusp
           next if m.nil?
           on = id == sel ? " class=\"on\"" : ""
           o << "<li><a#{on} href=\"#{h(base)}/#{h(id)}\"><div class=\"s\">#{h(m["subject"].to_s.empty? ? "(no subject)" : m["subject"])}</div>"
-          o << "<div class=\"m\">#{MailInbox.kinds(m)}<span>to #{h(m["to"])} · #{h(MailInbox.time_text(m["at"].to_s))}</span></div></a></li>"
+          o << "<div class=\"m\">"
+          o << "<span class=\"badge html\">#{ToolIcons.svg("code")}HTML</span>" unless m["html"].to_s.empty?
+          o << "<span class=\"badge text\">#{ToolIcons.svg("file")}text</span>" unless m["text"].to_s.empty?
+          n = MailAttachments.from_json(m["attachments"].to_s).size
+          o << "<span class=\"badge\">#{ToolIcons.svg("paperclip")}#{n}</span>" if n > 0
+          o << "<span>to #{h(m["to"])} · #{h(MailInbox.time_text(m["at"].to_s))}</span></div></a></li>"
         end
         o << "</ul><section class=\"msg\">"
         if msg.nil?
@@ -216,17 +221,6 @@ module Rusp
       end
       ToolShell.layout("Mail (#{ids.size})", "Mail", "mail", base, nav, top, o, "", ToolLive.head_tags(base), ToolLive.root_open("mail", base)) +
         ToolLive.root_close + "</body></html>"
-    end
-
-    # What a message has, as badges: HTML, text, attachments.
-    #: (Hash[String, String]) -> String
-    def self.kinds(m)
-      o = +""
-      o << "<span class=\"badge html\">#{ToolIcons.svg("code")}HTML</span>" unless m["html"].to_s.empty?
-      o << "<span class=\"badge text\">#{ToolIcons.svg("file")}text</span>" unless m["text"].to_s.empty?
-      n = MailInbox.attachments(m).size
-      o << "<span class=\"badge\">#{ToolIcons.svg("paperclip")}#{n}</span>" if n > 0
-      o
     end
 
     #: (Hash[String, String], String, String) -> String
