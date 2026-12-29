@@ -284,7 +284,7 @@ module Rusp
       # older Rusp get them here.
       have = DB.columns("rusp_jobs")
       COLUMNS.each do |c|
-        DB.execute("ALTER TABLE rusp_jobs ADD COLUMN #{c[0]} #{c[1]}") unless have.include?(c[0])
+        DB.execute("ALTER TABLE rusp_jobs ADD COLUMN #{c[0]} #{c[1]}") unless have.include?(c[0]) # rusp:disable security/sql-interpolation (column names from COLUMNS, no input)
       end
       DB.execute("CREATE INDEX IF NOT EXISTS index_rusp_jobs_ready ON rusp_jobs (status, run_at)")
       DB.execute("CREATE TABLE IF NOT EXISTS rusp_job_locks (key TEXT PRIMARY KEY, job_id INTEGER, expires_at INTEGER NOT NULL)")
