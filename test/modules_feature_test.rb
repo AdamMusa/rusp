@@ -927,7 +927,24 @@ class ModulesNewOptionsTest < Minitest::Test
       "lib/rusp/support/dev_errors.rb" => "solo mode",
       "lib/rusp/testing/test_case.rb" => "solo mode in tests"
     }
+  }
+  # Since 0.1.0.alpha5 (and its hotfix): development's memory and db: task time.
+  ALPHA6_CORE = {
+    "lib/rusp.rb" => "one web worker in development (dev_workers?)",
+    "lib/rusp/server/server.rb" => "the master samples its own memory for the dashboard",
+    "lib/rusp/telemetry/telemetry.rb" => "Telemetry.master_tick: the master's memory",
+    "lib/rusp/telemetry/native.rb" => "private memory per process",
+    "lib/rusp/jobs/jobs.rb" => "the job runner at the first enqueue when only the telemetry's heartbeat hooks it"
   }.freeze
+  CORE_CHANGES["v0.1.0.alpha5"] = ALPHA6_CORE
+  CORE_CHANGES["v0.1.0.alpha5.1"] = ALPHA6_CORE
+  CORE_CHANGES.freeze
+
+  # A source as Spinel compiles it: an ffi_source heredoc kept indented
+  # (<<-C) or not (<<~C) is the same C to the C compiler.
+  def same_code(src)
+    src.gsub(/ffi_source <<~(['"]?)C/) { "ffi_source <<-#{$1}C" }
+  end
 
   # An app with every module unmounted loads none of their code, and the
   # framework files it loads are those of the base revision: the same
@@ -943,7 +960,7 @@ class ModulesNewOptionsTest < Minitest::Test
       next if CORE_CHANGES.fetch(rev, {}).key?(f)
       old, st = Open3.capture2("git", "-C", ROOT, "show", "#{rev}:#{f}")
       next unless st.success? # a file the base did not have would have shown up above
-      assert old == File.read(File.join(ROOT, f)), "#{f} differs from #{rev}: an app without the modules would build another binary"
+      assert same_code(old) == same_code(File.read(File.join(ROOT, f))), "#{f} differs from #{rev}: an app without the modules would build another binary"
     end
   end
 

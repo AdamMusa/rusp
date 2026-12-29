@@ -498,6 +498,8 @@ module Rusp
       # (the default pool: every worker after RUSP_WORKER0_IDLE_S of quiet, so
       # a quiet server is the master alone; the next connection forks worker 0)
       @retire_at = slot >= 0 && slot < config.workers && config.threads == 1 ? config.worker0_idle_s : 0 if $rusp_eager_retire || ($rusp_on_demand && config.min_workers < 0)
+      # (a default pool of one worker, development's: it stops when quiet too, and the next connection forks it)
+      @retire_at = config.worker0_idle_s if @retire_at == 0 && $rusp_solo_retire && slot == 0 && config.threads == 1
       @retiring = false # left the board to stop (retire_check)
       # The footprint it is measured against: taken once it has served (the
       # second its first requests ran in, tick), not right after the fork,
@@ -4685,6 +4687,8 @@ module Rusp
       # On-demand workers (Config#min_workers): which slots run, and the
       # ones asked to stop for being idle (not restarted when they exit).
       @on_demand = false
+      @solo_idle = false # (a default pool of one worker: solo_wait)
+      @solo_refork = false
       @slot_pid = [0]
       @slot_pid.pop
       @sat_checks = 0 # consecutive checks with every accepting worker saturated
@@ -4757,6 +4761,15 @@ module Rusp
       @on_demand = true if @eager
       $rusp_eager_retire = @eager && @cfg.worker0_idle_s > 0
       $rusp_on_demand = @on_demand # (workers past min_workers stop when idle)
+      # A default pool of one worker (development: Rusp.dev_workers?, or one
+      # core) has no elastic board, so no on-demand pool; its worker stops
+      # after RUSP_WORKER0_IDLE_S of quiet all the same, as worker 0 of a
+      # larger default pool does: a quiet `rusp server` is the master alone
+      # (the worker's own pages, 10-30 MB, go back), and the next connection
+      # forks the worker, which serves it (solo_wait).
+      @solo_idle = n == 1 && !@on_demand && @cfg.threads == 1 && @cfg.min_workers == 1 && @cfg.worker0_idle_s > 0 &&
+                   ENV["RUSP_WORKERS"].to_s.empty?
+      $rusp_solo_retire = @solo_idle
       first = @on_demand ? [@cfg.min_workers, 1].max : n
       if $rusp_db_setup != 0 && (!@on_demand || first > 1)
         # Several workers start at once: the setup runs first, as the
@@ -4816,6 +4829,8 @@ module Rusp
         if @on_demand && !Rusp.stopping?
           on_demand_wait
           on_demand_tick
+        elsif @solo_idle && !Rusp.stopping?
+          solo_wait
         else
           SupervisionNative.rusp_sv_sleep(@wake_r, 50) # (a request to the master ends it early)
         end
@@ -5149,7 +5164,7 @@ module Rusp
         @grown_at = @starts[idx] # (on_demand_tick: give it a moment to join the board)
       end
       started(idx, pid)
-      Rusp.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})") unless @on_demand && idx >= @cfg.min_workers && idx != JOBS_IDX
+      Rusp.log(idx == JOBS_IDX ? "job runner booted (pid #{pid})" : "worker #{idx} booted (pid #{pid})") unless (@on_demand && idx >= @cfg.min_workers && idx != JOBS_IDX) || (@solo_refork && idx == 0)
     end
 
     # An app child (Rusp.supervise) or the checkpointer in its own process:
@@ -5418,6 +5433,20 @@ module Rusp
       elsif Memory.rusp_fd_wait(@lfd, quiet_sleep_ms) == 1 # (the master alone: a connection wakes it at once)
         spawn(0)
         @grown_at = Native.rusp_now_ms
+      end
+    end
+
+    # The master's wait with a default pool of one worker (@solo_idle):
+    # while the worker runs (or waits out a restart's backoff), 50 ms or a
+    # wake-up; once it stopped for being quiet, the listener: a connection
+    # forks it again at once. (It had set the database up: not again.)
+    def solo_wait
+      if @slot_pid[0] != 0 || web_failed? || !slot_free?(0)
+        SupervisionNative.rusp_sv_sleep(@wake_r, 50)
+      elsif Memory.rusp_fd_wait(@lfd, 50) == 1
+        $rusp_db_setup = 0
+        @solo_refork = true
+        spawn(0)
       end
     end
 

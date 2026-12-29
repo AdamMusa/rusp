@@ -10,7 +10,8 @@
 #   runner before the first enqueue, and a memory ceiling for those
 #   processes (about 290 MB with eight workers and a runner before; about
 #   100 MB now); the dashboard reports each process's private memory and a
-#   total that counts the shared pages once.
+#   total that counts the shared pages once; a quiet server is the master
+#   alone (the worker stops, and the next request forks it).
 #
 #   ruby test/dev_footprint_feature_test.rb
 require "minitest/autorun"
@@ -158,5 +159,28 @@ class DevFootprintTest < Minitest::Test
     page = get("/dashboard").body
     assert_match "<th class=\"n\">Private</th>", page
     assert_match "shared pages once", page
+  end
+
+  # A quiet `rusp server` is the master alone: its one worker stops after
+  # RUSP_WORKER0_IDLE_S (5 s) without a connection, and the next request
+  # forks it again and is served.
+  def test_d_a_quiet_dev_server_is_the_master_alone
+    master = app_processes(process_table, $server).find { |p| `ps -o command= -p #{p}`.include?(File.join(APP, "build/main.rb")) }
+    refute_nil master
+    deadline = Time.now + 30
+    workers = nil
+    until Time.now > deadline
+      workers = app_processes(process_table, master)
+      break if workers.empty?
+      sleep 0.5
+    end
+    assert_empty workers, "the worker stops when the server is quiet"
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    res = get("/posts")
+    secs = Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0
+    assert_equal "200", res.code
+    assert_operator secs, :<, 2.0, "the first request after a quiet spell (a fork) took #{secs.round(2)} s"
+    assert_equal 1, app_processes(process_table, master).size, "the request forked the worker again"
+    refute_match(/worker 0 booted.*\n(?m:.*)worker 0 booted/, File.binread(LOG).force_encoding(Encoding::UTF_8).scrub, "a fork after a quiet spell logs no boot line")
   end
 end
