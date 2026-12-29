@@ -216,3 +216,65 @@ class CoroutineServerTest < Minitest::Test
     end
   end
 end
+
+# Coroutine timers run with no request in flight: a Rusp.spawn block that
+# sleeps 50 ms in a loop keeps waking while nothing else happens (the
+# loop's pass runs due coroutine timers, and its wait ends at the next one;
+# not only while requests are parked).
+class CoroutineSpawnTimerTest < Minitest::Test
+  RUSP = File.join(ROOT, "bin/rusp")
+  APP = File.join(ROOT, "test/fixtures/coroutine/spawn_tick.rb")
+  PORT = (ENV["RUSP_TEST_PORT"] || (13_100 + rand(30))).to_i + 40
+
+  def self.bin
+    @bin ||= begin
+      out = File.join(WORK, WINDOWS ? "spawn-tick.exe" : "spawn-tick")
+      rusp = WINDOWS ? [RbConfig.ruby, RUSP] : [RUSP]
+      log, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, *rusp, "build", APP, "-o", out)
+      [st.success? ? out : nil, log]
+    end
+  end
+
+  def get(path)
+    s = TCPSocket.new("127.0.0.1", PORT)
+    s.write("GET #{path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    s.read.split("\r\n\r\n", 2)[1].to_s
+  ensure
+    s&.close
+  end
+
+  def check(env)
+    skip "no bin/rusp (cli/build.sh)" unless runnable?(RUSP)
+    bin, log = self.class.bin
+    assert bin, "the fixture did not build:\n#{log}"
+    group = WINDOWS ? { new_pgroup: true } : { pgroup: true }
+    pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => WINDOWS ? "0" : "1", "SECRET_KEY_BASE_DUMMY" => "1" }.merge(env), bin,
+                        out: File::NULL, err: File::NULL, **group)
+    Timeout.timeout(30) do
+      begin
+        TCPSocket.new("127.0.0.1", PORT).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+    end
+    assert_equal "started", get("/start")
+    sleep 3 # no request in flight
+    n = get("/count").to_i
+    assert n >= 20, "the spawned block woke #{n} times in 3 s of 50 ms sleeps with no request in flight"
+    assert n <= 70, "#{n} wakes: it did not sleep"
+  ensure
+    if pid
+      Process.kill(WINDOWS ? "KILL" : "-TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
+  end
+
+  def test_spawned_sleep_wakes_without_requests
+    check({})
+  end
+
+  def test_spawned_sleep_wakes_with_parking_off
+    check("RUSP_PARK" => "0")
+  end
+end

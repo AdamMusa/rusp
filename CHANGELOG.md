@@ -8,6 +8,12 @@
 - **Access is unchanged, by construction**: a tool's live view renders its pages by running them through the app in process with the socket's cookies (`Rusp::ToolLive`), so the same routes, constraints, before_actions, CSRF checks and the admin's login, groups and permissions decide every render and every action. A refused render sends the browser to load the page, which gets the login page, the 403 or the 404 as before.
 - **Small updates**: an update is a diff of the page's blocks (rows, list items, cards), so a changed row costs that row; see docs/modules.md#live-tools for the bytes and server instructions per event against the old pages.
 - **One modern look for all four tools**: one stylesheet (`/rusp-tools.css`, replacing `/rusp-admin.css` and `/rusp/dashboard.css`) and one script (`/rusp-tools.js`, replacing `/rusp-admin.js`); a sidebar with an icon for each section, resource and mounted tool, a header with search and the signed-in admin, cards with counts, row actions as icons, badges for job states and mail parts, empty states, toasts for flashes; light and dark following the system; responsive down to a phone. The icons are inline SVG drawn for Rusp (no icon font, no CDN).
+### Fixed
+
+- **A `Rusp.spawn` block (or a `Rusp::Task`) that sleeps now wakes on time with no request in flight.** In a compiled app the event loop ran coroutine timers only while some request was parked, so `Rusp.sleep_ms` in a spawned loop slept until the next parked request; the loop's pass now runs due coroutine timers, and its wait ends at the next one.
+
+### Notes
+
 - Apps that mount none of these tools build the same binary as before: the live tools' code (`lib/rusp/view/tool_live.rb`, `tool_ui.rb`, `live_blocks.rb`) is compiled in only with a tool.
 
 ## 0.1.0.alpha4 (unreleased)

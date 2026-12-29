@@ -803,6 +803,10 @@ module Rusp
         else
           t = @el_gated ? 2 : idle_wait_ms
           t = sh_wait_ms(t) if @dup_n > 0 || @sh_n > 0 || !@lent.empty?
+          if $rusp_co_state == 1 # (no later than the first coroutine timer: a sleeping Rusp.spawn block)
+            d = Co.rusp_co_next_ms
+            t = d if d >= 0 && d < t
+          end
           n = Native.rusp_wait(@pfd, @events, MAX_EVENTS, t)
         end
         @idle_waits = n == 0 ? @idle_waits + 1 : 0
@@ -873,6 +877,10 @@ module Rusp
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
         park_pass(now) if @park_n > 0
+        # Coroutines' own timers and wakes (a Rusp.spawn block that sleeps,
+        # Rusp::Task) when no request is parked: the due ones run each pass
+        # (park_pass runs them otherwise).
+        Co.run_ready if @park_n == 0 && $rusp_co_state == 1
         route_drain unless @route_q.empty?
         uncork if !@corked.empty? || (RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0)
         pass_release(false, false) if @passed_head < @passed_fd.size
