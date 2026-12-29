@@ -2018,9 +2018,15 @@ module Rusp
       return false if c.parked # its request is waiting for the database, not for the client (park.rb)
       return !@accepting unless c.stream.nil? # a streamed body waiting for its producer is not an idle client
       return idle > @cfg.keepalive_timeout_ms || (!@accepting && !drain_keep?(c, now)) if c.inbuf.empty?
-      # idle too long, or a head still incomplete long after it began
-      idle > @cfg.header_timeout_ms ||
-        (now - c.head_ms > @cfg.header_total_ms && c.inbuf.byteindex("\r\n\r\n").nil?)
+      # idle too long, or a request still incomplete long after it began:
+      # its head after RUSP_HEADER_TOTAL_MS, its body once it falls below
+      # RUSP_BODY_MIN_RATE on average
+      return true if idle > @cfg.header_timeout_ms
+      age = now - c.head_ms
+      return false if age <= @cfg.header_total_ms
+      return true if c.inbuf.byteindex("\r\n\r\n").nil?
+      rate = @cfg.body_min_rate
+      rate > 0 && age > @cfg.header_total_ms + c.inbuf.bytesize * 1000 / rate
     end
 
     # More errors than the budget in the window: retire and be replaced.
