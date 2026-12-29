@@ -13,7 +13,3 @@ module Rusp
     end
   end
 end
-
-module ActiveRecord
-  Base = Rusp::Record unless const_defined?(:Base)
-end
