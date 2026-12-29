@@ -32,7 +32,7 @@ that crashes, and the server keeps answering while you deploy.
 
 ## Getting Started
 
-Rusp 0.1.0.alpha4 is an alpha, for testing: please report what you find at
+Rusp 0.1.0.alpha5 is an alpha, for testing: please report what you find at
 [GitHub issues](https://github.com/AdamMusa/rusp/issues).
 
 You need macOS, Linux or Windows with WSL2 ([Windows](docs/installation.md#windows)),

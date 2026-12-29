@@ -2,7 +2,7 @@
   "name": "rusp",
   "displayName": "Rusp",
   "description": "Rusp language server client: diagnostics while you type, completion, go to definition, hover and outlines for Rusp apps (rusp lsp).",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "rusp",
   "private": true,
   "license": "MIT",
