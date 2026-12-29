@@ -985,16 +985,8 @@ module Rusp
       end
     end
 
-    # A write was saved or destroyed (its transaction commits at the end of
-    # the outermost one): rusp/admin redefines this (its open pages hear of
-    # it); a no-op without it.
-    def self.rusp_wrote(kind)
-      nil
-    end
-
     # after_commit callbacks wait for the outermost transaction.
     def self.after_commit(rec, kind)
-      DB.rusp_wrote(kind)
       if @@depth > 0 || @@batch_open
         @@commit_records << rec
         @@commit_kinds << kind

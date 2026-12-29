@@ -680,14 +680,16 @@ class AdminFeatureTest < Minitest::Test
 
   def test_assets_and_page_weight
     body = admin.get("/admin/products").body
-    css = body[%r{href="(/rusp-admin-[0-9a-f]{16}\.css)"}, 1]
-    js = body[%r{src="(/rusp-admin-[0-9a-f]{16}\.js)"}, 1]
+    # the tools' one stylesheet and script (admin, job monitor, inbox, dashboard)
+    css = body[%r{href="(/rusp-tools-[0-9a-f]{16}\.css)"}, 1]
+    js = body[%r{src="(/rusp-tools-[0-9a-f]{16}\.js)"}, 1]
     refute_nil css
     refute_nil js
     r = admin.get(css)
     assert_equal "200", r.code
     assert_equal "public, max-age=31536000, immutable", r["cache-control"]
-    assert_operator r.body.bytesize, :<, 16_000
+    # (it replaces the admin's 10 KB sheet and the dashboard's 5.5 KB, and styles the inbox and job monitor too)
+    assert_operator r.body.bytesize, :<, 24_000
     assert_operator admin.get(js).body.bytesize, :<, 8_000
     assert_operator body.bytesize, :<, 40_000, "an index page of 10 rows"
     assert_includes body, "<meta name=\"robots\" content=\"noindex\">"
