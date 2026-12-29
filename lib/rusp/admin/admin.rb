@@ -93,9 +93,11 @@ module Rusp
     # A record was created, updated or destroyed: every open admin page
     # renders again (Rusp::ToolLive), in every worker. Nothing is sent when
     # no admin page is open, nor for what a page's own render wrote
-    # ($rusp_tool_quiet_writes: a session touched while it loads).
+    # ($rusp_tool_quiet_writes: a session touched while it loads), nor in
+    # a program without the live tools (the db: tasks load the admin for its
+    # tables only).
     def self.record_changed(kind)
-      return nil if $rusp_tool_quiet_writes || !ToolLive.heard?("admin")
+      return nil if $rusp_tool_live_loaded != true || $rusp_tool_quiet_writes || !ToolLive.heard?("admin")
       ToolLive.changed("admin", kind)
     end
     RESERVED_SLUGS = %w[audit search assets groups login logout]

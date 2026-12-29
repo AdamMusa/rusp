@@ -957,6 +957,13 @@ module RuspCLI
     end
     picked.each do |info|
       file = "app/admin/#{underscore(info.cls.split("::").last.to_s)}_admin.rb"
+      # (every model: one that has its resource already keeps it -- rusp new
+      # writes app/admin/user_admin.rb -- rather than stopping as a conflict;
+      # `rusp generate admin User` asks for that file, so it is one)
+      if name.empty? && File.exist?(file) && !$rusp_gen_force
+        status("skip", "#{file} (exists)")
+        next
+      end
       res = AdminResource.new(info.cls + "Admin", file)
       admin_resolve(res, models, [res])
       targets = models.map { |x| x.cls }

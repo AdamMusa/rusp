@@ -28,6 +28,7 @@
 require_relative "live_blocks"
 require_relative "tool_ui"
 
+$rusp_tool_live_loaded = true # (the admin hears of writes only with the live tools loaded: not in a db: task)
 $rusp_tool_quiet_writes = false
 $rusp_tool_origin = "" # the view whose form is running (its own broadcasts do not refresh it)
 $rusp_tool_pending = false # a view of this worker waits for the next tick (ToolLive.tick)
