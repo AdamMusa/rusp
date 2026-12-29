@@ -49,6 +49,7 @@ Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server 
 ### Fixed
 
 - **Security: a wrong password could sign in to /admin in a compiled app.** Spinel compiles a block whose last expression is an `if` (or `unless`) with no `else` so that, when no branch runs, the block answers whatever a block called during its body last answered, not nil; the admin's `sign_in_with` hook that `rusp new` wrote ended that way, and a value left by a block run inside `User.find_by` made a wrong password look like a user. The login is now `sign_in_admin`, a method of the app's controller (methods are compiled right) that answers nil by explicit returns; a login that answers a user without starting a session is refused; no block of Rusp's or of the code it generates depends on that nil; `rusp check` flags a `sign_in_with` block ending that way, and `--fix` moves it. A compiled test signs in with wrong passwords and unknown users. Reported to Spinel with a standalone reproduction.
+- **`rusp convert`: the admin's login works in the converted app.** The app's own `ApplicationController`, copied over the one `rusp new` writes, now keeps including the `Authentication` that the conversion gives the app (unless the app signs users in its own way), and a converted app with the admin builds again.
 - **A `Rusp.spawn` block (or a `Rusp::Task`) that sleeps now wakes on time with no request in flight.** In a compiled app the event loop ran coroutine timers only while some request was parked, so `Rusp.sleep_ms` in a spawned loop slept until the next parked request; the loop's pass now runs due coroutine timers, and its wait ends at the next one.
 
 ### Notes
@@ -58,7 +59,7 @@ Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server 
 ### Known issues
 
 - A gem's `require "json"` still loads Spinel's json package over Rusp's `JSON`, so JSON that gem generates loses Rusp's HTML escaping (unchanged from 0.1.0.alpha4).
-- At this Spinel, the first compiled build of a full `rusp new` app with authentication and the admin spends a long time in Spinel's type analysis (over a quarter of an hour on a busy machine); `rusp server` runs on the interpreter and is not affected.
+- At this Spinel, `rusp build` of a full `rusp new` app (authentication, the admin, a scaffold) spends most of its time in Spinel's type analysis: about 8 minutes on a GitHub runner, 10-14 minutes on a busy laptop. `rusp server`, `console`, `test` and the `db:` tasks run on the interpreter and are not affected.
 
 ### Install or upgrade
 
