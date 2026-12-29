@@ -120,7 +120,7 @@ start; rusp routes > "$L/routes.log" 2>&1; e=$?; n=$(grep -c ' /up ' "$L/routes.
 check "rusp routes (one /up)" "exit $e, /up x$n, $(grep -c . "$L/routes.log") lines" test "$e" -eq 0 -a "$n" -eq 1
 start; rusp lint > "$L/lint.log" 2>&1; e=$?; show lint "$L/lint.log"
 check "rusp lint (fresh app: no errors)" "exit $e, $(grep 'rusp lint:' "$L/lint.log")" test "$e" -eq 0
-check "rusp lint (fresh app: no warnings)" "$(grep 'rusp lint:' "$L/lint.log")" grep -q ' 0 warnings' "$L/lint.log"
+check "rusp lint (fresh app: no warnings)" "$(grep 'rusp lint:' "$L/lint.log")" grep -q -E ' 0 warnings|no problems' "$L/lint.log"
 start; rusp test > "$L/test.log" 2>&1; e=$?; show test "$L/test.log" 8
 check "rusp test" "exit $e, $(grep 'runs,' "$L/test.log")" grep -q ' 0 failures, 0 errors' "$L/test.log"
 r "rusp gems:check" gemscheck.log rusp gems:check
