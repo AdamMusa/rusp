@@ -1313,8 +1313,11 @@ requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
 Rusp's own bcrypt (`lib/rusp/crypto/bcrypt.rb`, its EksBlowfish in C
 through Spinel's FFI), so the build needs no C-extension toolchain. The
 API is bcrypt-ruby's: `BCrypt::Password.create(secret, cost:)`,
-`BCrypt::Password.new(hash)` (a String, with `#==`, `#is_password?`,
-`#cost`, `#salt`, `#version`, `#checksum`), `BCrypt::Engine.cost` /
+`BCrypt::Password.new(hash)` (`#==`, `#is_password?`, `#cost`, `#salt`,
+`#version`, `#checksum`; it holds the hash and answers `to_s`/`to_str`,
+`eql?`, `hash`, `size`, `bytesize`, `[]` as the String would, where
+bcrypt-ruby's is a String subclass: a subclass of String widens every
+String Spinel types in the program), `BCrypt::Engine.cost` /
 `cost=` / `hash_secret` / `generate_salt` / `valid_salt?` /
 `autodetect_cost` / `calibrate`, `BCrypt::Engine::DEFAULT_COST` /
 `MIN_COST` / `MAX_COST`, and `BCrypt::Errors::InvalidHash` /

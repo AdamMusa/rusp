@@ -87,8 +87,11 @@ module BCrypt
     end
   end
 
-  # A bcrypt hash, as the String it is, with its parts.
-  class Password < String
+  # A bcrypt hash with its parts. (bcrypt-ruby's is a String subclass; a
+  # subclass of String widens every String Spinel types in the program, so
+  # this one holds the hash and answers what a String would: to_s, to_str,
+  # ==, eql?, hash, size, bytesize, inspect, [].)
+  class Password
     attr_reader :checksum, :salt, :version, :cost
 
     def self.create(secret, options = {})
@@ -103,7 +106,7 @@ module BCrypt
 
     def initialize(raw_hash)
       raise Errors::InvalidHash, "invalid hash" unless Password.valid_hash?(raw_hash)
-      super(raw_hash.to_s)
+      @hash = raw_hash.to_s
       parts = raw_hash.to_s.split("$")
       @version = parts[1].to_s
       @cost = parts[2].to_s.to_i
@@ -114,7 +117,7 @@ module BCrypt
     # Does secret hash to this? (Compared in constant time.)
     def ==(secret)
       h = Engine.hash_secret(secret, @salt).to_s
-      mine = to_s
+      mine = @hash
       return false if h.strip.empty? || mine.strip.empty? || h.bytesize != mine.bytesize
       res = 0
       i = 0
@@ -128,6 +131,46 @@ module BCrypt
 
     def is_password?(secret)
       self == secret
+    end
+
+    def to_s
+      @hash
+    end
+
+    def to_str
+      @hash
+    end
+
+    def inspect
+      @hash.inspect
+    end
+
+    def eql?(other)
+      other.to_s == @hash
+    end
+
+    def hash
+      @hash.hash
+    end
+
+    def size
+      @hash.size
+    end
+
+    def length
+      @hash.size
+    end
+
+    def bytesize
+      @hash.bytesize
+    end
+
+    def [](*args)
+      @hash[*args]
+    end
+
+    def start_with?(prefix)
+      @hash.start_with?(prefix)
     end
   end
 end
