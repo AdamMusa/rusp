@@ -79,11 +79,11 @@ module Rusp
     def rusp_admin_policy(user, query)
       true
     end
+  end
 
-    # A committed write: its after_commit callbacks, then the open admin
-    # pages hear of it (Admin.record_changed).
-    def run_commit_callbacks(kind)
-      run_callbacks("after_commit", kind)
+  module DB
+    # A record was saved or destroyed: the open admin pages hear of it.
+    def self.rusp_wrote(kind)
       Admin.record_changed(kind)
     end
   end
