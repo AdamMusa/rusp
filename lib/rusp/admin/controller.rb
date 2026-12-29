@@ -37,6 +37,22 @@ module Rusp
         authenticate_admin
       end
 
+      # The signed-in user, its id and its label for the audit log: build/admin.rb's
+      # controller defines them over the app's current_user. These defaults
+      # (no user; HTTP Basic's name) are what a controller of the admin that
+      # is not that one answers, so every class with these actions has them.
+      def rusp_admin_user
+        nil
+      end
+
+      def rusp_admin_user_id
+        @rusp_admin_basic.to_s
+      end
+
+      def rusp_admin_user_label
+        @rusp_admin_basic.to_s
+      end
+
       # before_action of every admin page (first).
       def rusp_admin_mark
         @rusp_authorized = true # the admin does its own checks (verify_authorized)

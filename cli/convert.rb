@@ -274,6 +274,7 @@ module RuspCLI
     walked = [""].first(0)
     convert_walk(src, "", walked)
     walked.each { |rel| convert_file(rel) }
+    convert_keep_authentication(dest)
     convert_adapter_gems(dest)
     convert_prune_keeps(dest, "")
     convert_scan(dest, gem_constants)
@@ -285,6 +286,21 @@ module RuspCLI
     Dir.chdir(here)
     File.write(File.join(dest, "CONVERSION.md"), convert_report_md(pos[0].to_s, pos[1].to_s))
     convert_summary(pos[1].to_s)
+  end
+
+  # rusp new gave the app authentication (its concern, and the admin's login
+  # over it); the app's own ApplicationController, copied over rusp new's,
+  # includes it too, unless the app signs users in its own way.
+  #: (String) -> void
+  def self.convert_keep_authentication(dest)
+    ctrl = File.join(dest, "app/controllers/application_controller.rb")
+    return unless File.exist?(ctrl) && File.exist?(File.join(dest, "app/controllers/concerns/authentication.rb"))
+    src = File.read(ctrl)
+    return if src.include?("include Authentication") || src.match?(/\bdef current_user\b|\bauthenticate_user!|\bdevise\b/i)
+    out = src.sub(/(class ApplicationController < [\w:]+\n)/) { |m| m + "  include Authentication\n" }
+    return if out == src
+    File.write(ctrl, out)
+    status("update", "app/controllers/application_controller.rb (include Authentication: the admin's login signs in through it)")
   end
 
   # DEST as `rusp new` writes it. A DEST that already has files (--force)
