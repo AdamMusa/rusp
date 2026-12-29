@@ -1020,7 +1020,7 @@ class LiveParityTest < Minitest::Test
     '[["show",{"to":"#x","transition":["a","b","c"],"time":100,"display":"flex"}]]',
     '[["hide",{"to":{"inner":".y"},"transition":["fade","",""],"blocking":false}]]',
     '[["toggle",{"to":{"closest":".z"},"in":["i","i0","i1"],"out":["o","",""],"display":"grid"}]]',
-    '[["add_class",{"to":"#x","names":"p q","transition":["r","s","t"],"time":50}]]',
+    '[["add_class",{"to":"#x","transition":["r","s","t"],"time":50,"names":"p q"}]]',
     '[["remove_class",{"names":"p q"}]]',
     '[["toggle_class",{"to":"#x","names":"on"}]]',
     '[["transition",{"to":"#x","transition":["shake","",""],"time":300}]]',
@@ -1078,9 +1078,8 @@ class LiveParityTest < Minitest::Test
     ws = WSClient.new
     id, = join(ws)
     m = ws.live(id, action: "e", e: "server_js")
-    assert_equal [["#srv", [["add_class", { "names" => "from-server" }]]]], m["x"]
-    assert_equal [["hello", { "n" => 1 }]], m["e"]
-    assert_equal({ "r" => { "pong" => "7" } }, ws.live(id, action: "e", e: "ping", v: { n: "7" }))
+    assert_equal [["\u0001#srv", [["add_class", { "names" => "from-server" }]]], ["hello", { "n" => 1 }]], m["e"]
+    assert_equal({ "r" => '{"pong":"7"}' }, ws.live(id, action: "e", e: "ping", v: { n: "7" }))
     ws.close
   end
 

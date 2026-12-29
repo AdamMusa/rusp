@@ -314,13 +314,15 @@ module Rusp
     # `to` selects (the document), or on the view's root.
     #   exec_js(Rusp::JS.show(to: "#saved", transition: "fade-in"))
     #   exec_js(Rusp::JS.exec("data-open"), to: "#modal")   # commands kept in an attribute
+    # (It travels with push_event's events: the name "\u0001" + `to`.)
     def exec_js(js, to: nil)
-      rusp_ops << ["js:" + to.to_s, js.to_s]
+      rusp_ops << ["event:\x01" + to.to_s, js.to_s]
     end
 
-    # The answer to a hook's pushEvent (its callback or promise gets it).
+    # The answer to a hook's pushEvent (its callback or promise gets it; it
+    # travels as "r", its JSON in a string).
     def reply(payload)
-      rusp_ops << ["reply", JSON.generate(payload)]
+      rusp_ops << ["r", JSON.generate(payload)]
     end
 
     # What the page's `Rusp.connectParams` (an object, or a function of the
@@ -700,14 +702,12 @@ module Rusp
     # Shows hidden elements (display: "block" unless given; rusp:show-start
     # and rusp:show-end events on each).
     def show(to: nil, inner: nil, closest: nil, transition: nil, time: nil, display: nil, blocking: true)
-      op("show", JS.at(to, inner, closest) + JS.trans("transition", transition) + JS.time_arg(time) +
-                 JS.str_arg("display", display) + JS.flag("blocking", blocking, true))
+      op("show", JS.args(to, inner, closest, 3, transition, time) + JS.str(5, display) + JS.off(6, blocking))
     end
 
     # Hides visible elements (rusp:hide-start and rusp:hide-end).
     def hide(to: nil, inner: nil, closest: nil, transition: nil, time: nil, blocking: true)
-      op("hide", JS.at(to, inner, closest) + JS.trans("transition", transition) + JS.time_arg(time) +
-                 JS.flag("blocking", blocking, true))
+      op("hide", JS.args(to, inner, closest, 3, transition, time) + JS.off(6, blocking))
     end
 
     # show or hide; `transition_in:` when showing, `transition_out:` when
@@ -715,69 +715,60 @@ module Rusp
     def toggle(to: nil, inner: nil, closest: nil, transition: nil, transition_in: nil, transition_out: nil, time: nil, display: nil, blocking: true)
       tin = transition_in.nil? ? transition : transition_in
       tout = transition_out.nil? ? transition : transition_out
-      op("toggle", JS.at(to, inner, closest) + JS.trans("in", tin) + JS.trans("out", tout) + JS.time_arg(time) +
-                   JS.str_arg("display", display) + JS.flag("blocking", blocking, true))
+      op("toggle", JS.args(to, inner, closest, 19, tin, time) + JS.args(nil, nil, nil, 20, tout, nil) + JS.str(5, display) + JS.off(6, blocking))
     end
 
     def add_class(names, to: nil, inner: nil, closest: nil, transition: nil, time: nil, blocking: true)
-      op("add_class", JS.at(to, inner, closest) + ",\"names\":" + JSON.generate(JS.words(names)) +
-                      JS.trans("transition", transition) + JS.time_arg(time) + JS.flag("blocking", blocking, true))
+      op("add_class", JS.args(to, inner, closest, 3, transition, time) + JS.str(10, JS.words(names)) + JS.off(6, blocking))
     end
 
     def remove_class(names, to: nil, inner: nil, closest: nil, transition: nil, time: nil, blocking: true)
-      op("remove_class", JS.at(to, inner, closest) + ",\"names\":" + JSON.generate(JS.words(names)) +
-                         JS.trans("transition", transition) + JS.time_arg(time) + JS.flag("blocking", blocking, true))
+      op("remove_class", JS.args(to, inner, closest, 3, transition, time) + JS.str(10, JS.words(names)) + JS.off(6, blocking))
     end
 
     def toggle_class(names, to: nil, inner: nil, closest: nil, transition: nil, time: nil, blocking: true)
-      op("toggle_class", JS.at(to, inner, closest) + ",\"names\":" + JSON.generate(JS.words(names)) +
-                         JS.trans("transition", transition) + JS.time_arg(time) + JS.flag("blocking", blocking, true))
+      op("toggle_class", JS.args(to, inner, closest, 3, transition, time) + JS.str(10, JS.words(names)) + JS.off(6, blocking))
     end
 
     # classes: [running, start, end] (or one String of classes)
     def transition(classes, to: nil, inner: nil, closest: nil, time: nil, blocking: true)
-      op("transition", JS.at(to, inner, closest) + JS.trans("transition", classes) + JS.time_arg(time) +
-                       JS.flag("blocking", blocking, true))
+      op("transition", JS.args(to, inner, closest, 3, classes, time) + JS.off(6, blocking))
     end
 
     # set_attribute("aria-expanded", "true") or set_attribute(["aria-expanded", "true"])
     def set_attribute(name, value = nil, to: nil, inner: nil, closest: nil)
-      list = JS.pair(name, value, nil)
-      op("set_attr", JS.at(to, inner, closest) + ",\"attr\":[" + JSON.generate(list[0]) + "," + JSON.generate(list[1]) + "]")
+      op("set_attr", JS.args(to, inner, closest, -1, nil, nil) + JS.key(11) + JSON.generate(JS.pair(name, value, nil)))
     end
 
     def remove_attribute(name, to: nil, inner: nil, closest: nil)
-      op("remove_attr", JS.at(to, inner, closest) + ",\"attr\":" + JSON.generate(name.to_s))
+      op("remove_attr", JS.args(to, inner, closest, -1, nil, nil) + JS.str(11, name.to_s))
     end
 
     # toggle_attribute("open", "true"): set when absent, removed when there;
     # toggle_attribute("aria-expanded", "true", "false"): one value or the other.
     def toggle_attribute(name, value = nil, other = nil, to: nil, inner: nil, closest: nil)
-      list = JS.pair(name, value, other)
-      a = +",\"attr\":[" + JSON.generate(list[0]) + "," + JSON.generate(list[1])
-      a << "," + JSON.generate(list[2]) if list.size > 2
-      op("toggle_attr", JS.at(to, inner, closest) + a + "]")
+      op("toggle_attr", JS.args(to, inner, closest, -1, nil, nil) + JS.key(11) + JSON.generate(JS.pair(name, value, other)))
     end
 
     # The server's later changes to these attributes (and their removal) are
     # not applied; "data-*" ends in a wildcard.
     def ignore_attributes(names, to: nil, inner: nil, closest: nil)
       list = names.is_a?(Array) ? names.map(&:to_s) : [names.to_s]
-      op("ignore_attrs", JS.at(to, inner, closest) + ",\"attrs\":" + JSON.generate(list))
+      op("ignore_attrs", JS.args(to, inner, closest, -1, nil, nil) + JS.key(12) + JSON.generate(list))
     end
 
     def focus(to: nil, inner: nil, closest: nil)
-      op("focus", JS.at(to, inner, closest))
+      op("focus", JS.args(to, inner, closest, -1, nil, nil))
     end
 
     # The first focusable element inside.
     def focus_first(to: nil, inner: nil, closest: nil)
-      op("focus_first", JS.at(to, inner, closest))
+      op("focus_first", JS.args(to, inner, closest, -1, nil, nil))
     end
 
     # Remembers the element (pop_focus focuses it again).
     def push_focus(to: nil, inner: nil, closest: nil)
-      op("push_focus", JS.at(to, inner, closest))
+      op("push_focus", JS.args(to, inner, closest, -1, nil, nil))
     end
 
     def pop_focus
@@ -787,9 +778,8 @@ module Rusp
     # A CustomEvent (a MouseEvent for "click"); `blocking: true` holds the
     # view's patches until the listener calls event.detail.done().
     def dispatch(event, to: nil, inner: nil, closest: nil, detail: nil, bubbles: true, blocking: false)
-      op("dispatch", JS.at(to, inner, closest) + ",\"event\":" + JSON.generate(event.to_s) +
-                     (detail.nil? ? "" : ",\"detail\":" + JSON.generate(detail)) + JS.flag("bubbles", bubbles, true) +
-                     JS.flag("blocking", blocking, false))
+      d = detail.nil? ? "" : JS.key(14) + JSON.generate(detail)
+      op("dispatch", JS.args(to, inner, closest, -1, nil, nil) + JS.str(13, event.to_s) + d + JS.off(7, bubbles) + (blocking ? JS.key(6) + "true" : ""))
     end
 
     # An event to the server. value: merged over the element's rusp-value-*;
@@ -797,37 +787,33 @@ module Rusp
     # loading: a selector whose elements get the loading class too;
     # page_loading: rusp:page-loading-start/stop on window around it.
     def push(event, value: nil, target: nil, loading: nil, page_loading: false)
-      extra = +",\"event\":" + JSON.generate(event.to_s)
-      extra << ",\"value\":" + JSON.generate(value) unless value.nil?
-      extra << ",\"target\":" + JSON.generate(target.to_s) unless target.nil?
-      extra << ",\"loading\":" + JSON.generate(loading.to_s) unless loading.nil?
-      extra << ",\"page_loading\":true" if page_loading
-      op("push", extra)
+      v = value.nil? ? "" : JS.key(15) + JSON.generate(value)
+      op("push", JS.str(13, event.to_s) + v + JS.str(16, target) + JS.str(8, loading) + (page_loading ? JS.key(9) + "true" : ""))
     end
 
     # Runs the commands in attribute `attr` of the target (or of the element).
     def exec(attr, to: nil, inner: nil, closest: nil)
-      op("exec", JS.at(to, inner, closest) + ",\"attr\":" + JSON.generate(attr.to_s))
+      op("exec", JS.args(to, inner, closest, -1, nil, nil) + JS.str(11, attr.to_s))
     end
 
     def navigate(href, replace: false)
-      op("navigate", ",\"href\":" + JSON.generate(href.to_s) + (replace ? ",\"replace\":true" : ""))
+      op("navigate", JS.str(17, href.to_s) + (replace ? JS.key(18) + "true" : ""))
     end
 
     def patch(href, replace: false)
-      op("patch", ",\"href\":" + JSON.generate(href.to_s) + (replace ? ",\"replace\":true" : ""))
+      op("patch", JS.str(17, href.to_s) + (replace ? JS.key(18) + "true" : ""))
     end
 
     # This chain, then `other`'s commands.
     #: (Rusp::JS) -> Rusp::JS
     def concat(other)
-      o = other.rusp_ops
+      o = other.js_ops
       return self if o.empty?
       JS.new(@ops.empty? ? o : @ops + "," + o)
     end
 
     #: () -> String
-    def rusp_ops
+    def js_ops
       @ops
     end
 
@@ -841,33 +827,45 @@ module Rusp
       JS.new(@ops.empty? ? j : @ops + "," + j)
     end
 
-    # ,"to":... (nothing for the element itself)
-    def self.at(to, inner, closest)
-      return ",\"to\":{\"inner\":" + JSON.generate(inner.to_s) + "}" unless inner.nil?
-      return ",\"to\":{\"closest\":" + JSON.generate(closest.to_s) + "}" unless closest.nil?
-      return "" if to.nil?
-      ",\"to\":" + JSON.generate(to.to_s)
+    # The arguments' names, by number (JS.key): one String, split once.
+    KEYS = "to inner closest transition time display blocking bubbles loading page_loading names attr attrs event detail value target href replace in out".split(" ")
+
+    # ,"<name>": (or with `lead` instead of the comma)
+    #: (Integer, String) -> String
+    def self.key(i, lead = ",")
+      lead + "\"" + KEYS[i] + "\":"
     end
 
-    def self.trans(key, t)
-      return "" if t.nil?
-      list = t.is_a?(Array) ? t.map(&:to_s) : [t.to_s, "", ""]
-      list << "" while list.size < 3
-      ",\"" + key + "\":" + JSON.generate(list)
+    # ,"<name>":"<v>" (nothing for nil)
+    def self.str(i, v)
+      v.nil? ? "" : JS.key(i) + JSON.generate(v.to_s)
     end
 
-    def self.time_arg(time)
-      time.nil? ? "" : ",\"time\":" + time.to_i.to_s
+    # ,"<name>":false when the flag is off (on is the default)
+    #: (Integer, bool) -> String
+    def self.off(i, flag)
+      flag ? "" : JS.key(i) + "false"
     end
 
-    def self.str_arg(key, v)
-      v.nil? ? "" : ",\"" + key + "\":" + JSON.generate(v.to_s)
-    end
-
-    # ,"key":true/false when not the default
-    def self.flag(key, v, dflt)
-      b = v ? true : false
-      b == dflt ? "" : ",\"" + key + "\":" + (b ? "true" : "false")
+    # The target (,"to":"css", or {"inner"/"closest": "css"}; nothing for the
+    # element itself), then the transition under key `tk` ([running, start,
+    # end]) and ,"time":ms when given.
+    def self.args(to, inner, closest, tk, t, time)
+      a = +""
+      if !inner.nil?
+        a << JS.key(0) << JS.key(1, "{") << JSON.generate(inner.to_s) << "}"
+      elsif !closest.nil?
+        a << JS.key(0) << JS.key(2, "{") << JSON.generate(closest.to_s) << "}"
+      elsif !to.nil?
+        a << JS.key(0) << JSON.generate(to.to_s)
+      end
+      unless t.nil?
+        list = t.is_a?(Array) ? t.map(&:to_s) : [t.to_s]
+        list << "" while list.size < 3
+        a << JS.key(tk) << JSON.generate(list)
+      end
+      a << JS.key(4) << time.to_i.to_s unless time.nil?
+      a
     end
 
     def self.words(names)
@@ -1091,9 +1089,9 @@ module Rusp
   # Replies: the diff ({"0":"11"}), with "c" (live components' diffs by
   # id), "t" (statics the client lacks), "p"/"pr" (pushState/replaceState),
   # "nav" + "tok" (another view mounted), "navr", "redirect", "title", "e"
-  # (DOM events), "x" (JS commands to run: [[selector, commands], ...]),
-  # "r" (the reply to a hook's pushEvent) and, in development, "err" (an
-  # exception's message).
+  # (DOM events; one named "\u0001<selector>" is JS commands to run there,
+  # exec_js), "r" (the reply to a hook's pushEvent, its JSON in a string)
+  # and, in development, "err" (an exception's message).
   # A diff that handle_info caused (a broadcast, Live#send_info) is pushed
   # as a one-element array, [{"0":"11"}]: it answers no client message.
   class LiveChannel < Channel
@@ -1102,14 +1100,14 @@ module Rusp
     # @rbs @url: String
     # @rbs @comps: Rusp::LiveComponents?
     # @rbs @topics: Array[String]?
-    # @rbs @cp: Hash[String, String]?
+    # @rbs @cp: Hash[String, untyped]?
 
     def initialize
       super
       @live = nil
       @diff = LiveDiff.new
       @url = ""
-      @cp = nil # the page's connect params, when it sent some
+      @cp = nil # the join's message, when it carried connect params
       @comps = nil # its live components, once it has some
       @topics = nil # the streams it hears (subscribe, track_presence), once it has some
     end
@@ -1262,14 +1260,13 @@ module Rusp
     #: () -> Hash[String, String]
     def rusp_connect_params
       c = @cp
-      c.nil? ? Params.table : c
+      c.nil? ? Params.table : LiveView.table_of(c["cp"])
     end
 
     def join(data)
       @diff.clear # a new client (or one that reconnected) holds no statics
       @comps = nil
-      cp = data["cp"]
-      @cp = LiveView.table_of(cp) unless cp.nil?
+      @cp = data if data.size > 3 # (connect params: the one key a join has beyond action, t and u)
       rusp_join(data["t"].to_s, data["u"].to_s, false)
     end
 
@@ -1549,26 +1546,12 @@ module Rusp
     def rusp_ops_into(msg, ops)
       return if ops.empty?
       events = 0
-      js = 0
       ops.each do |op|
         kind = op[0].to_s
         next if kind.start_with?("event:")
-        if kind.start_with?("js:")
-          msg << (js == 0 ? (msg.bytesize > 1 ? ",\"x\":[" : "\"x\":[") : ",")
-          msg << "[" << JSON.generate(kind.delete_prefix("js:")) << "," << op[1].to_s << "]"
-          js += 1
-          next
-        end
-        msg << "]" if js > 0
-        js = 0
         msg << "," if msg.bytesize > 1
-        if kind == "reply"
-          msg << "\"r\":" << op[1].to_s
-        else
-          msg << JSON.generate(kind) << ":" << JSON.generate(op[1].to_s)
-        end
+        msg << JSON.generate(kind) << ":" << JSON.generate(op[1].to_s)
       end
-      msg << "]" if js > 0
       ops.each do |op|
         kind = op[0].to_s
         next unless kind.start_with?("event:")
