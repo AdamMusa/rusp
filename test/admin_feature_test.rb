@@ -225,7 +225,7 @@ class AdminFeatureTest < Minitest::Test
 
   def test_no_runtime_metaprogramming_in_the_admin
     files = Dir.glob(File.join(ROOT, "lib/rusp/admin/*.rb"))
-    assert_equal 4, files.size # admin, access (login, groups), controller, views
+    assert_equal 5, files.size # admin, access (login, groups), controller, views, audit_migration (the db: tasks load it alone)
     files.each do |f|
       refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f) # rusp:disable spinel/const-get spinel/define-method (a pattern asserting their absence)
       refute_match(/\b(Thread|Mutex|Monitor|Queue)\b|Process\.pid/, File.read(f, encoding: "UTF-8"), f)
