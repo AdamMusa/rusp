@@ -94,7 +94,9 @@ class ThreadsFeatureTest < Minitest::Test
 
   def test_threads_in_actions_under_the_lean_master
     port = BASE
-    pid, log = start(port, "RUSP_WORKERS" => "1")
+    # (RUSP_SOLO=0: this app has no database and no WebSockets, so it would
+    # serve solo, in the process it was started in, without a worker 0)
+    pid, log = start(port, "RUSP_WORKERS" => "1", "RUSP_SOLO" => "0")
     begin
       assert_equal ["200", "threads=42"], get(port, "/")
       assert_equal ["200", "sum=10 queued=6"], get(port, "/many")
