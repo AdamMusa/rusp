@@ -384,8 +384,8 @@ class LeanMasterTest < Minitest::Test
       ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000
       assert_equal "200", st
       assert_operator ms, :<, 2000, "served again in #{ms.round(1)} ms"
-      assert_match(/solo: the process was killed; its watchdog serves under the master/, File.read(log))
-      assert_equal 1, kids(w).size, "the watchdog is the master now, with worker 0"
+      assert_match(/was killed; its watchdog runs the program again on the same socket/, File.read(log))
+      watchdog(w) # (the watchdog serves solo now, watched by a watchdog of its own)
       pid = w
     ensure
       stop(pid)

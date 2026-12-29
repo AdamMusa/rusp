@@ -905,8 +905,9 @@ module Rusp
          socket; a 'Q' means the server stops (or hands over to the master,
          which supervises from then on) and the watchdog exits; an end of
          file means the server died without a word, and the watchdog runs
-         the program in its own process, under the master, on the same
-         socket -- the kernel queued the connections meanwhile. */
+         the program again in its own process, solo, on the same socket --
+         the kernel queued the connections meanwhile -- and the new server
+         forks a watchdog of its own. */
       static void lm_watchdog(int fd, int lfd) {
         signal(SIGHUP, SIG_IGN); /* (a reload is the server's) */
         signal(SIGPIPE, SIG_IGN);
@@ -929,7 +930,7 @@ module Rusp
           if (b == 'Q') _exit(0);
         }
         if (lfd < 0) _exit(0);
-        lm_solo_say("rusp: the solo process (pid ", (int)server, ") is gone; serving under the master in this one");
+        lm_solo_say("rusp: the solo process (pid ", (int)server, ") was killed; its watchdog runs the program again on the same socket");
         lm_solo_lfd = lfd;
         lm_wd_fd = -1;
         close(fd);
@@ -1212,8 +1213,6 @@ module Rusp
           else if (lm_from_sig > 0) snprintf(m, sizeof m, "solo: the process crashed (signal %d); serving under the master from now on", lm_from_sig);
           else snprintf(m, sizeof m, "solo: the event loop crashed; serving under the master from now on");
           lm_log(2, m);
-        } else if (lm_from_mode == SOLO_KILLED) {
-          lm_log(2, "solo: the process was killed; its watchdog serves under the master from now on");
         } else if (lm_from_mode == SOLO_IDLE) {
           if (lm_verbose) lm_log(1, "solo: the master alone");
         } else {
@@ -1306,7 +1305,8 @@ module Rusp
         lm_idle_start = lm_from_mode == SOLO_IDLE;
       #if RUSP_SOLO_BUILD
         v = getenv("RUSP_SOLO");
-        if (lm_from_mode == 0 && !(v && strcmp(v, "0") == 0)) {
+        /* (solo again in a killed solo process's watchdog: lm_watchdog) */
+        if ((lm_from_mode == 0 || lm_from_mode == SOLO_KILLED) && !(v && strcmp(v, "0") == 0)) {
           /* solo: the program serves here (Supervisor#lean_solo), watched */
           rusp_lm_role_v = R_SOLO;
           rusp_lm_idx_v = 0;
