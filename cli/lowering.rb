@@ -338,10 +338,9 @@ module RuspCLI
         blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
         blocks = lower_mattr(blocks) if blocks.match?(/^\s*(thread_)?(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_hash_keys(blocks) if blocks.include?(".keys")
-        # (a compiled program has no source locations; an identity Hash keyed by
-        # classes or symbols is the equality Hash)
+        # (a compiled program has no source locations)
         blocks = blocks.gsub(/\.instance_method\(([^()]*)\)\.source_location\b/, " && nil") if blocks.include?(".source_location")
-        blocks = blocks.gsub(/\.compare_by_identity\b/, "") if blocks.include?(".compare_by_identity")
+        blocks = lower_identity_hashes(blocks) if blocks.include?(".compare_by_identity")
         blocks = lower_openssl(blocks) if ossl
         blocks = lower_class_settings(blocks)
         blocks = lower_guarded_requires(blocks, roots) if blocks.include?("if defined?(")
@@ -547,6 +546,37 @@ module RuspCLI
       out = head + ind + "  RUSP_NAMED_METHODS = {} #: Hash[String, Proc]\n\n" + body
     end
     out
+  end
+
+  # `KINDS = [String, Integer].to_h { |c| [c, true] }.compare_by_identity`: a
+  # Hash keyed by classes, modules or symbols looks a key up the same by
+  # identity as by equality, so the call is dropped (Spinel has no identity
+  # Hash) -- only where the file shows it: the constant is built from a
+  # literal list of constants or symbols, and every lookup in the file
+  # indexes it by `x.class`, a constant or a symbol literal. Anything else
+  # stays as written, and Spinel refuses it at its line (String keys would
+  # otherwise collapse equal strings into one entry).
+  #: (String) -> String
+  def self.lower_identity_hashes(src)
+    lines = src.lines
+    lines.each_with_index do |l, i|
+      next unless l.include?(".compare_by_identity")
+      j = i
+      j -= 1 while j > 0 && j > i - 3 && !lines[j].to_s.match?(/^\s*[A-Z][A-Z0-9_]*\s*=/)
+      m = lines[j].to_s.match(/^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/)
+      next if m.nil?
+      const = m[1].to_s
+      stmt = lines[j..i].to_a.join(" ")
+      list = stmt.match(/=\s*(?:\[([^\]]*)\]|%i\[([^\]]*)\])/)
+      next if list.nil?
+      items = list[1].nil? ? list[2].to_s.split : list[1].to_s.split(",").map { |x| x.strip }
+      next if items.empty? || !items.all? { |x| x.match?(/\A(?:[A-Z][\w:]*|:\w+|\w+)\z/) && (list[1].nil? || !x.match?(/\A[a-z_]/)) }
+      uses = src.scan(Regexp.new("\\b" + const + "\\[([^\\]]*)\\]")).map { |x| x[0].to_s.strip }
+      next unless uses.all? { |u| u.match?(/\A(?:[\w.]+\.class|[A-Z][\w:]*|:\w+)\z/) }
+      next if src.match?(Regexp.new("\\b" + const + "\\[[^\\]]*\\]\\s*=[^=]"))
+      lines[i] = l.sub(".compare_by_identity", "")
+    end
+    lines.join
   end
 
   # `NAMES = DEFAULTS.keys.freeze` / `attr_accessor(*DEFAULTS.keys)`, where

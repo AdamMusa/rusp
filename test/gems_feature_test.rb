@@ -362,6 +362,46 @@ class GemsTest < Minitest::Test
     assert_match "hi from mattry\nhello from mattry", out
   end
 
+  # `.compare_by_identity` on a Hash the gem's file shows is keyed by
+  # classes (built from a literal list of constants, looked up by `x.class`):
+  # dropped, the lookups unchanged. On one keyed by Strings: left, and
+  # Spinel refuses it at its line (equal strings would collapse otherwise).
+  def test_identity_hash_keyed_by_classes_is_lowered
+    need_spinel
+    dir = app("identyok", "gem \"identy\"\n", %w[identy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+      require "identy/classes"
+
+      puts [Identy.plain?("x"), Identy.plain?(1), Identy.plain?(nil), Identy.plain?(1.5)].inspect if ARGV[0] == "check"
+      Rusp.routes do
+      end
+      Rusp.run unless ARGV[0] == "check"
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    run, st = Open3.capture2e(File.join(dir, "build/app"), "check", chdir: dir)
+    assert st.success?, run
+    assert_match "[true, true, true, false]", run
+  end
+
+  def test_identity_hash_keyed_by_strings_is_refused_at_its_line
+    need_spinel
+    dir = app("identyno", "gem \"identy\"\n", %w[identy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+      require "identy/strings"
+
+      puts Identy.seen("a").inspect if ARGV[0] == "check"
+      Rusp.routes do
+      end
+      Rusp.run unless ARGV[0] == "check"
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    refute st.success?, out
+    assert_match(/identy\/strings\.rb:2.*compare_by_identity/, out)
+  end
+
   # ---- bcrypt: provided by Rusp, compatible with bcrypt-ruby 3.1 -------------
   #
   # `gem "bcrypt"` resolves to lib/rusp/provided/bcrypt.rb (no C-extension
