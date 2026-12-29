@@ -1162,7 +1162,7 @@ the moment the first 200 arrives):
 | Rusp alpha4-final (lean master) | 7.3 ms, 21.1 M | 5.48 MB, 4.53 | 3.72 MB |
 | Rusp, `RUSP_SOLO=0` | 7.1-7.3 ms, 20.4-22.2 M | 6.16 MB, 4.05 | 3.45 MB |
 | Rusp solo, no watchdog | 5.8-6.9 ms, 16.3-20.0 M | 1.89 MB, 1.52 | 2.05 MB |
-| Rusp solo + watchdog | 5.8-7.0 ms, 16.3-19.9 M | 3.33 MB, 1.66 | 3.16 MB |
+| Rusp solo + watchdog | 5.6-7.0 ms, 16.3-19.9 M | 3.33-4.47 MB, 1.66 | 3.16-3.17 MB |
 | Rust (actix) | 5.8-6.7 ms, 15.7-18.4 M | 2.41-4.41 MB, 2.16 | 2.75-2.80 MB |
 | C | 4.8-5.2 ms, 13.3-14.7 M | 0.80 MB | 1.47 MB |
 
@@ -1173,9 +1173,16 @@ exec'd image or a plain fork of the server alike: what any macOS process
 costs (`/bin/sleep`: 0.96 MB RSS, 1.0 MB footprint; a C program that only
 reads: 1.5 MB, 1.1 MB), dyld's and libSystem's own pages. The exec'd one
 keeps no copy-on-write share of the server's memory. SIGKILL of the solo process with 8
-keep-alive clients sending requests: served again in 6.6-7.0 ms, the 8
-requests in flight on the dead process lost (worker 0 killed under the
-master: 6.5-9.3 ms, 8 lost).
+keep-alive clients sending requests: served again in 6.6-10 ms, the 8
+requests in flight on the dead process lost (16 when the program run again
+saw the load and handed over to the master at once); worker 0 killed under
+the master: 3.6-41 ms, 1-8 lost.
+
+The last run under the lock (load average 26-33, nine rounds): startup
+median 14.0 ms against Rust's 16.8 (C 11.7, alpha4-final 16.3), CPU to the
+first answer 5.56 ms against 7.20 (16.5 M cycles against 19.9); idle RSS
+4.47 MB against 4.44 (both uncompressed that run), footprint 3.17 MB
+against 2.78.
 
 Where a solo start's instructions go (marks reading the process's own
 counters, one build): ~20 M before any initializer of the program (exec,
