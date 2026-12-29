@@ -144,7 +144,7 @@ module Rusp
       PATH[0] = p
       return if ENV["RUSP_MAIL_INBOX"] == "0"
       ToolShell.register("Mail", "mail", p)
-      r.cable p + "/cable" # the inbox's live view (Rusp::ToolLive)
+      r.cable "#{p}/cable" # the inbox's live view (Rusp::ToolLive)
       r.get p, to: "rusp_mailbox#index"
       r.get p + "/poll", to: "rusp_mailbox#poll"
       r.post p + "/clear", to: "rusp_mailbox#clear"

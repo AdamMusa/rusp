@@ -577,7 +577,7 @@ class ModulesAppTest < Minitest::Test
       # signed in: the page renders live, links are patches, forms run in place
       ws, joined = b.live("/admin/posts", "/admin/cable")
       assert_includes joined, "rusp-patch"
-      assert_includes joined, "rusp-submit=\"tl_get\""
+      assert_includes joined, 'rusp-submit=\\"tl_get\\"', "GET forms navigate live (the diff is JSON)"
       t = b.token("/admin/posts/new")
       assert_equal "303", b.post("/admin/posts", "post[title]" => "Seen live", "post[body]" => "x", "authenticity_token" => t).code
       assert_includes ws.until_text(/Seen live/), "Seen live", "a record created elsewhere reaches the open page"
@@ -604,7 +604,7 @@ class ModulesAppTest < Minitest::Test
       ws.send_text(JSON.generate([1, { "action" => "j", "t" => tok, "u" => "http://127.0.0.1:#{port}/dashboard/requests" }]))
       ws.read_text
       anon.get("/posts")
-      assert_match(/\A\[\{/, ws.read_text(5), "a push (a one-element array), unasked")
+      assert_includes ws.read_text(5), "\"message\":[{", "a push (a one-element array), unasked"
       ws.close
     end
   end

@@ -68,7 +68,7 @@ module Rusp
       CONFIG.path = p
       return if ENV["RUSP_ADMIN"] == "0"
       MOUNTED[0] = 1
-      r.cable p + "/cable" # the panel's live view (Rusp::ToolLive)
+      r.cable "#{p}/cable" # the panel's live view (Rusp::ToolLive)
       ToolShell.register("Admin", "shield", p)
       r.get p + "/login", to: "rusp_admin#login"
       r.post p + "/login", to: "rusp_admin#login_create"

@@ -49,7 +49,7 @@ module Rusp
       return if ENV["RUSP_JOBS_MONITOR"] == "0"
       ToolShell.register("Jobs", "layers", p)
       Rusp.tool_warn_public("the job monitor", p, "config.jobs.public") if JobsMonitor.public?
-      r.cable p + "/cable" # the monitor's live view (Rusp::ToolLive)
+      r.cable "#{p}/cable" # the monitor's live view (Rusp::ToolLive)
       r.get p, to: "rusp_jobs#index"
       r.get p + "/data", to: "rusp_jobs#data"
       r.get p + "/recurring", to: "rusp_jobs#recurring"
