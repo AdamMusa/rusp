@@ -526,8 +526,8 @@ class AdminFeatureTest < Minitest::Test
     body = admin.get("/admin/search?q=Ann").body
     assert_match(%r{<a href="/admin/reviews/\d+">Ann</a>}, body)
     body = admin.get("/admin").body
-    assert_match(%r{<span class="num">\d+</span><span class="lbl">Products</span>}, body)
-    assert_match(%r{<span class="num">\d+</span><span class="lbl">Published products</span>}, body, "metric widget")
+    assert_match(%r{<span class="lbl">Products</span><svg[^>]*>.*?</svg></span><span class="num">\d+</span>}, body)
+    assert_match(%r{<span class="lbl">Published products</span><svg[^>]*>.*?</svg></span><span class="num">\d+</span>}, body, "metric widget")
     assert_includes body, "<h2>Low stock</h2>"
     assert_includes body, "Recent products"
   end

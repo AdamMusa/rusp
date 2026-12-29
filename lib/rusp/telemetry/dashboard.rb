@@ -1057,13 +1057,11 @@ module Rusp
 
   # The page's live part, pushed by the server: while the page is open the
   # worker holding its socket reads the telemetry again once a second
-  # (DashboardLive::EVERY_MS, a coroutine of its own) and sends what changed
+  # (DashboardLive.tick, at telemetry's sample) and sends what changed
   # as a block diff (Rusp::LiveBlocks: the rows, cards and charts that
   # moved, not the page); nothing travels when nothing changed, and the
   # browser sends nothing at all.
   class DashboardLive < Live
-    EVERY_MS = 1000
-
     def mount(params)
       @dash_page = "#{params[:page]}"
       o = Params.table
@@ -1074,17 +1072,16 @@ module Rusp
       o["csrf"] = "#{params[:csrf]}"
       @dash_opts = o
       @dash_ts = "#{params[:ts]}".to_i
-      return unless connected? && Co.on?
-      me = self
-      Rusp.spawn do # (ends with the view: send_info answers false once it is gone)
-        t = Params.table
-        t["tick"] = "1"
-        going = Co.current >= 0 # (on a coroutine of its own; never on the loop's stack)
-        while going
-          Rusp.sleep_ms(EVERY_MS)
-          going = me.send_info(t)
-        end
-      end
+      subscribe("rusp_dashboard") if connected? # (DashboardLive.tick, once a second)
+    end
+
+    # Telemetry's sample, once a second in each worker: its open dashboard
+    # pages render again (a message to this worker's own views only: every
+    # worker ticks for its own).
+    def self.tick
+      l = $rusp_loop
+      l.cable_deliver("rusp_live:rusp_dashboard", "{\"rusp_info\":{\"tick\":\"1\"}}") unless l.nil?
+      nil
     end
 
     def rusp_dispatch(name, params)
@@ -1112,6 +1109,18 @@ module Rusp
 
     def dashboard?
       true
+    end
+  end
+
+  module Telemetry
+    # Telemetry's once-a-second sample, then the open dashboard pages
+    # render again (DashboardLive.tick).
+    def self.tick(now_ms)
+      return if now_ms < $rusp_tm_next_sample
+      $rusp_tm_next_sample = now_ms + 1000
+      TelemetryNative.rusp_tm_sample
+      Telemetry.console_tick(now_ms) if SETTINGS[2] > 0.0
+      DashboardLive.tick
     end
   end
 

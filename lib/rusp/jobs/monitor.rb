@@ -381,28 +381,24 @@ module Rusp
   end
 
   module Jobs
-    # [the last broadcast (ms), a change held back (0/1), a flush scheduled (0/1)]
-    LIVE_STATE = [0, 0, 0]
+    # [the runner's last broadcast (ms), a change held back (0/1)]
+    LIVE_STATE = [0, 0]
     LIVE_EVERY_MS = 100
 
     # A job moved (enqueued, started, finished, failed, retried,
-    # discarded, a queue paused): the open monitors render again. At most
-    # one broadcast per LIVE_EVERY_MS from a process; the change of a burst
-    # held back goes at the end of it (a coroutine in a worker, the next
-    # pass of the runner's loop).
+    # discarded, a queue paused): the open monitors render again (each
+    # coalesces what comes faster than it renders). The job runner, which
+    # can finish thousands of jobs a second, broadcasts at most once per
+    # LIVE_EVERY_MS; the change held back goes at the next pass of its loop.
     def self.rusp_changed
       st = LIVE_STATE
+      unless $rusp_loop.nil? # (a worker: what its requests did)
+        ToolLive.changed("jobs", "")
+        return nil
+      end
       now = Native.rusp_now_ms
       if now - st[0] < LIVE_EVERY_MS
         st[1] = 1
-        if st[2] == 0 && Co.on?
-          st[2] = 1
-          Rusp.spawn do
-            Rusp.sleep_ms(LIVE_EVERY_MS) if Co.current >= 0 # (on the loop's own stack: at once)
-            LIVE_STATE[2] = 0
-            Jobs.rusp_changed_flush
-          end
-        end
         return nil
       end
       st[0] = now

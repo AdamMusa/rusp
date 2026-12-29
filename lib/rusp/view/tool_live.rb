@@ -20,8 +20,8 @@
 # forms run in place and follow their redirect, and admin forms validate
 # on each change. The tools broadcast their changes (Rusp::ToolLive.changed:
 # records written, jobs moving, mail delivered) and each open view renders
-# again, at most once per COALESCE_MS, unless the user is in the middle of
-# a form.
+# again, at most once per COALESCE_MS (a later one at the loop's next
+# second), unless the user is in the middle of a form.
 #
 # `rusp build` compiles this file in only for an app that has one of these
 # tools (cli/rusp.rb: tool_live_used?).
@@ -30,6 +30,7 @@ require_relative "tool_ui"
 
 $rusp_tool_quiet_writes = false
 $rusp_tool_origin = "" # the view whose form is running (its own broadcasts do not refresh it)
+$rusp_tool_pending = false # a view of this worker waits for the next tick (ToolLive.tick)
 
 module Rusp
   class Response
@@ -41,6 +42,15 @@ module Rusp
       none = [""]
       none.clear
       none
+    end
+  end
+
+  class App
+    # Once a second: maintenance mode, then the tool views a broadcast
+    # marked (ToolLive.tick).
+    def tick(sec)
+      @maintenance = Maintenance.read
+      ToolLive.tick
     end
   end
 
@@ -61,6 +71,7 @@ module Rusp
     MARK_OPEN = "<!--rusp-tool-->"
     MARK_CLOSE = "<!--/rusp-tool-->"
     COALESCE_MS = 250
+    KINDS = %w[admin jobs mail]
     # Headers the in-process requests keep from the socket's upgrade request.
     KEEP_HEADERS = %w[host user-agent accept-language x-forwarded-for x-forwarded-proto x-forwarded-host x-real-ip origin]
 
@@ -166,33 +177,37 @@ module Rusp
       tl_show(url, false)
     end
 
-    # A broadcast of the tool: render again, at most once per COALESCE_MS
-    # (a refresh asked for while one is due waits for it), and not while
-    # the page holds a form's answer (validation errors, what was typed).
+    # A broadcast of the tool: render again, at most once per COALESCE_MS;
+    # one that comes sooner marks the view and the loop's next second
+    # renders it (ToolLive.tick), and not while the page holds a form's
+    # answer (validation errors, what was typed).
     def handle_info(message)
       return nil if "#{message[:o]}" == @tl_id # (what this view's own form did: it shows the answer)
-      if "#{message[:tl_due]}" == "1"
+      if "#{message[:tick]}" == "1"
+        return nil unless @tl_pending
         @tl_pending = false
-      elsif @tl_pending
-        return nil
       end
       return nil if @tl_hold || @tl_url.empty?
-      now = Native.rusp_now_ms
-      wait = @tl_last + COALESCE_MS - now
-      if wait > 0 && Co.on?
-        @tl_pending = true
-        me = self
-        Rusp.spawn do
-          Rusp.sleep_ms(wait) if Co.current >= 0 # (on the loop's own stack: at once)
-          t = Params.table
-          t["tl_due"] = "1"
-          me.send_info(t)
+      if Native.rusp_now_ms - @tl_last < COALESCE_MS
+        unless @tl_pending
+          @tl_pending = true
+          $rusp_tool_pending = true
         end
         return nil
       end
       $rusp_tm_quiet = true # (a refresh is not a request of the app's users)
       tl_show(@tl_url, true)
       $rusp_tm_quiet = false
+      nil
+    end
+
+    # Once a second (the loop's tick, App#tick): the views of this worker
+    # that a broadcast marked render again.
+    def self.tick
+      return nil unless $rusp_tool_pending
+      $rusp_tool_pending = false
+      l = $rusp_loop
+      ToolLive::KINDS.each { |k| l.cable_deliver("rusp_live:" + ToolLive.topic(k), "{\"rusp_info\":{\"tick\":\"1\"}}") } unless l.nil?
       nil
     end
 
