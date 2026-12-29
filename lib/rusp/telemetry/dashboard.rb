@@ -120,7 +120,6 @@ module Rusp
       return unless ENV["RUSP_DASHBOARD"] != "0" && configured?
       b = Dashboard.base # (reads RUSP_DASHBOARD_PATH while not yet mounted)
       DASHBOARD_STATE[0] = 1
-      Rusp.tool_mount_access(r, "dashboard") # an authenticate block or constraint around the mount line
       Telemetry.enable!
       ToolShell.register("Dashboard", "activity", b)
       Rusp.routes do
