@@ -77,9 +77,24 @@ module Rusp
         end
       rescue Rusp::Error => e
         $stderr.puts "rusp: #{e.message}"
+        at = DbTasks.migration_frame(e)
+        $stderr.puts "  #{at}" unless at.empty?
+        $stderr.puts "  hint: create_table with if_not_exists: true leaves a table that exists as it is" if e.message.match?(/\Atable ".*" already exists\z/)
         code = 1
       end
       exit(code)
+    end
+
+    # The migration's file and line an error was raised at, as
+    # db/migrate/<file>.rb:LINE ("" when it was not raised in one). The
+    # build's copy (build/migrate) keeps the file's lines.
+    #: (Exception) -> String
+    def self.migration_frame(e)
+      e.backtrace.to_a.each do |l|
+        m = l.match(%r{(?:\A|/)(?:build|db)/migrate/([^/:]+\.rb):(\d+)})
+        return "db/migrate/#{m[1]}:#{m[2]}" unless m.nil?
+      end
+      ""
     end
 
     # STEP=n, a bare number after the task, or 1.

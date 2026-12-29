@@ -324,11 +324,11 @@ class CliTest < Minitest::Test
     assert st.success?, out
     refute_match(/^\s*gems\s/, out) # (only rusp build resolves and lists the gems)
     assert_match "Controller#Action", out
-    path = File.join(APP, "test/models/subfolder_test.rb")
-    File.write(path, "class SubfolderTest < Rusp::TestCase\n  def test_one\n    assert_equal 2, 1 + 1\n  end\nend\n")
-    out, st = rusp("test", "models/subfolder_test.rb", dir: File.join(APP, "test"))
-    assert st.success?, out
-    assert_match "1 runs, 1 assertions, 0 failures, 0 errors", out
+    path = File.join(APP, "app/models/linty.rb")
+    File.write(path, "class Linty\n  def x = eval(\"1\")\nend\n")
+    out, = rusp("lint", "linty.rb", dir: File.join(APP, "app/models")) # (app/models/linty.rb from the app's folder)
+    assert_match "app/models/linty.rb:2: spinel/eval", out
+    File.delete(path)
     out, st = rusp("generate", "job", "Subfolder", dir: File.join(APP, "app/models"))
     assert st.success?, out
     assert File.exist?(File.join(APP, "app/jobs/subfolder_job.rb")), out

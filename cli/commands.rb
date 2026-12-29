@@ -816,7 +816,8 @@ module RuspCLI
   # Several db: tasks in a row on one build (stops at the first that fails).
   #: (Array[String]) -> void
   def self.cmd_db_steps(tasks)
-    prog = dev_program("app")
+    prog = dev_program("db") # (the db: tasks' sources: no gems, cli/rusp.rb build)
+    ENV["RUSP_CLI_REPORT"] = "1" # (an app error: Rusp::CliReport)
     tasks.each { |t| exit(1) unless system(*(prog + [t])) }
   end
 
