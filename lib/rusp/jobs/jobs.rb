@@ -996,12 +996,21 @@ module Rusp
         if (m <= 1 || getppid() != m) return -1;
         return (intptr_t)kill(m, SIGUSR2);
       }
+
+      /* A process of the lean master (lib/rusp/server/lean_master.rb): its
+         master is its parent, the C process that starts the runner on
+         SIGUSR2, not the process that listened during the set-up. */
+      intptr_t rusp_jobs_master_parent(void) {
+        rusp_jobs_master = getppid();
+        return 0;
+      }
     C
 
     ffi_func :rusp_jobs_listen, [], :long
     ffi_func :rusp_jobs_asked_p, [], :long
     ffi_func :rusp_jobs_ignore, [], :long
     ffi_func :rusp_jobs_wake, [], :long
+    ffi_func :rusp_jobs_master_parent, [], :long
   end
 
   def self.jobs_listen
@@ -1029,6 +1038,7 @@ module Rusp
   #: (bool) -> void
   def self.jobs_lazy!(on)
     $rusp_jobs_lazy = on
+    JobsNative.rusp_jobs_master_parent if on # (an enqueue wakes the lean master, this process's parent)
     nil
   end
 

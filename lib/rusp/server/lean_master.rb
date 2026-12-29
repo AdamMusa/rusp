@@ -1558,6 +1558,7 @@ module Rusp
         exit!(0) if LeanMaster.rusp_lm_handoff != 1
         # (a solo process that went quiet: the master starts alone)
         exit!(Memory::RETIRE_STATUS) if LeanMaster.rusp_lm_idle == 1
+        Rusp.jobs_lazy!(true) if Rusp.jobs_lazy? # (its enqueues wake the master, its parent: not itself, which listened)
         Supervisor.child_main(0, @app, @lfd, @cfg)
       end
       lean_adopt(n)
