@@ -109,7 +109,7 @@ Minitest.after_run do
 end
 
 def http(verb, path, body: nil, headers: {}, port: PORT, auth: true, form: nil)
-  r = Net::HTTP.const_get(verb.capitalize).new(path)
+  r = Net::HTTP.const_get(verb.capitalize).new(path) # rusp:disable spinel/const-get (a test helper under Ruby, not compiled)
   r.basic_auth("admin", PASSWORD) if auth
   headers.each { |k, v| r[k] = v }
   r.set_form_data(form) if form

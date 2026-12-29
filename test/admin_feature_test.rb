@@ -220,14 +220,14 @@ class AdminFeatureTest < Minitest::Test
     assert_includes code, "def rusp_admin_policy(__user, __query)\n    ReviewPolicy.new(__user, self)"
     assert_includes code, "when \"publish\" then self.publish(__rec)"
     assert_includes code, "class RuspAdminController < ApplicationController"
-    refute_match(/\bsend\(|define_method|const_get|instance_variable_[gs]et|method_missing/, code)
+    refute_match(/\bsend\(|define_method|const_get|instance_variable_[gs]et|method_missing/, code) # rusp:disable spinel/const-get spinel/define-method (a pattern asserting their absence)
   end
 
   def test_no_runtime_metaprogramming_in_the_admin
     files = Dir.glob(File.join(ROOT, "lib/rusp/admin/*.rb"))
     assert_equal 4, files.size # admin, access (login, groups), controller, views
     files.each do |f|
-      refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f)
+      refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f) # rusp:disable spinel/const-get spinel/define-method (a pattern asserting their absence)
       refute_match(/\b(Thread|Mutex|Monitor|Queue)\b|Process\.pid/, File.read(f, encoding: "UTF-8"), f)
     end
   end
