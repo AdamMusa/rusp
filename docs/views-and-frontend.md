@@ -772,6 +772,15 @@ logged and the view keeps its last state. `Rusp.enableLatencySim(200)` in
 the browser console delays every live message by 200 ms each way (kept for
 the tab's session; `Rusp.disableLatencySim()`).
 
+### Rusp's own tools
+
+The admin panel, the job monitor, the mail inbox and the dashboard are
+live views too ([modules.md: Live tools](modules.md#live-tools)).
+`Rusp::ToolLive` renders a tool's pages by running them through the app in
+process with the socket's cookies, so the tool's own access rules decide
+every render; its diff cuts the page into blocks (`Rusp::LiveBlocks`) so
+an update carries the rows that changed.
+
 ### The wire
 
 Live views ride the cable WebSocket (actioncable-v1-json). The browser

@@ -1,7 +1,8 @@
 # /rusp/dashboard -- the operations dashboard, built in. Every page reads the telemetry every process
 # writes to shared memory (rusp/telemetry_native), so what it shows is
-# the whole server, whichever worker answers. Pages update once a second
-# over a live component (Rusp::Live on its own cable endpoint); hand-written
+# the whole server, whichever worker answers. Pages are live views pushed by
+# the server (Rusp::Live on its own cable endpoint): what changed, once a
+# second, and nothing when nothing did; hand-written
 # CSS/JS only (lib/rusp/assets/dashboard.*), no CDN.
 #
 # Access: on in development. Anywhere else it is off (404) unless the
@@ -23,6 +24,8 @@ require_relative "report"
 require_relative "os_data"
 require_relative "../server/peer"
 require_relative "../routing/mounts"
+require_relative "../view/live_blocks"
+require_relative "../view/tool_ui"
 
 $rusp_dashboard_mounted = false # config/routes.rb mounts Rusp::Dashboard (`rusp build` sets it before config/app.rb runs)
 
@@ -117,7 +120,9 @@ module Rusp
       return unless ENV["RUSP_DASHBOARD"] != "0" && configured?
       b = Dashboard.base # (reads RUSP_DASHBOARD_PATH while not yet mounted)
       DASHBOARD_STATE[0] = 1
+      Rusp.tool_mount_access(r, "dashboard") # an authenticate block or constraint around the mount line
       Telemetry.enable!
+      ToolShell.register("Dashboard", "activity", b)
       Rusp.routes do
         cable b + "/cable"
         get b, to: "rusp/dashboard#index"
@@ -200,7 +205,9 @@ module Rusp
       DASHBOARD_PATH[0] = b
       return if ENV["RUSP_DASHBOARD"] == "0"
       DASHBOARD_STATE[0] = 1
+      Rusp.tool_mount_access(r, "dashboard") # an authenticate block or constraint around the mount line
       Telemetry.enable!
+      ToolShell.register("Dashboard", "activity", b)
       Rusp.tool_warn_public("the dashboard", b, "config.dashboard.public") if Dashboard.public?
       r.cable b + "/cable"
       r.get b, to: "rusp_dashboard#index"
@@ -220,6 +227,13 @@ module Rusp
     # Rusp::Dashboard.authenticate_with { |controller| ... }: who may see
     # the mounted dashboard, instead of the default (a signed-in admin).
     # Several rules must all pass.
+    # Rusp::Dashboard.authenticate :admin -- deprecated: behind a signed-in
+    # admin in every environment; `authenticate :user, ->(u) { u.admin? } do
+    # mount Rusp::Dashboard => "/dashboard" end` in config/routes.rb replaces it.
+    def self.authenticate(who = :admin)
+      Rusp.tool_login("dashboard")
+    end
+
     def self.authenticate_with(&block)
       HOOKS << block
       nil
@@ -538,6 +552,15 @@ module Rusp
       [head, procs.reject { |p| p.size < 30 }]
     end
 
+    # Has a route of the app answered yet? (Assets, unmatched paths and
+    # the tools' own pages are not the app's traffic.)
+    def self.app_traffic?
+      TelemetryReport.routes.any? do |r|
+        a = TelemetryReport.str(r, 2)
+        a != "-#-" && !a.start_with?("rusp_") && !a.start_with?("rusp/")
+      end
+    end
+
     def self.page_home(o)
       hp = procs_and_head
       head = hp[0]
@@ -561,8 +584,16 @@ module Rusp
       out << card("Load", "#{TelemetryReport.str(head, 7)} #{TelemetryReport.str(head, 8)} #{TelemetryReport.str(head, 9)}")
       out << card("Trace sampling", "#{(Telemetry.sample_rate * 100).round(1)}% (slow > #{Telemetry.slow_ms.to_i} ms)")
       out << "</div>"
-      rows = TelemetryReport.series(1, 300)
-      out << series_charts(rows, 1, ["throughput", "latency"])
+      if !Dashboard.app_traffic?
+        # no request served yet: what will be here, and where to send one
+        out << ToolShell.blank(ToolArt.chart, "Waiting for the first request",
+                               "Requests per second, latency and errors appear here, pushed live once a second, as soon as your app serves its first page.",
+                               "<a class=\"btn primary\" href=\"/\" target=\"_blank\" rel=\"noopener\">#{ToolIcons.svg("eye")}Open your app</a>",
+                               "", ToolShell.docs("telemetry-and-dashboard.md"), "What the dashboard shows")
+      else
+        rows = TelemetryReport.series(1, 300)
+        out << series_charts(rows, 1, ["throughput", "latency"])
+      end
       out << "<h2>Processes</h2><table><tr><th>Process</th><th class=\"n\">PID</th><th>State</th><th class=\"n\">Up</th>" \
              "<th class=\"n\">RSS</th><th class=\"n\">CPU time</th><th class=\"n\">CPU %</th><th class=\"n\">Requests</th>" \
              "<th class=\"n\">5xx</th><th class=\"n\">WebSockets</th><th class=\"n\">Restarts</th><th class=\"n\">Heartbeat</th></tr>"
@@ -1028,35 +1059,35 @@ module Rusp
 
     # ---- the layout ----------------------------------------------------------------------------
 
+    ICONS = { "home" => "home", "metrics" => "activity", "requests" => "list", "traces" => "code", "database" => "database",
+              "websockets" => "refresh", "cache" => "grid", "logs" => "file", "errors" => "alert", "jobs" => "layers",
+              "supervision" => "shield", "os" => "table" }
+
     #: (String, String, String, String) -> String
     def self.layout(page, body, csrf, notice)
-      out = +"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-      out << "<title>#{h(PAGES.find { |p| p[0] == page }.to_a[1].to_s)} · Rusp dashboard</title>"
-      out << "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">"
-      out << "<meta name=\"robots\" content=\"noindex\">"
-      out << "<link rel=\"stylesheet\" href=\"#{Rusp.asset_path("/rusp/dashboard.css")}\">"
-      out << "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
-      out << "</head><body><header><span class=\"brand\">Rusp<small>#{h(app_name)}</small></span><nav>"
+      nav = [["", "", "", ""]]
+      nav.clear
       PAGES.each do |p|
-        on = p[0] == page ? " class=\"on\"" : ""
         href = p[0] == "home" ? Dashboard.base : "#{Dashboard.base}/#{p[0]}"
-        out << "<a#{on} href=\"#{href}\">#{h(p[1].to_s)}</a>"
+        nav << [p[1].to_s, ICONS[p[0].to_s].to_s, href, p[0] == page ? "1" : ""]
       end
-      out << "</nav></header><main>"
-      out << "<div class=\"notice\">#{h(notice)}</div>" unless notice.empty?
-      out << body
-      out << "</main></body></html>"
-      out
+      extra = "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">" \
+              "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
+      top = "<span class=\"who\">#{ToolIcons.svg("activity")} #{h(app_name)}</span>"
+      title = PAGES.find { |p| p[0] == page }.to_a[1].to_s
+      ToolShell.layout(title, "Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + body + "</div>", notice, extra, "") + "</body></html>"
     end
 
     OPTION_KEYS = %w[window sort q status min_ms kind level state queue trace job]
   end
 
-  # The page's live part: re-rendered once a second over the dashboard's
-  # cable endpoint (only sent when it changed).
+  # The page's live part, pushed by the server: while the page is open the
+  # worker holding its socket reads the telemetry again once a second
+  # (DashboardLive.tick, at telemetry's sample) and sends what changed
+  # as a block diff (Rusp::LiveBlocks: the rows, cards and charts that
+  # moved, not the page); nothing travels when nothing changed, and the
+  # browser sends nothing at all.
   class DashboardLive < Live
-    every 1000, :tick
-
     def mount(params)
       @dash_page = "#{params[:page]}"
       o = Params.table
@@ -1067,10 +1098,30 @@ module Rusp
       o["csrf"] = "#{params[:csrf]}"
       @dash_opts = o
       @dash_ts = "#{params[:ts]}".to_i
+      subscribe("rusp_dashboard") if connected? # (DashboardLive.tick, once a second)
+    end
+
+    # Telemetry's sample, once a second in each worker: its open dashboard
+    # pages render again (a message to this worker's own views only: every
+    # worker ticks for its own).
+    def self.tick
+      l = $rusp_loop
+      l.cable_deliver("rusp_live:rusp_dashboard", "{\"rusp_info\":{\"tick\":\"1\"}}") unless l.nil?
+      nil
     end
 
     def rusp_dispatch(name, params)
-      nil # "tick": render again
+      nil # (a client of the polling page sent "tick": render again)
+    end
+
+    # The tick: render again (handle_info's render pushes only the diff).
+    def handle_info(message)
+      nil
+    end
+
+    #: (Rusp::LiveWriter) -> void
+    def rusp_diff_template(w)
+      LiveBlocks.write(w, rusp_render)
     end
 
     def rusp_render
@@ -1084,6 +1135,18 @@ module Rusp
 
     def dashboard?
       true
+    end
+  end
+
+  module Telemetry
+    # Telemetry's once-a-second sample, then the open dashboard pages
+    # render again (DashboardLive.tick).
+    def self.tick(now_ms)
+      return if now_ms < $rusp_tm_next_sample
+      $rusp_tm_next_sample = now_ms + 1000
+      TelemetryNative.rusp_tm_sample
+      Telemetry.console_tick(now_ms) if SETTINGS[2] > 0.0
+      DashboardLive.tick
     end
   end
 

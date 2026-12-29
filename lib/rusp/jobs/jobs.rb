@@ -349,7 +349,19 @@ module Rusp
       JobsNative.rusp_jobs_wake if $rusp_jobs_lazy # a lazily started runner: ask the master for it
       Telemetry.job_enqueued(class_name, queue.to_s) if $rusp_telemetry # telemetry hook
       RequestLog.enqueued(class_name, id, queue.to_s, json) if $rusp_rl_on
+      Jobs.rusp_changed if $rusp_jobs_history # open job monitors show it (rusp/jobs/monitor)
       id
+    end
+
+    # A job was enqueued, started, finished or failed: rusp/jobs/monitor
+    # redefines these (its live view renders again); no-ops without it.
+    def self.rusp_changed
+      nil
+    end
+
+    # (the runner's loop: a change held back by the monitor's throttle)
+    def self.rusp_changed_flush
+      nil
     end
 
     # Takes a named lock until `expires_at` (or until released). Answers
@@ -459,6 +471,7 @@ module Rusp
       Jobs.locked_write("UPDATE rusp_jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'ready'", [started, id])
       claimed = DB.changes
       return true if claimed == 0
+      Jobs.rusp_changed if $rusp_jobs_history
       cname = row["class_name"].to_s
       queue = row["queue"].to_s
       ukey = row["unique_key"].to_s
@@ -517,6 +530,7 @@ module Rusp
           Telemetry.job_failed(e, cname, queue, attempts, 1, delay) if $rusp_telemetry # telemetry hook
         end
       end
+      Jobs.rusp_changed if $rusp_jobs_history
       true
     ensure
       $rusp_tm_quiet = false
@@ -615,6 +629,7 @@ module Rusp
       until Rusp.stopping?
         did = false
         run_hooks
+        Jobs.rusp_changed_flush if $rusp_jobs_history
         begin
           did = work_one
           Jobs.flush_done unless did

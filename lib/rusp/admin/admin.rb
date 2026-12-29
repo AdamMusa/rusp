@@ -81,7 +81,22 @@ module Rusp
     end
   end
 
+  module DB
+    # A record was saved or destroyed: the open admin pages hear of it.
+    def self.rusp_wrote(kind)
+      Admin.record_changed(kind)
+    end
+  end
+
   module Admin
+    # A record was created, updated or destroyed: every open admin page
+    # renders again (Rusp::ToolLive), in every worker. Nothing is sent when
+    # no admin page is open, nor for what a page's own render wrote
+    # ($rusp_tool_quiet_writes: a session touched while it loads).
+    def self.record_changed(kind)
+      return nil if $rusp_tool_quiet_writes || !ToolLive.heard?("admin")
+      ToolLive.changed("admin", kind)
+    end
     RESERVED_SLUGS = %w[audit search assets groups login logout]
     BUILTIN_ACTIONS = %w[index show new edit destroy export]
 

@@ -362,9 +362,10 @@ $http_upgrade; proxy_set_header Connection "upgrade";` for WebSockets).
 
 ## Health and backups
 
-* `GET /up` is 200 once the app booted (see docs/tooling.md to rename it,
-  and for database and custom probes: `Rusp.health_check "/up", database: true`,
-  `Rusp.health_probe(:name) { ... }`, 503 when one fails). It is 503 too,
+* `GET /up` is 200 once the app booted: the `get "up" => "rusp/health#show"`
+  line of `config/routes.rb`, with database and custom probes next to it
+  (`health_probe :database`, `health_probe(:name) { ... }`, 503 when one
+  fails; docs/modules.md#health-check). It is 503 too,
   with the reason, while a supervision group is failed (a crash loop past
   its restart intensity, docs/fault-tolerance.md).
 * SQLite runs in WAL mode. Back up with `sqlite3 production.sqlite3

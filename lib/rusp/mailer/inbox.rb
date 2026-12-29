@@ -12,8 +12,10 @@
 # job runner and from any worker lands in the same place. The pages list
 # the messages (newest first) and show each one as HTML (in a sandboxed
 # frame), as text, as its raw RFC 5322 source, with its attachments; a
-# message or the whole inbox can be deleted. The list refreshes by itself
-# when a new message arrives (the page polls <path>/poll every 2 seconds).
+# message or the whole inbox can be deleted. The page is a live view
+# (Rusp::ToolLive): a message delivered by any process (a worker, the job
+# runner) appears in every open inbox at once, and the message, its
+# HTML/text/source tabs and deletes change in place, without page loads.
 #
 # `rusp build` compiles this file into development builds only, when the
 # routes mount Rusp::Mailbox: a release binary never contains it. Even
@@ -71,6 +73,7 @@ module Rusp
       tmp = File.join(d, "." + id + ".tmp")
       File.write(tmp, JSON.generate(rec))
       File.rename(tmp, File.join(d, id + ".json")) # whole files only: a reader never sees half a message
+      ToolLive.changed("mail", id) # open inboxes show it
       id
     end
 
@@ -121,6 +124,7 @@ module Rusp
       f = File.join(MailInbox.dir, id + ".json")
       return false unless File.exist?(f)
       File.delete(f)
+      ToolLive.changed("mail", id)
       true
     end
 
@@ -139,9 +143,13 @@ module Rusp
       p = Rusp.tool_path(env.empty? ? at : env, "/mail")
       PATH[0] = p
       return if ENV["RUSP_MAIL_INBOX"] == "0"
+      Rusp.tool_mount_access(r, "mailbox") # an authenticate block or constraint around the mount line
+      ToolShell.register("Mail", "mail", p)
+      r.cable "#{p}/cable" # the inbox's live view (Rusp::ToolLive)
       r.get p, to: "rusp_mailbox#index"
       r.get p + "/poll", to: "rusp_mailbox#poll"
       r.post p + "/clear", to: "rusp_mailbox#clear"
+      r.post p + "/test", to: "rusp_mailbox#send_test" # the empty inbox's "Send a test email"
       r.get p + "/:id", to: "rusp_mailbox#show"
       r.get p + "/:id/html", to: "rusp_mailbox#html"
       r.get p + "/:id/text", to: "rusp_mailbox#text"
@@ -177,63 +185,64 @@ module Rusp
       t > 0 ? Time.at(t).strftime("%Y-%m-%d %H:%M:%S") : ""
     end
 
-    STYLE = "*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;color:#1d1d1f;background:#f5f5f7}" \
-            "header{display:flex;align-items:center;gap:12px;padding:10px 16px;background:#1d1d1f;color:#fff}" \
-            "header b{font-size:15px}header .n{opacity:.7}header form{margin-left:auto}" \
-            "button{font:inherit;padding:5px 12px;border-radius:6px;border:1px solid #c7c7cc;background:#fff;cursor:pointer}" \
-            "button.danger{color:#b00020}.wrap{display:flex;height:calc(100vh - 46px)}" \
-            ".list{width:360px;overflow:auto;border-right:1px solid #ddd;background:#fff;margin:0;padding:0;list-style:none}" \
-            ".list a{display:block;padding:10px 14px;border-bottom:1px solid #eee;color:inherit;text-decoration:none}" \
-            ".list a.on{background:#e8f0fe}.list .s{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}" \
-            ".list .m{color:#6e6e73;font-size:12px}.msg{flex:1;overflow:auto;padding:16px 20px}" \
-            ".msg dl{display:grid;grid-template-columns:90px 1fr;gap:2px 10px;margin:0 0 12px}.msg dt{color:#6e6e73}.msg dd{margin:0}" \
-            ".tabs a{display:inline-block;padding:6px 12px;margin-right:4px;border-radius:6px 6px 0 0;background:#e5e5ea;color:inherit;text-decoration:none}" \
-            ".tabs a.on{background:#fff;font-weight:600}.pane{background:#fff;border:1px solid #ddd;padding:12px;min-height:300px}" \
-            "iframe{width:100%;height:60vh;border:0;background:#fff}pre{white-space:pre-wrap;word-break:break-word;margin:0}" \
-            ".empty{padding:40px;color:#6e6e73;text-align:center}.att a{margin-right:12px}" \
-            "@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}.list,.pane{background:#2c2c2e;border-color:#3a3a3c}" \
-            ".list a{border-color:#3a3a3c}.list a.on{background:#3a3a5c}.tabs a{background:#3a3a3c}.tabs a.on{background:#2c2c2e}" \
-            "button{background:#3a3a3c;color:#f2f2f7;border-color:#48484a}button.danger{color:#ff8a80}a{color:#8ab4ff}.list a{color:inherit}}"
+    # The empty inbox: what lands here, a test email to see it work, and how
+    # the app sends one (snippet: a delivery through one of its mailers).
+    #: (String, String) -> String
+    def self.empty_html(csrf, snippet)
+      base = MailInbox.path
+      send = "<form method=\"post\" action=\"#{h(base)}/test\"><input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\">" \
+             "<button type=\"submit\" class=\"btn primary\">#{ToolIcons.svg("send")}Send a test email</button></form>"
+      ToolShell.blank(ToolArt.inbox, "Your inbox is empty",
+                      "Mail your app sends in development lands here instead of going out, and shows up the moment it is delivered.",
+                      send, snippet, ToolShell.docs("modules.md#mailbox"), "How the inbox works")
+    end
 
     # The page: the list on the left, the selected message (if any) on the right.
     #: (Array[String], Hash[String, String]?, String, String, String) -> String
-    def self.page_html(ids, msg, tab, csrf, nonce)
+    def self.page_html(ids, msg, tab, csrf, snippet = "")
       base = MailInbox.path
       sel = msg.nil? ? "" : msg["id"].to_s
-      o = +"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-      o << "<meta name=\"robots\" content=\"noindex\"><title>Mail (#{ids.size})</title><style>#{STYLE}</style></head><body>"
-      o << "<header><b>Mail</b><span class=\"n\">#{ids.size} message(s), development only</span>"
+      nav = [["Inbox", "inbox", base, "1"]]
+      top = "<span class=\"who\">#{ToolIcons.svg("mail")} #{ids.empty? ? "Development only" : "#{ids.size} message(s), development only"}</span>"
       unless ids.empty?
-        o << "<form method=\"post\" action=\"#{h(base)}/clear\" onsubmit=\"return confirm('Delete every message?')\">"
-        o << "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\"><button class=\"danger\">Clear all</button></form>"
+        top += "<form class=\"inline\" method=\"post\" action=\"#{h(base)}/clear\" onsubmit=\"return confirm('Delete every message?')\">" \
+               "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\"><button class=\"btn danger\">#{ToolIcons.svg("trash")}Clear all</button></form>"
       end
-      o << "</header><div class=\"wrap\"><ul class=\"list\" id=\"inbox-list\">"
-      ids.first(500).each do |id|
-        m = MailInbox.message(id)
-        next if m.nil?
-        on = id == sel ? " class=\"on\"" : ""
-        o << "<li><a#{on} href=\"#{h(base)}/#{h(id)}\"><div class=\"s\">#{h(m["subject"].to_s.empty? ? "(no subject)" : m["subject"])}</div>"
-        o << "<div class=\"m\">to #{h(m["to"])} · #{h(MailInbox.time_text(m["at"].to_s))}</div></a></li>"
-      end
-      o << "</ul><section class=\"msg\">"
-      if msg.nil?
-        o << "<div class=\"empty\">#{ids.empty? ? "No mail yet. Mail the app sends in development appears here." : "Pick a message."}</div>"
+      o = +""
+      if ids.empty?
+        o << MailInbox.empty_html(csrf, snippet)
       else
-        o << MailInbox.message_html(msg, tab, csrf)
+        o << "<div class=\"mailbox\"><ul class=\"mlist\" id=\"inbox-list\">"
+        ids.first(500).each do |id|
+          m = MailInbox.message(id)
+          next if m.nil?
+          on = id == sel ? " class=\"on\"" : ""
+          o << "<li><a#{on} href=\"#{h(base)}/#{h(id)}\"><div class=\"s\">#{h(m["subject"].to_s.empty? ? "(no subject)" : m["subject"])}</div>"
+          o << "<div class=\"m\">"
+          o << "<span class=\"badge html\">#{ToolIcons.svg("code")}HTML</span>" unless m["html"].to_s.empty?
+          o << "<span class=\"badge text\">#{ToolIcons.svg("file")}text</span>" unless m["text"].to_s.empty?
+          n = MailAttachments.from_json(m["attachments"].to_s).size
+          o << "<span class=\"badge\">#{ToolIcons.svg("paperclip")}#{n}</span>" if n > 0
+          o << "<span>to #{h(m["to"])} · #{h(MailInbox.time_text(m["at"].to_s))}</span></div></a></li>"
+        end
+        o << "</ul><section class=\"msg\">"
+        if msg.nil?
+          o << ToolShell.empty("mail", "Pick a message.", "")
+        else
+          o << MailInbox.message_html(msg, tab, csrf)
+        end
+        o << "</section></div>"
       end
-      o << "</section></div>"
-      latest = ids.empty? ? "" : ids[0].to_s
-      o << "<script nonce=\"#{h(nonce)}\">(function(){var latest=#{JSON.quote(latest)};setInterval(function(){" \
-           "fetch(#{JSON.quote(base + "/poll")},{headers:{Accept:'application/json'}}).then(function(r){return r.json()})" \
-           ".then(function(d){if(d.latest!==latest){location.reload()}}).catch(function(){})},2000)})()</script>"
-      o << "</body></html>"
-      o
+      ToolShell.layout("Mail (#{ids.size})", "Mail", "mail", base, nav, top, o, "", ToolLive.head_tags(base), ToolLive.root_open("mail", base)) +
+        ToolLive.root_close + "</body></html>"
     end
 
     #: (Hash[String, String], String, String) -> String
     def self.message_html(m, tab, csrf)
       base = MailInbox.path + "/" + m["id"].to_s
-      o = +"<h2>#{h(m["subject"].to_s.empty? ? "(no subject)" : m["subject"])}</h2><dl>"
+      o = +"<div class=\"head\"><h2>#{h(m["subject"].to_s.empty? ? "(no subject)" : m["subject"])}</h2>"
+      o << "<form class=\"inline\" method=\"post\" action=\"#{h(base)}\"><input type=\"hidden\" name=\"_method\" value=\"delete\">"
+      o << "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\"><button class=\"icon-act danger\" title=\"Delete\" aria-label=\"Delete\">#{ToolIcons.svg("trash")}</button></form></div><dl>"
       [["From", "from"], ["To", "to"], ["Cc", "cc"], ["Bcc", "bcc"], ["Reply-To", "reply_to"]].each do |kv|
         v = m[kv[1].to_s].to_s
         o << "<dt>#{kv[0]}</dt><dd>#{h(v)}</dd>" unless v.empty?
@@ -241,9 +250,9 @@ module Rusp
       o << "<dt>Date</dt><dd>#{h(MailInbox.time_text(m["at"].to_s))}</dd></dl>"
       atts = MailInbox.attachments(m)
       unless atts.empty?
-        o << "<p class=\"att\">Attachments: "
+        o << "<p class=\"att\">"
         atts.each_with_index do |a, i|
-          o << "<a href=\"#{h(base)}/attachments/#{i}\">#{h(a[0])}</a> <span class=\"m\">(#{h(a[1])}, #{a[2].to_s.bytesize} bytes)</span> "
+          o << "<a href=\"#{h(base)}/attachments/#{i}\">#{ToolIcons.svg("paperclip")}#{h(a[0])} <span class=\"muted\">(#{h(a[1])}, #{a[2].to_s.bytesize} bytes)</span></a>"
         end
         o << "</p>"
       end
@@ -251,21 +260,20 @@ module Rusp
       t = tab
       t = has_html ? "html" : "text" if t.empty? || (t == "html" && !has_html)
       o << "<nav class=\"tabs\">"
-      o << "<a#{t == "html" ? " class=\"on\"" : ""} href=\"#{h(base)}?tab=html\">HTML</a>" if has_html
-      o << "<a#{t == "text" ? " class=\"on\"" : ""} href=\"#{h(base)}?tab=text\">Text</a>"
-      o << "<a#{t == "raw" ? " class=\"on\"" : ""} href=\"#{h(base)}?tab=raw\">Source</a>"
+      o << "<a#{t == "html" ? " class=\"on\" aria-current=\"page\"" : ""} href=\"#{h(base)}?tab=html\">HTML</a>" if has_html
+      o << "<a#{t == "text" ? " class=\"on\" aria-current=\"page\"" : ""} href=\"#{h(base)}?tab=text\">Text</a>"
+      o << "<a#{t == "raw" ? " class=\"on\" aria-current=\"page\"" : ""} href=\"#{h(base)}?tab=raw\">Source</a>"
       o << "</nav><div class=\"pane\">"
       case t
       when "html"
         o << "<iframe sandbox=\"\" referrerpolicy=\"no-referrer\" src=\"#{h(base)}/html\" title=\"HTML part\"></iframe>"
       when "raw"
-        o << "<pre>#{h(m["raw"])}</pre><p><a href=\"#{h(base)}/raw?download=1\">Download .eml</a></p>"
+        o << "<pre>#{h(m["raw"])}</pre><p><a class=\"btn\" href=\"#{h(base)}/raw?download=1\">#{ToolIcons.svg("download")}Download .eml</a></p>"
       else
         text = m["text"].to_s
-        o << (text.empty? ? "<p class=\"m\">This message has no text part.</p>" : "<pre>#{h(text)}</pre>")
+        o << (text.empty? ? "<p class=\"muted\">This message has no text part.</p>" : "<pre>#{h(text)}</pre>")
       end
-      o << "</div><form method=\"post\" action=\"#{h(base)}\" style=\"margin-top:12px\"><input type=\"hidden\" name=\"_method\" value=\"delete\">"
-      o << "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\"><button class=\"danger\">Delete</button></form>"
+      o << "</div>"
       o
     end
 
@@ -284,8 +292,7 @@ module Rusp
         @inbox_messages = ids
         return render("rusp_mailbox/index") if rusp_view?("rusp_mailbox/index")
         response.headers["Cache-Control"] = "no-store"
-        render html: MailInbox.page_html(ids, ids.empty? ? nil : MailInbox.message(ids[0].to_s), "#{params[:tab]}", "#{form_authenticity_token}",
-                                    "#{content_security_policy_nonce}")
+        render html: MailInbox.page_html(ids, ids.empty? ? nil : MailInbox.message(ids[0].to_s), "#{params[:tab]}", "#{form_authenticity_token}", inbox_snippet)
       end
 
       def inbox_show
@@ -295,7 +302,7 @@ module Rusp
         @inbox_messages = MailInbox.message_ids
         return render("rusp_mailbox/show") if rusp_view?("rusp_mailbox/show")
         response.headers["Cache-Control"] = "no-store"
-        render html: MailInbox.page_html(MailInbox.message_ids, m, "#{params[:tab]}", "#{form_authenticity_token}", "#{content_security_policy_nonce}")
+        render html: MailInbox.page_html(MailInbox.message_ids, m, "#{params[:tab]}", "#{form_authenticity_token}", inbox_snippet)
       end
 
       # The HTML part on its own, for the sandboxed frame: no scripts,
@@ -347,6 +354,26 @@ module Rusp
         redirect_to MailInbox.path, notice: "#{n} message(s) deleted."
       end
 
+      # The empty inbox's snippet (rusp build writes one from the app's mailers).
+      def inbox_snippet
+        "UserMailer.welcome(user).deliver_later"
+      end
+
+      # "Send a test email": a sample message through the app's mail setup
+      # (its delivery method and default sender), which lands in the inbox.
+      def inbox_test
+        from = MAILER_DEFAULTS["ApplicationMailer"] || MAILER_DEFAULTS["Rusp::Mailer"] || "noreply@localhost"
+        text = "Hello from #{ToolShell.app_label}!\n\nThis is a test email, sent from the inbox at #{MailInbox.path}. " \
+               "Mail your app sends in development lands here the same way.\n"
+        html = "<!doctype html><html><body style=\"font:15px/1.6 system-ui,sans-serif;color:#1b1f24;max-width:520px;margin:24px auto;padding:0 16px\">" \
+               "<h1 style=\"font-size:20px\">Hello from #{MailInbox.h(ToolShell.app_label)}!</h1>" \
+               "<p>This is a test email, sent from the inbox at <code>#{MailInbox.h(MailInbox.path)}</code>.</p>" \
+               "<p>Mail your app sends in development lands here the same way: open its HTML, its text or its source, " \
+               "and download its attachments.</p></body></html>"
+        Mailer.new.mail(to: "you@example.com", from: from, subject: "Test email from #{ToolShell.app_label}", body: text, html: html).deliver_now
+        redirect_to MailInbox.path, notice: "Test email sent.", status: :see_other
+      end
+
       # { "count": n, "latest": "id" }: what the page polls for.
       def inbox_poll
         ids = MailInbox.message_ids
@@ -358,6 +385,13 @@ module Rusp
 
   # `mount Rusp::Mailbox => "/mail"` in config/routes.rb.
   class Mailbox
+    # Rusp::Mailbox.authenticate :admin -- deprecated: behind a signed-in
+    # admin; `authenticate :user, ->(u) { u.admin? } do ... end` around the
+    # mount line in config/routes.rb replaces it.
+    def self.authenticate(who = :admin)
+      Rusp.tool_login("mailbox")
+    end
+
     #: (Rusp::Router, String) -> void
     def self.rusp_mount(r, at)
       MailInbox.draw(r, at)

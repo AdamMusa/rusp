@@ -18,7 +18,10 @@
 #
 # Everything goes through Rusp::Jobs' public functions (list, find,
 # queue_stats, retry_job, ...). Every change is a POST with the session's
-# CSRF token. `rusp build` compiles this file in only when the routes
+# CSRF token. The pages are a live view (Rusp::ToolLive): counts, queues and
+# the job lists change in place as jobs are enqueued, run, fail and finish
+# (the runner and the workers broadcast: Jobs.rusp_changed), tabs and job
+# pages open without page loads, and retry, discard and pause run in place. `rusp build` compiles this file in only when the routes
 # mount Rusp::Jobs.
 require_relative "../routing/mounts"
 
@@ -44,7 +47,10 @@ module Rusp
       p = Rusp.tool_path(env.empty? ? at : env, "/jobs")
       PATH[0] = p
       return if ENV["RUSP_JOBS_MONITOR"] == "0"
+      Rusp.tool_mount_access(r, "jobs") # an authenticate block or constraint around the mount line
+      ToolShell.register("Jobs", "layers", p)
       Rusp.tool_warn_public("the job monitor", p, "config.jobs.public") if JobsMonitor.public?
+      r.cable "#{p}/cable" # the monitor's live view (Rusp::ToolLive)
       r.get p, to: "rusp_jobs#index"
       r.get p + "/data", to: "rusp_jobs#data"
       r.get p + "/recurring", to: "rusp_jobs#recurring"
@@ -82,40 +88,36 @@ module Rusp
       s < 120 ? "#{s.round(1)} s" : "#{(s / 60).round(1)} min"
     end
 
-    STYLE = "*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,sans-serif;color:#1d1d1f;background:#f5f5f7}" \
-            "header{display:flex;align-items:center;gap:16px;padding:10px 20px;background:#1d1d1f;color:#fff}" \
-            "header a{color:#fff;text-decoration:none;opacity:.8}header a.on,header b{opacity:1;font-weight:600}" \
-            "main{max-width:1200px;margin:0 auto;padding:18px 20px}h1{font-size:20px;margin:0 0 12px}h2{font-size:16px;margin:22px 0 8px}" \
-            ".cards{display:flex;gap:10px;flex-wrap:wrap}.card{background:#fff;border:1px solid #e5e5ea;border-radius:8px;padding:10px 14px;min-width:120px}" \
-            ".card b{display:block;font-size:20px}.card span{color:#6e6e73;font-size:12px}" \
-            "table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e5e5ea}th,td{text-align:left;padding:7px 10px;border-bottom:1px solid #eee;vertical-align:top}" \
-            "th{font-size:12px;color:#6e6e73;font-weight:600}.n{text-align:right}.bad{color:#b00020}.muted{color:#6e6e73}" \
-            ".tabs{margin:14px 0 8px}.tabs a{display:inline-block;padding:6px 12px;margin-right:4px;border-radius:6px;background:#e5e5ea;color:inherit;text-decoration:none}" \
-            ".tabs a.on{background:#1d1d1f;color:#fff}form.inline{display:inline}button{font:inherit;padding:3px 10px;border-radius:6px;border:1px solid #c7c7cc;background:#fff;cursor:pointer}" \
-            "button.danger{color:#b00020}.pill{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#e5e5ea}" \
-            ".pill.ok{background:#d9f2df}.pill.warn{background:#fff1cc}.pill.bad{background:#fde2e1}pre{white-space:pre-wrap;word-break:break-word;margin:0;font-size:12px}" \
-            ".notice{background:#e8f5e9;padding:8px 12px;border-radius:6px;margin-bottom:12px}" \
-            "@media (prefers-color-scheme:dark){body{background:#1c1c1e;color:#f2f2f7}.card,table{background:#2c2c2e;border-color:#3a3a3c}" \
-            "th,td{border-color:#3a3a3c}.tabs a{background:#3a3a3c}.tabs a.on{background:#f2f2f7;color:#1d1d1f}a{color:#8ab4ff}" \
-            "button{background:#3a3a3c;color:#f2f2f7;border-color:#48484a}button.danger,.bad{color:#ff8a80}.pill{background:#3a3a3c}" \
-            ".pill.ok{background:#1e4d2b}.pill.warn{background:#5c4813}.pill.bad{background:#5c1f1b}.notice{background:#1e4d2b}}"
-
     #: (String, String, String) -> String
     def self.layout(title, current, body)
       base = JobsMonitor.path
-      o = +"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-      o << "<meta name=\"robots\" content=\"noindex\"><title>#{h(title)} · Jobs</title><style>#{STYLE}</style></head><body><header><b>Jobs</b>"
-      o << "<a#{current == "jobs" ? " class=\"on\"" : ""} href=\"#{h(base)}\">Queues and jobs</a>"
-      o << "<a#{current == "recurring" ? " class=\"on\"" : ""} href=\"#{h(base)}/recurring\">Recurring</a>"
-      o << "</header><main>#{body}</main></body></html>"
-      o
+      nav = [["Queues and jobs", "layers", base, current == "jobs" ? "1" : ""], ["Recurring", "clock", base + "/recurring", current == "recurring" ? "1" : ""]]
+      top = "<span class=\"who\">#{ToolIcons.svg("activity")} Job monitor</span>"
+      ToolShell.layout(title, "Jobs", "layers", base, nav, top, body, "", ToolLive.head_tags(base), ToolLive.root_open("jobs", base)) +
+        ToolLive.root_close + "</body></html>"
     end
 
-    #: (String, String, String, String, bool, String) -> String
-    def self.button(action, label, csrf, confirm, danger, hidden)
+    # A POST form as an icon button (the label is its title), confirmed first.
+    #: (String, String, String, String, bool, String, String) -> String
+    def self.button(action, label, csrf, confirm, danger, hidden, icon)
+      css = icon.empty? ? (danger ? "btn danger" : "btn") : (danger ? "icon-act danger" : "icon-act")
+      inner = icon.empty? ? h(label) : ToolIcons.svg(icon)
       "<form class=\"inline\" method=\"post\" action=\"#{h(action)}\" onsubmit=\"return confirm(#{h(JSON.quote(confirm))})\">" \
         "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\">#{hidden}" \
-        "<button#{danger ? " class=\"danger\"" : ""}>#{h(label)}</button></form>"
+        "<button class=\"#{css}\" title=\"#{h(label)}\" aria-label=\"#{h(label)}\">#{inner}</button></form>"
+    end
+
+    # A job state as a badge.
+    #: (String) -> String
+    def self.badge(state)
+      icon = case state
+             when "failed" then "alert"
+             when "running" then "play"
+             when "done" then "check"
+             when "scheduled" then "clock"
+             else "layers"
+             end
+      "<span class=\"badge #{h(state)}\">#{ToolIcons.svg(icon)}#{h(state)}</span>"
     end
 
     # Totals over every queue: ready, scheduled, running, failed, done (1 h).
@@ -127,58 +129,78 @@ module Rusp
     end
 
     #: (String, String, String, String) -> String
-    def self.index_html(state, queue, csrf, notice)
+    def self.index_html(state, queue, csrf, notice, snippet = "")
       base = JobsMonitor.path
       stats = Jobs.queue_stats
       t = JobsMonitor.totals(stats)
       st = state
       st = t[3] > 0 ? "failed" : "ready" unless Jobs::STATES.include?(st)
-      o = +""
-      o << "<div class=\"notice\">#{h(notice)}</div>" unless notice.empty?
-      o << "<h1>Queues and jobs</h1><div class=\"cards\">"
-      [["Ready", 0], ["Scheduled", 1], ["Running", 2], ["Failed", 3], ["Done (1 h)", 4]].each do |c|
-        o << "<div class=\"card\"><b class=\"#{c[1] == 3 && t[3] > 0 ? "bad" : ""}\">#{t[c[1].to_i]}</b><span>#{c[0]}</span></div>"
+      o = +ToolShell.toast(notice, true)
+      if stats.empty? && queue.empty?
+        # no job has ever been enqueued: what this page will show, and how to start
+        o << "<div class=\"head\"><h1>Queues and jobs</h1></div>"
+        o << ToolShell.blank(ToolArt.jobs, "No jobs yet",
+                             "Jobs your app enqueues show up here as they wait, run, fail and finish, live. Failed ones keep their error and backtrace, ready to retry.",
+                             "", snippet, ToolShell.docs("modules.md#jobs"), "How background jobs work")
+        return o
       end
-      o << "</div><h2>Queues</h2><table><tr><th>queue</th><th class=\"n\">Ready</th><th class=\"n\">Scheduled</th><th class=\"n\">Running</th>" \
-           "<th class=\"n\">Failed</th><th class=\"n\">Done (1 h)</th><th>State</th><th></th></tr>"
-      stats.keys.sort.each do |q|
-        a = stats[q] || [0, 0, 0, 0, 0, 0]
-        paused = a[5].to_i == 1
-        o << "<tr><td><a href=\"#{h(base)}?queue=#{u(q)}&state=#{h(st)}\"><code>#{h(q)}</code></a></td>"
-        5.times { |i| o << "<td class=\"n#{i == 3 && a[i].to_i > 0 ? " bad" : ""}\">#{a[i].to_i}</td>" }
-        o << "<td>#{paused ? "<span class=\"pill warn\">paused</span>" : "<span class=\"pill ok\">running</span>"}</td><td>"
-        if paused
-          o << button("#{base}/queues/#{u(q)}/resume", "Resume", csrf, "Resume queue #{q}?", false, "")
-        else
-          o << button("#{base}/queues/#{u(q)}/pause", "Pause", csrf, "Pause queue #{q}? Its jobs wait until it is resumed.", false, "")
-        end
-        if a[3].to_i > 0
-          o << " " << button("#{base}/retry_all", "Retry failed", csrf, "Retry the #{a[3]} failed job(s) of #{q}?", false,
-                             "<input type=\"hidden\" name=\"queue\" value=\"#{h(q)}\">")
-        end
-        o << "</td></tr>"
+      o << "<div class=\"head\"><h1>Queues and jobs</h1></div><div class=\"cards\">"
+      [["Ready", 0, "layers"], ["Scheduled", 1, "clock"], ["Running", 2, "play"], ["Failed", 3, "alert"], ["Done (1 h)", 4, "check"]].each do |c|
+        i = c[1].to_i
+        o << "<div class=\"card#{i == 3 && t[3] > 0 ? " bad" : ""}\"><span class=\"k\">#{c[0]} #{ToolIcons.svg(c[2].to_s)}</span><b>#{t[i]}</b></div>"
       end
-      o << "</table>"
-      o << "<p class=\"muted\">No jobs yet. Enqueue one with <code>bin/rusp generate job Cleanup</code>, then " \
-           "<code>CleanupJob.perform_later</code>: its queue appears here.</p>" if stats.empty?
-      o << "<nav class=\"tabs\">"
+      o << "</div>"
+      if stats.empty?
+        o << ToolShell.empty("layers", "No jobs yet.", "Enqueue one with <code>bin/rusp generate job Cleanup</code>, then " \
+                                                       "<code>CleanupJob.perform_later</code>: its queue appears here.")
+      else
+        o << "<h2>Queues</h2><div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th>queue</th><th class=\"n\">Ready</th><th class=\"n\">Scheduled</th>" \
+             "<th class=\"n\">Running</th><th class=\"n\">Failed</th><th class=\"n\">Done (1 h)</th><th>State</th><th></th></tr></thead><tbody>"
+        stats.keys.sort.each do |q|
+          a = stats[q] || [0, 0, 0, 0, 0, 0]
+          paused = a[5].to_i == 1
+          o << "<tr><td data-label=\"queue\"><a href=\"#{h(base)}?queue=#{u(q)}&state=#{h(st)}\"><code>#{h(q)}</code></a></td>"
+          labels = ["Ready", "Scheduled", "Running", "Failed", "Done (1 h)"]
+          5.times { |i| o << "<td class=\"n#{i == 3 && a[i].to_i > 0 ? " err-text" : ""}\" data-label=\"#{labels[i]}\">#{a[i].to_i}</td>" }
+          o << "<td data-label=\"State\">#{paused ? "<span class=\"badge paused\">#{ToolIcons.svg("pause")}paused</span>" : "<span class=\"badge running\">#{ToolIcons.svg("play")}running</span>"}</td>"
+          o << "<td><div class=\"row-acts\">"
+          if paused
+            o << button("#{base}/queues/#{u(q)}/resume", "Resume", csrf, "Resume queue #{q}?", false, "", "play")
+          else
+            o << button("#{base}/queues/#{u(q)}/pause", "Pause", csrf, "Pause queue #{q}? Its jobs wait until it is resumed.", false, "", "pause")
+          end
+          if a[3].to_i > 0
+            o << button("#{base}/retry_all", "Retry failed", csrf, "Retry the #{a[3]} failed job(s) of #{q}?", false,
+                        "<input type=\"hidden\" name=\"queue\" value=\"#{h(q)}\">", "refresh")
+          end
+          o << "</div></td></tr>"
+        end
+        o << "</tbody></table></div>"
+      end
+      o << "<nav class=\"tabs\" style=\"margin-top:18px\">"
       Jobs::STATES.each do |s|
         n = s == "ready" ? t[0] : s == "scheduled" ? t[1] : s == "running" ? t[2] : s == "failed" ? t[3] : t[4]
-        o << "<a#{s == st ? " class=\"on\"" : ""} href=\"#{h(base)}?state=#{s}#{queue.empty? ? "" : "&queue=" + u(queue)}\">#{s.capitalize} (#{n})</a>"
+        o << "<a#{s == st ? " class=\"on\" aria-current=\"page\"" : ""} href=\"#{h(base)}?state=#{s}#{queue.empty? ? "" : "&queue=" + u(queue)}\">#{s.capitalize} <span class=\"count\">#{n}</span></a>"
       end
       o << "</nav>"
-      o << "<p>queue <code>#{h(queue)}</code> · <a href=\"#{h(base)}?state=#{h(st)}\">all queues</a></p>" unless queue.empty?
+      o << "<p>In queue <code>#{h(queue)}</code> · <a href=\"#{h(base)}?state=#{h(st)}\">all queues</a></p>" unless queue.empty?
       hidden = queue.empty? ? "" : "<input type=\"hidden\" name=\"queue\" value=\"#{h(queue)}\">"
       if st == "failed" && t[3] > 0
-        o << "<p>" << button("#{base}/retry_all", "Retry all failed", csrf, "Retry every failed job?", false, hidden) << " "
-        o << button("#{base}/discard_all", "Discard all failed", csrf, "Delete every failed job? This cannot be undone.", true, hidden) << "</p>"
+        o << "<div class=\"actions\" style=\"margin-bottom:12px\">" << button("#{base}/retry_all", "Retry all failed", csrf, "Retry every failed job?", false, hidden, "") << " "
+        o << button("#{base}/discard_all", "Discard all failed", csrf, "Delete every failed job? This cannot be undone.", true, hidden, "") << "</div>"
       end
       jobs = Jobs.list(st, queue, 200)
       if jobs.empty?
-        o << "<p class=\"muted\">No #{h(st)} jobs.</p>"
+        if st == "failed"
+          o << "<div class=\"blank-compact\">" << ToolShell.blank(ToolArt.all_clear, "Nothing has failed",
+                                                                 "Every job so far has run cleanly. When one raises, it lands here with its error, its backtrace and a retry button.",
+                                                                 "", "", "", "") << "</div>"
+        else
+          o << ToolShell.empty(st == "done" ? "check" : "inbox", "No #{h(st)} jobs#{queue.empty? ? "" : " in this queue"}.", "")
+        end
         return o
       end
-      o << "<table><tr><th class=\"n\">ID</th><th>Job</th><th>queue</th><th class=\"n\">Attempts</th><th>Enqueued</th>"
+      o << "<div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th class=\"n\">ID</th><th>Job</th><th>queue</th><th class=\"n\">Attempts</th><th>Enqueued</th>"
       o << case st
            when "scheduled" then "<th>Runs at</th>"
            when "running" then "<th>Started</th>"
@@ -186,28 +208,28 @@ module Rusp
            when "done" then "<th>Finished</th><th class=\"n\">Ran</th>"
            else "<th>Due</th>"
            end
-      o << "<th></th></tr>"
+      o << "<th></th></tr></thead><tbody>"
       jobs.each do |j|
         id = j["id"].to_s
-        o << "<tr><td class=\"n\"><a href=\"#{h(base)}/jobs/#{h(id)}\">#{h(id)}</a></td><td><code>#{h(j["class"])}</code></td>"
-        o << "<td>#{h(j["queue"])}</td><td class=\"n\">#{h(j["attempts"])}</td><td>#{stamp(j["created_at"].to_s)}</td>"
+        o << "<tr><td class=\"n\" data-label=\"ID\"><a href=\"#{h(base)}/jobs/#{h(id)}\">#{h(id)}</a></td><td data-label=\"Job\"><code>#{h(j["class"])}</code> #{JobsMonitor.badge(st)}</td>"
+        o << "<td data-label=\"queue\">#{h(j["queue"])}</td><td class=\"n\" data-label=\"Attempts\">#{h(j["attempts"])}</td><td data-label=\"Enqueued\">#{stamp(j["created_at"].to_s)}</td>"
         case st
-        when "scheduled" then o << "<td>#{stamp(j["run_at"].to_s)}</td>"
-        when "running" then o << "<td>#{stamp(j["started_at"].to_s)}</td>"
+        when "scheduled" then o << "<td data-label=\"Runs at\">#{stamp(j["run_at"].to_s)}</td>"
+        when "running" then o << "<td data-label=\"Started\">#{stamp(j["started_at"].to_s)}</td>"
         when "failed"
-          o << "<td>#{stamp(j["failed_at"].to_s)}</td><td class=\"bad\">#{h(JobsMonitor.hide_secrets(j["error"].to_s)[0, 160].to_s)}</td>"
+          o << "<td data-label=\"Failed\">#{stamp(j["failed_at"].to_s)}</td><td class=\"err-text\" data-label=\"Error\">#{h(JobsMonitor.hide_secrets(j["error"].to_s)[0, 160].to_s)}</td>"
         when "done"
-          o << "<td>#{stamp(j["finished_at"].to_s)}</td><td class=\"n\">#{dur_ms(j["finished_at"].to_i - j["started_at"].to_i)}</td>"
-        else o << "<td>#{stamp(j["run_at"].to_s)}</td>"
+          o << "<td data-label=\"Finished\">#{stamp(j["finished_at"].to_s)}</td><td class=\"n\" data-label=\"Ran\">#{dur_ms(j["finished_at"].to_i - j["started_at"].to_i)}</td>"
+        else o << "<td data-label=\"Due\">#{stamp(j["run_at"].to_s)}</td>"
         end
-        o << "<td>"
-        o << button("#{base}/jobs/#{id}/retry", "Retry", csrf, "Retry job #{id}?", false, "") << " " if st == "failed"
+        o << "<td><div class=\"row-acts\"><a class=\"icon-act\" href=\"#{h(base)}/jobs/#{h(id)}\" title=\"View\" aria-label=\"View job #{h(id)}\">#{ToolIcons.svg("eye")}</a>"
+        o << button("#{base}/jobs/#{id}/retry", "Retry", csrf, "Retry job #{id}?", false, "", "refresh") if st == "failed"
         if st == "failed" || st == "ready" || st == "scheduled"
-          o << button("#{base}/jobs/#{id}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true, "")
+          o << button("#{base}/jobs/#{id}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true, "", "trash")
         end
-        o << "</td></tr>"
+        o << "</div></td></tr>"
       end
-      o << "</table>"
+      o << "</tbody></table></div>"
       o
     end
 
@@ -216,10 +238,14 @@ module Rusp
       base = JobsMonitor.path
       id = j["id"].to_s
       state = j["state"].to_s
-      o = +"<p><a href=\"#{h(base)}?state=#{h(state)}\">&larr; Jobs</a></p>"
-      o << "<div class=\"notice\">#{h(notice)}</div>" unless notice.empty?
-      o << "<h1><code>#{h(j["class"])}</code> ##{h(id)} <span class=\"pill #{state == "failed" ? "bad" : state == "done" ? "ok" : ""}\">#{h(state)}</span></h1>"
-      o << "<table>"
+      o = +ToolShell.toast(notice, true)
+      o << "<nav class=\"crumbs\" aria-label=\"Breadcrumb\"><ol><li><a href=\"#{h(base)}?state=#{h(state)}\">Jobs</a></li><li aria-current=\"page\">##{h(id)}</li></ol></nav>"
+      o << "<div class=\"head\"><h1><code>#{h(j["class"])}</code> ##{h(id)} #{JobsMonitor.badge(state)}</h1><div class=\"actions\">"
+      o << button("#{base}/jobs/#{id}/retry", "Retry", csrf, "Retry job #{id}?", false, "", "") << " " if state == "failed"
+      if state == "failed" || state == "ready" || state == "scheduled"
+        o << button("#{base}/jobs/#{id}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true, "", "")
+      end
+      o << "</div></div><div class=\"panel table-wrap\"><table class=\"data\"><tbody>"
       [["queue", "queue"], ["Attempts", "attempts"], ["Priority", "priority"]].each do |kv|
         v = j[kv[1].to_s].to_s
         o << "<tr><th>#{kv[0]}</th><td>#{h(v)}</td></tr>" unless v.empty?
@@ -230,16 +256,11 @@ module Rusp
       end
       o << "<tr><th>Arguments</th><td><pre>#{h(JobsMonitor.hide_secrets(j["args"].to_s))}</pre></td></tr>"
       unless j["error"].to_s.empty?
-        o << "<tr><th>Error</th><td class=\"bad\"><pre>#{h(JobsMonitor.hide_secrets(j["error"].to_s))}</pre></td></tr>"
+        o << "<tr><th>Error</th><td class=\"err-text\"><pre>#{h(JobsMonitor.hide_secrets(j["error"].to_s))}</pre></td></tr>"
         bt = j["backtrace"].to_s
         o << "<tr><th>Backtrace</th><td><pre>#{h(JobsMonitor.hide_secrets(bt))}</pre></td></tr>" unless bt.empty?
       end
-      o << "</table><p>"
-      o << button("#{base}/jobs/#{id}/retry", "Retry", csrf, "Retry job #{id}?", false, "") << " " if state == "failed"
-      if state == "failed" || state == "ready" || state == "scheduled"
-        o << button("#{base}/jobs/#{id}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true, "")
-      end
-      o << "</p>"
+      o << "</tbody></table></div>"
       o
     end
 
@@ -276,15 +297,15 @@ module Rusp
     #: () -> String
     def self.recurring_html
       rows = JobsMonitor.recurring
-      o = +"<h1>Recurring jobs</h1>"
-      return o + "<p class=\"muted\">No recurring entries (config/schedule.rb).</p>" if rows.empty?
-      o << "<table><tr><th>Name</th><th>Schedule</th><th>Runs</th><th>Next run</th><th class=\"n\">Runs so far</th><th>Last error</th></tr>"
+      o = +"<div class=\"head\"><h1>Recurring jobs</h1></div>"
+      return o + ToolShell.empty("clock", "No recurring entries.", "Add them in <code>config/schedule.rb</code>.") if rows.empty?
+      o << "<div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th>Name</th><th>Schedule</th><th>Runs</th><th>Next run</th><th class=\"n\">Runs so far</th><th>Last error</th></tr></thead><tbody>"
       rows.each do |e|
-        o << "<tr><td><code>#{h(e["name"])}</code></td><td>#{h(e["schedule"])} <span class=\"muted\">#{h(e["timezone"])}</span></td>"
-        o << "<td><code>#{h(e["target"])}</code></td><td>#{stamp(e["next_run_at"].to_s)}</td><td class=\"n\">#{h(e["runs"])}</td>"
-        o << "<td class=\"bad\">#{h(e["last_error"])}</td></tr>"
+        o << "<tr><td data-label=\"Name\"><code>#{h(e["name"])}</code></td><td data-label=\"Schedule\">#{h(e["schedule"])} <span class=\"muted\">#{h(e["timezone"])}</span></td>"
+        o << "<td data-label=\"Runs\"><code>#{h(e["target"])}</code></td><td data-label=\"Next run\">#{stamp(e["next_run_at"].to_s)}</td><td class=\"n\" data-label=\"Runs so far\">#{h(e["runs"])}</td>"
+        o << "<td class=\"err-text\" data-label=\"Last error\">#{h(e["last_error"])}</td></tr>"
       end
-      o << "</table>"
+      o << "</tbody></table></div>"
       o
     end
 
@@ -297,14 +318,19 @@ module Rusp
         return render("rusp_jobs/index") if rusp_view?("rusp_jobs/index")
         response.headers["Cache-Control"] = "no-store"
         render html: JobsMonitor.layout("Queues", "jobs", JobsMonitor.index_html("#{params[:state]}", "#{params[:queue]}", "#{form_authenticity_token}",
-                                                                              "#{flash.notice}"))
+                                                                              "#{flash.notice}", jobs_snippet))
+      end
+
+      # The empty page's snippet (rusp build writes one from the app's jobs).
+      def jobs_snippet
+        "CleanupJob.perform_later"
       end
 
       def jobs_show
         j = Jobs.find("#{params[:id]}".to_i)
         if j.nil?
-          render html: JobsMonitor.layout("Not found", "jobs", "<h1>Job #{JobsMonitor.h(params[:id])} not found</h1>" \
-                                                               "<p class=\"muted\">It finished and left the history, or was discarded.</p>"), status: 404
+          render html: JobsMonitor.layout("Not found", "jobs", ToolShell.empty("search", "Job #{JobsMonitor.h(params[:id])} not found.",
+                                                                               "It finished and left the history, or was discarded.")), status: 404
           return
         end
         @job = j
@@ -335,40 +361,78 @@ module Rusp
       def jobs_retry
         id = "#{params[:id]}"
         ok = id.match?(/\A\d+\z/) && Jobs.retry_job(id.to_i)
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path + "/jobs/" + id, notice: ok ? "Job #{id} queued again." : "Job #{id} is not a failed job."
       end
 
       def jobs_discard
         id = "#{params[:id]}"
         ok = id.match?(/\A\d+\z/) && Jobs.discard_job(id.to_i)
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path, notice: ok ? "Job #{id} discarded." : "Job #{id} could not be discarded (running or gone)."
       end
 
       def jobs_retry_all
         n = Jobs.retry_all_failed("#{params[:queue]}")
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path + "?state=ready", notice: "#{n} failed job(s) queued again."
       end
 
       def jobs_discard_all
         n = Jobs.discard_all_failed("#{params[:queue]}")
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path + "?state=failed", notice: "#{n} failed job(s) discarded."
       end
 
       def jobs_pause
         q = "#{params[:queue]}"
         Jobs.pause_queue(q) unless q.empty?
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path, notice: "Paused queue #{q}."
       end
 
       def jobs_resume
         q = "#{params[:queue]}"
         Jobs.resume_queue(q) unless q.empty?
+        Jobs.rusp_changed
         redirect_to JobsMonitor.path, notice: "Resumed queue #{q}."
       end
     end
   end
 
   module Jobs
+    # [the runner's last broadcast (ms), a change held back (0/1)]
+    LIVE_STATE = [0, 0]
+    LIVE_EVERY_MS = 100
+
+    # A job moved (enqueued, started, finished, failed, retried,
+    # discarded, a queue paused): the open monitors render again (each
+    # coalesces what comes faster than it renders). The job runner, which
+    # can finish thousands of jobs a second, broadcasts at most once per
+    # LIVE_EVERY_MS; the change held back goes at the next pass of its loop.
+    def self.rusp_changed
+      st = LIVE_STATE
+      unless $rusp_loop.nil? # (a worker: what its requests did)
+        ToolLive.changed("jobs", "")
+        return nil
+      end
+      now = Native.rusp_now_ms
+      if now - st[0] < LIVE_EVERY_MS
+        st[1] = 1
+        return nil
+      end
+      st[0] = now
+      st[1] = 0
+      ToolLive.changed("jobs", "")
+      nil
+    end
+
+    def self.rusp_changed_flush
+      st = LIVE_STATE
+      return nil if st[1] == 0 || Native.rusp_now_ms - st[0] < LIVE_EVERY_MS
+      Jobs.rusp_changed
+    end
+
     # `mount Rusp::Jobs => "/jobs"` in config/routes.rb.
     #: (Rusp::Router, String) -> void
     def self.rusp_mount(r, at)
@@ -378,6 +442,13 @@ module Rusp
     # Rusp::Jobs.authenticate_with { |controller| ... }: who may use the
     # monitor, instead of the default (a signed-in admin). Several rules
     # must all pass.
+    # Rusp::Jobs.authenticate :admin -- deprecated: behind a signed-in
+    # admin in every environment; `authenticate :user, ->(u) { u.admin? } do
+    # mount Rusp::Jobs => "/jobs" end` in config/routes.rb replaces it.
+    def self.authenticate(who = :admin)
+      Rusp.tool_login("jobs")
+    end
+
     def self.authenticate_with(&block)
       JobsMonitor::HOOKS << block
       nil

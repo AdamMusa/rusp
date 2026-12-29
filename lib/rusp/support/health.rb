@@ -1,9 +1,18 @@
 # Health probes for the health check route (GET /up), loaded by `rusp
-# build` when config/app.rb (or app code) uses them:
+# build` when the app uses them: next to the route in config/routes.rb,
 #
-#   Rusp.health_check "/up", database: true          # SELECT 1 on each check
-#   Rusp.health_probe(:cache) { Rusp.cache.write("health", 1); true }
-#   Rusp.health_probe(:disk) { File.writable?("storage") }
+#   get "up" => "rusp/health#show", as: :rusp_health_check
+#   health_probe :database                           # SELECT 1 on each check
+#   health_probe(:cache) { Rusp.cache.write("health", 1); true }
+#
+# or in a health controller of the app's own (routed instead of rusp/health):
+#
+#   class HealthController < Rusp::HealthController
+#     health_probe(:disk) { File.writable?("storage") }
+#   end
+#
+# (`Rusp.health_check "/up", database: true` and `Rusp.health_probe` in
+# config/application.rb, the older places, still work.)
 #
 # Every probe runs on each check. All passing: 200 with the configured body
 # ("OK"); any failing (false, or an exception): 503 "FAILED". Clients that
@@ -26,8 +35,23 @@ module Rusp
 
   HEALTH_PROBES = []
 
+  # health_probe(:name) { true_or_false }; health_probe :database (no block)
+  # runs the built-in SELECT 1.
   def self.health_probe(name, &block)
+    if block.nil?
+      raise Error, "health_probe #{name}: give it a block (only :database has one built in)" unless name.to_s == "database"
+      HEALTH[2] = "1"
+      return nil
+    end
     HEALTH_PROBES << HealthProbe.new(name.to_s, block)
+    nil
+  end
+
+  class Router
+    # config/routes.rb, next to the health check's route: health_probe :database.
+    def health_probe(name, &block)
+      Rusp.health_probe(name, &block)
+    end
   end
 
   # The database probe (rusp/support/health_db defines it for apps with
@@ -38,6 +62,11 @@ module Rusp
   end
 
   class HealthController < Controller
+    # A health controller of the app's own: health_probe(:disk) { ... } in its body.
+    def self.health_probe(name, &block)
+      Rusp.health_probe(name, &block)
+    end
+
     def show
       # Stopping (RUSP_DRAIN_DELAY_MS): out of rotation, still serving.
       if $rusp_draining

@@ -15,13 +15,16 @@ black-box suite is `test/admin_feature_test.rb`.
 
 ```
 $ rusp generate authentication            # optional: users and sign-in
-$ rusp generate admin                     # app/admin/<model>_admin.rb for every model, config/admin.rb
+$ rusp generate admin                     # app/admin/<model>_admin.rb for every model, config/admin.rb,
+                                          # app/controllers/admin/application_controller.rb
 $ rusp build && bin/app                   # then open http://localhost:3000/admin
 ```
 
 An app made by `rusp new` already has it: authentication, `mount
-Rusp::Admin => "/admin"` in `config/routes.rb`, `config/admin.rb` with
-the login hooks, and `app/admin/user_admin.rb`. Make the first admin with
+Rusp::Admin => "/admin"` in `config/routes.rb`,
+`app/controllers/admin/application_controller.rb` (who may use the panel
+and how its login signs in), `config/admin.rb` (the panel's settings) and
+`app/admin/user_admin.rb`. Make the first admin with
 `bin/rusp admin:create you@example.com`, then log in at `/admin/login`.
 Mounted, the admin has its own login page, a Groups page (roles and their
 permissions) and checks every model and action against the user's
@@ -153,7 +156,14 @@ Mounted from `config/routes.rb`, there are also `GET/POST /admin/login`,
 `/:id/edit`). `rusp routes` lists them. The slugs `audit`, `search`,
 `assets`, `groups`, `login` and `logout` are reserved. An app route with the same path as an admin route wins.
 
-Every page works without JavaScript. `/rusp-admin.js` (about 4 KB) adds
+Every page works without JavaScript, and with it every page is a live
+view ([modules.md: Live tools](modules.md#live-tools)): lists, search,
+filters, sorting and pagination change in place without page loads, the
+new and edit forms check each field as it is typed (nothing is saved
+until the form is submitted), saves and deletes run in place and their
+notice shows as a toast, and a record created, changed or deleted
+anywhere (another admin, a request, a job) shows up on every open admin
+page. `/rusp-tools.js` (about 4 KB, shared with the other tools) adds
 the dark/light switch (remembered per browser), select-all, confirmation
 dialogs, the belongs_to search boxes, and shortcuts: `/` focuses search,
 `n` opens the new form on an index, `e` edits on a show page, `Esc`
@@ -177,31 +187,94 @@ widget that raises is logged and shows "error".
 
 ## Access
 
-The panel refuses everyone until you say who may use it.
+Who may use the panel is a controller of your app, as in Rails: `rusp
+new` (and `rusp generate admin`) writes it over the generated
+authentication.
 
 ```ruby
-# config/admin.rb (loaded after the models and controllers)
-Rusp::Admin.brand "Shop admin"
-Rusp::Admin.authorize { |request, user| !user.nil? && user.admin? }
-Rusp::Admin.http_basic "ops", ENV["ADMIN_PASSWORD"]   # optional; alone, or in front of authorize
+# app/controllers/admin/application_controller.rb
+module Admin
+end
+
+class Admin::ApplicationController < Rusp::Admin::Controller
+  before_action :authenticate_admin
+
+  private
+
+  # Every page but the login form: signed out, to the login; signed in, only
+  # the users authorize_admin accepts.
+  def authenticate_admin
+    return if admin_login_page?
+    user = current_user
+    return redirect_to_admin_login if user.nil?
+    refuse_admin unless authorize_admin(user)
+  end
+
+  # The login form: the user, or nil. (Accounts with two-factor sign-in use /sign_in.)
+  def sign_in_admin(email, password)
+    user = User.find_by(email: email.to_s.strip.downcase)
+    return nil if user.nil?
+    return nil unless user.authenticate(password.to_s)
+    return nil if user.two_factor_enabled?
+    start_new_session_for(user)
+    user
+  end
+
+  def sign_out_admin
+    terminate_session
+  end
+
+  # Who may use the panel: superusers (users.admin) and members of a group
+  # with a permission; per model and action the permissions decide.
+  def authorize_admin(user)
+    Rusp::Authorization.staff?(user)
+  end
+end
 ```
 
-* `user` is the controller's `current_user`: the one from
-  `rusp generate authentication`, or your own `current_user` in
-  `ApplicationController`. The admin controller (generated as
-  `RuspAdminController < ApplicationController`) inherits your
-  before_actions and authentication.
-* A signed-out visitor is redirected to `/sign_in` (when the app has it;
-  `Rusp::Admin.sign_in_path` otherwise) and comes back to the page they
-  asked for. Without a sign-in page the answer is 401; a signed-in user
-  the rule refuses gets 403. With neither a rule nor `http_basic` (or an
-  empty password) every request gets 403 "Admin panel locked".
-* `http_basic` alone guards the panel with HTTP Basic (401 with a
-  challenge); with `authorize` too, both must pass.
-* `rusp generate admin` writes `config/admin.rb` with a rule that fits
-  the app: `user.admin?` when `users` has an `admin` column, a list of
-  emails in `RUSP_ADMIN_EMAILS` when it has `email`, HTTP Basic with
-  `RUSP_ADMIN_PASSWORD` when there are no users.
+* `Rusp::Admin::Controller` is a subclass of your `ApplicationController`
+  (`rusp build` writes it), so the app's authentication (`current_user`,
+  `start_new_session_for`, `terminate_session`) and before_actions apply;
+  the panel's pages (`RuspAdminController`) run under this controller.
+* `sign_in_admin`, `sign_out_admin` and `authorize_admin` are plain methods:
+  change them, or replace `authenticate_admin` with any rule (an IP list,
+  HTTP Basic with `http_basic_credentials`, another library's
+  `current_user`). The helpers it calls are the panel's:
+  `admin_login_page?` (the login form, its submit and signing out are for
+  everyone), `redirect_to_admin_login` (back to the page after) and
+  `refuse_admin` (403).
+* Without `sign_in_admin` there is no login form: signed-out visitors go to
+  your own sign-in page (the generated controller redirects to `/sign_in`).
+* A login that answers a user but started no session (no
+  `start_new_session_for`) is refused and logged.
+* `rusp generate admin` fits `authorize_admin` to the app: `user.admin?`
+  when `users` has an `admin` column, a list of emails in
+  `RUSP_ADMIN_EMAILS` when it has `email`. Without users it writes
+  `Rusp::Admin.http_basic` in `config/admin.rb` (HTTP Basic with
+  `RUSP_ADMIN_PASSWORD`; without a password the panel stays locked).
+
+`config/admin.rb` holds the panel's settings only (the brand, the
+dashboard's widgets, `Rusp::Admin.http_basic`); an app with none needs no
+file (`rusp check --fix` deletes one it emptied).
+
+**Older apps.** Hooks in `config/admin.rb` still work, deprecated:
+
+```ruby
+Rusp::Admin.sign_in_with { |controller, email, password| ... }   # the user, or nil
+Rusp::Admin.sign_out_with { |controller| controller.terminate_session }
+Rusp::Admin.authorize { |request, user| !user.nil? && user.admin? }
+Rusp::Admin.http_basic "ops", ENV["ADMIN_PASSWORD"]   # in front of authorize, or alone
+```
+
+Without the controller the panel asks them (a signed-out visitor goes to
+the login page, or `/sign_in`, `Rusp::Admin.sign_in_path`; a user the
+rule refuses gets 403; with neither a rule nor `http_basic` every request
+gets 403 "Admin panel locked"). `rusp check` reports each hook with where
+it moves; `rusp check --fix` writes the controller and removes them when
+they are the hooks `rusp new` wrote. A `sign_in_with` block must answer
+nil on its last line when the password is wrong (`ok ? user : nil`): a
+block ending in an `if` with no `else` could, compiled, answer another
+value (`rusp check` flags it as a security problem).
 
 **Per resource and per action.** When the model has a policy
 (`app/policies/product_policy.rb`, see app-services.md), every action asks
@@ -242,7 +315,7 @@ what the action's last `save` changed (`previous_changes`).
 
 | | |
 |---|---|
-| `rusp generate admin [Model]` | resources for every model except `Session` (or one model), and `config/admin.rb` if missing; existing files are left alone |
+| `rusp generate admin [Model]` | resources for every model except `Session` (or one model), and, if missing, `config/admin.rb` and `app/controllers/admin/application_controller.rb` (with users); existing files are left alone |
 | `rusp destroy admin Model` | removes `app/admin/<model>_admin.rb` |
 | `rusp build` | compiles `app/admin` (see below); unknown declarations and fields fail here |
 | `rusp routes` | includes the admin's routes |
@@ -293,8 +366,8 @@ module Rusp::Admin                             # the resources as data
     r.columns = ["id", "name", ...]
     ...
 
-class RuspAdminController < ApplicationController   # thin actions over Rusp::Admin::Actions
-  ...
+class RuspAdminController < Admin::ApplicationController   # thin actions over Rusp::Admin::Actions
+  ...                                                       # (< ApplicationController without the app's controller)
 Rusp.routes do
   get Rusp::Admin.path + "/:resource", to: "rusp_admin#index"
   ...

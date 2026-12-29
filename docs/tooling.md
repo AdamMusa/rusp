@@ -327,8 +327,8 @@ conventional layout and what `rusp new` does with it.
   `config.*` lines into the boot prelude, ahead of the environment's file,
   so the precedence is environment variables > `config/environments/<env>.rb`
   > `config/application.rb` > defaults. The code after the class runs once
-  Rusp has loaded, before the models and controllers (`Rusp.use`,
-  `Rusp.health_check`, ...). `require` lines of an existing app's file
+  Rusp has loaded, before the models and controllers (`Rusp.use`, ...;
+  a new app keeps such code in `config/initializers/*.rb`, as Rails does). `require` lines of an existing app's file
   (boot, the framework, `Bundler.require`) are commented out by the build,
   as are settings Rusp has no knob for: `rusp build` names each of them in
   one warning per file and leaves the rest of the line numbering intact.
@@ -2374,19 +2374,22 @@ the like) gets them through Rusp's ActiveSupport
 (lib/rusp/provided/active_support.rb), with the payload keyed by Symbols
 and, for a block of one parameter, an Event with `duration`.
 * `GET /up` answers `200 OK` once the app has booted, for load balancers
-  and container health checks. `Rusp.health_check "/healthz", body: "ok"`
-  in `config/application.rb` (or `health_check ...` inside `Rusp.routes`) changes
-  it; `Rusp.health_check false` removes it; an app route for the same path
-  wins.
-* **Health probes** (readiness): `Rusp.health_check "/up", database: true`
-  runs `SELECT 1` on every check, and `Rusp.health_probe(:name) { ... }`
-  adds checks of your own (a block answering true or false; an exception
-  counts as false and is logged):
+  and container health checks: Rails' line in `config/routes.rb`,
+  `get "up" => "rusp/health#show", as: :rusp_health_check` (change its path
+  there, or delete it). An app from before the line keeps an implicit
+  `/up` (`Rusp.health_check "/healthz", body: "ok"` or `false` in
+  `config/application.rb`, deprecated, still change it).
+* **Health probes** (readiness), next to the route: `health_probe
+  :database` runs `SELECT 1` on every check, and `health_probe(:name) {
+  ... }` adds checks of your own (a block answering true or false; an
+  exception counts as false and is logged):
 
   ```ruby
-  Rusp.health_check "/up", database: true
-  Rusp.health_probe(:cache) { Rusp.cache.write("health", 1); true }
-  Rusp.health_probe(:disk) { File.writable?("storage") }
+  # config/routes.rb
+  get "up" => "rusp/health#show", as: :rusp_health_check
+  health_probe :database
+  health_probe(:cache) { Rusp.cache.write("health", 1); true }
+  health_probe(:disk) { File.writable?("storage") }
   ```
 
   All passing: 200 and the body. Any failing: 503 `FAILED`. A client that

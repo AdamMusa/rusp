@@ -1,7 +1,7 @@
 # The admin panel's HTML. Pages are built as strings (every value goes
 # through Admin.h), mixed into the generated admin controller with
 # Rusp::Admin::Actions. Forms use Rusp::FormBuilder. The page loads two
-# small embedded files, /rusp-admin.css and /rusp-admin.js (dark/light,
+# small embedded files, /rusp-tools.css and /rusp-tools.js (dark/light,
 # select-all, confirmations, keyboard shortcuts, belongs_to lookups), plus
 # rusp.js for the inline Turbo Stream toggles.
 module Rusp
@@ -11,20 +11,16 @@ module Rusp
 
       def adm_layout(title, crumbs, body, current)
         cfg = Admin.config
-        o = +"<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">"
-        o << "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-        o << "<meta name=\"color-scheme\" content=\"light dark\"><meta name=\"robots\" content=\"noindex\">"
-        o << "<title>" << Admin.h(title) << " · " << Admin.h(cfg.brand) << "</title>"
-        o << "<meta name=\"csrf-param\" content=\"authenticity_token\"><meta name=\"csrf-token\" content=\"" << Admin.h(form_authenticity_token) << "\">"
-        o << "<link rel=\"stylesheet\" href=\"" << Admin.h(Rusp.asset_path("/rusp-admin.css")) << "\">"
-        o << "<script src=\"" << Admin.h(Rusp.asset_path("/rusp-admin.js")) << "\" defer></script>"
-        o << "<script src=\"" << Admin.h(Rusp.asset_path("/rusp.js")) << "\" defer></script>"
-        o << "</head><body><a class=\"skip\" href=\"#main\">Skip to content</a>"
+        extra = "<meta name=\"csrf-param\" content=\"authenticity_token\"><meta name=\"csrf-token\" content=\"" + Admin.h(form_authenticity_token) + "\">" \
+                "<script src=\"" + Admin.h(Rusp.asset_path("/rusp.js")) + "\" defer></script>" \
+                "<meta name=\"action-cable-url\" content=\"" + Admin.h(Admin.url("cable")) + "\">"
+        o = ToolShell.head(title + " · " + cfg.brand, extra, "", ToolLive.root_open("admin", Admin.path))
+        o << "<a class=\"skip\" href=\"#main\">Skip to content</a>"
         o << "<input type=\"checkbox\" id=\"adm-nav\" class=\"nav-toggle\" aria-hidden=\"true\" tabindex=\"-1\">"
         o << "<div class=\"shell\"><aside class=\"side\" aria-label=\"Admin navigation\">"
-        o << "<a class=\"brand\" href=\"" << Admin.h(Admin.url) << "\">" << Admin.h(cfg.brand) << "</a>"
+        o << ToolShell.brand(Admin.url, cfg.brand, "shield")
         o << "<nav><ul>"
-        o << adm_nav_item("Dashboard", Admin.url, current == "")
+        o << ToolShell.item("Dashboard", "grid", Admin.url, current == "")
         groups = Admin.strs
         Admin.resources.each { |r| groups << r.menu_group unless groups.include?(r.menu_group) }
         groups.each do |g|
@@ -32,26 +28,27 @@ module Rusp
           Admin.resources.each do |r|
             next unless r.menu_group == g
             next unless adm_can?(r, "index", nil)
-            o << adm_nav_item(r.label, Admin.url(r.slug), current == r.slug)
+            o << ToolShell.item(r.label, adm_icon(r), Admin.url(r.slug), current == r.slug)
           end
         end
         o << "</ul><p class=\"group\">System</p><ul>"
-        o << adm_nav_item("Groups", Admin.url("groups"), current == "groups") if Admin.mounted? && adm_groups_allowed?
-        o << adm_nav_item("Audit log", Admin.url("audit"), current == "audit") if Admin.config.audit
+        o << ToolShell.item("Groups", "shield", Admin.url("groups"), current == "groups") if Admin.mounted? && adm_groups_allowed?
+        o << ToolShell.item("Audit log", "list", Admin.url("audit"), current == "audit") if Admin.config.audit
+        o << ToolShell.tools_group("Admin")
         o << "</ul></nav></aside><div class=\"main\"><header class=\"top\">"
-        o << "<label for=\"adm-nav\" class=\"menu-btn\" aria-label=\"Menu\">&#9776;</label>"
-        o << "<form class=\"gsearch\" role=\"search\" method=\"get\" action=\"" << Admin.h(Admin.url("search")) << "\">"
+        o << "<label for=\"adm-nav\" class=\"menu-btn\" aria-label=\"Menu\">" << ToolIcons.svg("menu") << "</label>"
+        o << "<form class=\"gsearch\" role=\"search\" method=\"get\" action=\"" << Admin.h(Admin.url("search")) << "\">" << ToolIcons.svg("search")
         o << "<input type=\"search\" name=\"q\" aria-label=\"Search all records\" placeholder=\"Search everything  ( / )\" value=\""
         o << Admin.h(current == "search" ? params["q"].to_s : "") << "\"></form>"
-        o << "<button type=\"button\" class=\"icon-btn\" data-theme-toggle aria-label=\"Toggle dark mode\" title=\"Toggle dark mode\">&#9680;</button>"
+        o << "<button type=\"button\" class=\"icon-btn\" data-theme-toggle aria-label=\"Toggle dark mode\" title=\"Toggle dark mode\">" << ToolIcons.svg("moon") << "</button>"
         who = rusp_admin_user_label
-        o << "<span class=\"who\">" << Admin.h(who) << "</span>" unless who.empty?
+        o << "<span class=\"who\"><span class=\"avatar\" aria-hidden=\"true\">" << Admin.h(who[0, 1].to_s) << "</span>" << Admin.h(who) << "</span>" unless who.empty?
         if Admin.has_login?
           o << "<form method=\"post\" action=\"" << Admin.h(Admin.url("logout")) << "\" class=\"inline\">"
-          o << adm_token << "<button class=\"link\" type=\"submit\">Log out</button></form>"
+          o << adm_token << "<button class=\"icon-act\" type=\"submit\" title=\"Log out\" aria-label=\"Log out\">" << ToolIcons.svg("logout") << "</button></form>"
         elsif !cfg.sign_out.empty?
           o << "<form method=\"post\" action=\"" << Admin.h(cfg.sign_out) << "\" class=\"inline\"><input type=\"hidden\" name=\"_method\" value=\"delete\">"
-          o << adm_token << "<button class=\"link\" type=\"submit\">Sign out</button></form>"
+          o << adm_token << "<button class=\"icon-act\" type=\"submit\" title=\"Sign out\" aria-label=\"Sign out\">" << ToolIcons.svg("logout") << "</button></form>"
         end
         o << "</header><main id=\"main\" tabindex=\"-1\">"
         if crumbs.size > 1
@@ -67,11 +64,21 @@ module Rusp
         end
         n = flash.notice
         a = flash.alert
-        o << "<div class=\"flash ok\" role=\"status\">" << Admin.h(n) << "</div>" unless n.nil? || n.to_s.empty?
-        o << "<div class=\"flash err\" role=\"alert\">" << Admin.h(a) << "</div>" unless a.nil? || a.to_s.empty?
+        o << ToolShell.toast(n.to_s, true) unless n.nil?
+        o << ToolShell.toast(a.to_s, false) unless a.nil?
         o << body
-        o << "</main></div></div></body></html>\n"
+        o << "</main></div></div>" << ToolLive.root_close << "</body></html>\n"
         o
+      end
+
+      # A resource's icon in the sidebar and on the dashboard's cards.
+      def adm_icon(res)
+        s = res.slug
+        return "users" if s.include?("user") || s.include?("member") || s.include?("account") || s.include?("people")
+        return "mail" if s.include?("mail") || s.include?("message")
+        return "file" if s.include?("post") || s.include?("page") || s.include?("article") || s.include?("doc")
+        return "shield" if s.include?("session") || s.include?("role") || s.include?("permission")
+        "table"
       end
 
       def adm_nav_item(label, href, active)
@@ -169,8 +176,8 @@ module Rusp
         Admin.resources.each do |r|
           next unless adm_can?(r, "index", nil)
           n = r.rusp_relation.count
-          o << "<a class=\"card\" href=\"" << Admin.h(Admin.url(r.slug)) << "\"><span class=\"num\">" << n.to_s
-          o << "</span><span class=\"lbl\">" << Admin.h(r.label) << "</span></a>"
+          o << "<a class=\"card\" href=\"" << Admin.h(Admin.url(r.slug)) << "\"><span class=\"k\"><span class=\"lbl\">" << Admin.h(r.label) << "</span>"
+          o << ToolIcons.svg(adm_icon(r)) << "</span><span class=\"num\">" << n.to_s << "</span></a>"
         end
         Admin::METRICS.each_with_index do |m, i|
           v = begin
@@ -179,7 +186,8 @@ module Rusp
             Rusp.log_error(e, "admin metric")
             "error"
           end
-          o << "<div class=\"card metric\"><span class=\"num\">" << Admin.h(v) << "</span><span class=\"lbl\">" << Admin.h(Admin::METRIC_LABELS[i].to_s) << "</span></div>"
+          o << "<div class=\"card metric\"><span class=\"k\"><span class=\"lbl\">" << Admin.h(Admin::METRIC_LABELS[i].to_s) << "</span>" << ToolIcons.svg("activity")
+          o << "</span><span class=\"num\">" << Admin.h(v) << "</span></div>"
         end
         o << "</section><div class=\"grid2\">"
         Admin::LISTS.each_with_index do |l, i|
@@ -226,6 +234,23 @@ module Rusp
 
       # ---- index ----------------------------------------------------------------------
 
+      # A resource with no records at all: what will be here, the first one
+      # to create, and the line of code that creates one.
+      def adm_blank_index(res, base)
+        acts = ""
+        if adm_can?(res, "new", nil)
+          acts = "<a class=\"btn primary\" href=\"" + Admin.h(base + "/new") + "\">" + ToolIcons.svg("plus") + "New " + Admin.h(res.singular.downcase) + "</a>"
+        end
+        arg = ""
+        res.fields_for(res.form_fields).each do |f|
+          next unless arg.empty? && (f.type == "string" || f.type == "text") && !f.read_only
+          arg = f.column + ": \"Hello\""
+        end
+        ToolShell.blank(ToolArt.records, "No " + res.label.downcase + " yet",
+                        "Records you create here, or that your app saves anywhere else, appear in this list as they are written.",
+                        acts, res.model_name + ".create!(" + arg + ")", ToolShell.docs("admin.md"), "How the admin works")
+      end
+
       def adm_index_html(res, q, records)
         base = Admin.url(res.slug)
         cols = res.fields_for(res.columns)
@@ -234,12 +259,16 @@ module Rusp
         cols.each { |f| titles[f.name] = Admin.belongs_to_titles(res, records, f) if f.belongs_to? }
         o = +"<div class=\"head\"><h1>" + Admin.h(res.label) + " <span class=\"count\">" + q.total.to_s + "</span></h1><div class=\"actions\">"
         if adm_can?(res, "export", nil)
-          o << "<a class=\"btn\" href=\"" << Admin.h(base + "/export" + q.query_string(Admin.table)) << "\" download>Export CSV</a>"
+          o << "<a class=\"btn\" href=\"" << Admin.h(base + "/export" + q.query_string(Admin.table)) << "\" download>" << ToolIcons.svg("download") << "Export CSV</a>"
         end
         if adm_can?(res, "new", nil)
-          o << "<a class=\"btn primary\" data-key=\"n\" href=\"" << Admin.h(base + "/new") << "\">New " << Admin.h(res.singular.downcase) << "</a>"
+          o << "<a class=\"btn primary\" data-key=\"n\" href=\"" << Admin.h(base + "/new") << "\">" << ToolIcons.svg("plus") << "New " << Admin.h(res.singular.downcase) << "</a>"
         end
         o << "</div></div>"
+        if records.empty? && q.total == 0 && q.q.empty? && q.active.empty? && q.scope.empty?
+          o << adm_blank_index(res, base)
+          return o
+        end
         unless res.scope_names.empty?
           o << "<nav class=\"tabs\" aria-label=\"Scopes\">"
           all_q = q.query_string({ "scope" => "", "page" => "" })
@@ -271,7 +300,9 @@ module Rusp
         o << "<a class=\"btn ghost\" href=\"" << Admin.h(base) << "\">Reset</a>" unless q.active.empty? && q.q.empty?
         o << "</form>"
         if records.empty?
-          o << "<div class=\"empty\"><p>No " << Admin.h(res.label.downcase) << (q.q.empty? && q.active.empty? ? " yet." : " match.") << "</p>"
+          o << "<div class=\"empty\">" << ToolIcons.svg(q.q.empty? && q.active.empty? ? adm_icon(res) : "search", "ico lg")
+          o << "<p>No " << Admin.h(res.label.downcase) << (q.q.empty? && q.active.empty? ? " yet." : " match.") << "</p>"
+          o << "<p class=\"hint\">Try other words, or reset the filters.</p>" unless q.q.empty? && q.active.empty?
           o << "<p><a class=\"btn primary\" href=\"" << Admin.h(base + "/new") << "\">Create one</a></p>" if adm_can?(res, "new", nil)
           o << "</div>"
           return o
@@ -315,9 +346,13 @@ module Rusp
             o << "</td>"
           end
           o << "<td class=\"row-actions\">"
-          o << "<a href=\"" << Admin.h(Admin.url(res.slug, id)) << "\">View</a>" if adm_can?(res, "show", rec)
-          o << "<a href=\"" << Admin.h(Admin.url(res.slug, id, "edit")) << "\">Edit</a>" if adm_can?(res, "edit", rec)
-          o << "<a class=\"danger\" href=\"" << Admin.h(Admin.url(res.slug, id, "delete")) << "\">Delete</a>" if adm_can?(res, "destroy", rec)
+          o << "<div class=\"row-acts\">"
+          o << "<a class=\"icon-act\" href=\"" << Admin.h(Admin.url(res.slug, id)) << "\" title=\"View\" aria-label=\"View\">" << ToolIcons.svg("eye") << "</a>" if adm_can?(res, "show", rec)
+          o << "<a class=\"icon-act\" href=\"" << Admin.h(Admin.url(res.slug, id, "edit")) << "\" title=\"Edit\" aria-label=\"Edit\">" << ToolIcons.svg("pencil") << "</a>" if adm_can?(res, "edit", rec)
+          if adm_can?(res, "destroy", rec)
+            o << "<a class=\"icon-act danger\" href=\"" << Admin.h(Admin.url(res.slug, id, "delete")) << "\" title=\"Delete\" aria-label=\"Delete\">" << ToolIcons.svg("trash") << "</a>"
+          end
+          o << "</div>"
           o << "</td></tr>"
         end
         o << "</tbody></table></div>"
@@ -492,13 +527,14 @@ module Rusp
         f = FormBuilder.new(self, rec, res.param_key)
         heading = persisted ? "Edit " + res.title_of(rec) : "New " + res.singular.downcase
         o = +"<div class=\"head\"><h1>" + Admin.h(heading) + "</h1></div>"
-        o << "<form class=\"edit\" method=\"post\" action=\"" + Admin.h(action) + "\" enctype=\"multipart/form-data\" novalidate>"
+        files = res.fields_for(res.form_fields).any? { |fld| fld.file? }
+        o << "<form class=\"edit\" method=\"post\" action=\"" + Admin.h(action) + "\"" + (files ? " enctype=\"multipart/form-data\"" : "") + " novalidate data-rusp-validate>"
         o << adm_token
         o << "<input type=\"hidden\" name=\"_method\" value=\"patch\">" if persisted
         if res.lock_version
           o << "<input type=\"hidden\" name=\"" << Admin.h(res.param_key + "[lock_version]") << "\" value=\"" << Admin.h(rec.rusp_admin_text("lock_version")) << "\">"
         end
-        msgs = rec.errors.full_messages + extra_errors
+        msgs = @adm_validating ? extra_errors : rec.errors.full_messages + extra_errors # (checked as typed: each field's own, below)
         unless msgs.empty?
           o << "<div class=\"errors\" role=\"alert\" tabindex=\"-1\" data-focus><p>" << msgs.size.to_s << (msgs.size == 1 ? " error" : " errors") << " prohibited this " << Admin.h(res.singular.downcase) << " from being saved:</p><ul>"
           msgs.each { |m| o << "<li>" << Admin.h(m) << "</li>" }
@@ -564,8 +600,12 @@ module Rusp
           end
           o << "<small class=\"hint\" id=\"" << Admin.h(hint) << "\">" << Admin.h(fld.help) << "</small>" unless hint.empty?
         end
-        o << f.error(col).to_s
-        o << f.error(fld.name).to_s if fld.name != col
+        if @adm_validating # shown once the field was used (rusp-feedback-for)
+          o << "<div rusp-feedback-for=\"" << Admin.h(res.param_key + "[" + col + "]") << "\">" << f.error(col).to_s << "</div>"
+        else
+          o << f.error(col).to_s
+          o << f.error(fld.name).to_s if fld.name != col
+        end
         o << "</div>"
         o
       end

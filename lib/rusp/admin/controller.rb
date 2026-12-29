@@ -1,16 +1,28 @@
-# The admin panel's actions. `rusp build` writes the controller itself
-# (build/admin.rb):
+# The admin panel's actions. Who may use the panel is the app's own
+# controller, which `rusp new` (and `rusp generate admin`) writes:
 #
-#   class RuspAdminController < ApplicationController
-#     include Rusp::Admin::Views
-#     include Rusp::Admin::Actions
-#     protect_from_forgery
-#     before_action :rusp_admin_guard
+#   # app/controllers/admin/application_controller.rb
+#   class Admin::ApplicationController < Rusp::Admin::Controller
+#     before_action :authenticate_admin
+#     private
+#     def authenticate_admin ... end              # every page but the login form
+#     def sign_in_admin(email, password) ... end  # the login form: the user, or nil
+#     def sign_out_admin ... end
+#     def authorize_admin(user) ... end           # may this user use the panel?
+#   end
+#
+# `rusp build` writes Rusp::Admin::Controller (a subclass of the app's
+# ApplicationController, so the app's authentication and filters apply)
+# and the panel's controller under the app's (build/admin.rb):
+#
+#   class RuspAdminController < Admin::ApplicationController
 #     def index; admin_index; end
 #     ...
 #   end
 #
-# so it inherits the app's authentication (current_user) and filters.
+# Without that file (an app from before it), RuspAdminController is a
+# subclass of ApplicationController guarded by rusp_admin_guard, which asks
+# the hooks of config/admin.rb (Rusp::Admin.sign_in_with, authorize, ...).
 # Every mutating action is a POST/PATCH/DELETE checked for its CSRF token;
 # forms write only the resource's declared, non-readonly form fields.
 module Rusp
@@ -18,12 +30,74 @@ module Rusp
     module Actions
       # ---- access ----------------------------------------------------------------------
 
-      # before_action: Rusp::Admin.http_basic and/or Rusp::Admin.authorize.
+      # before_action of an app without app/controllers/admin/application_controller.rb:
+      # the hooks of config/admin.rb.
       def rusp_admin_guard
+        rusp_admin_mark
+        authenticate_admin
+      end
+
+      # before_action of every admin page (first).
+      def rusp_admin_mark
         @rusp_authorized = true # the admin does its own checks (verify_authorized)
         @rusp_admin_basic = ""
+      end
+
+      # ---- what the app's Admin::ApplicationController calls or overrides ------------------
+
+      # The login form, its submit and signing out are for everyone.
+      def admin_login_page?
         an = action_name.to_s
-        return if an == "login" || an == "login_create" || an == "logout" # the login page is for everyone
+        an == "login" || an == "login_create" || an == "logout"
+      end
+
+      # Signed out: to the admin's login page (else the app's sign-in), back
+      # to this page after.
+      def redirect_to_admin_login
+        to = Admin.has_login? ? Admin.login_path : Admin.config.sign_in
+        if to.empty?
+          head(:unauthorized)
+          return
+        end
+        session[:return_to] = request.target if request.get?
+        redirect_to to, status: :see_other
+      end
+
+      # Signed in, but not allowed: 403.
+      def refuse_admin
+        render html: adm_bare_page("Not allowed", "Your account may not use the admin panel."), status: 403
+      end
+
+      # The login form: the user, or nil (the default asks Rusp::Admin.sign_in_with).
+      def sign_in_admin(email, password)
+        hook = Admin::SIGN_IN.last
+        return nil if hook.nil?
+        hook.call(self, email, password)
+      end
+
+      # Signing out (the default runs the Rusp::Admin.sign_out_with hooks).
+      def sign_out_admin
+        Admin::SIGN_OUT.each do |hk|
+          begin
+            hk.call(self)
+          rescue => e
+            Rusp.log_error(e, "Rusp::Admin.sign_out_with")
+          end
+        end
+        nil
+      end
+
+      # May this signed-in user use the panel? (the default: Rusp::Admin.authorize)
+      def authorize_admin(user)
+        rule = Admin::AUTH.last
+        return false if rule.nil?
+        rule.call(request, user) ? true : false
+      end
+
+      # Every page but the login form (the default: the hooks of config/admin.rb,
+      # Rusp::Admin.http_basic and/or Rusp::Admin.authorize).
+      def authenticate_admin
+        return if admin_login_page?
         cfg = Admin.config
         rules = adm_rules_allow
         unless rules.nil?
@@ -74,7 +148,7 @@ module Rusp
       def adm_bare_page(title, msg)
         "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">" \
           "<meta name=\"robots\" content=\"noindex\"><title>" + Admin.h(title) + "</title><link rel=\"stylesheet\" href=\"" +
-          Admin.h(Rusp.asset_path("/rusp-admin.css")) + "\"></head><body><main class=\"bare\"><h1>" + Admin.h(title) + "</h1><p>" +
+          Admin.h(Rusp.asset_path("/rusp-tools.css")) + "\"></head><body><main class=\"bare\"><h1>" + Admin.h(title) + "</h1><p>" +
           Admin.h(msg) + "</p></main></body></html>\n"
       end
 
@@ -295,6 +369,7 @@ module Rusp
         return adm_forbidden unless adm_can?(res, "create", nil)
         rec = res.rusp_new_record
         errs = adm_assign(res, rec)
+        return adm_validated(res, rec, errs, "New " + res.singular.downcase, "New") if adm_validating?
         if errs.empty?
           changes = adm_changes(rec)
           if rec.save
@@ -324,6 +399,7 @@ module Rusp
         return if rec.nil?
         return adm_forbidden unless adm_can?(res, "update", rec)
         errs = adm_assign(res, rec)
+        return adm_validated(res, rec, errs, "Edit " + res.title_of(rec), "Edit") if adm_validating?
         status = 422
         if errs.empty?
           changes = adm_changes(rec)
@@ -343,6 +419,19 @@ module Rusp
           rec.valid?
         end
         adm_page("Edit " + res.title_of(rec), res, "Edit", adm_form_html(res, rec, errs), res.slug, status)
+      end
+
+      # The live form's check on change (Rusp::ToolLive sends the form with
+      # _rusp_validate=1): the record's errors, nothing saved, with the
+      # access and CSRF checks of a save.
+      def adm_validating?
+        "#{params[:_rusp_validate]}" == "1"
+      end
+
+      def adm_validated(res, rec, errs, title, crumb)
+        rec.valid?
+        @adm_validating = true
+        adm_page(title, res, crumb, adm_form_html(res, rec, errs), res.slug, 200)
       end
 
       def admin_confirm_destroy
