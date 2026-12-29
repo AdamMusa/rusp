@@ -571,9 +571,11 @@ class ModulesAppTest < Minitest::Test
     FileUtils.rm_f(File.join(APP, "tmp/flaky_ok"))
     FileUtils.rm_f(File.join(APP, "tmp/flaky_done"))
     serve(BIN_A, 4) do |port, _log|
-      assert_equal "queued", Browser.new(port).get("/enqueue").body
       b = Browser.new(port)
       b.admin_login("boss@example.com", "correct-horse-9")
+      # (failed jobs an earlier test left: test_g2's FlakyJob runs first, in name order)
+      before = JSON.parse(b.get("/jobs/data").body)["counts"]["failed"].to_i
+      assert_equal "queued", Browser.new(port).get("/enqueue").body
       jid = nil
       Timeout.timeout(30) do
         loop do
@@ -586,7 +588,7 @@ class ModulesAppTest < Minitest::Test
       r = b.get("/jobs/jobs/#{jid}")
       assert_includes r.body, "boom 1"
       assert_includes r.body, "Backtrace"
-      assert_equal 1, JSON.parse(b.get("/jobs/data").body)["counts"]["failed"]
+      Timeout.timeout(30) { sleep 0.3 until JSON.parse(b.get("/jobs/data").body)["counts"]["failed"].to_i == before + 1 }
       t = r.body[/name="authenticity_token" value="([^"]+)"/, 1]
       assert_includes %w[401 403 422], Browser.new(port).post("/jobs/jobs/#{jid}/retry", "authenticity_token" => t).code, "signed out"
       assert_equal "422", b.post("/jobs/jobs/#{jid}/retry", {}).code, "CSRF"
@@ -898,10 +900,33 @@ class ModulesNewOptionsTest < Minitest::Test
     st.success? && base.strip != head.strip ? rev : nil
   end
 
-  # Framework files a bare app loads that changed since the base on purpose
-  # (not module code reaching it), with why.
+  # Framework files a bare app loads that changed since a base release on
+  # purpose (not module code reaching it), with why; per base, so a newer
+  # release tag compares every file again.
   CORE_CHANGES = {
-    "lib/rusp/server/server.rb" => "the event loop runs due coroutine timers each pass, so a spawned block's sleep wakes with no request in flight"
+    "v0.1.0.alpha4" => {
+      "lib/rusp/server/server.rb" => "the event loop runs due coroutine timers each pass, so a spawned block's sleep wakes with no request in flight; solo mode; parts gated by RUSP_COROUTINES/LIVE/TURBO/REDIRECTS/REQUEST_LOG",
+      "lib/rusp.rb" => "0.1.0.alpha5's version; solo mode and the gated parts; lib/rusp/stdlib on the feature path",
+      "lib/rusp/crypto/digest.rb" => "Digest with CRuby's API (the console's crash with real gems)",
+      "lib/rusp/server/native.rb" => "solo mode and its watchdog",
+      "lib/rusp/server/lean_master.rb" => "solo mode and its watchdog",
+      "lib/rusp/server/supervision.rb" => "solo mode; drains close idle keep-alive connections",
+      "lib/rusp/server/memory.rb" => "solo mode's text release",
+      "lib/rusp/server/response.rb" => "solo mode",
+      "lib/rusp/server/park.rb" => "parked requests gated by RUSP_COROUTINES",
+      "lib/rusp/controller/controller.rb" => "parts gated at build time",
+      "lib/rusp/support/request_log.rb" => "the request log gated by RUSP_REQUEST_LOG",
+      "lib/rusp/cable/cable.rb" => "solo mode",
+      "lib/rusp/telemetry/native.rb" => "solo mode",
+      "lib/rusp/jobs/jobs.rb" => "solo mode: the job runner's start; the job monitor's change hooks",
+      "lib/rusp/provided/rack.rb" => "solo mode",
+      "lib/rusp/record/migration.rb" => "create_table without IF NOT EXISTS (Rails' error on a table that exists); solo mode",
+      "lib/rusp/record/db_tasks.rb" => "db: task errors name the migration's file and line",
+      "lib/rusp/server/dev_loop.rb" => "live reload pushed over a WebSocket (development builds)",
+      "lib/rusp/server/dev_reload.rb" => "live reload pushed over a WebSocket (development builds)",
+      "lib/rusp/support/dev_errors.rb" => "solo mode",
+      "lib/rusp/testing/test_case.rb" => "solo mode in tests"
+    }
   }.freeze
 
   # An app with every module unmounted loads none of their code, and the
@@ -915,7 +940,7 @@ class ModulesNewOptionsTest < Minitest::Test
     rev = base_rev
     return if rev.nil?
     lib.each do |f|
-      next if CORE_CHANGES.key?(f)
+      next if CORE_CHANGES.fetch(rev, {}).key?(f)
       old, st = Open3.capture2("git", "-C", ROOT, "show", "#{rev}:#{f}")
       next unless st.success? # a file the base did not have would have shown up above
       assert old == File.read(File.join(ROOT, f)), "#{f} differs from #{rev}: an app without the modules would build another binary"
