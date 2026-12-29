@@ -6045,14 +6045,19 @@ module RuspCLI
     # point), live views, turbo streams, redirect routes, and the multi-line
     # request log (unless configured: requests are then logged one line
     # each). Development and test builds keep them all.
+    # (each one defined either way: lib/rusp.rb requires live views and
+    # redirect routes only `if` theirs, and a class that subclasses one
+    # compiles only with the condition known)
+    parts = { "COROUTINES" => true, "LIVE" => true, "TURBO" => true, "REDIRECTS" => true, "REQUEST_LOG" => true }
     unless incremental
       db = File.read(src).include?("rusp/record/base\"")
-      argv << "-D" << "RUSP_COROUTINES=false" unless db || !why.empty? || part_used?(src, "COROUTINES", PARK_POINT_CALL)
-      argv << "-D" << "RUSP_LIVE=false" unless part_used?(src, "LIVE", LIVE_PART_WORDS, %w[app/live app/components])
-      argv << "-D" << "RUSP_TURBO=false" unless part_used?(src, "TURBO", TURBO_WORDS) || !Dir.glob("app/views/**/*.turbo_stream*").empty?
-      argv << "-D" << "RUSP_REDIRECTS=false" unless part_used?(src, "REDIRECTS", REDIRECT_ROUTE)
-      argv << "-D" << "RUSP_REQUEST_LOG=false" unless ENV["RUSP_LOG"] == "1" || request_log_configured? || part_used?(src, "REQUEST_LOG", REQUEST_LOG_WORDS)
+      parts["COROUTINES"] = db || !why.empty? || part_used?(src, "COROUTINES", PARK_POINT_CALL)
+      parts["LIVE"] = part_used?(src, "LIVE", LIVE_PART_WORDS, %w[app/live app/components])
+      parts["TURBO"] = part_used?(src, "TURBO", TURBO_WORDS) || !Dir.glob("app/views/**/*.turbo_stream*").empty?
+      parts["REDIRECTS"] = part_used?(src, "REDIRECTS", REDIRECT_ROUTE)
+      parts["REQUEST_LOG"] = ENV["RUSP_LOG"] == "1" || request_log_configured? || part_used?(src, "REQUEST_LOG", REQUEST_LOG_WORDS)
     end
+    parts.each { |name, used| argv << "-D" << "RUSP_#{name}=#{used}" }
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
