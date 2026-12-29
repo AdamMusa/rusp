@@ -143,6 +143,9 @@ module Rusp
   # requests never run is not linked.
   RUSP_SESSIONS = true unless defined?(RUSP_SESSIONS)
   RUSP_TEMPLATES = true unless defined?(RUSP_TEMPLATES)
+  # -D RUSP_TURBO=false: no turbo_stream in the app (render turbo_stream:,
+  # format.turbo_stream, a .turbo_stream template, broadcasts).
+  RUSP_TURBO = true unless defined?(RUSP_TURBO)
 
   class Controller
     attr_reader :request, :response, :action_name
@@ -630,7 +633,7 @@ module Rusp
     def render(template = nil, json: nil, plain: nil, html: nil, body: nil, status: 200, content_type: nil,
                location: nil, layout: nil, partial: nil, collection: nil, locals: nil, object: nil, turbo_stream: nil, **rest)
       # render turbo_stream: turbo_stream.replace(...) (or a list of them)
-      return render_turbo_stream(turbo_stream, status: status) unless turbo_stream.nil?
+      return render_turbo_stream(turbo_stream, status: status) if RUSP_TURBO && !turbo_stream.nil?
       unless !RUSP_TEMPLATES || (partial.nil? && (template.nil? || template.is_a?(Symbol) || rest.empty?) && !@rendering_view)
         return render_partial_value((partial || template).to_s, collection, locals, object, rest)
       end
@@ -811,7 +814,7 @@ module Rusp
         blk.call
       elsif fmt == :html || (fmt == :any && rusp_view?(@controller_path + "/" + @action_name))
         render(@action_name) if rusp_view?(@controller_path + "/" + @action_name)
-      elsif fmt == :turbo_stream
+      elsif RUSP_TURBO && fmt == :turbo_stream
         # format.turbo_stream with no block: the action's .turbo_stream.erb
         render_turbo_stream if rusp_view?(@controller_path + "/" + @action_name + ".turbo_stream")
       end

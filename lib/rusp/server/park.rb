@@ -163,7 +163,7 @@ module Rusp
   end
 
   $rusp_park_on = false # this loop runs requests that may block parkable
-  RUSP_PARK_DEFAULT = false unless defined?(RUSP_PARK_DEFAULT); $rusp_park_all = ENV["RUSP_PARK"] == "1" || (RUSP_PARK_DEFAULT && ENV["RUSP_PARK"] != "0") # every request on a coroutine (by default when rusp build found a park point in the app: cli/rusp.rb)
+  RUSP_PARK_DEFAULT = false unless defined?(RUSP_PARK_DEFAULT); $rusp_park_all = RUSP_COROUTINES && (ENV["RUSP_PARK"] == "1" || (RUSP_PARK_DEFAULT && ENV["RUSP_PARK"] != "0")) # every request on a coroutine (by default when rusp build found a park point in the app: cli/rusp.rb)
   $rusp_db_park = ENV["RUSP_DB_PARK"] == "1" # a server database's queries park (else each waits in place): Rusp.db_park? decides it
   $rusp_db_park_known = false
   $rusp_park_cur = nil # the parkable request running now (nil: none)

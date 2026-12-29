@@ -6040,13 +6040,32 @@ module RuspCLI
     argv << "-D" << "RUSP_TEMPLATES=false" unless layers.include?("templates")
     argv << "-D" << "RUSP_SESSIONS=false" unless layers.include?("sessions")
     argv << "-D" << "RUSP_UPLOADS=false" unless layers.include?("uploads")
+    # Parts no file of the program names are left out of a release build
+    # (part_used?): parked requests (for an app with no database and no park
+    # point), live views, turbo streams, redirect routes, and the multi-line
+    # request log (unless configured: requests are then logged one line
+    # each). Development and test builds keep them all.
+    unless incremental
+      db = File.read(src).include?("rusp/record/base\"")
+      argv << "-D" << "RUSP_COROUTINES=false" unless db || !why.empty? || part_used?(src, "COROUTINES", PARK_POINT_CALL)
+      argv << "-D" << "RUSP_LIVE=false" unless part_used?(src, "LIVE", LIVE_PART_WORDS, %w[app/live app/components])
+      argv << "-D" << "RUSP_TURBO=false" unless part_used?(src, "TURBO", TURBO_WORDS) || !Dir.glob("app/views/**/*.turbo_stream*").empty?
+      argv << "-D" << "RUSP_REDIRECTS=false" unless part_used?(src, "REDIRECTS", REDIRECT_ROUTE)
+      argv << "-D" << "RUSP_REQUEST_LOG=false" unless ENV["RUSP_LOG"] == "1" || request_log_configured? || part_used?(src, "REQUEST_LOG", REQUEST_LOG_WORDS)
+    end
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
     # runtime looks its own symbols up by name; backtraces are unchanged.
     # (Release builds only: an incremental build compiles its units with
     # -c, where clang warns that the linker flag is unused.)
-    argv << "--cc=cc -Wl,-exported_symbol,_main" if darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1"
+    cc = darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1" ? " -Wl,-exported_symbol,_main" : ""
+    # Solo (lib/rusp/server/lean_master.rb): a lean-master build of an app
+    # with no database and no WebSockets is served by the process it starts
+    # in until it needs the master (RUSP_SOLO=0 at run time: never).
+    solo = !incremental && !tree && !tel && !windows_host? && !File.read(src).include?("rusp/record/base\"") && argv.include?("RUSP_WEBSOCKETS=false")
+    cc += " -DRUSP_SOLO_BUILD=1" if solo
+    argv << "--cc=cc#{cc}" unless cc.empty?
     # Windows: lib/rusp/win32 first on the C include path, the POSIX headers
     # Rusp's C uses that Windows lacks (docs/windows.md).
     argv << windows_cc if windows_host?
@@ -6220,6 +6239,45 @@ module RuspCLI
     # (templates: the app's views in app/views, compiled into the dispatch)
     used << "templates" unless Dir.glob("app/views/**/*.*").empty?
     used.uniq
+  end
+
+  # Does the program use a part rusp build can leave out? Yes when
+  # RUSP_<name>=1 at build time, when one of `dirs` has Ruby files, when a
+  # file the program loads names one of `words` (comment lines left out;
+  # the framework's core, which defines them, is not read; any other part
+  # of the framework is, so a part that uses one keeps it), and when in
+  # doubt.
+  PART_CORE = LAYER_CORE + %w[support/request_log cable/sockets server/coroutine server/lean_master view/live_diff]
+  LIVE_PART_WORDS = /\bLive(Component|View|Upload)?\b|\bRusp::JS\b|\bJS\.[a-z]|\blive_(redirect|patch|navigate|session|title)\b|(\A|[\s;{])live\s*\(?\s*["']/
+  TURBO_WORDS = /turbo_stream|\bTurbo\b|\bBroadcasts\b|\bbroadcast_\w+_to\b|turbo_frame/
+  REDIRECT_ROUTE = /\bredirect\s*\(?\s*["'%]/
+  REQUEST_LOG_WORDS = /\blog_requests\b|\bRusp\.subscribe\b|\bNotifications\b|\bRequestLog\b/
+
+  def self.part_used?(src, name, words, dirs = [])
+    return true if ENV["RUSP_#{name}"] == "1"
+    return true if dirs.any? { |d| !ruby_files(d).empty? }
+    @part_files ||= {}
+    files = (@part_files[src] ||= program_files(src))
+    return true if files.empty?
+    lib = File.join(RUSP_HOME, "lib/rusp") + "/"
+    files.each do |f|
+      next if f.include?("/spinel") && (f.include?("/builtins/") || f.include?("/packages/"))
+      next if f == File.join(RUSP_HOME, "lib/rusp.rb")
+      next if f.start_with?(lib) && PART_CORE.include?(f[lib.length..].sub(/\.rb\z/, ""))
+      return true unless File.file?(f)
+      File.read(f).each_line do |line|
+        next if line.lstrip.start_with?("#")
+        return true if line.match?(words)
+      end
+    end
+    false
+  end
+
+  # config.log_requests = true in what a production server reads (its
+  # environment's settings, the application's, an initializer): the
+  # multi-line request log is compiled in.
+  def self.request_log_configured?
+    (%w[config/environments/production.rb config/application.rb config/app.rb] + Dir.glob("config/initializers/**/*.rb")).select { |f| File.file?(f) }.any? { |f| File.read(f).each_line.any? { |l| !l.lstrip.start_with?("#") && l.match?(/\blog_requests\s*=\s*true/) } }
   end
 
   def self.supervision_tree_used?(src)

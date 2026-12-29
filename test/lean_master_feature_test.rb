@@ -8,7 +8,11 @@
 #     its pid; SIGTERM stops everything and the master exits 0;
 #   * RUSP_LEAN_MASTER=0 gives the master in Ruby, a larger process;
 #   * a database app (examples/notes, when built) runs its database boot
-#     step and serves under it, and stops cleanly.
+#     step and serves under it, and stops cleanly;
+#   * solo (the default for hello): one process serves and stops; under
+#     load, on SIGHUP, after a crash and after a quiet spell it runs the
+#     program again in the same process (the master, a new binary, the
+#     master, the master alone), keeping its pid.
 #   RUSP_TEST_PORT=8700 ruby test/lean_master_feature_test.rb [build/hello-lean]
 require "minitest/autorun"
 require "socket"
@@ -43,7 +47,8 @@ DIR = Dir.mktmpdir("rusp-lean-master")
 class LeanMasterTest < Minitest::Test
   def start(port, env = {})
     log = File.join(DIR, "server-#{port}.log")
-    pid = Process.spawn({ "PORT" => port.to_s, "SECRET_KEY_BASE" => "e" * 64, "RUSP_ELASTIC_LOG" => "1" }.merge(env),
+    # (the master's own behaviour: RUSP_SOLO=0; the solo tests below set it to 1)
+    pid = Process.spawn({ "PORT" => port.to_s, "SECRET_KEY_BASE" => "e" * 64, "RUSP_ELASTIC_LOG" => "1", "RUSP_SOLO" => "0" }.merge(env),
                         [BIN, BIN], out: log, err: log, chdir: DIR)
     Timeout.timeout(30) do
       begin
@@ -227,4 +232,119 @@ class LeanMasterTest < Minitest::Test
     end
   end
 
+  def solo_start(port, env = {})
+    start(port, { "RUSP_SOLO" => "1" }.merge(env))
+  end
+
+  def test_solo_one_process_serves_and_stops
+    port = BASE + 8
+    pid, log = solo_start(port)
+    begin
+      assert_equal ["200", '{"id":"42","name":"User 42"}'], get(port, "/users/42")
+      assert_empty kids(pid), "one process"
+      assert_match(/\[rusp #{pid}\] Rusp .* listening on/, File.read(log))
+      Process.kill("TERM", pid)
+      _, st = Timeout.timeout(20) { Process.wait2(pid) }
+      assert st.success?, "it exits 0"
+      assert_match(/shut down cleanly/, File.read(log))
+    ensure
+      Process.kill("KILL", pid) rescue nil
+    end
+  end
+
+  def test_solo_hands_over_to_the_master_under_load
+    port = BASE + 9
+    pid, log = solo_start(port)
+    begin
+      socks = Array.new(24) { TCPSocket.new("127.0.0.1", port) }
+      socks.each { |c| c.write("GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n") }
+      socks.each { |c| assert_match(%r{\AHTTP/1.1 200}, c.readpartial(4096)) }
+      Timeout.timeout(20) { sleep 0.1 until File.read(log).include?("the master takes over") }
+      Timeout.timeout(20) { sleep 0.1 until kids(pid).any? { |k| `ps -o command= -p #{k}`.include?("hello") } }
+      socks.each(&:close)
+      Timeout.timeout(20) { sleep 0.1 until get(port, "/json")[0] == "200" }
+      assert_match(/\[rusp #{pid}\] worker 0 booted/, File.read(log), "the same pid is the master now")
+      refute_match(/crashed/, File.read(log))
+    ensure
+      stop(pid)
+    end
+  end
+
+  def test_solo_sighup_runs_the_new_binary_in_the_same_process
+    port = BASE + 10
+    pid, log = solo_start(port, "RUSP_WORKER0_IDLE_S" => "0")
+    begin
+      assert_equal "200", get(port)[0]
+      Process.kill("HUP", pid)
+      Timeout.timeout(60) { sleep 0.2 until File.read(log).include?("reloaded; the previous process") }
+      assert_equal "200", get(port)[0]
+      Timeout.timeout(20) { sleep 0.2 until kids(pid).empty? } # (the old generation drained and was reaped)
+      Process.kill("TERM", pid)
+      _, st = Timeout.timeout(20) { Process.wait2(pid) }
+      assert st.success?
+    ensure
+      Process.kill("KILL", pid) rescue nil
+    end
+  end
+
+  def test_solo_after_a_crash_serves_under_the_master
+    port = BASE + 11
+    pid, log = solo_start(port, "RUSP_WORKER0_IDLE_S" => "0")
+    begin
+      assert_equal "200", get(port)[0]
+      Process.kill("SEGV", pid)
+      Timeout.timeout(20) { sleep 0.05 until kids(pid).size == 1 }
+      assert_equal "200", Timeout.timeout(10) { get(port)[0] }
+      assert_match(/solo: the process crashed \(signal 11\)/, File.read(log))
+      w = kids(pid).first
+      Process.kill("KILL", w) # (and the master replaces its worker from now on)
+      Timeout.timeout(10) { sleep 0.05 until (k = kids(pid)).size == 1 && k.first != w }
+      assert_equal "200", get(port)[0]
+    ensure
+      stop(pid)
+    end
+  end
+
+  def test_solo_after_a_quiet_spell_is_the_master_alone
+    port = BASE + 12
+    pid, log = solo_start(port, "RUSP_WORKER0_IDLE_S" => "1")
+    begin
+      assert_equal "200", get(port)[0]
+      begin
+        Timeout.timeout(20) { sleep 0.1 until File.read(log).include?("solo: the master alone") }
+      rescue Timeout::Error
+        flunk "no quiet hand-over in 20 s (kids #{kids(pid).inspect}):\n#{File.read(log)}\n#{`sample #{pid} 1 2>/dev/null`[0, 4000]}"
+      end
+      sleep 0.3
+      assert_empty kids(pid)
+      st, body = Timeout.timeout(10) { get(port, "/json") }
+      assert_equal "200", st, "the next request forks worker 0, which serves it"
+      assert_equal '{"message":"Hello, World!"}', body
+      assert_equal 1, kids(pid).size
+    ensure
+      stop(pid)
+    end
+  end
+
+  def test_solo_a_stop_answers_a_request_sent_on_a_connection_accepted_before_it
+    port = BASE + 13
+    pid, _log = solo_start(port)
+    begin
+      assert_equal "200", get(port)[0]
+      waiting = TCPSocket.new("127.0.0.1", port)
+      sleep 0.2
+      Process.kill("TERM", pid)
+      sleep 0.3
+      waiting.write("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+      r = begin
+        waiting.read.to_s
+      rescue Errno::ECONNRESET
+        ""
+      end
+      assert r.start_with?("HTTP/1.1 200"), "the request was dropped: #{r.inspect}"
+      Timeout.timeout(15) { Process.wait(pid) }
+    ensure
+      stop(pid) rescue nil
+    end
+  end
 end

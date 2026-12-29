@@ -63,6 +63,7 @@ module Rusp
       #include <sys/mman.h>
       #include <sys/resource.h>
       #include <sys/stat.h>
+      #include <sys/time.h>
       #include <ctype.h>
       #if defined(__APPLE__)
       #include <crt_externs.h>
@@ -141,7 +142,7 @@ module Rusp
              LK_JOBS_WAITING, LK_C0_GONE,
              LK_HUB_RFD = 64 };
       enum { LS_STATUS, LS_WARN, LS_BOOT, LS_WAL };
-      enum { R_BOOT = 0, R_WORKER = 1, R_DBSTEP = 2, R_CKPT = 3 };
+      enum { R_BOOT = 0, R_WORKER = 1, R_DBSTEP = 2, R_CKPT = 3, R_SOLO = 4 };
       /* the tree's indexes of the children that are not workers (Supervisor::JOBS_IDX ...) */
       enum { LM_JOBS_IDX = 1000, LM_CKPT_IDX = 1001, LM_DBSTEP_IDX = 1002, LM_CKPT_RUN = 1003 };
       enum { SV_WORKER = 0, SV_JOBS = 1, SV_TASK = 3, SV_CHECKPOINTER = 4, SV_STEP = 6, SV_F_STATE = 10, SV_S_IDLE = 5,
@@ -318,9 +319,13 @@ module Rusp
         if (WIFSIGNALED(st)) { signal(WTERMSIG(st), SIG_DFL); kill(getpid(), WTERMSIG(st)); }
         _exit(WIFEXITED(st) ? WEXITSTATUS(st) : 1);
       }
+      static char **lm_argv;
+      /* solo (below): how the program ran before this exec, if it was a solo process (RUSP_LM_FROM) */
+      enum { SOLO_GROW = 1, SOLO_RELOAD = 2, SOLO_IDLE = 3, SOLO_CRASH = 4, SOLO_FRESH = 5, SOLO_LEAN = 6 };
+      static int lm_from_mode, lm_from_sig;
+      static int lm_idle_start; /* (the first child hands off and stops: the master starts alone) */
       /* It could not take this program (telemetry on, ...): run it again
          without the lean master, once the first child has exited. */
-      static char **lm_argv;
       static void lm_rerun(pid_t c0) {
         int st;
         while (waitpid(c0, &st, 0) < 0 && errno == EINTR) {}
@@ -443,7 +448,9 @@ module Rusp
         lm_slot_pid[idx] = pid;
         lm_grown_at = lm_starts[idx];
         rusp_sv_started(idx, pid, lm_starts[idx]);
-        if (!(lm_on_demand && idx >= lm_min_workers)) {
+        int quiet = idx == 0 && lm_idle_start; /* (the first child of a master that starts alone: it stops at once) */
+        lm_idle_start = 0;
+        if (!(lm_on_demand && idx >= lm_min_workers) && !quiet) {
           char m[96]; snprintf(m, sizeof m, "worker %" PRIdPTR " booted (pid %" PRIdPTR ")", idx, (intptr_t)pid); lm_log(1, m);
         }
       }
@@ -707,7 +714,9 @@ module Rusp
           signal(SIGUSR2, SIG_IGN);
           setenv("RUSP_JOBS_RUNNER", lm_jobs_started ? "1" : "0", 1);
         }
+        setenv("RUSP_LM_FROM", "lean", 1); /* (the new binary under a master too, not solo) */
         intptr_t e = rusp_sv_reexec("", bin, lm_lfd, pids, "");
+        unsetenv("RUSP_LM_FROM");
         lm_signals();
         snprintf(m, sizeof m, "SIGHUP: exec failed (%s); still serving", strerror((int)e));
         lm_log(1, m);
@@ -721,8 +730,259 @@ module Rusp
         usleep(200000); /* the new workers are polling the socket by now */
         intptr_t n = 0;
         for (char *s = strtok(list, ","); s; s = strtok(NULL, ",")) { intptr_t p = strtoll(s, NULL, 10); if (p > 0) { kill((pid_t)p, SIGTERM); n++; } }
-        char m[96]; snprintf(m, sizeof m, "reloaded; asked %" PRIdPTR " previous process(es) to drain", n); lm_log(1, m);
+        char m[96];
+        if (lm_from_mode == SOLO_GROW) snprintf(m, sizeof m, "the solo process's connections drain in the old generation (pid %s)", list);
+        else snprintf(m, sizeof m, "reloaded; asked %" PRIdPTR " previous process(es) to drain", n);
+        lm_log(1, m);
       }
+
+      /* ---- solo: the program serves in the process it started in ----
+         An app that needs no master yet (one worker serving, no database
+         step, no job runner) is not forked at all: the constructor returns
+         and the original process boots and serves, its own supervisor
+         (rusp build passes -DRUSP_SOLO_BUILD=1 for such an app; RUSP_SOLO=0
+         turns it off). It hands over to the master when the master's work
+         begins, each time by exec'ing the program on the same listening
+         socket, so the process keeps its pid (the one a process manager
+         watches) and the kernel keeps queueing connections meanwhile:
+           * more load than one worker serves: a fork of it (the old
+             generation) finishes what it holds and drains, and the original
+             runs the program again under the master, which grows workers;
+           * SIGHUP: the same, the new binary checked first and solo again;
+           * a quiet spell (RUSP_WORKER0_IDLE_S): the master alone;
+           * a crash (a fatal signal, an event loop that has not turned for
+             RUSP_WORKER_STALL_MS, an exception out of the loop): the
+             program again under the master, in the same process.
+         The old generation's death is no one's business but the new
+         program's (RUSP_OLD_PIDS: drained, then reaped). */
+      #ifndef RUSP_SOLO_BUILD
+      #define RUSP_SOLO_BUILD 0
+      #endif
+      static int lm_solo_lfd = -1;
+      static intptr_t lm_solo_stall_ms, lm_solo_armed_at;
+      static int lm_solo_alarm_on;
+      static char lm_solo_bin[4096];
+      static char **lm_solo_crash_env;
+      static char lm_solo_crash_var[32] = "RUSP_LM_FROM=crash:00";
+      static struct sigaction lm_solo_old[32];
+      static const int lm_solo_sigs[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGSYS, SIGTRAP };
+      #define LM_SOLO_NSIGS ((int)(sizeof lm_solo_sigs / sizeof lm_solo_sigs[0]))
+      static pid_t lm_solo_olds[16];
+      static int lm_solo_nolds;
+
+      /* the binary at argv[0], as a SIGHUP under the master runs it */
+      static void lm_solo_path(void) {
+        const char *bin = lm_argv0;
+        char path[4096];
+        if (!strchr(bin, '/')) {
+      #if defined(__APPLE__)
+          uint32_t len = sizeof path;
+          if (_NSGetExecutablePath(path, &len) == 0) bin = path;
+      #else
+          ssize_t l = readlink("/proc/self/exe", path, sizeof path - 1);
+          if (l > 0) { path[l] = 0; bin = path; }
+      #endif
+        }
+        snprintf(lm_solo_bin, sizeof lm_solo_bin, "%s", bin);
+      }
+      /* The environment the program runs again in: the listening socket, the
+         old generation, the mode. Copied when made ahead for a crash. */
+      static char **lm_solo_env(int mode, pid_t old) {
+      #if defined(__APPLE__)
+        char **env = *_NSGetEnviron();
+      #else
+        extern char **environ;
+        char **env = environ;
+      #endif
+        size_t n = 0;
+        while (env[n]) n++;
+        char **out = calloc(n + 8, sizeof *out);
+        if (!out) return NULL;
+        size_t k = 0;
+        static const char *drop[] = { "RUSP_LISTEN_FD=", "RUSP_OLD_PIDS=", "RUSP_LM_FROM=", "RUSP_LM_NOSOLO=" };
+        for (size_t i = 0; i < n; i++) {
+          int skip = 0;
+          for (size_t d = 0; d < sizeof drop / sizeof drop[0]; d++) if (strncmp(env[i], drop[d], strlen(drop[d])) == 0) skip = 1;
+          if (!skip) out[k++] = mode == SOLO_CRASH ? strdup(env[i]) : env[i];
+        }
+        char v[64];
+        if (lm_solo_lfd >= 0) { snprintf(v, sizeof v, "RUSP_LISTEN_FD=%d", lm_solo_lfd); out[k++] = strdup(v); }
+        if (old > 0) { snprintf(v, sizeof v, "RUSP_OLD_PIDS=%d", (int)old); out[k++] = strdup(v); }
+        if (mode == SOLO_GROW) out[k++] = "RUSP_LM_FROM=grow";
+        else if (mode == SOLO_IDLE) out[k++] = "RUSP_LM_FROM=idle";
+        else if (mode == SOLO_CRASH) out[k++] = lm_solo_crash_var;
+        else if (mode == SOLO_LEAN) out[k++] = "RUSP_LM_FROM=lean";
+        out[k] = NULL;
+        return out;
+      }
+      /* Runs the program again (does not return unless the exec fails). */
+      static int lm_solo_exec(char **env) {
+        struct itimerval z; memset(&z, 0, sizeof z); setitimer(ITIMER_REAL, &z, NULL);
+        /* (a signal pending now would end the new program before its handlers are in) */
+        struct sigaction ign, dfl; memset(&ign, 0, sizeof ign); memset(&dfl, 0, sizeof dfl);
+        ign.sa_handler = SIG_IGN; dfl.sa_handler = SIG_DFL;
+        sigaction(SIGALRM, &ign, NULL); sigaction(SIGALRM, &dfl, NULL);
+        for (int i = 0; i < LM_SOLO_NSIGS; i++) { sigaction(lm_solo_sigs[i], &ign, NULL); sigaction(lm_solo_sigs[i], &dfl, NULL); }
+        int fl = fcntl(lm_solo_lfd, F_GETFD);
+        if (fl >= 0) fcntl(lm_solo_lfd, F_SETFD, fl & ~FD_CLOEXEC);
+        /* TERM, INT and HUP stay blocked across it: the new program's handlers take them */
+        sigset_t held; sigemptyset(&held);
+        sigaddset(&held, SIGTERM); sigaddset(&held, SIGINT); sigaddset(&held, SIGHUP);
+        sigprocmask(SIG_SETMASK, &held, NULL);
+        execve(lm_solo_bin, lm_argv, env);
+        return errno;
+      }
+      static void lm_solo_say(const char *a, int num, const char *b) {
+        char m[200]; size_t k = 0;
+        for (const char *p = a; *p && k < 150; p++) m[k++] = *p;
+        if (num >= 0) {
+          char d[12]; int nd = 0;
+          do { d[nd++] = (char)('0' + num % 10); num /= 10; } while (num > 0 && nd < 11);
+          while (nd > 0) m[k++] = d[--nd];
+        }
+        for (const char *p = b; *p && k < 198; p++) m[k++] = *p;
+        m[k++] = '\\n';
+        ssize_t w = write(2, m, k); (void)w;
+      }
+      /* In a signal handler: async-signal-safe calls only. */
+      static void lm_solo_crash(int sig) {
+        if (sig == SIGALRM) lm_solo_say("rusp: the event loop has not turned for ", (int)lm_solo_stall_ms, " ms (RUSP_WORKER_STALL_MS); restarting under the master");
+        else lm_solo_say("rusp: the server crashed (signal ", sig, "); restarting under the master");
+        lm_solo_crash_var[19] = (char)('0' + (sig / 10) % 10);
+        lm_solo_crash_var[20] = (char)('0' + sig % 10);
+        if (lm_solo_crash_env) lm_solo_exec(lm_solo_crash_env);
+        _exit(128 + sig);
+      }
+      static void lm_solo_fatal(int sig, siginfo_t *si, void *uc) {
+        if (sig > 0 && sig < 32) {
+          struct sigaction *o = &lm_solo_old[sig];
+          int took = 0;
+          if ((o->sa_flags & SA_SIGINFO) && o->sa_sigaction) { o->sa_sigaction(sig, si, uc); took = 1; }
+          else if (!(o->sa_flags & SA_SIGINFO) && o->sa_handler != SIG_DFL && o->sa_handler != SIG_IGN) { o->sa_handler(sig); took = 1; }
+          if (took) {
+            /* the runtime's own handler returned: a fault it dealt with, unless
+               it gave the signal up (its default action back, or raised again) */
+            struct sigaction now; sigaction(sig, NULL, &now);
+            sigset_t p; sigpending(&p);
+            if (now.sa_handler != SIG_DFL && !sigismember(&p, sig)) return;
+          }
+        }
+        lm_solo_crash(sig);
+      }
+      static void lm_solo_alarm(int sig) { lm_solo_crash(sig); }
+      static void lm_solo_disarm(void) {
+        struct itimerval z; memset(&z, 0, sizeof z); setitimer(ITIMER_REAL, &z, NULL);
+        lm_solo_alarm_on = 0;
+        lm_solo_stall_ms = 0;
+        signal(SIGALRM, SIG_DFL);
+        for (int i = 0; i < LM_SOLO_NSIGS; i++) sigaction(lm_solo_sigs[i], &lm_solo_old[lm_solo_sigs[i]], NULL);
+      }
+      static void lm_solo_handlers(void) {
+        struct sigaction sa; memset(&sa, 0, sizeof sa); sigemptyset(&sa.sa_mask);
+        sa.sa_sigaction = lm_solo_fatal; sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+        for (int i = 0; i < LM_SOLO_NSIGS; i++) sigaction(lm_solo_sigs[i], &sa, NULL);
+        struct sigaction al; memset(&al, 0, sizeof al); sigemptyset(&al.sa_mask);
+        al.sa_handler = lm_solo_alarm; al.sa_flags = SA_RESTART;
+        sigaction(SIGALRM, &al, NULL);
+      }
+
+      /* ---- the program's side of solo ---- */
+      intptr_t rusp_lm_solo_arm(intptr_t lfd, intptr_t stall_ms) {
+        lm_solo_lfd = (int)lfd;
+        lm_solo_stall_ms = stall_ms;
+        lm_solo_path();
+        lm_solo_crash_env = lm_solo_env(SOLO_CRASH, 0);
+        /* a stack for the handler of a stack overflow's SIGSEGV, unless the runtime has one */
+        stack_t cur;
+        if (sigaltstack(NULL, &cur) == 0 && (cur.ss_flags & SS_DISABLE)) {
+          size_t sz = 64 * 1024;
+          void *st = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+          if (st != MAP_FAILED) { stack_t ns; ns.ss_sp = st; ns.ss_size = sz; ns.ss_flags = 0; sigaltstack(&ns, NULL); }
+        }
+        for (int i = 0; i < LM_SOLO_NSIGS; i++) sigaction(lm_solo_sigs[i], NULL, &lm_solo_old[lm_solo_sigs[i]]);
+        lm_solo_handlers();
+        return 0;
+      }
+      /* Each tick of the event loop: the stall watchdog stays armed while it
+         turns (re-armed once a second at most) and is off while it idles. */
+      intptr_t rusp_lm_solo_beat(intptr_t idle) {
+        if (lm_solo_stall_ms <= 0) return 0;
+        if (idle) {
+          if (lm_solo_alarm_on) { struct itimerval z; memset(&z, 0, sizeof z); setitimer(ITIMER_REAL, &z, NULL); lm_solo_alarm_on = 0; }
+          return 0;
+        }
+        intptr_t now = rusp_now_ms();
+        if (lm_solo_alarm_on && now - lm_solo_armed_at < 1000) return 0;
+        struct itimerval t; memset(&t, 0, sizeof t);
+        t.it_value.tv_sec = (time_t)(lm_solo_stall_ms / 1000);
+        t.it_value.tv_usec = (suseconds_t)((lm_solo_stall_ms % 1000) * 1000);
+        setitimer(ITIMER_REAL, &t, NULL);
+        lm_solo_alarm_on = 1;
+        lm_solo_armed_at = now;
+        return 0;
+      }
+      /* The program again in this process, without a fork (the master alone,
+         a fresh solo process, the master after a crash): errno if it failed. */
+      intptr_t rusp_lm_solo_exec(intptr_t mode) {
+        if (!lm_solo_bin[0]) lm_solo_path();
+        char **env = lm_solo_env((int)mode, 0);
+        if (!env) return ENOMEM;
+        int e = lm_solo_exec(env);
+        sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, NULL);
+        if (lm_solo_crash_env) lm_solo_handlers();
+        return e;
+      }
+      /* A fork keeps serving what this process holds, as the old generation,
+         while this process runs the program again on the same socket. 0: in
+         the fork; in this process only if the exec failed (-errno; the fork
+         has exited untouched and solo goes on). */
+      intptr_t rusp_lm_solo_handover(intptr_t mode) {
+        int pp[2];
+        if (pipe(pp) != 0) return -errno;
+        fcntl(pp[0], F_SETFD, FD_CLOEXEC);
+        fcntl(pp[1], F_SETFD, FD_CLOEXEC);
+        fflush(stderr);
+        pid_t k = fork();
+        if (k < 0) { int e = errno; close(pp[0]); close(pp[1]); return -e; }
+        if (k == 0) {
+          close(pp[1]);
+          lm_solo_disarm();
+          /* on once the exec has closed the other end; a byte: it failed */
+          char b; ssize_t r;
+          while ((r = read(pp[0], &b, 1)) < 0 && errno == EINTR) {}
+          close(pp[0]);
+          if (r == 1) _exit(0);
+          return 0;
+        }
+        close(pp[0]);
+        char **env = lm_solo_env((int)mode, k);
+        int e = env ? lm_solo_exec(env) : ENOMEM;
+        char x = 'X';
+        ssize_t w = write(pp[1], &x, 1); (void)w;
+        close(pp[1]);
+        int st;
+        while (waitpid(k, &st, 0) < 0 && errno == EINTR) {}
+        sigset_t none; sigemptyset(&none); sigprocmask(SIG_SETMASK, &none, NULL);
+        lm_solo_handlers();
+        return -(intptr_t)e;
+      }
+      /* The old generation a solo process was started over (RUSP_OLD_PIDS):
+         asked to drain (it already does), and reaped once it has. */
+      intptr_t rusp_lm_solo_old(intptr_t pid) {
+        if (pid <= 0 || lm_solo_nolds >= 16) return 0;
+        lm_solo_olds[lm_solo_nolds++] = (pid_t)pid;
+        kill((pid_t)pid, SIGTERM);
+        return 1;
+      }
+      intptr_t rusp_lm_solo_reap(void) {
+        for (int i = 0; i < lm_solo_nolds; ) {
+          if (waitpid(lm_solo_olds[i], NULL, WNOHANG) != 0) lm_solo_olds[i] = lm_solo_olds[--lm_solo_nolds];
+          else i++;
+        }
+        return lm_solo_nolds;
+      }
+      /* the first child of a master that starts alone (a solo process went quiet): it hands off and stops */
+      intptr_t rusp_lm_idle(void) { return lm_idle_start; }
 
       /* ---- the hand-off from the first child ---- */
       static int lm_receive(pid_t c0) {
@@ -850,8 +1110,18 @@ module Rusp
         }
         lm_grown_at = rusp_now_ms();
         lm_publish();
-        if (rusp_lm_sv(LS_WARN)[0]) lm_log(1, rusp_lm_sv(LS_WARN));
-        lm_log(1, rusp_lm_sv(LS_BOOT));
+        if (lm_from_mode == SOLO_GROW) lm_log(1, "solo: more load than one worker serves; the master takes over");
+        else if (lm_from_mode == SOLO_CRASH) {
+          if (lm_from_sig == SIGALRM) snprintf(m, sizeof m, "solo: the event loop stalled; serving under the master from now on");
+          else if (lm_from_sig > 0) snprintf(m, sizeof m, "solo: the process crashed (signal %d); serving under the master from now on", lm_from_sig);
+          else snprintf(m, sizeof m, "solo: the event loop crashed; serving under the master from now on");
+          lm_log(2, m);
+        } else if (lm_from_mode == SOLO_IDLE) {
+          if (lm_verbose) lm_log(1, "solo: the master alone");
+        } else {
+          if (rusp_lm_sv(LS_WARN)[0]) lm_log(1, rusp_lm_sv(LS_WARN));
+          lm_log(1, rusp_lm_sv(LS_BOOT));
+        }
         lm_retire_previous_generation();
         /* (what the boot wrote -- migrations -- waits for the next change or the
            last connection's close: no checkpointer just for the start) */
@@ -923,6 +1193,28 @@ module Rusp
         if (v && strcmp(v, "1") == 0) return;
         v = getenv("RUSP_TELEMETRY");
         if (v && (strcmp(v, "1") == 0 || strcmp(v, "true") == 0)) return;
+        lm_argv0 = argv[0];
+        lm_argv = argv;
+        /* run again by a solo process (lm_solo_env): how, read once */
+        v = getenv("RUSP_LM_FROM");
+        if (v) {
+          if (strcmp(v, "grow") == 0) lm_from_mode = SOLO_GROW;
+          else if (strcmp(v, "idle") == 0) lm_from_mode = SOLO_IDLE;
+          else if (strncmp(v, "crash:", 6) == 0) { lm_from_mode = SOLO_CRASH; lm_from_sig = atoi(v + 6); }
+          else if (strcmp(v, "lean") == 0) lm_from_mode = SOLO_LEAN;
+          unsetenv("RUSP_LM_FROM");
+        }
+        lm_idle_start = lm_from_mode == SOLO_IDLE;
+      #if RUSP_SOLO_BUILD
+        v = getenv("RUSP_SOLO");
+        if (lm_from_mode == 0 && !(v && strcmp(v, "0") == 0)) {
+          /* solo: no fork; the program serves here (Supervisor#lean_solo) */
+          rusp_lm_role_v = R_SOLO;
+          rusp_lm_idx_v = 0;
+          if (!getenv("SPINEL_WORKERS")) setenv("SPINEL_WORKERS", "1", 1);
+          return;
+        }
+      #endif
         /* 4 GB of address space holds the hub of 64 workers; a larger shared
            mapping makes each fork dearer (64 GB doubled it: 2.0 M instructions
            against 1.1 M). */
@@ -940,8 +1232,6 @@ module Rusp
           int hi = fcntl(sv[k], F_DUPFD, 200);
           if (hi >= 0) { close(sv[k]); sv[k] = hi; }
         }
-        lm_argv0 = argv[0];
-        lm_argv = argv;
         if (sigsetjmp(lm_jb, 0) != 0) return; /* a process the master started: on with the program */
         lm_ctl = sv[1];
         lm_ctl_peer = sv[0];
@@ -949,6 +1239,11 @@ module Rusp
            listener may be open already -- is a stop passed on to it, not
            the default action on this process; the child resets them) */
         lm_signals();
+        { /* (a solo process held these blocked across its exec: lm_solo_exec) */
+          sigset_t held; sigemptyset(&held);
+          sigaddset(&held, SIGTERM); sigaddset(&held, SIGINT); sigaddset(&held, SIGHUP);
+          sigprocmask(SIG_UNBLOCK, &held, NULL);
+        }
         lm_c0_pid = lm_fork(R_BOOT, 0);
         if (lm_c0_pid < 0) { close(sv[0]); close(sv[1]); lm_ctl = lm_ctl_peer = -1; rusp_lm_arena = NULL; munmap(a, size); return; }
         close(sv[1]);
@@ -1009,17 +1304,40 @@ module Rusp
       intptr_t rusp_lm_idx(void) { return -1; }
       intptr_t rusp_lm_handoff(void) { return 0; }
       intptr_t rusp_lm_fallback(void) { return 0; }
+      intptr_t rusp_lm_solo_arm(intptr_t lfd, intptr_t stall_ms) { (void)lfd; (void)stall_ms; return 0; }
+      intptr_t rusp_lm_solo_beat(intptr_t idle) { (void)idle; return 0; }
+      intptr_t rusp_lm_solo_exec(intptr_t mode) { (void)mode; return -1; }
+      intptr_t rusp_lm_solo_handover(intptr_t mode) { (void)mode; return -1; }
+      intptr_t rusp_lm_solo_old(intptr_t pid) { (void)pid; return 0; }
+      intptr_t rusp_lm_solo_reap(void) { return 0; }
+      intptr_t rusp_lm_idle(void) { return 0; }
       #endif
     C
     ffi_func :rusp_lm_role, [], :long
     ffi_func :rusp_lm_idx, [], :long
     ffi_func :rusp_lm_handoff, [], :long, blocking: true
     ffi_func :rusp_lm_fallback, [], :long
+    ffi_func :rusp_lm_solo_arm, [:long, :long], :long
+    ffi_func :rusp_lm_solo_beat, [:long], :long
+    ffi_func :rusp_lm_solo_exec, [:long], :long
+    ffi_func :rusp_lm_solo_handover, [:long], :long
+    ffi_func :rusp_lm_solo_old, [:long], :long
+    ffi_func :rusp_lm_solo_reap, [], :long
+    ffi_func :rusp_lm_idle, [], :long
 
     BOOT = 0
     WORKER = 1 # a worker, or the job runner (Supervisor::JOBS_IDX)
     DB_STEP = 2 # the database boot step
     CHECKPOINTER = 3 # the SQLite WAL checkpointer
+    SOLO = 4 # not forked: the original process serves (solo, the C above)
+
+    # How a solo process hands over (rusp_lm_solo_handover, rusp_lm_solo_exec).
+    SOLO_GROW = 1
+    SOLO_RELOAD = 2
+    SOLO_IDLE = 3
+    SOLO_CRASH = 4
+    SOLO_FRESH = 5
+    SOLO_LEAN = 6
 
     # The hand-off's numbers (the C enum above).
     K_WORKERS = 0
@@ -1101,6 +1419,7 @@ module Rusp
     def lean_child
       return unless LeanMaster.child?
       n = @cfg.workers
+      lean_solo(n) if LeanMaster.rusp_lm_role == LeanMaster::SOLO
       if LeanMaster.rusp_lm_role == LeanMaster::BOOT
         if $rusp_telemetry || @cfg.threads != 1 || n < 1 || n > LeanMaster::MAX_WORKERS
           # (not under this master: it runs the program again with the master in Ruby)
@@ -1109,6 +1428,8 @@ module Rusp
         end
         lean_setup(n)
         exit!(0) if LeanMaster.rusp_lm_handoff != 1
+        # (a solo process that went quiet: the master starts alone)
+        exit!(Memory::RETIRE_STATUS) if LeanMaster.rusp_lm_idle == 1
         Supervisor.child_main(0, @app, @lfd, @cfg)
       end
       lean_adopt(n)
@@ -1134,6 +1455,61 @@ module Rusp
         exit!(0)
       end
       Supervisor.child_main(LeanMaster.rusp_lm_idx, @app, @lfd, @cfg)
+    end
+
+    # Solo (the C above): an app whose master has nothing to do yet is
+    # served by the process it started in, which is its own supervisor
+    # until the master's work begins. One that needs the master from the
+    # start (a database step, a job runner, several workers at once,
+    # several loops, telemetry, extra listeners) runs again under it.
+    # Does not return.
+    #: (Integer) -> void
+    def lean_solo(n)
+      cfg = @cfg
+      on_demand = n > 1 && cfg.min_workers >= 0 && cfg.min_workers <= 1
+      ok = cfg.threads == 1 && n >= 1 && n <= LeanMaster::MAX_WORKERS && (n == 1 || on_demand) && !$rusp_telemetry &&
+           $rusp_db_setup == 0 && $rusp_db_step == 0 && !Rusp.jobs_enabled? && $rusp_extra_lfds.empty? && !RUSP_WEBSOCKETS
+      unless ok
+        e = LeanMaster.rusp_lm_solo_exec(LeanMaster::SOLO_LEAN)
+        Rusp.log("solo: cannot run the program again under the master (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
+        exit!(1)
+      end
+      open_listener
+      $rusp_solo = true
+      $rusp_solo_workers = n
+      $rusp_solo_retire_s = on_demand ? cfg.worker0_idle_s : 0
+      $rusp_solo_recycle_kb = cfg.recycle_mb * 1024
+      $rusp_solo_recycle_s = cfg.recycle_idle_s
+      $rusp_solo_settle = ENV["RUSP_TEXT_RELEASE"] != "0"
+      $rusp_hub_slot = 0
+      LeanMaster.rusp_lm_solo_arm(@lfd, Supervision.env_i("RUSP_WORKER_STALL_MS", 10_000))
+      old = ENV["RUSP_OLD_PIDS"].to_s
+      ENV.delete("RUSP_OLD_PIDS")
+      if old.empty?
+        Rusp.boot_log(cfg)
+      else
+        # (a SIGHUP: the old generation drains already; reaped by solo_tick)
+        old.split(",").each { |pid| LeanMaster.rusp_lm_solo_old(pid.to_i) }
+        Rusp.log("reloaded; the previous process (#{old}) drains")
+      end
+      cfg.workers = 0 # (the event loop of a lone process: no master to watch for)
+      begin
+        Server.new(@app, @lfd, cfg).run
+      rescue => e
+        Rusp.log_escape(e, "solo")
+        $rusp_exit_status = Memory::CRASH_STATUS
+      end
+      Rusp.child_exiting
+      exit!(0) unless $rusp_solo # the old generation, drained
+      unless Rusp.stopping?
+        mode = $rusp_retired ? LeanMaster::SOLO_IDLE : $rusp_recycled ? LeanMaster::SOLO_FRESH : LeanMaster::SOLO_CRASH
+        Rusp.log("solo: the event loop ended (status #{$rusp_exit_status}); restarting under the master") if mode == LeanMaster::SOLO_CRASH
+        e = LeanMaster.rusp_lm_solo_exec(mode)
+        Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
+        exit!(1)
+      end
+      Rusp.log("shut down cleanly")
+      exit!(0)
     end
 
     # What #run does before it forks, and the hand-off of its results.

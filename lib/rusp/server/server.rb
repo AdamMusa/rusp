@@ -13,6 +13,22 @@ RUSP_WEBSOCKETS = true unless defined?(RUSP_WEBSOCKETS)
 # the C process of lean_master.rb.
 RUSP_LEAN_MASTER = true unless defined?(RUSP_LEAN_MASTER)
 
+# false (spinel -D RUSP_COROUTINES=false: `rusp build` passes it for an app
+# with no database and no park point -- sleep in a controller, Rusp.sleep_ms,
+# tasks, streams) folds parked requests away: no request runs on a
+# coroutine of its own, and RUSP_PARK=1 at run time is refused (park.rb).
+RUSP_COROUTINES = true unless defined?(RUSP_COROUTINES)
+
+# Solo (lean_master.rb): this process serves and is its own supervisor
+# until the master's work begins; how many workers that master would run,
+# and when a solo process stops (quiet) or starts afresh (grown).
+$rusp_solo = false
+$rusp_solo_workers = 0
+$rusp_solo_retire_s = 0
+$rusp_solo_recycle_kb = 0
+$rusp_solo_recycle_s = 0
+$rusp_solo_settle = false # (solo_settle: once, at the first quiet moment)
+
 # Listening sockets besides the main one (RUSP_PORTS, see Rusp.extra_listeners).
 $rusp_extra_lfds = [0]
 $rusp_extra_lfds.pop
@@ -447,6 +463,13 @@ module Rusp
       @quiet_secs = 0 # whole seconds without a request
       @last_work_ms = 0 # when the loop last did something (tick: the quiet spell, idle_block_ms)
       @board_idle = false # idle: blocks until a connection, marked so on the elastic board (tick)
+      # solo (solo_tick): the load's last reading, the checks it was past a threshold, the footprint after the first requests
+      @solo_last = 0
+      @solo_waited = 0
+      @solo_sat = 0
+      @solo_busy = 0
+      @solo_next = 0
+      @solo_base_kb = -1
       # The collector's floor while busy (GC_BUSY_KB), back to the runtime's
       # own when a second passes without a request.
       @gc_busy = false
@@ -699,7 +722,7 @@ module Rusp
       @park_sc_pool = [+""] # scratch buffers of parked requests, reused
       @park_sc_pool.pop
       @park_sc_last = nil
-      $rusp_park_on = id == 0 && config.threads <= 1 && Rusp.park_requests?
+      $rusp_park_on = RUSP_COROUTINES && id == 0 && config.threads <= 1 && Rusp.park_requests?
       $rusp_loop = self if id == 0
     end
 
@@ -877,8 +900,8 @@ module Rusp
         batch_release if @batch && (Rusp.write_batch_open? || !@batch_held.empty?)
         # (after the pass's COMMIT: a parked write that runs again opens its
         # own transaction, outside the batch)
-        park_pass(now) if @park_n > 0
-        route_drain unless @route_q.empty?
+        park_pass(now) if RUSP_COROUTINES && @park_n > 0
+        route_drain if RUSP_LIVE && !@route_q.empty?
         uncork if !@corked.empty? || (RUSP_WEBSOCKETS && @n_ws > 0 && WsNative.rusp_ws_corked(@ws) > 0)
         pass_release(false, false) if @passed_head < @passed_fd.size
         if @el_gated && now >= @el_gate_next
@@ -1035,7 +1058,7 @@ module Rusp
         if c.kind == Connection::KIND_INBOX
           el_receive(now) # datagrams carrying descriptors: not a plain read
         else
-          park_fd_event(c) # a database socket parked requests wait on
+          park_fd_event(c) if RUSP_COROUTINES # a database socket parked requests wait on
         end
         return
       end
@@ -1153,7 +1176,7 @@ module Rusp
           break
         end
         keep = req.keep_alive && !draining
-        if $rusp_park_on
+        if RUSP_COROUTINES && $rusp_park_on
           # (the request's own stack and everything else of parking live in park.rb)
           response = park_call(c, req, keep)
           if response.nil?
@@ -1651,6 +1674,12 @@ module Rusp
       due = r if r > now
       r = @recycle_at > 0 ? @last_work_ms + @recycle_at * 1000 + 50 : -1
       due = r if r > now && (due < 0 || r < due)
+      if $rusp_solo # (solo_tick's quiet spell and recycle)
+        r = $rusp_solo_retire_s > 0 ? @last_work_ms + $rusp_solo_retire_s * 1000 + 50 : -1
+        due = r if r > now && (due < 0 || r < due)
+        r = $rusp_solo_recycle_kb > 0 && @solo_base_kb > 0 ? @last_work_ms + $rusp_solo_recycle_s * 1000 + 50 : -1
+        due = r if r > now && (due < 0 || r < due)
+      end
       # (at most IDLE_BLOCK_MS: a loop whose master died -- killed, so it
       # sent nothing -- notices within that and drains, see the sweep)
       return IDLE_BLOCK_MS if due < 0 || due - now > IDLE_BLOCK_MS
@@ -1722,6 +1751,8 @@ module Rusp
         recycle_check(now) if @recycle_at > 0 && @quiet_secs >= @recycle_at && @accepting
         retire_check(now) if @retire_at > 0 && @quiet_secs >= @retire_at && @accepting
       end
+      solo_tick(now) if RUSP_LEAN_MASTER && $rusp_solo
+      solo_settle if $rusp_solo_settle && @idle_waits > 0 && @conns.size == 0
       if @accepting && Rusp.stopping? && @drain_at == 0
         @drain_at = now + @cfg.drain_delay_ms
         if @cfg.drain_delay_ms > 0
@@ -1793,6 +1824,7 @@ module Rusp
         @board_idle = idle
         ElasticNative.rusp_el_set_idle($rusp_el_base, $rusp_hub_slot, idle ? 1 : 0) if @el
       end
+      LeanMaster.rusp_lm_solo_beat(idle ? 1 : 0) if RUSP_LEAN_MASTER && $rusp_solo # (the stall watchdog: off while idle)
     end
 
     # How long the loop may sleep: 100 ms (the tick) normally; a second
@@ -2012,6 +2044,110 @@ module Rusp
       @drain_deadline = now
     end
 
+    # ---- solo (lean_master.rb) ---------------------------------------------------
+    #
+    # A solo process is its own supervisor: what the master would decide
+    # -- a SIGHUP, more load than one worker serves, a quiet spell -- is
+    # decided here, on the tick, each by handing over to the program run
+    # again in this process on the same socket.
+
+    SOLO_GROW_CONNS = 16 # connections that make the master fork every worker (LM_GROW_CONNS)
+
+    #: (Integer) -> void
+    def solo_tick(now)
+      LeanMaster.rusp_lm_solo_reap
+      return if now < @solo_next
+      if Rusp.reload_requested? && !Rusp.stopping?
+        Rusp.reload_done
+        bin = $0
+        unless SupervisionNative.rusp_sv_reexec_check("", bin) == 1
+          Rusp.log("SIGHUP: #{bin} --check failed; not reloading (still serving the running version)")
+          return
+        end
+        Rusp.log("SIGHUP: reloading #{bin}; this process's connections drain in the old generation")
+        solo_hand_over(now, LeanMaster::SOLO_RELOAD)
+        return
+      end
+      return unless @accepting
+      # Load as the elastic board counts it: the share of the wall clock not
+      # spent waiting for events (permille).
+      waited = Native.rusp_waited_us
+      dt = now - @solo_last
+      load = dt > 0 && @solo_last > 0 ? 1000 - (waited - @solo_waited) / dt : 0
+      @solo_last = now
+      @solo_waited = waited
+      @solo_sat = load >= Elastic::SATURATED ? @solo_sat + 1 : 0
+      @solo_busy = load >= Memory::BUSY ? @solo_busy + 1 : 0
+      if $rusp_solo_workers > 1 && (@conns.size >= SOLO_GROW_CONNS || @solo_sat >= 2 || @solo_busy >= 4)
+        Rusp.log("solo: #{@conns.size} connections, load #{load}; the master takes over") if @el_verbose
+        solo_hand_over(now, LeanMaster::SOLO_GROW)
+        return
+      end
+      @solo_base_kb = Memory.footprint_kb if @solo_base_kb < 0 && @worked && $rusp_solo_recycle_kb > 0
+      return unless @conns.size == 0 && !@worked
+      if $rusp_solo_retire_s > 0 && @quiet_secs >= $rusp_solo_retire_s
+        Rusp.log("solo: quiet for #{@quiet_secs}s; the master alone until the next connection") if @el_verbose
+        solo_exec(now, LeanMaster::SOLO_IDLE)
+      elsif $rusp_solo_recycle_kb > 0 && @solo_base_kb > 0 && @quiet_secs >= $rusp_solo_recycle_s
+        kb = Memory.footprint_kb
+        if kb - @solo_base_kb >= $rusp_solo_recycle_kb
+          Rusp.log("solo: recycled after #{@quiet_secs}s idle: #{kb / 1024} MB against #{@solo_base_kb / 1024} MB after its first requests")
+          solo_exec(now, LeanMaster::SOLO_FRESH)
+        end
+      end
+    end
+
+    # The first quiet moment after the boot: the text pages the boot ran
+    # through (most of the binary, run once) are dropped from the resident
+    # set; what the requests run faults back in (Native.rusp_text_release).
+    # One process alone, before any other thread: RUSP_TEXT_RELEASE=0 keeps
+    # them.
+    def solo_settle
+      $rusp_solo_settle = false
+      Native.rusp_text_release if Native.rusp_text_open == 1
+    end
+
+    #: (Integer, Integer) -> void
+    def solo_exec(now, mode)
+      e = LeanMaster.rusp_lm_solo_exec(mode)
+      Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(e)}); still serving alone")
+      @solo_next = now + 5000
+    end
+
+    #: (Integer, Integer) -> void
+    def solo_hand_over(now, mode)
+      r = LeanMaster.rusp_lm_solo_handover(mode)
+      if r != 0
+        Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(-r)}); still serving alone")
+        @solo_next = now + 5000
+        @solo_sat = 0
+        @solo_busy = 0
+        return
+      end
+      # The old generation: a fork, which the kernel's event queue is not
+      # part of on every system. A new one with this loop's connections;
+      # the listener left to the program run again, and a drain.
+      $rusp_solo = false
+      old = @pfd
+      @pfd = Native.rusp_poller
+      Native.rusp_close(old)
+      @conns.each_value do |c|
+        next if c.fd < 0
+        Native.rusp_watch(@pfd, c.fd, 0)
+        Native.rusp_watch(@pfd, c.fd, 1) if c.write_wait
+        Native.rusp_watch(@pfd, c.fd, 5) if c.paused
+      end
+      @listening = false
+      @accepting = false
+      @drain_began = now
+      @drain_deadline = now + @cfg.shutdown_grace_ms
+      doomed = []
+      @conns.each_value do |c|
+        doomed << c if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && !drain_keep?(c, now)
+      end
+      doomed.each { |c| close(c) }
+    end
+
     # Idle, holding no connection, and not one of the first min_workers:
     # the worker stops, in two steps a second apart. First it leaves the
     # board (the others take over new connections at once) and stops
@@ -2140,6 +2276,7 @@ module Rusp
 
     #: (Array[Rusp::Channel], String) -> void
     def cable_route_queue(list, payload)
+      return unless RUSP_LIVE
       return if list.empty?
       info = Rusp.cable_route_info(payload)
       return if info.nil?
