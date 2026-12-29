@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0.alpha6 (unreleased)
+
+### The data layer
+
+- **A relation answers the Array methods Rails gives it.** `Post.all[0]` raised NoMethodError; a relation now answers what ActiveRecord::Delegation hands to its records (`[]`, `slice`, `join`, `+`, `-`, `&`, `|`, `intersect?`, `sample`, `shuffle`, `reverse`, `rotate`, `compact`, `index`, `rindex`, `split`, `in_groups`, `in_groups_of`, `to_sentence`, `to_fs`, `to_xml`, `as_json`) and Enumerable's methods with a block, loading the records with one query and reusing them. Without a block `count`, `sum(:col)`, `first(n)`, `select(:col)` and `find(id)` stay SQL, and `include?` on a relation not loaded is one `EXISTS` query. A column name on a relation (`Post.all.title`) is still a NoMethodError, worded as Rails' (`for an instance of Post::ActiveRecord_Relation` in `rusp console`). A relation's `inspect` is Rails' (`#<ActiveRecord::Relation [#<Post id: 1, ...>, ...]>`): ten records at most and `...`, read with one `LIMIT 11` query that leaves the relation not loaded (it loaded every row).
+
 ## 0.1.0.alpha5 (2026-12-29)
 
 Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server prebuilt, fixes `rusp console` and the commands around it, pushes live reload instead of polling, and turns the built-in tools into live views. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.

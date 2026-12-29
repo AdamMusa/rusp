@@ -232,6 +232,12 @@ class CliTest < Minitest::Test
     assert_match(/^1\n200\ntrue\n/, out) # the count, app.get's status, the body has the row
     out = console.call("Product.pluck(:name)\n", "-e", "development")
     assert_match(/\["Kept"\]/, out) # the sandboxed row was rolled back
+    # a relation answers Array methods from its records; a column name on it
+    # is a NoMethodError naming the model's relation, at the input's line
+    # and its inspect is #<ActiveRecord::Relation [...]>
+    out = console.call("products = Product.all\nproducts[0].name\nproducts[-1..].size\nproducts[5]\nProduct.all\nproducts.name\n")
+    assert_match(/^"Kept"\n1\nnil\n#<ActiveRecord::Relation \[#<Product id: \d+, name: "Kept", [^\]]*>\]>\n/, out)
+    assert_match(/^\(irb\):6:in '<main>': undefined method 'name' for an instance of Product::ActiveRecord_Relation \(NoMethodError\)$/, out)
   end
 
   # IRB as a terminal starts it (TEST_IRB_FORCE_INTERACTIVE: its completor

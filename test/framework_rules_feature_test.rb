@@ -247,7 +247,9 @@ class FrameworkRulesTest < Minitest::Test
   HASH_LIKE = "a Hash-like reader (Rails' API) whose results have Hash's kinds; Params#values takes a key, " \
               "so a call without arguments never reaches it"
   RAILS_API = "a Rails API name on a receiver apps always hold typed (form builder, tag helper, " \
-              "turbo_stream, a channel's self)"
+              "turbo_stream, a channel's self, params, Rails.root, a Task's join as a Thread's)"
+  ACTION = "a controller action: the generated dispatch calls it on its own controller, which Spinel types " \
+           "(apps' controllers define the same action names)"
   ARITY = "takes arguments the query method does not, or none where the query method needs one, so a " \
           "call shaped for one never dispatches to the other"
   CLASS_LEVEL = "a class method (a finder or a DSL declaration read by `rusp build`) called on its own " \
@@ -270,7 +272,9 @@ class FrameworkRulesTest < Minitest::Test
                     server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each
                     server/rack.rb:each server/rack.rb:include?],
     RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
-                    cable/cable.rb:reject],
+                    cable/cable.rb:reject view/live.rb:join server/params.rb:slice support/compat.rb:join
+                    server/coroutine.rb:join],
+    ACTION => %w[jobs/jobs.rb:index mailer/mailer.rb:index],
     ARITY => %w[stdlib/digest.rb:update stdlib/digest/sha2.rb:update controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
                 jobs/scheduler.rb:offset mailer/mailer.rb:from mailer/mailbox.rb:from
                 cable/presence.rb:self.update cable/presence.rb:self.count jobs/jobs.rb:self.lock],

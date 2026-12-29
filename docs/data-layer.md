@@ -673,6 +673,28 @@ without `Rusp.seed` is the body of one).
 The Rails Guides apply, with these differences (and the limits below).
 `test/active_record_parity_test.rb` checks the API against `examples/parity`.
 
+* A relation answers the Array methods Rails delegates to its records
+  (`posts[0]`, `posts[-1]`, `posts[1..2]`, `slice`, `join`, `+`, `-`,
+  `&`, `|`, `intersect?`, `sample`, `shuffle`, `reverse`, `rotate`,
+  `compact`, `index`, `rindex`, `split`, `in_groups`, `in_groups_of`,
+  `to_sentence`, `to_fs`/`to_formatted_s`, `as_json`, `to_xml`) and
+  Enumerable's with a block (`map`, `select`, `reject`, `find`,
+  `each_with_index`, `each_slice`, `group_by`, `index_by`, `sum`,
+  `sort_by`, `min_by`, `partition`, ...): the first loads the records with
+  one query, the rest reuse them. Without a block `count`, `sum(:col)`,
+  `first(n)`, `select(:col)` and `find(id)` stay SQL, and `include?` on a
+  relation not loaded is one `EXISTS` query. `to_xml` writes what the
+  `activemodel-serializers-xml` gem does (an empty relation's root is the
+  model's plural); there is no `encode_with` (no YAML of records). A
+  column name on a relation (`Post.all.title`) is a NoMethodError: `rusp
+  console` names the class as Rails does (`for an instance of
+  Post::ActiveRecord_Relation`), the compiled app `Rusp::Relation`.
+  `inspect` is Rails' (`#<ActiveRecord::Relation [#<Post id: 1, ...>,
+  ...]>`, an association's `ActiveRecord::Associations::CollectionProxy`):
+  ten records at most, then `...`; a relation not loaded reads them with
+  one `LIMIT 11` query (annotated `loading for inspect`) and stays not
+  loaded. A `where` on an association also shows as a CollectionProxy
+  (Rails: `ActiveRecord::AssociationRelation`).
 * `insert_all`/`upsert_all` return an `ActiveRecord::Result`; `on_duplicate:` with raw SQL is not supported.
 * Enum `changes` report the stored values, not the labels.
 * `serialize` coders: JSON only (no YAML in the binary).

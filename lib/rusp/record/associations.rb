@@ -414,10 +414,15 @@ module Rusp
       self
     end
 
+    # posts.include?(post): from the loaded records, else one EXISTS query
+    # (the records themselves when a limit, offset or HAVING decides which
+    # are in); a record of another model is never in.
     def include?(rec)
-      return to_a.include?(rec) if @loaded || @owner.nil?
-      return false unless rec.is_a?(Record)
+      return false unless rec.is_a?(Record) && Record.chain(rec.class).include?(@klass.name.to_s)
+      l = @loaded
+      return l.include?(rec) if l
       return o_pending_include?(rec) if rec.new_record?
+      return to_a.include?(rec) if @limit >= 0 || @offset >= 0 || @page > 0 || !@havings.empty?
       exists?(rec.id)
     end
 

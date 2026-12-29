@@ -25,6 +25,8 @@ module LibraryChecks
     when "qc_leak_read" then qc_leak_read
     when "qc_leak_write" then qc_leak_write
     when "inverse" then inverse
+    when "relation_arrays" then relation_arrays
+    when "relation_enumerable" then relation_enumerable
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -80,6 +82,127 @@ module LibraryChecks
     keep.destroy
     Member.restore_all
     out["restore_all"] = Member.where(id: keep.id).count
+    out
+  end
+
+  # A relation answers Array methods from its records: the first call
+  # loads them (one query), the rest use that list.
+  def self.relation_arrays
+    u = uid
+    a = author("Arrays " + u)
+    b1 = book(a, "A1 " + u, pages: 10)
+    b2 = book(a, "A2 " + u, pages: 20)
+    b3 = book(a, "A3 " + u, pages: 30)
+    book(a, "A4 " + u, pages: 40)
+    rel = Book.where(author_id: a.id).order(:pages)
+    pages = ->(list) { list.map { |b| b.nil? ? nil : b.pages } }
+    q0 = Rusp::DB.query_count
+    first = rel[0]
+    out = {
+      "lazy" => q0 == Rusp::DB.query_count - 1, "loaded" => rel.loaded?, "same_record" => rel[0].equal?(first),
+      "index" => first.pages, "negative" => rel[-1].pages, "range" => pages.call(rel[1..2]), "endless" => pages.call(rel[2..]),
+      "start_length" => pages.call(rel[1, 2]), "past_end" => rel[4].nil?, "negative_past_start" => rel[-5].nil?,
+      "range_past_end" => rel[5..].nil?, "range_at_end" => rel[4..].to_a.size, "slice" => rel.slice(1).pages,
+      "slice_range" => pages.call(rel.slice(0..1)),
+      "plus" => pages.call(rel + Book.where(id: b1.id)), "minus" => pages.call(rel - [Book.find(b1.id)]),
+      "and" => pages.call(rel & Book.where(id: [b2.id, b3.id])), "or" => pages.call(rel | [Book.find(b1.id)]),
+      "intersect" => rel.intersect?([Book.find(b2.id)]), "intersect_none" => rel.intersect?(Book.where(id: -1)),
+      "sample" => rel.to_a.include?(rel.sample), "shuffle" => pages.call(rel.shuffle).sort,
+      "reverse" => pages.call(rel.reverse), "rotate" => pages.call(rel.rotate), "rotate_back" => pages.call(rel.rotate(-1)),
+      "compact" => rel.compact.size, "index_of" => rel.index(Book.find(b3.id)), "index_block" => rel.index { |b| b.pages > 15 },
+      "index_missing" => rel.index(Book.new), "rindex_block" => rel.rindex { |b| b.pages < 35 },
+      "split" => rel.split(Book.find(b2.id)).map { |g| pages.call(g) }, "split_block" => rel.split { |b| b.pages == 30 }.map { |g| pages.call(g) },
+      "in_groups_of" => rel.in_groups_of(3).map { |g| pages.call(g) }, "in_groups_of_short" => rel.in_groups_of(3, false).map { |g| pages.call(g) },
+      "in_groups" => rel.in_groups(3).map { |g| pages.call(g) }, "to_fs_db" => rel.to_fs(:db) == rel.map { |b| b.id }.join(","),
+      "to_formatted_s" => rel.to_formatted_s(:db) == rel.to_fs(:db), "to_fs" => rel.to_fs.start_with?("[#<Book id: "), # rusp:disable rusp/deprecated
+      "length" => rel.length, "as_json" => rel.as_json(only: [:pages])
+    }
+    out["one_load"] = rel[0].equal?(first)
+    tags = Tag.where(name: [1, 2, 3].map { |i| "arr#{i}-" + u }).order(:name)
+    [3, 1, 2].each { |i| Tag.create!(name: "arr#{i}-" + u) }
+    out["join"] = tags.join(", ")
+    out["join_plain"] = tags.join
+    out["to_sentence"] = tags.to_sentence
+    out["to_sentence_two"] = tags.limit(2).to_sentence
+    out["to_sentence_one"] = tags.limit(1).to_sentence
+    out["to_sentence_none"] = tags.none.to_sentence
+    out["to_sentence_or"] = tags.to_sentence(last_word_connector: " or ")
+    out["to_xml"] = Book.where(id: b1.id).select(:id, :title, :pages, :created_at, :publisher_id).to_xml
+    out["to_xml_none"] = Book.none.to_xml
+    out["none_index"] = Book.none[0].nil?
+    out["none_to_fs_db"] = Book.none.to_fs(:db)
+    out["inspect_loaded"] = rel.inspect
+    many = author("Inspect " + u)
+    12.times { |i| book(many, "I#{i} " + u, pages: i + 1) }
+    fresh = Book.where(author_id: many.id).order(:pages)
+    q1 = Rusp::DB.query_count
+    out["inspect_many"] = fresh.inspect
+    out["inspect_queries"] = Rusp::DB.query_count - q1
+    out["inspect_not_loaded"] = !fresh.loaded?
+    out["inspect_limit"] = fresh.limit(2).inspect
+    out["inspect_none"] = Book.none.inspect
+    out["inspect_association"] = a.books.order(:pages).limit(1).inspect
+    out["no_method"] = begin
+      Book.where(author_id: a.id).title
+      "no error"
+    rescue NoMethodError => e
+      e.message
+    end
+    out
+  end
+
+  # Enumerable over a relation: blocks run over the loaded records; the
+  # calls without a block keep their SQL (count, sum(:col), first(n),
+  # select(:col), find(id)).
+  def self.relation_enumerable
+    u = uid
+    a = author("Enum " + u)
+    b1 = book(a, "E1 " + u, pages: 10, status: "published")
+    book(a, "E2 " + u, pages: 20)
+    b3 = book(a, "E3 " + u, pages: 30, status: "published")
+    rel = Book.where(author_id: a.id).order(:pages)
+    q0 = Rusp::DB.query_count
+    loaded = rel.to_a
+    out = {
+      "lazy" => Rusp::DB.query_count - q0, "map" => rel.map { |b| b.pages }, "collect" => rel.collect { |b| b.pages }, "flat_map" => rel.flat_map { |b| [b.pages, 0] },
+      "filter_map" => rel.filter_map { |b| b.pages if b.pages > 10 },
+      "select_block" => rel.select { |b| b.pages > 10 }.map { |b| b.pages }, "filter" => rel.filter { |b| b.pages < 30 }.map { |b| b.pages },
+      "reject" => rel.reject { |b| b.pages > 10 }.map { |b| b.pages }, "find_block" => rel.find { |b| b.pages > 10 }.pages,
+      "detect" => rel.detect { |b| b.pages > 20 }.pages, "find_all" => rel.find_all { |b| b.pages > 10 }.size,
+      "each_with_index" => (l = []; rel.each_with_index { |b, i| l << b.pages * i }; l),
+      "each_slice" => (l = []; rel.each_slice(2) { |s| l << s.size }; l),
+      "each_with_object" => rel.each_with_object([]) { |b, acc| acc << b.pages },
+      "group_by" => rel.group_by { |b| b.status }.transform_values { |l| l.size },
+      "index_by" => rel.index_by { |b| b.pages }.transform_values { |b| b.id == b1.id },
+      "sum_block" => rel.sum { |b| b.pages }, "min_by" => rel.min_by { |b| -b.pages }.pages, "max_by" => rel.max_by { |b| -b.pages }.pages,
+      "sort_by" => rel.sort_by { |b| -b.pages }.map { |b| b.pages },
+      "partition" => rel.partition { |b| b.pages > 15 }.map { |l| l.size },
+      "inject" => rel.inject(0) { |s, b| s + b.pages }, "reduce" => rel.reduce(1) { |s, b| s + b.pages },
+      "include" => rel.include?(Book.find(b3.id)), "member" => rel.member?(Book.find(b3.id)),
+      "to_a" => rel.to_a.size, "entries" => rel.entries.size, "count_block" => rel.count { |b| b.pages > 10 },
+      "any_block" => rel.any? { |b| b.pages > 25 }, "none_block" => rel.none? { |b| b.pages > 25 },
+      "all_block" => rel.all? { |b| b.pages > 5 }, "one_block" => rel.one? { |b| b.pages > 25 },
+      "many_block" => rel.many? { |b| b.pages > 15 }, "uniq" => rel.uniq { |b| b.status }.size,
+      "tally" => rel.map { |b| b.status }.tally, "each_cons" => (l = []; rel.each_cons(2) { |p| l << p.size }; l),
+      "zip" => rel.zip([1, 2, 3]).map { |p| p[1] }, "min" => rel.min.pages, "max" => rel.max.pages,
+      "sort" => rel.sort.map { |b| b.pages }, "take_while" => rel.take_while { |b| b.pages < 30 }.size,
+      "first" => rel.first.pages, "second" => rel.second.pages, "third" => rel.third.pages, "last" => rel.last.pages,
+      "first_n" => rel.first(2).map { |b| b.pages }, "last_n" => rel.last(2).map { |b| b.pages },
+      "take_n" => rel.take(2).size, "size" => rel.size, "length" => rel.length, "count" => rel.count,
+      "empty" => rel.empty?, "any" => rel.any?, "none" => rel.none?, "many" => rel.many?, "one" => rel.one?
+    }
+    out["one_load"] = rel.to_a.equal?(loaded)
+    fresh = Book.where(author_id: a.id)
+    q1 = Rusp::DB.query_count
+    out["sql_count"] = fresh.count
+    out["sql_sum"] = fresh.sum(:pages)
+    out["sql_first_n"] = fresh.order(:pages).first(2).map { |b| b.pages }
+    out["sql_select"] = fresh.select(:id).order(:id).first.attributes.keys
+    out["sql_find"] = fresh.find(b3.id).pages
+    out["sql_where"] = fresh.where(status: :published).map { |b| b.pages }.sort
+    out["sql_include"] = fresh.include?(Book.find(b1.id))
+    out["sql_include_other"] = fresh.include?(Book.where.not(author_id: a.id).first)
+    out["sql_not_loaded"] = !fresh.loaded?
     out
   end
 
