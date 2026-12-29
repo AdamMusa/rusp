@@ -5,7 +5,7 @@
 # loaded, so a framework file that requires them (rusp/crypto/credentials)
 # gets these.
 #
-#   Rusp::Digest        SHA-1/256/384/512 and MD5 (digest)
+#   Rusp::Digest        SHA-1/256/384/512 and MD5 (digest's own classes)
 #   Rusp::Base64        strict and URL-safe base64 (pack "m")
 #   Rusp::SecureRandom  random bytes (securerandom)
 #   Rusp::Crypto        AES-GCM seal/open (openssl, loaded on first use)
@@ -13,41 +13,26 @@
 # Each standard library is loaded on first use: `rusp --version` and
 # `rusp routes` load none of them.
 module Rusp
+  # The digest library's own classes, which are CRuby's shape as the FFI
+  # version's are (SHA1, SHA256, SHA384, SHA512, MD5 with their class
+  # methods and new/update/digest; SHA2, Class, Base, Instance).
   module Digest
-    def self.lib(name)
+    NAMES = %i[SHA1 SHA256 SHA384 SHA512 MD5 SHA2 Class Base Instance].freeze
+
+    def self.const_missing(name)
+      return super unless NAMES.include?(name)
       require "digest"
-      ::Digest.const_get(name)
+      require "digest/sha2" if name == :SHA2
+      const_set(name, ::Digest.const_get(name))
     end
 
     def self.hex(bin)
       bin.unpack1("H*").to_s
     end
 
-    module SHA1
-      def self.digest(data) = Digest.lib(:SHA1).digest(data).b
-      def self.hexdigest(data) = Digest.lib(:SHA1).hexdigest(data)
-      def self.base64digest(data) = Base64.strict_encode64(digest(data))
-    end
-
-    module SHA256
-      def self.digest(data) = Digest.lib(:SHA256).digest(data).b
-      def self.hexdigest(data) = Digest.lib(:SHA256).hexdigest(data)
-      def self.base64digest(data) = Base64.strict_encode64(digest(data))
-    end
-
-    module SHA384
-      def self.digest(data) = Digest.lib(:SHA384).digest(data).b
-      def self.hexdigest(data) = Digest.lib(:SHA384).hexdigest(data)
-    end
-
-    module SHA512
-      def self.digest(data) = Digest.lib(:SHA512).digest(data).b
-      def self.hexdigest(data) = Digest.lib(:SHA512).hexdigest(data)
-    end
-
-    module MD5
-      def self.digest(data) = Digest.lib(:MD5).digest(data).b
-      def self.hexdigest(data) = Digest.lib(:MD5).hexdigest(data)
+    def self.hexencode(bin)
+      require "digest"
+      ::Digest.hexencode(bin)
     end
   end
 

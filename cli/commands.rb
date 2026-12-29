@@ -88,6 +88,58 @@ module RuspCLI
     ""
   end
 
+  # ---- generator names --------------------------------------------------------------
+
+  RUBY_KEYWORDS = %w[alias and begin break case class def defined do else elsif end ensure false for if in module next nil
+                     not or redo rescue retry return self super then true undef unless until when while yield
+                     __file__ __line__ __encoding__ begin_ end_]
+  # Names a generated class would take from Ruby or from the framework (and
+  # the classes every app has already).
+  GEN_TAKEN_NAMES = %w[Object BasicObject Module Class Kernel Comparable Enumerable String Symbol Integer Float Numeric
+                       Rational Complex Array Hash Range Regexp Struct Proc Method Exception StandardError Thread Fiber
+                       Mutex Queue Process Signal GC Math Random File Dir IO Time Date DateTime Set Marshal ObjectSpace
+                       Encoding Data Binding Warning Rusp Rails JSON Base64 Digest SecureRandom ActiveRecord ActiveModel
+                       ActiveSupport ActiveJob ActionController ActionDispatch ActionView ActionMailer ActionCable
+                       ActiveStorage Minitest Application ApplicationRecord ApplicationController ApplicationJob
+                       ApplicationMailer ApplicationCable]
+  # How each generator is called (the error of a bad name shows it).
+  GEN_EXAMPLES = { "model" => "Article title:string body:text", "scaffold" => "Article title:string body:text",
+                   "api" => "Article title:string body:text", "resource" => "Article title:string body:text",
+                   "controller" => "Articles index show", "migration" => "AddSkuToProducts sku:string",
+                   "mailer" => "Orders confirmation", "job" => "Restock", "channel" => "Chat speak",
+                   "task" => "shop count", "admin" => "Article", "listener" => "Signups", "component" => "Badge label",
+                   "serializer" => "Article id title" }
+
+  # Why NAME cannot name what `rusp generate KIND` writes ("" when it can):
+  # a constant or path name (Article, admin/post, Admin::Post,
+  # add_sku_to_products), not a field (title:string), a setting (a=b), a
+  # Ruby keyword or a class Ruby or the framework already has.
+  #: (String) -> String
+  def self.gen_name_problem(name)
+    return "a name cannot be empty" if name.empty?
+    return "it looks like a field (NAME:TYPE); the name comes first, then the fields" if name.match?(/\A\w+:\w/) && !name.include?("::")
+    return "a name has no '='" if name.include?("=")
+    segs = name.split(%r{/|::}, -1)
+    bad = segs.find { |p| !p.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/) }
+    return "#{bad.empty? ? "an empty part" : "`#{bad}`"} is not a Ruby name (letters, digits and _, not starting with a digit)" unless bad.nil?
+    kw = segs.find { |p| RUBY_KEYWORDS.include?(p.downcase) }
+    return "`#{kw}` is a Ruby keyword" unless kw.nil?
+    cls = camelize(underscore(name))
+    return "#{cls} is a class Ruby or Rusp already has" if GEN_TAKEN_NAMES.include?(cls)
+    ""
+  end
+
+  # Stops `rusp generate KIND NAME` (and `rusp destroy`) on a NAME that
+  # cannot be one, before anything is written: what is wrong, and the
+  # command's form.
+  #: (String, String, String) -> void
+  def self.gen_check_name!(verb, kind, name)
+    why = gen_name_problem(name)
+    return if why.empty?
+    die("#{verb} #{kind}: `#{name}` is not a valid name: #{why}\n" \
+        "  rusp #{verb} #{kind} #{verb == "destroy" ? GEN_EXAMPLES.fetch(kind, "Name").split.first : GEN_EXAMPLES.fetch(kind, "Name")}")
+  end
+
   # ---- dispatch ------------------------------------------------------------------
 
   # The commands main has no arm for; false for a name nobody knows.
@@ -144,6 +196,8 @@ module RuspCLI
   $rusp_gen_skip = [""].first(0)     # path prefixes write leaves alone (rusp new --skip-*, rusp generate --skip-*)
   $rusp_gen_skip_routes = false
   $rusp_gen_force = false
+  $rusp_gen_keep = false              # rusp generate --skip: a file that exists with other content is kept, quietly
+  $rusp_gen_conflicts = [""].first(0) # ...without it: the files kept, which fail the command (gen_conflicts_report)
   $rusp_gen_no_model = false
   $rusp_gen_parent = ""
   $rusp_new_skip_js = false
@@ -314,10 +368,11 @@ module RuspCLI
       when "-p", "--pretend"
         say "rusp generate: --pretend is not supported; nothing was generated (rusp destroy KIND NAME undoes a generator)"
         exit(0)
-      when "-s", "--skip", "-q", "--quiet", "--skip-collision-check", "--skip-helper", "--no-helper", "--skip-assets", "--no-assets",
+      when "-s", "--skip" then $rusp_gen_keep = true
+      when "-q", "--quiet", "--skip-collision-check", "--skip-helper", "--no-helper", "--skip-assets", "--no-assets",
            "--skip-jbuilder", "--no-jbuilder", "--skip-namespace", "--skip-resource-route", "--skip-stylesheets", "--no-stylesheets",
            "--skip-javascripts", "--no-javascripts", "--skip-timestamps", "--no-skip-routes"
-        # write never overwrites (-s is the default); Rusp's generators write no helpers, assets or jbuilder files
+        # Rusp's generators write no helpers, assets or jbuilder files
         nil
       else
         die("rusp generate: unknown option #{a} (rusp generate --help)")
@@ -564,7 +619,7 @@ module RuspCLI
   # (or -P FILE). `kill <pid>` stops it and the app.
   #: (Array[String]) -> void
   def self.server_daemon(args)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     pidfile = $rusp_server_pidfile.empty? ? "tmp/pids/server.pid" : $rusp_server_pidfile
     if File.exist?(pidfile)
       old = File.read(pidfile).strip.to_i
@@ -775,7 +830,7 @@ module RuspCLI
       to = args[i + 1].to_s if a == "--to"
     end
     die("usage: rusp db:system:change --to=postgresql|mysql|sqlite3") if to.empty?
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     to = "mysql" if to.start_with?("mariadb")
     family = %w[sqlite sqlite3].include?(to) ? "sqlite3" : db_adapter_family(to)
     die("rusp db:system:change: --to=#{to}: postgresql, mysql or sqlite3") if family == "sqlite3" && !%w[sqlite sqlite3].include?(to)
@@ -1082,7 +1137,7 @@ module RuspCLI
   # pass them, then the routes.
   #: () -> void
   def self.cmd_middleware
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     found = [["", ""]].first(0)
     ([app_config_file] + Dir.glob("config/initializers/*.rb").sort).each do |f|
       next unless File.exist?(f)
@@ -1102,7 +1157,7 @@ module RuspCLI
   # loads them (after config/application.rb).
   #: () -> void
   def self.cmd_initializers
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     say app_config_file
     Dir.glob("config/environments/*.rb").sort.each { |f| say "#{f}   # when RUSP_ENV=#{File.basename(f, ".rb")}" }
     Dir.glob("config/initializers/*.rb").sort.each { |f| say f }

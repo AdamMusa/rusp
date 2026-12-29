@@ -187,6 +187,44 @@ class CryptoTest < Rusp::TestCase
     assert_equal "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=", Digest::SHA1.base64digest("dGhlIHNhbXBsZSBub25jZQ==258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
   end
 
+  # CRuby's digest API (lib/rusp/stdlib/digest.rb): instances hashed in
+  # pieces across block boundaries, each dup with its own state, SHA2, the
+  # class tree a gem's code checks.
+  def test_digest_instances_match_the_one_shot_digests
+    msg = "The quick brown fox jumps over the lazy dog, " * 7
+    [Digest::SHA1, Digest::SHA256, Digest::SHA384, Digest::SHA512, Digest::MD5].each do |k|
+      d = k.new
+      i = 0
+      [1, 63, 2, 130, 7, 1000].each do |n|
+        d << msg.byteslice(i, n).to_s
+        i += n
+      end
+      assert_equal k.hexdigest(msg), d.hexdigest
+      assert_equal k.digest(msg), d.digest
+      assert_equal k.hexdigest(""), k.new.hexdigest
+    end
+    d = Digest::SHA256.new.update("ab")
+    e = d.dup
+    e.update("c")
+    assert_equal Digest::SHA256.hexdigest("ab"), d.hexdigest
+    assert_equal Digest::SHA256.hexdigest("abc"), e.hexdigest
+    assert_equal Digest::SHA256.hexdigest("abc"), d.reset.update("abc").to_s
+    assert_equal Digest::SHA256.digest("xyz"), Digest::SHA256.new.digest("xyz")
+    assert_equal 48, Digest::SHA384.new.digest_length
+    assert_equal 128, Digest::SHA512.new.block_length
+    assert_equal Digest::SHA512.hexdigest("abc"), Digest::SHA2.new(512).hexdigest("abc")
+    assert_equal Digest::SHA256.hexdigest("abc"), Digest::SHA2.new.update("a").update("bc").hexdigest
+    assert Digest::SHA256.new.is_a?(Digest::Base)
+    assert Digest::MD5.new.is_a?(Digest::Instance)
+    assert_equal "01ff", Digest.hexencode("\x01\xff".b)
+  end
+
+  # securerandom's names a gem calls (lib/rusp/stdlib/securerandom.rb).
+  def test_securerandom_as_gems_call_it
+    assert_match(/\A\h{8}-\h{4}-7\h{3}-[89ab]\h{3}-\h{12}\z/, SecureRandom.uuid_v7)
+    assert_equal 5, SecureRandom.bytes(5).bytesize
+  end
+
   def test_hmac_and_hkdf_vectors
     # RFC 4231 test case 2
     assert_equal "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843",

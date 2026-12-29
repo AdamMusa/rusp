@@ -26,7 +26,9 @@ module RuspCLI
     [/\bPathname\b/, "pathname"], [/\bBigDecimal\b|\.to_d\b/, "bigdecimal"], [/\bBenchmark\./, "benchmark"],
     [/\bForwardable\b|\bdef_delegators?\b/, "forwardable"], [/\bSingleton\b/, "singleton"],
     [/\b(Simple)?Delegator\b/, "delegate"], [/\bTempfile\b/, "tempfile"], [/\bFileUtils\b/, "fileutils"],
-    [/\bTimeout\./, "timeout"], [/\bIPAddr\b/, "ipaddr"], [/\bCSV\b/, "csv"], [/\bStringScanner\b/, "strscan"]
+    [/\bTimeout\./, "timeout"], [/\bIPAddr\b/, "ipaddr"], [/\bCSV\b/, "csv"], [/\bStringScanner\b/, "strscan"],
+    # (Rusp's own, lib/rusp/stdlib: Digest's instances and Digest::SHA2 beyond the one-shot class methods)
+    [/\bDigest::SHA2\b/, "digest/sha2"], [/\bDigest::\w+\.(new|file)\b|\bDigest::(Class|Base|Instance)\b|\bDigest\.hexencode\b/, "digest"]
   ]
 
   # The `require` lines for the standard-library classes the app's code

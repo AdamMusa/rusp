@@ -169,10 +169,10 @@ module RuspCLI
   # Answers false when it cannot be had (said why).
   #: (String) -> bool
   def self.need_sqlite(why)
+    return true if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) # (before the installer is loaded: a third of a second)
     src = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
     tc = toolchain
     return true unless tc
-    return true if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a"))
     setup = toolchain_installer::Setup
     begin
       key, asset = tc.sqlite(toolchain_installer.platform)

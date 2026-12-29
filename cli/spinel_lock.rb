@@ -335,7 +335,7 @@ module RuspCLI
   # and runs its tests with it. Any failure puts the old lock back.
   #: (Array[String]) -> void
   def self.spinel_update_command(args)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     rev = args[0].to_s
     rev = pinned_spinel if rev.empty?
     die("usage: rusp spinel:update [REVISION]  (a commit hash, 7 to 40 hex digits)") unless rev.match?(/\A[0-9a-f]{7,40}\z/)

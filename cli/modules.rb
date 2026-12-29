@@ -434,7 +434,7 @@ module RuspCLI
   # build. Without --password a password is asked for (twice, not echoed).
   #: (Array[String]) -> void
   def self.admin_create(args)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     die("rusp admin:create: the routes do not mount Rusp::Admin") unless tool_mounted?("admin")
     email = ""
     password = ENV["RUSP_ADMIN_CREATE_PASSWORD"].to_s

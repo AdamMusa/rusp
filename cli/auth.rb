@@ -32,7 +32,7 @@ module RuspCLI
                 "  post \"/magic_links/:token\", to: \"magic_links#consume\"\n"
 
   def self.gen_authentication
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     if File.exist?("app/models/user.rb")
       say "        skip  app/models/user.rb (exists: it needs email, password_digest, email_confirmed_at,\n" \
           "              otp_secret, otp_required, otp_last_step, otp_recovery_codes and magic_link_nonce columns;\n" \
@@ -810,7 +810,7 @@ module RuspCLI
 
   # rusp generate oauth github [google gitlab microsoft NAME...]
   def self.gen_oauth(providers)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     die("run `rusp generate authentication` first (oauth signs users in through it)") unless File.exist?("app/controllers/concerns/authentication.rb")
     die("usage: rusp generate oauth PROVIDER... (github google gitlab microsoft, or any name)") if providers.empty?
     unless File.exist?("app/models/identity.rb")

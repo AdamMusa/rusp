@@ -130,8 +130,14 @@ def app
   $rusp_console_app ||= Rusp::ConsoleSession.new
 end
 
-# Writes the sources again and restarts the console on them.
+# Writes the sources again and restarts the console on them, with the
+# environment `rusp console` changed for this process put back
+# (RUSP_CONSOLE_ENV: GEM_HOME, GEM_PATH, IRB_COMPLETOR).
 def reload!
   puts "Reloading..."
+  ENV["RUSP_CONSOLE_ENV"].to_s.split("\u0001").each do |kv|
+    k, v = kv.split("=", 2)
+    v.nil? ? ENV.delete(k) : ENV[k] = v
+  end
   exec(*ENV["RUSP_CONSOLE_ARGV"].to_s.split("\u0001"))
 end
