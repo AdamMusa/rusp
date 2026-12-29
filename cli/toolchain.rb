@@ -11,6 +11,8 @@
 #                           PostgreSQL or MySQL only, which links Rusp's
 #                           stand-in instead (vendor/sqlite/stub.c)
 #   the SQLite source       only where no prebuilt SQLite fits this machine
+#   rusp-lsp (prebuilt)     rusp lsp, the editor's language server (never
+#                           compiled on a user's machine: a clone compiles it)
 #   rusp_pg / rusp_mysql    the adapter gem the app's database needs, from
 #                           RubyGems, when it is not installed yet
 #
@@ -313,12 +315,16 @@ module RuspCLI
   end
 
   # `rusp check --fix [--all]`'s downloads, before its checks: in an app,
-  # what the app needs (Spinel, then SQLite or its adapter gems); outside
-  # one, Spinel; with all, every piece and adapter gem.
+  # what the app needs (Spinel, then SQLite or its adapter gems, and the
+  # language server when its Gemfile has rusp_lsp); outside one, Spinel;
+  # with all, every piece and adapter gem.
   #: (bool) -> void
   def self.toolchain_fix(all)
     in_app = File.exist?("config/routes.rb")
     need_spinel(all ? "rusp check --fix --all" : "rusp check --fix")
+    if toolchain && (all || (in_app && gems_gemfile_names(Dir.pwd).include?("rusp_lsp")))
+      need_lsp(all ? "rusp check --fix --all" : "the Gemfile's rusp_lsp (the editor's language server)")
+    end
     fams = all ? ["sqlite3", "postgresql", "mysql2"] : (in_app ? app_db_families : [""].first(0))
     why = all ? "rusp check --fix --all" : "the app's database is #{fams.map { |f| { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[f] }.join(" and ")}"
     die("could not install what the app's database needs (see above)") unless need_database(fams, why)

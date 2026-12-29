@@ -3,17 +3,20 @@
 # its cache and runs it; editors start it with `rusp lsp` and talk LSP over
 # stdin/stdout.
 #
-#   rusp-lsp [--cli RUSP] [--spinel SPINEL] [--home RUSP_HOME] [--version V]
+#   rusp-lsp [--cli RUSP] [--spinel SPINEL] [--home RUSP_HOME] [--version V] [--cache DIR]
 #   rusp-lsp --check DIR [--time] [--errors | --warnings]
 #                                   every file's diagnostics, as rusp lsp
 #                                   sends them, one per line; exit 1 on errors
 #                                   (--errors: the errors only; --warnings: errors
 #                                   and warnings, as `rusp server` shows them at
 #                                   boot and on each reload)
+# --cache DIR: where the server keeps what it read of Rusp's own sources
+# (rusp-api.txt), so the next start reads that instead.
 # (Rusp's lib/ is on the require path: `spinel lsp.rb -I <rusp>/lib`.)
 unless defined?(RUSP_LSP_INTERPRETED)
   require "rusp/server/native"
   require "rusp/support/json"
+  require_relative "../../cli/stubs" # what the quick fixes create: what `rusp generate` writes
 end
 require_relative "lsp/text"
 require_relative "lsp/outline"
@@ -39,8 +42,8 @@ module RuspLsp
   end
 
   # `--check DIR`: the pure checks over every file of the app at DIR.
-  #: (String, String, bool, Integer) -> Integer
-  def self.check_command(dir, home, time, worst)
+  #: (String, String, bool, Integer, String) -> Integer
+  def self.check_command(dir, home, time, worst, cache)
     root = Server.app_root(File.expand_path(dir))
     if root.empty?
       STDERR.puts "rusp lsp --check: no Rusp app at #{dir} (no config/routes.rb or app.rb)"
@@ -49,6 +52,7 @@ module RuspLsp
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     c0 = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
     index = AppIndex.new(root, home)
+    index.rusp_cache = cache
     index.load_all
     t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     c1 = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
@@ -96,6 +100,7 @@ module RuspLsp
     spinel = "spinel"
     home = File.expand_path("../..", __dir__)
     check = ""
+    cache = ""
     time = false
     worst = Diag::HINT
     i = 0
@@ -107,15 +112,16 @@ module RuspLsp
       when "--home" then home = argv[i += 1].to_s
       when "--version" then VERSION_BOX[0] = argv[i += 1].to_s
       when "--check" then check = argv[i += 1].to_s
+      when "--cache" then cache = argv[i += 1].to_s
       when "--time" then time = true
       when "--errors" then worst = Diag::ERROR
       when "--warnings" then worst = Diag::WARNING
       end
       i += 1
     end
-    exit(check_command(check, home, time, worst)) unless check.empty?
+    exit(check_command(check, home, time, worst, cache)) unless check.empty?
     STDOUT.sync = true
-    Server.new(cli, spinel, home).run
+    Server.new(cli, spinel, home, cache).run
   end
 end
 

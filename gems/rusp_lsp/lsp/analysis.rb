@@ -46,6 +46,8 @@ module RuspLsp
       @debounce = (ENV["RUSP_LSP_DEBOUNCE_MS"] || "400").to_i / 1000.0
       @has_lint = false
       @has_check = false
+      @want_probe = false
+      @check_all = false
       @has_rsync = File.exist?("/usr/bin/rsync") || File.exist?("/bin/rsync") || File.exist?("/usr/local/bin/rsync")
       @generation = 0
       @last_ms = 0
@@ -80,20 +82,12 @@ module RuspLsp
       @last_ms
     end
 
-    # Which rusp commands this installation has (`rusp help lint` / `rusp help check`).
+    # Which rusp commands this installation has (`rusp help lint` / `rusp
+    # help check`): asked in the background, as the first steps of the
+    # startup analysis, so the server answers the editor meanwhile.
     #: () -> void
     def probe_commands
-      @has_lint = help_mentions("lint")
-      @has_check = help_mentions("check")
-    end
-
-    #: (String) -> bool
-    def help_mentions(cmd)
-      return false unless File.exist?(@cli)
-      out = IO.popen([@cli, "help", cmd], err: [:child, :out]) { |io| io.read }.to_s
-      out.include?("rusp #{cmd} [")
-    rescue StandardError
-      false
+      @want_probe = File.exist?(@cli)
     end
 
     #: () -> bool
@@ -121,6 +115,7 @@ module RuspLsp
     #: () -> void
     def request_all
       @want_check = @has_check
+      @check_all = true
       cancel
       @deadline = now + 0.05
     end
@@ -149,6 +144,7 @@ module RuspLsp
         nil
       end
       @log << "cancelled #{@step}"
+      @want_probe = true if @step.start_with?("probe_") || @steps.include?("probe_check")
       @pid = 0
       @step = ""
       @steps.clear
@@ -171,6 +167,10 @@ module RuspLsp
       elsif @deadline >= 0 && now >= @deadline
         @deadline = -1.0
         @steps.clear
+        if @want_probe
+          @want_probe = false
+          @steps << "probe_lint" << "probe_check"
+        end
         if @enabled && File.exist?(@spinel)
           @steps << "copy" << "build" << "spinel"
         end
@@ -228,6 +228,8 @@ module RuspLsp
       when "check"
         @want_check = false
         @pid = Process.spawn(@cli, "check", "--json", chdir: @root, out: log, err: File.join(File.dirname(@shadow), "check.err"))
+      when "probe_lint", "probe_check"
+        @pid = Process.spawn(@cli, "help", step.delete_prefix("probe_"), chdir: @root, out: log, err: [:child, :out])
       else
         return false
       end
@@ -272,6 +274,17 @@ module RuspLsp
       when "check"
         read_check(out)
         true
+      when "probe_lint"
+        @has_lint = out.include?("rusp lint [")
+        false
+      when "probe_check"
+        @has_check = out.include?("rusp check [")
+        if @has_check && @check_all
+          @want_check = true
+          @steps << "check" unless @steps.include?("check")
+        end
+        @check_all = false
+        false
       else
         false
       end

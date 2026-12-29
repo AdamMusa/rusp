@@ -5,7 +5,7 @@
 # platform, and records them in toolchain.json. Publishes nothing: it
 # prints the `gh release` commands for you to run.
 #
-#   ruby script/release_toolchain.rb --spinel DIR [--out pkg] [--base-url URL] [--no-spinel] [--no-sqlite]
+#   ruby script/release_toolchain.rb --spinel DIR [--out pkg] [--base-url URL] [--no-spinel] [--no-sqlite] [--no-lsp]
 #
 #   --spinel DIR    a Spinel checkout of SPINEL_VERSION's repository, built at its
 #                   revision, with Fluxpinel (make deps && make && make fluxpinel)
@@ -14,7 +14,7 @@
 #                   version's GitHub release)
 #   --toolchain F   the toolchain.json to merge into and rewrite (default
 #                   installer/toolchain.json, the one the gem ships)
-#   --no-spinel, --no-sqlite
+#   --no-spinel, --no-sqlite, --no-lsp
 #                   leave that asset out (another machine builds it)
 #   --sqlite-source only the SQLite source asset (platform-independent: the
 #                   release job builds it once; no --spinel needed)
@@ -39,6 +39,9 @@
 #                                           script/release_build.sh: Fluxpinel links libffi, OpenSSL and
 #                                           libcrypt statically, and nothing needs more than glibc 2.28
 #                                           or macOS 12 (script/release_audit.rb)
+#   rusp-lsp-<version>-<platform>.tar.gz    rusp-lsp, the language server (gems/rusp_lsp/lsp.rb), compiled by
+#                                           that Spinel: `rusp lsp` downloads it, and never compiles it on a
+#                                           user's machine
 # toolchain.json keeps the other platforms' entries, so each platform's
 # machine adds its own; commit it before `gem build`, which ships it.
 require "digest"
@@ -63,14 +66,14 @@ args = ARGV.dup
 until args.empty?
   a = args.shift
   case a
-  when "--no-spinel", "--no-sqlite", "--sqlite-source" then opts[a.delete_prefix("--")] = true
+  when "--no-spinel", "--no-sqlite", "--no-lsp", "--sqlite-source" then opts[a.delete_prefix("--")] = true
   when "--spinel", "--out", "--base-url", "--toolchain", "--sign" then opts[a.delete_prefix("--")] = args.shift.to_s
-  else abort "usage: ruby script/release_toolchain.rb --spinel DIR [--out DIR] [--base-url URL] [--toolchain FILE] [--no-spinel] [--no-sqlite] | --sqlite-source"
+  else abort "usage: ruby script/release_toolchain.rb --spinel DIR [--out DIR] [--base-url URL] [--toolchain FILE] [--no-spinel] [--no-sqlite] [--no-lsp] | --sqlite-source"
   end
 end
 ReleaseChecks.spinel_pin!(ROOT, VERSION, "release_toolchain")
 if opts["sqlite-source"]
-  opts["no-spinel"] = opts["no-sqlite"] = true
+  opts["no-spinel"] = opts["no-sqlite"] = opts["no-lsp"] = true
   PLATFORM = "source"
 else
   PLATFORM = RuspInstaller.platform
@@ -83,7 +86,7 @@ def exe(name) = WINDOWS ? "#{name}.exe" : name
 OUT = File.expand_path(opts["out"])
 FileUtils.mkdir_p(OUT)
 spinel_dir = opts["spinel"].to_s.empty? ? "" : File.expand_path(opts["spinel"])
-need_spinel = !opts["no-spinel"]
+need_spinel = !opts["no-spinel"] || !opts["no-lsp"]
 if need_spinel
   # (Windows: spinel.exe, or the copy MSYS2's `ln -s` makes, spinel)
   spinel_bin = [exe("spinel"), "spinel"].map { |n| File.join(spinel_dir, n) }.find { |f| File.file?(f) }
@@ -205,6 +208,23 @@ unless opts["no-spinel"]
   puts "built      #{sp} (#{keep.size} files)"
 end
 
+# The language server, compiled by that Spinel as `rusp lsp` would compile
+# it in a checkout (gems/rusp_lsp/lsp.rb with Rusp's lib/ on the path), then
+# started once with --version to check it runs.
+unless opts["no-lsp"]
+  Dir.mktmpdir("rusp-lsp") do |dir|
+    bin = File.join(dir, exe("rusp-lsp"))
+    out, st = Open3.capture2e(spinel_bin, File.join(ROOT, "gems/rusp_lsp/lsp.rb"), "-I", File.join(ROOT, "lib"), "-o", bin)
+    FileUtils.mv("#{bin}.exe", bin) if WINDOWS && !File.file?(bin) && File.file?("#{bin}.exe") # (a compiler that adds .exe itself)
+    abort "release_toolchain: compiling rusp-lsp failed:\n#{out}" unless st.success? && File.file?(bin)
+    probe, pst = Open3.capture2e(bin, "--home", ROOT, "--check", File.join(ROOT, "examples/blog"), "--errors")
+    abort "release_toolchain: rusp-lsp does not run:\n#{probe}" unless pst.success?
+    lsp = tarball(File.join(OUT, "rusp-lsp-#{VERSION}-#{PLATFORM}.tar.gz"), [[exe("rusp-lsp"), bin]])
+    built << ["lsp", PLATFORM, record(lsp)]
+    puts "built      #{lsp}"
+  end
+end
+
 # toolchain.json: this platform's entries replaced, the others kept
 path = File.expand_path(opts["toolchain"])
 tc = File.exist?(path) ? JSON.parse(File.read(path)) : {}
@@ -222,6 +242,7 @@ built.each do |kind, plat, rec, key|
   rec["url"] = "#{opts["base-url"].chomp("/")}/#{rec["name"]}"
   case kind
   when "spinel" then ((tc["assets"]["spinel"] ||= {})[REV] ||= {})[plat] = rec
+  when "lsp" then (tc["assets"]["lsp"] ||= {})[plat] = rec
   when "sqlite"
     s = tc["assets"]["sqlite"] ||= {}
     s.clear unless s["key"] == key # another vendor/sqlite: the other platforms' builds no longer match

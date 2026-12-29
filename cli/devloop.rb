@@ -267,20 +267,24 @@ module RuspCLI
   # ---- the checks: undefined methods and constants, wrong arity... --------------
 
   # The command that runs the language server's checks on the app (errors
-  # only): its compiled binary when `rusp lsp` built it for this version,
-  # else its sources on Ruby; [] when neither is there.
+  # only): its binary when `rusp lsp` installed it for this version (the
+  # release's download, or a clone's compile), else its sources on Ruby;
+  # [] when neither is there.
   #: () -> Array[String]
   def self.dev_check_command
+    return [""].first(0) if ENV["RUSP_DEV_CHECK"].to_s == "0"
+    got = lsp_installed
+    return [got, "--check", Dir.pwd, "--warnings", "--home", RUSP_HOME, "--cache", File.join(RUSP_CACHE_DIR, "lsp")] unless got.empty?
     dir = lsp_gem_dir
-    return [""].first(0) if dir.empty? || ENV["RUSP_DEV_CHECK"].to_s == "0"
+    return [""].first(0) if dir.empty?
     bin = File.join(RUSP_CACHE_DIR, "lsp", "rusp-lsp")
     stamp = bin + ".stamp"
     if File.exist?(bin) && File.exist?(stamp) && File.read(stamp) == lsp_stamp(dir)
-      return [bin, "--check", Dir.pwd, "--warnings", "--home", RUSP_HOME]
+      return [bin, "--check", Dir.pwd, "--warnings", "--home", RUSP_HOME, "--cache", File.join(RUSP_CACHE_DIR, "lsp")]
     end
     return [""].first(0) unless command_exists?("ruby")
-    ["ruby", "-E", "UTF-8:UTF-8", "-e", "RUSP_LSP_INTERPRETED = true; load ARGV.shift", File.join(dir, "lsp.rb"),
-     "--check", Dir.pwd, "--warnings", "--home", RUSP_HOME]
+    ["ruby", "-E", "UTF-8:UTF-8", "-r", File.join(RUSP_HOME, "cli/stubs"), "-e", "RUSP_LSP_INTERPRETED = true; load ARGV.shift", File.join(dir, "lsp.rb"),
+     "--check", Dir.pwd, "--warnings", "--home", RUSP_HOME, "--cache", File.join(RUSP_CACHE_DIR, "lsp")]
   end
 
   # Starts the checks in the background (one at a time: a newer change

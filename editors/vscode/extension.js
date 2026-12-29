@@ -85,14 +85,31 @@ async function activate(context) {
   }));
   client = new LanguageClient("rusp", "Rusp", { run, debug: run }, clientOptions);
   output.appendLine(`starting ${cmd} lsp in ${folder || "(no folder)"}`);
+  // A start that takes more than a moment (the first one downloads the
+  // server, once per Rusp version) shows a progress notification until the
+  // server answers; what rusp lsp says meanwhile is in the Output panel.
+  const starting = client.start();
+  const slow = setTimeout(() => {
+    vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: "Rusp: starting the language server", cancellable: false },
+      (progress) => {
+        progress.report({ message: "the first start installs it, once per Rusp version (Output panel, Rusp)" });
+        return starting.catch(() => undefined);
+      }
+    );
+  }, 800);
   try {
-    await client.start();
+    await starting;
   } catch (e) {
-    const msg = `Rusp: could not start \`${cmd} lsp\` (${e && e.message ? e.message : e}). ` +
-      "Set rusp.path to the rusp command (or open the app's folder: its bin/rusp is used), and check the Output panel, Rusp.";
-    vscode.window.showErrorMessage(msg, "Open Settings").then((pick) => {
-      if (pick) vscode.commands.executeCommand("workbench.action.openSettings", "rusp.path");
+    const why = e && e.message ? e.message : String(e);
+    const msg = `Rusp: the language server did not start: \`${cmd} lsp\` failed (${why}). ` +
+      "The Output panel (Rusp) shows what it said. Set rusp.path to the rusp command, or open the app's folder (its bin/rusp is used).";
+    vscode.window.showErrorMessage(msg, "Show Output", "Open Settings").then((pick) => {
+      if (pick === "Show Output") output.show(true);
+      if (pick === "Open Settings") vscode.commands.executeCommand("workbench.action.openSettings", "rusp.path");
     });
+  } finally {
+    clearTimeout(slow);
   }
   context.subscriptions.push({ dispose: () => client && client.stop() });
 }

@@ -8,6 +8,12 @@
   "license": "MIT",
   "engines": { "vscode": "^1.82.0" },
   "categories": ["Programming Languages", "Linters"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Rusp runs the app's bin/rusp lsp, so it needs a trusted folder."
+    }
+  },
   "main": "./extension.js",
   "activationEvents": [
     "workspaceContains:config/routes.rb",

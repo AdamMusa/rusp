@@ -20,6 +20,7 @@ if ENV["RUSP_HOME"].to_s.empty?
 else
   require_relative "portable_config"
 end
+require_relative "lsp_launch" # `rusp lsp` from an editor: the recorded server, exec'd before the rest loads
 # Every file the command reads (the app's sources, templates, config) is
 # UTF-8, whatever the locale says: under LANG=C (CI, a bare shell, cron) Ruby
 # would read them as US-ASCII, and a non-ASCII character would stop a regexp.
@@ -83,6 +84,7 @@ require_relative "host" # Rusp::Digest, Base64, SecureRandom, Crypto on Ruby's s
 require_relative "../lib/rusp/crypto/credentials"
 require_relative "../lib/rusp/telemetry/events"
 require_relative "../lib/rusp/support/error_pages" # public/404.html and the rest (rusp new, rusp check --fix)
+require_relative "stubs" # what a new controller, view and route say (rusp generate, and rusp lsp's quick fixes)
 require_relative "ui" # how every command prints: status lines, colour, errors
 require_relative "devloop" # rusp server: the browser's error page and live reload, the checks on each change
 
@@ -4947,11 +4949,10 @@ module RuspCLI
   def self.gen_controller(name, actions)
     plural = underscore(name)
     cls = camelize(plural) + "Controller"
-    body = actions.map { |a| "  def #{a}\n  end\n" }.join("\n")
-    write("app/controllers/#{plural}_controller.rb", "class #{cls} < ApplicationController\n#{body}end\n")
+    write("app/controllers/#{plural}_controller.rb", RuspStubs.controller(cls, actions))
     actions.each do |a|
-      write("app/views/#{plural}/#{a}.html.erb", "<h1>#{camelize(plural)}##{a}</h1>\n<p>Find me in app/views/#{plural}/#{a}.html.erb</p>\n")
-      add_route("  get \"/#{plural}/#{a}\", to: \"#{plural}##{a}\"\n")
+      write("app/views/#{plural}/#{a}.html.erb", RuspStubs.view("app/views/#{plural}/#{a}.html.erb"))
+      add_route(RuspStubs.route(plural, a))
     end
     tests = actions.map { |a| "  def test_#{a}\n    get \"/#{plural}/#{a}\"\n    assert_response :success\n  end\n" }.join("\n")
     write("test/controllers/#{plural}_controller_test.rb", "class #{cls}Test < Rusp::IntegrationTest\n#{tests}end\n")
@@ -7112,9 +7113,11 @@ module RuspCLI
              "speak LSP over stdin/stdout. Diagnostics while you type (views, partials,\n" \
              "layouts, routes and route helpers, columns, models, callbacks, locale keys,\n" \
              "instance variables in views, unknown helpers), Spinel's analysis on save,\n" \
-             "completion, go to definition, hover and document symbols. Compiled with Spinel\n" \
-             "into the cache on first use. --build only compiles it; --check DIR prints the\n" \
-             "diagnostics of every file of the app at DIR (exit 1 on errors). See docs/tooling.md.",
+             "completion, go to definition, hover and document symbols. A release downloads\n" \
+             "the prebuilt server on first use (sha256-checked, once per version; rusp check\n" \
+             "--fix and bin/setup install it ahead); a clone of Rusp compiles it with Spinel.\n" \
+             "--build only installs it; --check DIR prints the diagnostics of every file of\n" \
+             "the app at DIR (exit 1 on errors). See docs/tooling.md.",
     "credentials:edit" => "rusp credentials:edit [-e ENV]\n\nDecrypts config/credentials.yml.enc into $VISUAL (else $EDITOR) and encrypts it\nagain when the editor exits. Creates the file and config/master.key on first use\n(the key goes in .gitignore). -e ENV (--environment): config/credentials/ENV.yml.enc\nwith config/credentials/ENV.key, which the app reads instead in ENV.\nRUSP_MASTER_KEY or RAILS_MASTER_KEY overrides any key file. The files are\nAES-128-GCM, the format existing apps' credentials.yml.enc files have, so they\nopen as they are; files of earlier Rusp versions are rewritten in it (new key).\nIn the app: Rusp.credentials[:key], .dig(:aws, :key), .aws.key.\nrusp credentials:diff --enroll: git diff shows them decrypted.",
     "credentials:show" => "rusp credentials:show [-e ENV]\n\nPrints the decrypted credentials the app reads in ENV (RUSP_ENV, else development):\nconfig/credentials/ENV.yml.enc when it exists, else config/credentials.yml.enc.\nrusp credentials:fetch PATH prints one value, rusp credentials:keys lists the keys.",
     "down" => "rusp down [--retry N] [--secret S] [--message M] [--allow /prefix]...\n\nMaintenance mode: writes tmp/maintenance.json; the running app answers 503\n(public/503.html, or JSON) with Retry-After, except the health check, --allow\nprefixes and browsers that visited /<secret>. `bin/<app> down` does the same\non a server. `rusp up` (or `bin/<app> up`) ends it.",
@@ -7402,15 +7405,59 @@ module RuspCLI
     s = +"#{RUSP_VERSION} #{spinel_bin} #{File.exist?(spinel_bin) ? File.mtime(spinel_bin).to_i : 0}\n"
     files = Dir.glob(File.join(dir, "*.rb")).sort + Dir.glob(File.join(dir, "lsp/*.rb")).sort
     %w[support/json.rb view/escape.rb server/native.rb].each { |f| files << File.join(RUSP_HOME, "lib/rusp", f) }
+    files << File.join(RUSP_HOME, "cli/stubs.rb") # (the quick fixes' templates)
     files.each { |f| s << f << " " << File.size(f).to_s << " " << File.mtime(f).to_i.to_s << "\n" if File.exist?(f) }
     s
   end
 
-  # `rusp lsp [--build | --check DIR [--time]]`: compiles the server with
-  # Spinel into the cache the first time (and after an upgrade), then runs
-  # it; editors start it and speak LSP over stdin/stdout.
-  #: (Array[String]) -> void
-  def self.run_lsp(args)
+  # The language server's binary: the release's prebuilt rusp-lsp for this
+  # platform, downloaded into the cache once per version and checked against
+  # toolchain.json's sha256 (its messages on stderr: stdout may be the
+  # editor's LSP channel). Only a clone of Rusp, whose toolchain.json lists
+  # no assets, compiles it (lsp_compile). Dies when it cannot be had.
+  #: (String) -> String
+  def self.need_lsp(why)
+    tc = toolchain
+    return lsp_compile(why) unless tc
+    plat = toolchain_installer.platform
+    asset = tc.lsp(plat)
+    die("rusp lsp: this release has no prebuilt language server for #{plat.empty? ? RUBY_PLATFORM : plat}") if asset.nil?
+    have = lsp_installed
+    return have unless have.empty?
+    dest = File.join(RUSP_CACHE_DIR, "lsp", "rusp-lsp-" + asset["sha256"].to_s[0, 16])
+    bin = exe(File.join(dest, "rusp-lsp"))
+    die("rusp lsp: the language server is not installed, and RUSP_NO_DOWNLOAD=1 refuses the download (rusp check --fix --from DIR installs it)") if toolchain_offline?
+    out = $stdout
+    begin
+      $stdout = $stderr
+      got = toolchain_installer::Setup.lsp!(tc, dest, why, RUSP_VERSION, from: $rusp_toolchain_from)
+    rescue RuspInstaller::Error, SystemCallError => e
+      $stdout = out
+      die("rusp lsp: could not download the language server: #{e.message}\n#{toolchain_installer::Setup.fix_hint(e.message)}")
+    ensure
+      $stdout = out
+    end
+    die("rusp lsp: the language server did not install into #{dest}") if got.nil? || !File.file?(bin)
+    bin
+  end
+
+  # The release's language server when it is already downloaded ("" when
+  # not, or in a clone): nothing is fetched.
+  #: () -> String
+  def self.lsp_installed
+    tc = toolchain
+    return "" unless tc
+    asset = tc.lsp(toolchain_installer.platform)
+    return "" if asset.nil?
+    bin = exe(File.join(RUSP_CACHE_DIR, "lsp", "rusp-lsp-" + asset["sha256"].to_s[0, 16], "rusp-lsp"))
+    File.file?(bin) ? bin : ""
+  end
+
+  # A clone of Rusp (the framework's own development): the server compiled
+  # with Spinel from gems/rusp_lsp into the cache, again when its sources,
+  # the parts of Rusp it uses or the Spinel change.
+  #: (String) -> String
+  def self.lsp_compile(why)
     dir = lsp_gem_dir
     if dir.empty?
       die("rusp lsp is the rusp_lsp gem's: gem install rusp_lsp -v #{RUSP_VERSION} (its version is Rusp's),\n" \
@@ -7422,7 +7469,7 @@ module RuspCLI
     stamp_file = bin + ".stamp"
     stamp = lsp_stamp(dir)
     if !File.exist?(bin) || !File.exist?(stamp_file) || File.read(stamp_file) != stamp
-      STDERR.puts "rusp lsp: compiling the language server with Spinel (once per version) -> #{bin}"
+      STDERR.puts "rusp lsp: compiling the language server with Spinel (a clone of Rusp; #{why}) -> #{bin}"
       File.delete(bin) if File.exist?(bin) # a fresh file: macOS can SIGKILL a binary overwritten in place
       # (Spinel's output goes to stderr: stdout is the editor's LSP channel)
       log = bin + ".log"
@@ -7432,11 +7479,27 @@ module RuspCLI
       die("rusp lsp: the language server did not compile (above)") unless File.exist?(bin)
       File.write(stamp_file, stamp)
     end
+    bin
+  end
+
+  # `rusp lsp [--build | --check DIR [--time]]`: the server (need_lsp), run;
+  # editors start it and speak LSP over stdin/stdout. --build installs it
+  # and prints its path (bin/setup: in an app whose Gemfile has no
+  # rusp_lsp, nothing).
+  #: (Array[String]) -> void
+  def self.run_lsp(args)
     if args.include?("--build")
-      say bin
+      if File.exist?("Gemfile") && File.exist?("config/routes.rb") && !gems_gemfile_names(Dir.pwd).include?("rusp_lsp")
+        say "rusp lsp: the Gemfile has no rusp_lsp: nothing to install"
+        return
+      end
+      say need_lsp("rusp lsp --build")
       return
     end
-    exec(bin, "--cli", RUSP_CLI, "--spinel", spinel_bin, "--home", RUSP_HOME, "--version", RUSP_VERSION, *args)
+    bin = need_lsp("the editor's language server")
+    run = [bin, "--cli", RUSP_CLI, "--spinel", spinel_bin, "--home", RUSP_HOME, "--version", RUSP_VERSION, "--cache", File.join(RUSP_CACHE_DIR, "lsp")]
+    RuspLspLaunch.record(run) if toolchain # (a release's server: the next start execs it at once, cli/lsp_launch.rb)
+    exec(*run, *args)
   end
 
   # `rusp server`'s children: the app (its process group is the

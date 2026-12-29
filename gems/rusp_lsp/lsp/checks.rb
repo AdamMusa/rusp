@@ -2,6 +2,59 @@
 # names a view, a route, a column, a model, a method, a layout or a locale
 # key that the app doesn't have. Pure and fast: they run on every keystroke.
 module RuspLsp
+  # One edit of a quick fix: text in place of a range of a file (file "":
+  # the diagnostic's own; an empty range inserts).
+  class FixEdit
+    attr_accessor :file #: String
+    attr_accessor :line #: Integer
+    attr_accessor :col #: Integer
+    attr_accessor :end_line #: Integer
+    attr_accessor :end_col #: Integer
+    attr_accessor :text #: String
+
+    #: (String, Integer, Integer, Integer, Integer, String) -> void
+    def initialize(file, line, col, end_line, end_col, text)
+      @file = file
+      @line = line
+      @col = col
+      @end_line = end_line
+      @end_col = end_col
+      @text = text
+    end
+  end
+
+  # A quick fix: a file it creates (with its text), and edits.
+  class Fix
+    attr_accessor :title #: String
+    attr_accessor :create_file #: String
+    attr_accessor :create_text #: String
+    attr_accessor :edits #: Array[FixEdit]
+
+    #: (String) -> void
+    def initialize(title)
+      @title = title
+      @create_file = ""
+      @create_text = ""
+      @edits = [FixEdit.new("", 0, 0, 0, 0, "")]
+      @edits.pop
+    end
+
+    # A file to create, with its text.
+    #: (String, String) -> Fix
+    def creating(file, text)
+      @create_file = file
+      @create_text = text
+      self
+    end
+
+    # An edit (file "": the diagnostic's own).
+    #: (String, Integer, Integer, Integer, Integer, String) -> Fix
+    def editing(file, line, col, end_line, end_col, text)
+      @edits << FixEdit.new(file, line, col, end_line, end_col, text)
+      self
+    end
+  end
+
   class Diag
     attr_accessor :line #: Integer
     attr_accessor :col #: Integer
@@ -19,6 +72,7 @@ module RuspLsp
     attr_accessor :fix_edit_line #: Integer
     attr_accessor :fix_edit_text #: String
     attr_accessor :tags #: Array[Integer]
+    attr_accessor :fixes #: Array[Fix]
 
     ERROR = 1
     WARNING = 2
@@ -47,6 +101,23 @@ module RuspLsp
       @fix_edit_text = ""
       @tags = [0]
       @tags.pop
+      @fixes = [Fix.new("")]
+      @fixes.pop
+    end
+
+    # The quick fix (it replaces the one set before; `also` adds others).
+    #: (Fix) -> Diag
+    def fix(f)
+      @fixes.clear
+      @fixes << f
+      self
+    end
+
+    # Another quick fix, offered after the first.
+    #: (Fix) -> Diag
+    def also(f)
+      @fixes << f
+      self
     end
 
     # A file to create with this text (a view from the generator's template).
@@ -55,7 +126,7 @@ module RuspLsp
       @fix_title = title
       @fix_file = file
       @fix_file_text = text
-      self
+      fix(Fix.new(title).creating(file, text))
     end
 
     # Text to insert at the start of a line of another file (an action stub).
@@ -65,7 +136,7 @@ module RuspLsp
       @fix_edit_file = file
       @fix_edit_line = line
       @fix_edit_text = text
-      self
+      fix(Fix.new(title).editing(file, line, 0, line, 0, text))
     end
 
     #: (Integer) -> Diag
@@ -79,7 +150,7 @@ module RuspLsp
     def replace_with(title, text)
       @fix_title = title
       @fix_text = text
-      self
+      fix(Fix.new(title).editing("", @line, @col, @end_line, @end_col, text))
     end
 
     # A file to create (a missing view, partial or layout).
@@ -87,7 +158,7 @@ module RuspLsp
     def create(title, file)
       @fix_title = title
       @fix_file = file
-      self
+      fix(Fix.new(title).creating(file, ""))
     end
   end
 
@@ -267,11 +338,7 @@ module RuspLsp
     # What `rusp generate controller` writes into a new view (a partial: a comment).
     #: (String) -> String
     def self.view_stub(file)
-      key = file.delete_prefix("app/views/").sub(/\..*\z/, "")
-      base = File.basename(key)
-      return "<%# #{file} %>\n" if base.start_with?("_")
-      ctrl = Text.camelize(File.dirname(key).split("/").last.to_s)
-      "<h1>#{ctrl}##{base}</h1>\n<p>Find me in #{file}</p>\n"
+      RuspStubs.view(file)
     end
 
     # ---- render --------------------------------------------------------------------
@@ -290,7 +357,7 @@ module RuspLsp
           next if shared && !name.include?("/") && any_partial_named?(index, name)
           file = partial_file(key)
           out << at(sp, from, to, Diag::WARNING, "missing partial #{key}: #{file} doesn't exist", "rusp/missing-partial")
-                 .create_with("Create #{file}", file, view_stub(file))
+                 .create_with("Create partial #{file}", file, view_stub(file))
         end
       end
     end
@@ -313,7 +380,7 @@ module RuspLsp
       file = "app/views/layouts/#{name}.html.erb"
       d = at(sp, from, to, Diag::WARNING, "missing layout #{name}: #{file} doesn't exist", "rusp/missing-layout")
       close = Text.closest(name, index.layouts.keys)
-      out << (close.empty? ? d.create_with("Create #{file}", file, LAYOUT_STUB) : d.replace_with("Use layout \"#{close}\"", close))
+      out << (close.empty? ? d.create_with("Create layout #{file}", file, LAYOUT_STUB) : d.replace_with("Use layout \"#{close}\"", close))
     end
 
     # Yields (kind, from, to, name) per literal a `render` on the span names:
@@ -364,14 +431,14 @@ module RuspLsp
             next if index.partial?(key)
             file = partial_file(key)
             out << at(sp, from, to, Diag::WARNING, "missing partial #{key}: #{file} doesn't exist", "rusp/missing-partial")
-                   .create_with("Create #{file}", file, view_stub(file))
+                   .create_with("Create partial #{file}", file, view_stub(file))
           else
             next if cpath.empty? && !name.include?("/")
             key = name.include?("/") ? name : cpath + "/" + name
             next if index.view?(key)
             file = "app/views/#{key}.html.erb"
             d = at(sp, from, to, Diag::WARNING, "missing template #{key}: #{file} doesn't exist", "rusp/missing-template")
-            out << d.create_with("Create #{file}", file, view_stub(file))
+            out << d.create_with("Create view #{file}", file, view_stub(file))
           end
         end
       end
@@ -706,15 +773,36 @@ module RuspLsp
       c.methods_list.each do |m|
         next if m.singleton || m.visibility != "public" || !index.no_arg?(m.params) || m.name.end_with?("=")
         next unless routed.include?(m.name)
+        # respond_to with a bare format.html / format.turbo_stream: each renders its own template
+        src = Text.lines(index.text(c.file))[m.line, m.end_line - m.line + 1].to_a.join("\n")
+        bare = Text.strs
+        src.scan(/\bformat\.(html|turbo_stream)[ \t]*(?:#[^\n]*)?$/).each { |x| bare << x[0].to_s unless bare.include?(x[0].to_s) }
+        unless bare.empty?
+          files = Text.strs
+          bare.each do |fmt|
+            next if folders.any? { |f| File.exist?(File.join(index.root, "app/views", f, "#{m.name}.#{fmt}.erb")) }
+            files << "app/views/#{path}/#{m.name}.#{fmt}.erb"
+          end
+          next if files.empty?
+          d = Diag.new(m.line, m.col, m.line, m.col + m.name.length, Diag::WARNING,
+                       "#{c.name}##{m.name} answers #{bare.map { |f| "format." + f }.join(", ")} with #{bare.length == 1 ? "its template" : "their templates"}, " \
+                       "but #{files.join(", ")} #{files.length == 1 ? "doesn't" : "don't"} exist", "rusp/missing-view")
+          files.each_with_index do |file, i|
+            f = Fix.new("Create view #{file}").creating(file, view_stub(file))
+            i == 0 ? d.fix(f) : d.also(f)
+          end
+          out << d
+          next
+        end
         next if folders.any? { |f| index.view?(f + "/" + m.name) || !Dir.glob(File.join(index.root, "app/views", f, m.name + ".*")).empty? }
         next if responds?(methods, m)
         next if callbacks.any? { |n| !methods[n].nil? && responds?(methods, methods[n]) }
-        src = Text.lines(index.text(c.file))[m.line, m.end_line - m.line + 1].to_a.join("\n")
         next if src.match?(/\b(raise|fail)\b/)
         file = "app/views/#{path}/#{m.name}.html.erb"
-        out << Diag.new(m.line, m.col, m.line, m.col + m.name.length, Diag::WARNING,
-                        "#{c.name}##{m.name} has no view: #{file} doesn't exist, and the action doesn't render, redirect or head",
-                        "rusp/missing-view").create_with("Create #{file}", file, view_stub(file))
+        d = Diag.new(m.line, m.col, m.line, m.col + m.name.length, Diag::WARNING,
+                     "#{c.name}##{m.name} has no view: #{file} doesn't exist, and the action doesn't render, redirect or head",
+                     "rusp/missing-view").create_with("Create view #{file}", file, view_stub(file))
+        out << d
       end
     end
 
@@ -782,10 +870,65 @@ module RuspLsp
       c.methods_list.each do |m|
         next if m.singleton || m.visibility != "public" || !index.no_arg?(m.params) || m.name.end_with?("=")
         next if m.name.start_with?("rusp_") || routed.include?(m.name) || used.include?(m.name)
-        out << Diag.new(m.line, m.col, m.line, m.col + m.name.length, Diag::WARNING,
-                        "#{c.name}##{m.name} has no route (#{index.routes_file} sends no request to #{path}##{m.name}); make it private if it isn't an action",
-                        "rusp/unrouted-action")
+        d = Diag.new(m.line, m.col, m.line, m.col + m.name.length, Diag::WARNING,
+                     "#{c.name}##{m.name} has no route (#{index.routes_file} sends no request to #{path}##{m.name}); make it private if it isn't an action",
+                     "rusp/unrouted-action")
+        route_fix = add_route_fix(index, path, m.name)
+        d.fix(route_fix) unless route_fix.nil?
+        d.also(private_fix(index, c, m))
+        out << d
       end
+    end
+
+    # "Add route": the action added to the `only:` of the controller's
+    # `resources` when it is one of resources' seven, else a GET line (what
+    # `rusp generate controller` writes) above the routes' last `end`.
+    #: (AppIndex, String, String) -> Fix?
+    def self.add_route_fix(index, path, action)
+      rf = index.routes_file
+      return nil if rf == "app.rb"
+      lines = Text.lines(index.text(rf))
+      rest = %w[index show new create edit update destroy]
+      if rest.include?(action)
+        lines.each_with_index do |l, i|
+          m = l.match(/\A(\s*resources?\s+:#{path.split("/").last}\b.*?\bonly:\s*(?:\[|%i\[))([^\]]*)\]/)
+          next if m.nil?
+          inside = m[2].to_s
+          at = m[1].to_s.length + inside.length
+          sym = m[1].to_s.end_with?("%i[") ? action : ":" + action
+          text = inside.strip.empty? ? sym : (m[1].to_s.end_with?("%i[") ? " " : ", ") + sym
+          return Fix.new("Add route: #{action} to the only: of #{l.strip.split(",").first}").editing(rf, i, at, i, at, text)
+        end
+      end
+      last = -1
+      lines.each_with_index { |l, i| last = i if l.match?(/\Aend\b/) }
+      return nil if last < 0
+      line = RuspStubs.route(path, action)
+      Fix.new("Add route #{line.strip}").editing(rf, last, 0, last, 0, line)
+    end
+
+    # "Make <action> private": the method moved below the class's
+    # `private` (a `private` line added before the class's end when it has
+    # none).
+    #: (AppIndex, ClassInfo, MethodInfo) -> Fix
+    def self.private_fix(index, c, m)
+      lines = Text.lines(index.text(c.file))
+      from = m.line
+      to = m.end_line + 1
+      to += 1 if lines[to].to_s.strip.empty? && to < c.end_line # the blank line after it
+      body = lines[m.line, m.end_line - m.line + 1].to_a.join("\n") + "\n"
+      priv = -1
+      (c.line..c.end_line).each { |i| priv = i if priv < 0 && lines[i].to_s.strip == "private" }
+      f = Fix.new("Make #{m.name} private")
+      if priv > m.end_line
+        f.editing("", from, 0, to, 0, "")
+        f.editing("", priv + 1, 0, priv + 1, 0, "\n" + body)
+      else
+        pad = " " * (c.indent + 2)
+        f.editing("", from, 0, to, 0, "")
+        f.editing("", c.end_line, 0, c.end_line, 0, "\n#{pad}private\n\n" + body)
+      end
+      f
     end
 
     # Routes whose controller or action the app doesn't have (warnings, on
@@ -800,11 +943,13 @@ module RuspLsp
         done << key
         cname = index.controller_paths[r.controller]
         if cname.nil?
-          want = Text.camelize(r.controller) + "Controller"
+          want = RuspStubs.camelize(r.controller) + "Controller"
           file = "app/controllers/#{r.controller}_controller.rb"
+          acts = Text.strs # every action the routes send to it
+          index.routes.each { |x| acts << x.action if x.controller == r.controller && !acts.include?(x.action) }
           out << Diag.new(r.line, r.col, r.line, r.col + r.len, Diag::WARNING,
                           "#{r.verb} #{r.pattern} goes to #{r.target}, but there is no #{want} (#{file})", "rusp/missing-controller")
-                 .create_with("Create #{file}", file, "class #{want} < ApplicationController\n  def #{r.action}\n  end\nend\n")
+                 .create_with("Create controller #{file}", file, RuspStubs.controller(want, acts))
           next
         end
         acts = index.controller_methods(cname)
@@ -837,7 +982,7 @@ module RuspLsp
               break
             end
           end
-          stubs = missing.map { |a| "#{pad}def #{a}\n#{pad}end\n\n" }.join
+          stubs = missing.map { |a| RuspStubs.action(a, pad) + "\n" }.join
           d.insert_into("Add #{missing.map { |a| cname + "#" + a }.join(", ")}", k.file, at_line, stubs)
         end
         out << d
