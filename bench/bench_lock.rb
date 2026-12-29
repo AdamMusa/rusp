@@ -22,3 +22,9 @@ module BenchLock
   end
 end
 BenchLock.require!
+
+# A production Rusp app refuses to start without a secret_key_base (as
+# Rails does); a benchmark keeps a random one per boot, Rails' own
+# SECRET_KEY_BASE_DUMMY=1. Every server a harness starts inherits it (the
+# rivals ignore it).
+ENV["SECRET_KEY_BASE_DUMMY"] ||= "1"

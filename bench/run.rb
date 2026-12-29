@@ -12,13 +12,14 @@
 #   /users/:id  {"id":"42","name":"User 42"}  (dynamic route + JSON)
 # and sends the same headers (Server, Date, Content-Type, Content-Length).
 #
-# Besides requests/second it records the CPU time the server burned (all of
-# its processes), so the cost per request can be compared even where the
-# load generator, sharing the machine, is the ceiling. On Apple silicon it
-# also records the share of the server's instructions that ran on
-# efficiency cores (bench/bin/pidstat): a request there takes two to four
-# times as long, and how much of a cell the scheduler put there moves its
-# p99 by several times from run to run, so it is printed beside each p99.
+# Besides requests/second it records the CPU time and the instructions
+# (ins_req) the server burned per request (all of its processes), so the
+# cost per request can be compared even where the load generator, sharing
+# the machine, is the ceiling. On Apple silicon it also records the share
+# of the server's instructions that ran on efficiency cores
+# (bench/bin/pidstat): a request there takes two to four times as long,
+# and how much of a cell the scheduler put there moves its p99 by several
+# times from run to run, so it is printed beside each p99.
 require "socket"
 require "timeout"
 require_relative "bench_lock"
@@ -208,7 +209,8 @@ SERVERS.each do |s|
       out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", path,
                       "-c", CONNS.to_s, "-p", p.to_s, "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
       c1 = Mem.cpu_total(pid)
-      ec = ecore_pct(e0, core_sample(pid))
+      e1 = core_sample(pid)
+      ec = ecore_pct(e0, e1)
       m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
       raise "loadgen failed for #{s[:name]} #{path}: #{out}" unless m
       reqs = m[1].to_i
@@ -219,7 +221,8 @@ SERVERS.each do |s|
       rows << { server: s[:name], pipe: p, path: path, rps: m[3].to_i, errors: m[2].to_i,
                 p50: m[4], p99: m[5], us_req: us_per_req, user_us: user_us, ecore: ec }
       BenchJSONL.emit("http", server: s[:name], path: path, pipe: p, conns: CONNS, rps: m[3].to_i, errors: m[2].to_i,
-                              p50: m[4], p99: m[5], us_req: us_per_req.round(3), ecore_pct: ec&.round(1))
+                              p50: m[4], p99: m[5], us_req: us_per_req.round(3), ecore_pct: ec&.round(1),
+                              ins_req: e0 && e1 ? ((e1[0] - e0[0]) / total_reqs).round : nil)
       $stderr.puts format("%-26s p=%-2d %-10s %9d rps  p99=%-12s %.2f µs CPU/req (user %.2f)  E-cores %s  errors=%s",
                           s[:name], p, path, m[3].to_i, m[5], us_per_req, user_us, ecore_s(ec), m[2])
     end
@@ -241,7 +244,8 @@ SERVERS.each do |s|
     out = IO.popen([File.join(BIN, "loadgen"), "-addr", "127.0.0.1:#{s[:port]}", "-path", hpath,
                     "-c", conns.to_s, "-p", "1", "-d", "#{DUR}s", "-w", "1s"], &:read).force_encoding("UTF-8")
     c1 = Mem.cpu_total(pid)
-    ec = ecore_pct(e0, core_sample(pid))
+    e1 = core_sample(pid)
+    ec = ecore_pct(e0, e1)
     m = out.match(/requests=(\d+) errors=(\d+) rps=(\d+) p50=(\S+) p99=(\S+)/)
     row = { server: s[:name], conns: conns, path: hpath, rps: -1, errors: 0, p50: "failed", p99: "failed", us_req: -1.0, user_us: -1.0, ecore: ec }
     if m && m[1].to_i > 0
@@ -251,7 +255,8 @@ SERVERS.each do |s|
     end
     rows << row
     BenchJSONL.emit("http", server: s[:name], path: hpath, pipe: 1, conns: conns, rps: row[:rps], errors: row[:errors],
-                            p50: row[:p50], p99: row[:p99], us_req: row[:us_req].round(3), ecore_pct: ec&.round(1))
+                            p50: row[:p50], p99: row[:p99], us_req: row[:us_req].round(3), ecore_pct: ec&.round(1),
+                            ins_req: e0 && e1 && m && m[1].to_i > 0 ? ((e1[0] - e0[0]) / (m[1].to_i * (DUR + 1.0) / DUR)).round : nil)
     $stderr.puts format("%-26s c=%-5d #{hpath} %9d rps  p99=%-12s %.2f µs CPU/req (user %.2f)  E-cores %s  errors=%s",
                         s[:name], conns, row[:rps], row[:p99], row[:us_req], row[:user_us], ecore_s(ec), row[:errors])
   end
