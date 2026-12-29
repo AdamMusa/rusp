@@ -234,6 +234,23 @@ module Rusp
 
       # ---- index ----------------------------------------------------------------------
 
+      # A resource with no records at all: what will be here, the first one
+      # to create, and the line of code that creates one.
+      def adm_blank_index(res, base)
+        acts = ""
+        if adm_can?(res, "new", nil)
+          acts = "<a class=\"btn primary\" href=\"" + Admin.h(base + "/new") + "\">" + ToolIcons.svg("plus") + "New " + Admin.h(res.singular.downcase) + "</a>"
+        end
+        arg = ""
+        res.fields_for(res.form_fields).each do |f|
+          next unless arg.empty? && (f.type == "string" || f.type == "text") && !f.read_only
+          arg = f.column + ": \"Hello\""
+        end
+        ToolShell.blank(ToolArt.records, "No " + res.label.downcase + " yet",
+                        "Records you create here, or that your app saves anywhere else, appear in this list as they are written.",
+                        acts, res.model_name + ".create!(" + arg + ")", ToolShell.docs("admin.md"), "How the admin works")
+      end
+
       def adm_index_html(res, q, records)
         base = Admin.url(res.slug)
         cols = res.fields_for(res.columns)
@@ -248,6 +265,10 @@ module Rusp
           o << "<a class=\"btn primary\" data-key=\"n\" href=\"" << Admin.h(base + "/new") << "\">" << ToolIcons.svg("plus") << "New " << Admin.h(res.singular.downcase) << "</a>"
         end
         o << "</div></div>"
+        if records.empty? && q.total == 0 && q.q.empty? && q.active.empty? && q.scope.empty?
+          o << adm_blank_index(res, base)
+          return o
+        end
         unless res.scope_names.empty?
           o << "<nav class=\"tabs\" aria-label=\"Scopes\">"
           all_q = q.query_string({ "scope" => "", "page" => "" })

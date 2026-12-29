@@ -38,12 +38,12 @@ mount line.
 | `rusp server` (development build, `RUSP_ENV=development`) | on | on, no login for clients on this machine (others: as in production; `RUSP_DEV_NETWORKS`) |
 | release build (`rusp build`), no configuration | off | not compiled in |
 | `enabled true` in `config/telemetry.rb` | on | as below |
-| `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 |
+| `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 (an app that mounts it: `authenticate ... do mount Rusp::Dashboard ... end` in its routes, docs/modules.md) |
 | `RUSP_TELEMETRY=1` / `RUSP_TELEMETRY=0` | forces on / off at run time | - |
 
 `config/telemetry.rb` (below) is written by the app when it has settings
-(`rusp new` writes the commented `Rusp.dashboard` lines in
-`config/application.rb`, and no telemetry file). `rusp doctor` reports what
+(`rusp new` writes none: its app mounts the dashboard in
+`config/routes.rb`, docs/modules.md). `rusp doctor` reports what
 is on.
 
 ## Events and handlers
@@ -241,7 +241,10 @@ has no wrappers: zero cost.
 
 ## The dashboard
 
-`/rusp/dashboard` (development, or configured access in production).
+`/dashboard` in an app that mounts it (`mount Rusp::Dashboard =>
+"/dashboard"`, docs/modules.md: who may see it is said in the routes);
+`/rusp/dashboard` in an older app (development, or configured access in
+production, below).
 Another path: `Rusp.dashboard path: "/dashboard"` in `config/app.rb` (in the
 first `Rusp.dashboard` call), or `RUSP_DASHBOARD_PATH=/dashboard` at run time;
 the pages, their links and the live socket (`<path>/cable`) move with it.
@@ -368,9 +371,13 @@ histogram buckets) and the suite scrapes and parses `/rusp/metrics`.
 
 ## Security
 
-* **Off in production unless configured.** Release builds include the
-  dashboard only with `dashboard true`; even then it answers 404 unless one
-  of these is set, and then requires it:
+* **Off in production unless configured.** A mounted dashboard is closed
+  (404) in production until the routes open it (`authenticate :user, ->(u) {
+  u.admin? } do ... end` or a `constraints` block around the mount line,
+  docs/modules.md). An older app's `/rusp/dashboard`: release builds include
+  it only with `dashboard true`; even then it answers 404 unless one of
+  these is set (deprecated; `rusp check` says where it moves), and then
+  requires it:
   * `Rusp.dashboard authorize: ->(c) { ... }` (or a block): called with
     the dashboard controller (`c.session`, `c.cookies`, `c.request`) on
     every request; false → 403. Several rules must all pass.

@@ -1,18 +1,16 @@
 # The admin when config/routes.rb mounts it (`mount Rusp::Admin => "/admin"`):
 # its own login page, signing out, the Groups page (roles and their
-# permissions), and the hooks that connect it to the app's authentication.
+# permissions). The login goes through the app's authentication in its
+# Admin::ApplicationController (app/controllers/admin/application_controller.rb,
+# rusp new writes it): sign_in_admin, sign_out_admin, authorize_admin
+# (lib/rusp/admin/controller.rb).
 #
-#   # config/admin.rb (rusp new writes these, over the app's authentication)
-#   Rusp::Admin.sign_in_with do |controller, email, password|   # the login form: the user, or nil
-#     user = User.find_by(email: email.strip.downcase)
-#     if user && user.authenticate(password)
-#       controller.start_new_session_for(user)
-#       user
-#     end
-#   end
+# Older apps connect it with hooks in config/admin.rb, which still work
+# (deprecated; `rusp check --fix` moves them into that controller):
+#
+#   Rusp::Admin.sign_in_with { |controller, email, password| ... }   # the user, or nil
 #   Rusp::Admin.sign_out_with { |controller| controller.terminate_session }
 #   Rusp::Admin.authorize { |request, user| Rusp::Authorization.staff?(user) }
-#
 #   Rusp::Admin.authenticate_with { |controller| ... }   # instead of authorize: the app's own rule
 #
 # There is no setting that opens the admin to everyone: without a rule
@@ -26,6 +24,7 @@ module Rusp
     SIGN_OUT = []
     RULES = []
     MOUNTED = [0]
+    LOGIN = [0]
 
     # Rusp::Admin.sign_in_with { |controller, email, password| user_or_nil }
     def self.sign_in_with(&block)
@@ -55,8 +54,16 @@ module Rusp
       CONFIG.path + "/login"
     end
 
+    # Does the admin have its login page: a sign_in_admin of the app's
+    # Admin::ApplicationController (rusp build: Admin.controller_login!), or a
+    # Rusp::Admin.sign_in_with hook?
     def self.has_login?
-      MOUNTED[0] == 1 && !SIGN_IN.empty?
+      MOUNTED[0] == 1 && (LOGIN[0] == 1 || !SIGN_IN.empty?)
+    end
+
+    def self.controller_login!
+      LOGIN[0] = 1
+      nil
     end
 
     # `mount Rusp::Admin => "/admin"` (RUSP_ADMIN_PATH moves it, RUSP_ADMIN=0
@@ -174,18 +181,28 @@ module Rusp
         render html: adm_login_page("", "")
       end
 
+      # (rusp build: true when the app's current_user follows a sign-in, so a
+      # login that started no session is refused)
+      def rusp_admin_session_check?
+        false
+      end
+
       def admin_login_create
         email = params[:email].to_s
         password = params[:password].to_s
-        hook = Admin::SIGN_IN.last
         user = nil
-        unless hook.nil? || email.empty? || password.empty?
+        unless email.empty? || password.empty?
           user = begin
-            hook.call(self, email, password)
+            sign_in_admin(email, password)
           rescue => e
-            Rusp.log_error(e, "Rusp::Admin.sign_in_with")
+            Rusp.log_error(e, "sign_in_admin")
             nil
           end
+        end
+        # a sign-in that answered something but signed nobody in (no session) is refused
+        if !user.nil? && rusp_admin_session_check? && rusp_admin_user.nil?
+          Rusp.log("admin login refused: the sign-in answered a user but started no session")
+          user = nil
         end
         if user.nil?
           msg = "Please enter the correct email and password for a staff account."
@@ -203,12 +220,10 @@ module Rusp
       end
 
       def admin_logout
-        Admin::SIGN_OUT.each do |hk|
-          begin
-            hk.call(self)
-          rescue => e
-            Rusp.log_error(e, "Rusp::Admin.sign_out_with")
-          end
+        begin
+          sign_out_admin
+        rescue => e
+          Rusp.log_error(e, "sign_out_admin")
         end
         redirect_to Admin.login_path, notice: "Logged out.", status: :see_other
       end

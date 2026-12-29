@@ -315,7 +315,13 @@ Three differences apply to every guide:
 
 * `config/application.rb` (`class Application < Rusp::Application`),
   `config/environments/<env>.rb` and `config/initializers/*.rb` work as in
-  Rails. `config.*` settings Rusp has (`hosts`, `force_ssl`, `time_zone`,
+  Rails: a new app's `config/application.rb` is the module and its
+  Application class, code that sets things up goes in
+  `config/initializers/*.rb`, the health check is Rails' `get "up" =>
+  "rusp/health#show", as: :rusp_health_check` line in `config/routes.rb`,
+  and who may use the built-in tools is said in the routes (`authenticate
+  :user, ->(u) { u.admin? } do mount Rusp::Jobs => "/jobs" end`,
+  [modules.md](modules.md)). `config.*` settings Rusp has (`hosts`, `force_ssl`, `time_zone`,
   `log_level`, `action_mailer.delivery_method`, `active_storage.service`
   and more) take effect; others are commented out by the build, with a
   warning. Environment variables override both; `rusp config [ENV]` shows
@@ -529,8 +535,12 @@ navigation, streams, forms, JS commands and hooks.
 ### The dashboard and the admin panel
 
 A telemetry dashboard (requests, traces, database, sockets, cache, logs,
-errors, jobs) at `/rusp/dashboard`, and an admin panel for your models
-(`rusp generate admin`). [telemetry-and-dashboard.md](telemetry-and-dashboard.md),
+errors, jobs) at `/dashboard`, a job monitor at `/jobs`, a mail inbox at
+`/mail` (development) and an admin panel for your models at `/admin`, each
+a mount line in `config/routes.rb`; the admin's access is
+`app/controllers/admin/application_controller.rb`, as an
+`Admin::ApplicationController` is in a Rails app.
+[modules.md](modules.md), [telemetry-and-dashboard.md](telemetry-and-dashboard.md),
 [admin.md](admin.md)
 
 ### Presence

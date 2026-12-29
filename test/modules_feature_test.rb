@@ -272,9 +272,12 @@ elsif SKIP_REASON.nil?
       end
     end
   RUBY
-  # the dashboard and the job monitor behind the admin's login (without it
-  # production closes them)
-  write("config/initializers/tools_login.rb", "Rusp::Dashboard.authenticate :admin\nRusp::Jobs.authenticate :admin\n")
+  # the dashboard and the job monitor for signed-in admins, in every
+  # environment (without it production closes them), in the routes
+  edit("config/routes.rb") do |s|
+    s.sub("  mount Rusp::Dashboard => \"/dashboard\"\n  mount Rusp::Jobs => \"/jobs\"\n",
+          "  authenticate :user, ->(u) { u.admin? } do\n    mount Rusp::Dashboard => \"/dashboard\"\n    mount Rusp::Jobs => \"/jobs\"\n  end\n")
+  end
   write("app/views/pages/home.html.erb", "<h1>Home</h1>\n") # (rusp new writes no start page: development shows the welcome page)
   # app-code authorization: a policy, authorize, policy_scope, allowed_to?
   write("app/policies/post_policy.rb", <<~RUBY)
@@ -337,10 +340,25 @@ class ModulesAppTest < Minitest::Test
     end
     assert_includes NEW_ROUTES, "mount Rusp::Mailbox => \"/mail\" if Rusp.env.development?"
     assert_includes NEW_ROUTES, "get \"/sign_in\""
-    assert_includes NEW_ROUTES, "get \"/up\", to: \"rusp/health#show\", as: \"health_check\""
+    assert_includes NEW_ROUTES, "get \"up\" => \"rusp/health#show\", as: :rusp_health_check", "Rails' line"
+    assert_includes NEW_ROUTES, "#   authenticate :user, ->(u) { u.admin? } do", "how to open the tools in production"
     assert_includes File.read(File.join(APP, "Dockerfile")), "http://127.0.0.1:3000/up", "the Dockerfile's HEALTHCHECK asks the same path"
     %w[app/models/user.rb app/models/session.rb app/controllers/sessions_controller.rb app/controllers/passwords_controller.rb
-       app/controllers/concerns/authentication.rb config/admin.rb app/admin/user_admin.rb].each { |f| assert File.exist?(File.join(APP, f)), f }
+       app/controllers/concerns/authentication.rb config/admin.rb app/admin/user_admin.rb
+       app/controllers/admin/application_controller.rb].each { |f| assert File.exist?(File.join(APP, f)), f }
+    # the admin's access is a controller of the app; config/admin.rb keeps the panel's settings
+    ctrl = File.read(File.join(APP, "app/controllers/admin/application_controller.rb"))
+    assert_includes ctrl, "class Admin::ApplicationController < Rusp::Admin::Controller"
+    assert_includes ctrl, "before_action :authenticate_admin"
+    %w[def\ sign_in_admin def\ sign_out_admin def\ authorize_admin start_new_session_for(user) terminate_session].each { |x| assert_includes ctrl, x }
+    assert_match(/start_new_session_for\(user\)\n    user\n  end/, ctrl, "the sign-in answers the user on its last line, nil by explicit returns")
+    admin_rb = File.read(File.join(APP, "config/admin.rb"))
+    assert_includes admin_rb, "Rusp::Admin.brand"
+    refute_match(/Rusp::Admin\.(sign_in_with|sign_out_with|authorize)/, admin_rb)
+    # config/application.rb: the module and its class, settings commented
+    app_rb = File.read(File.join(APP, "config/application.rb"))
+    assert_match(/class Application < Rusp::Application/, app_rb)
+    assert_empty app_rb.lines.reject { |l| l.strip.empty? || l.strip.start_with?("#") || l.match?(/\A\s*(module|class|end)\b/) }
     assert_match(/t\.boolean :admin, null: false, default: false/, File.read(Dir.glob(File.join(APP, "db/migrate/*_create_users.rb")).first))
     assert_match(/include Rusp::SecurePassword/, File.read(File.join(APP, "app/models/user.rb")))
     assert_includes NEW_OUTPUT, "bin/rusp admin:create"
@@ -379,6 +397,31 @@ class ModulesAppTest < Minitest::Test
       end
       r = Browser.new(port).post("/admin/posts", "post[title]" => "x")
       assert_includes %w[303 422], r.code
+    end
+  end
+
+  # Compiled by Spinel, a wrong password must never sign in (an else-less
+  # `if` ending a block once answered a stale value there, and a wrong
+  # password got a 303): the login's sign_in_admin is the app's controller
+  # method, and a sign-in that started no session is refused too.
+  def test_d0_a_wrong_password_is_refused_compiled
+    env = { "DATABASE_PATH" => File.join(DATA, "shop.sqlite3"), "SECRET_KEY_BASE" => "s" * 64, "RUSP_BCRYPT_COST" => "4",
+            "RUSP_ADMIN_CREATE_PASSWORD" => "right-pass-d0" }
+    out, st = Open3.capture2e(env, BIN_A, "admin:create", "d0@example.com", chdir: APP)
+    assert st.success?, out
+    serve(BIN_A, 1) do |port, _log|
+      [["d0@example.com", "wrong-pass-d0"], ["d0@example.com", "right-pass-d"], ["nobody@example.com", "right-pass-d0"],
+       ["D0@example.com", "wrong-pass-d0"], ["d0@example.com", " "]].each do |email, pw|
+        b = Browser.new(port)
+        r = b.admin_login(email, pw)
+        assert_equal "422", r.code, "#{email} / #{pw.inspect}: refused"
+        r = b.get("/admin")
+        assert_equal "303", r.code, "#{email} / #{pw.inspect}: still signed out"
+        assert_equal "/admin/login", URI(r["location"]).path
+      end
+      b = Browser.new(port)
+      assert_equal "303", b.admin_login("d0@example.com", "right-pass-d0").code
+      assert_equal "200", b.get("/admin").code, "the right password signs in"
     end
   end
 
@@ -440,8 +483,11 @@ class ModulesAppTest < Minitest::Test
       assert_equal "302", r.code
       v = Browser.new(port)
       v.admin_login("viewer@example.com", "viewer-pass-123")
-      %w[/admin /admin/posts /dashboard /dashboard/data/home /jobs /jobs/data].each do |p|
+      %w[/admin /admin/posts].each do |p|
         assert_equal "403", v.get(p).code, "a signed-in non-admin: #{p}"
+      end
+      %w[/dashboard /dashboard/data/home /jobs /jobs/data].each do |p|
+        assert_equal "404", v.get(p).code, "the authenticate rule refuses a non-admin, as Rails' routes do: #{p}"
       end
       a = Browser.new(port)
       a.admin_login("boss@example.com", "correct-horse-9")
@@ -474,7 +520,7 @@ class ModulesAppTest < Minitest::Test
       assert_equal "403", v.post("/admin/posts/#{pid}", "_method" => "delete", "authenticity_token" => t).code
       assert_equal "403", v.post("/admin/posts/#{pid}", "_method" => "patch", "post[title]" => "x", "authenticity_token" => t).code
       assert_equal "403", v.post("/admin/groups", "name" => "Mine", "authenticity_token" => t).code
-      assert_equal "403", v.get("/dashboard").code, "permissions in the admin do not open the dashboard"
+      assert_equal "404", v.get("/dashboard").code, "permissions in the admin do not open the dashboard"
       # app-code policies: the scope, allowed_to?, and authorize's 403
       r = v.get("/posts_visible")
       assert_equal "200", r.code
@@ -497,7 +543,7 @@ class ModulesAppTest < Minitest::Test
       %w[/dashboard /dashboard/os /dashboard/data/home].each do |p|
         r = anon.get(p)
         assert_equal "303", r.code, p
-        assert_equal "/admin/login", URI(r["location"]).path
+        assert_equal "/sign_in", URI(r["location"]).path, "signed out: the app's sign-in"
       end
       b = Browser.new(port)
       b.admin_login("boss@example.com", "correct-horse-9")
@@ -633,6 +679,7 @@ class ModulesAppTest < Minitest::Test
     out, = rusp("check", env: { "RUSP_JOBS_PUBLIC" => "1" })
     assert_match(%r{mounted.*admin /admin, dashboard /dashboard, jobs /jobs, mailbox /mail}, out)
     assert_match(/jobs access.*open to everyone in production/, out)
+    refute_match(/deprecated/, out, "a new app has nothing in the older places")
   end
 
   # ---- the development build: the mail inbox
@@ -661,9 +708,10 @@ class ModulesAppTest < Minitest::Test
       b = Browser.new(port)
       r = b.get("/mail")
       assert_equal "200", r.code, "no login: development only"
-      assert_includes r.body, "No mail yet"
+      assert_includes r.body, "Your inbox is empty"
+      assert_includes r.body, "NotifierMailer.hello(to).deliver_later", "the snippet is one of the app's mailers"
       ws, joined = b.live("/mail", "/mail/cable")
-      assert_includes joined, "No mail yet", "the inbox's live view renders on join"
+      assert_includes joined, "Your inbox is empty", "the inbox's live view renders on join"
       assert_equal "sent", b.get("/send_mail?to=ann@example.com").body
       assert_includes ws.until_text(/Notifier hello/), "Notifier hello", "a delivered mail appears in the open inbox"
       ws.close
@@ -685,6 +733,12 @@ class ModulesAppTest < Minitest::Test
       assert_equal "422", b.post("/mail/clear", {}).code, "CSRF"
       assert_equal "302", b.post("/mail/clear", "authenticity_token" => t).code
       assert_equal 0, JSON.parse(b.get("/mail/poll").body)["count"].to_i
+      # the empty inbox's "Send a test email": through the app's mail setup, into the inbox
+      t = b.token("/mail")
+      assert_equal "422", b.post("/mail/test", {}).code, "CSRF"
+      assert_equal "303", b.post("/mail/test", "authenticity_token" => t).code
+      assert_equal 1, JSON.parse(b.get("/mail/poll").body)["count"].to_i
+      assert_includes b.get("/mail").body, "Test email from"
     end
     # development's open pages answer only this machine (Rusp::Peer)
     lan = Socket.ip_address_list.find { |a| a.ipv4? && !a.ipv4_loopback? && !a.ipv4_multicast? }&.ip_address
@@ -719,10 +773,9 @@ class ModulesAppTest < Minitest::Test
     # its own index view; the admin replaced by another module; the policy
     # layer replaced; the dashboard's line removed
     edit("config/routes.rb") do |s|
-      s.sub("  mount Rusp::Jobs => \"/jobs\"\n", "  constraints(->(r) { r.header(\"x-ops\") == \"1\" }) do\n    mount Rusp::Jobs => \"/ops/jobs\"\n  end\n")
+      s.sub(/  authenticate :user.*?\n  end\n/m, "  constraints(->(r) { r.header(\"x-ops\") == \"1\" }) do\n    mount Rusp::Jobs => \"/ops/jobs\"\n  end\n")
        .sub("  mount Rusp::Admin => \"/admin\"\n", "  mount BackOffice => \"/admin\"\n")
-       .sub("  mount Rusp::Dashboard => \"/dashboard\"\n", "")
-       .sub("  get \"/up\", to: \"rusp/health#show\", as: \"health_check\"\n", "")
+       .sub("  get \"up\" => \"rusp/health#show\", as: :rusp_health_check\n", "")
     end
     write("config/initializers/tools.rb", "Rusp::Jobs.authenticate_with { |c| c.request.header(\"x-ops-key\") == \"letmein\" }\n")
     write("app/views/rusp_jobs/index.html.erb", "<h1>Our own jobs page</h1>\n<p id=\"queues\"><%= @jobs_queues.size %> queue(s)</p>\n")
@@ -832,16 +885,24 @@ class ModulesNewOptionsTest < Minitest::Test
     out.scan(/^file \d+ (.+)$/).flatten.map { |f| File.expand_path(f).delete_prefix(ROOT + "/") }
   end
 
-  # The base the modules came onto (RUSP_MODULES_BASE, default where this
-  # branch left master), when it is another revision than this one.
+  # The revision a bare app's framework files are compared with
+  # (RUSP_MODULES_BASE, default the newest release tag:
+  # the modules are released, so what a bare app loads must not have
+  # changed since but on purpose), when it is another revision than this one.
   def base_rev
     rev = ENV["RUSP_MODULES_BASE"].to_s
-    rev = Open3.capture2("git", "-C", ROOT, "merge-base", "HEAD", "master")[0].strip if rev.empty?
+    rev = Open3.capture2("git", "-C", ROOT, "tag", "--list", "v*", "--sort=-v:refname")[0].lines.first.to_s.strip if rev.empty?
     return nil if rev.empty?
     base, st = Open3.capture2("git", "-C", ROOT, "rev-parse", "--verify", "-q", rev)
     head, = Open3.capture2("git", "-C", ROOT, "rev-parse", "HEAD")
     st.success? && base.strip != head.strip ? rev : nil
   end
+
+  # Framework files a bare app loads that changed since the base on purpose
+  # (not module code reaching it), with why.
+  CORE_CHANGES = {
+    "lib/rusp/server/server.rb" => "the event loop runs due coroutine timers each pass, so a spawned block's sleep wakes with no request in flight"
+  }.freeze
 
   # An app with every module unmounted loads none of their code, and the
   # framework files it loads are those of the base revision: the same
@@ -854,6 +915,7 @@ class ModulesNewOptionsTest < Minitest::Test
     rev = base_rev
     return if rev.nil?
     lib.each do |f|
+      next if CORE_CHANGES.key?(f)
       old, st = Open3.capture2("git", "-C", ROOT, "show", "#{rev}:#{f}")
       next unless st.success? # a file the base did not have would have shown up above
       assert old == File.read(File.join(ROOT, f)), "#{f} differs from #{rev}: an app without the modules would build another binary"

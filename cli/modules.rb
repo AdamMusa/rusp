@@ -142,11 +142,19 @@ module RuspCLI
   # (the job queue and the mailer must be loaded first).
   #: (String, String, Array[String], bool) -> void
   def self.tools_requires(m, lib, tools, auth)
+    # (Router#authenticate, for a build that compiles none of the tools a block wraps)
+    m << "require_relative #{File.join(lib, "rusp/routing/mounts").dump}\n" if routes_authenticate?
     m << "require_relative #{File.join(lib, "rusp/auth/authorization").dump}\n" if auth
     m << "require_relative #{File.join(lib, "rusp/jobs/monitor").dump}\n" if tools.include?("jobs")
     m << "require_relative #{File.join(lib, "rusp/mailer/inbox").dump}\n" if tools.include?("mailbox")
     m << "$rusp_dashboard_mounted = true\n" if tools.include?("dashboard")
     nil
+  end
+
+  # Does config/routes.rb wrap mount lines in `authenticate ... do`?
+  def self.routes_authenticate?
+    return false unless File.exist?("config/routes.rb")
+    File.read("config/routes.rb").lines.any? { |l| l.match?(/\A\s*authenticate\b/) }
   end
 
   # app/controllers/rusp_<tool>_controller.rb: the app's own controller
@@ -171,24 +179,38 @@ module RuspCLI
     [has_user ? "1" : "", admin_col ? "1" : "", routes.include?("\"/sign_in\"") ? "1" : ""]
   end
 
-  # The before_action of a mounted tool's controller: its public setting,
-  # then the app's authenticate_with rules, then the default (a signed-in
-  # admin; signed-out visitors go to the admin's login page or /sign_in).
+  # The before_action of a mounted tool's controller: its public setting;
+  # an `authenticate` block around its mount line (a signed-in user the
+  # rule accepts) or a routes constraint (which alone decides); the app's
+  # authenticate_with rules; then the default: open in development and
+  # test (this machine), closed (404) anywhere else. The mail inbox has its
+  # own guard first (development, this machine) and then the
+  # authenticate block's.
   #: (String, String, String, Array[String], bool) -> String
   def self.tool_guard_code(name, public_expr, hooks_expr, info, admin)
     c = +"  def rusp_tool_guard\n    @rusp_authorized = true\n"
-    c << "    Rusp::Telemetry.ignore_request\n" if name == "dashboard"
-    c << "    return if #{public_expr}\n"
-    c << "    hooks = #{hooks_expr}\n    unless hooks.empty?\n      ok = true\n      hooks.each do |hk|\n"
-    c << "        allowed = begin\n          hk.call(self) ? true : false\n        rescue => e\n          Rusp.log_error(e, #{(name + " authenticate_with").dump})\n          false\n        end\n"
-    c << "        ok = false unless allowed\n      end\n      return if ok\n      return rusp_tool_refuse(\"You may not use this page.\")\n    end\n"
-    # no rule: open in development and test (this machine), closed elsewhere
-    c << "    unless Rusp.tool_login?(#{name.dump})\n      return if Rusp.tool_open_env? && Rusp.dev_client?(request)\n"
-    c << "      return rusp_tool_closed\n    end\n"
+    if name == "mailbox"
+      c << "    acc = Rusp.tool_auth(\"mailbox\")\n    unless acc.nil?\n      rusp_tool_authenticate(acc)\n      return\n    end\n"
+      c << "    return unless Rusp.tool_login?(\"mailbox\")\n" # (deprecated: Rusp::Mailbox.authenticate :admin)
+    else
+      c << "    Rusp::Telemetry.ignore_request\n" if name == "dashboard"
+      c << "    return if #{public_expr}\n"
+      c << "    acc = Rusp.tool_auth(#{name.dump})\n    unless acc.nil?\n      return unless rusp_tool_authenticate(acc)\n    end\n"
+      c << "    opened = !acc.nil? || Rusp.tool_constrained?(#{name.dump})\n"
+      c << "    hooks = #{hooks_expr}\n    unless hooks.empty?\n      ok = true\n      hooks.each do |hk|\n"
+      c << "        allowed = begin\n          hk.call(self) ? true : false\n        rescue => e\n          Rusp.log_error(e, #{(name + " authenticate_with").dump})\n          false\n        end\n"
+      c << "        ok = false unless allowed\n      end\n      return if ok\n      return rusp_tool_refuse(\"You may not use this page.\")\n    end\n"
+      c << "    return if opened\n"
+      # no rule: open in development and test (this machine), closed elsewhere
+      c << "    unless Rusp.tool_login?(#{name.dump})\n      return if Rusp.tool_open_env? && Rusp.dev_client?(request)\n"
+      c << "      return rusp_tool_closed\n    end\n"
+    end
+    # (deprecated: Rusp::<Tool>.authenticate :admin, a signed-in admin)
+    sign_in = info[2] == "1" ? "\"/sign_in\"" : "\"\""
+    admin_login = admin ? "(Rusp::Admin.has_login? ? Rusp::Admin.login_path : #{sign_in})" : sign_in
     if info[0] == "1" && info[1] == "1"
       c << "    u = current_user\n    return if !u.nil? && u.admin?\n    if u.nil?\n"
-      login = admin ? "(Rusp::Admin.has_login? ? Rusp::Admin.login_path : #{info[2] == "1" ? "\"/sign_in\"" : "\"\""})" : (info[2] == "1" ? "\"/sign_in\"" : "\"\"")
-      c << "      to = #{login}\n"
+      c << "      to = #{admin_login}\n"
       c << "      if request.get? && !to.empty?\n        session[:return_to] = request.target\n        redirect_to to, status: :see_other\n        return\n      end\n"
       c << "      head(:unauthorized)\n      return\n    end\n"
       c << "    rusp_tool_refuse(\"Only admins may use this page.\")\n"
@@ -196,16 +218,74 @@ module RuspCLI
       c << "    rusp_tool_refuse(\"No access rule: sign in as an admin needs users with an admin column (rusp generate authentication), or set one with authenticate_with (docs/modules.md).\")\n"
     end
     c << "  end\n\n"
-    what = name == "dashboard" ? "The dashboard" : name == "jobs" ? "The job monitor" : "The mail inbox"
-    setting = name == "jobs" ? "Rusp::Jobs" : name == "dashboard" ? "Rusp::Dashboard" : "Rusp::Mailbox"
-    c << "  def rusp_tool_closed\n    render html: \"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"robots\\\" content=\\\"noindex\\\">" \
-         "<title>Not found</title></head><body style=\\\"font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px\\\">" \
-         "<h1>#{what} is closed here</h1><p>Outside development it opens only with an access rule: <code>#{setting}.authenticate :admin</code> " \
-         "(signed-in admins) in config/initializers, or <code>config.#{name}.public = true</code> (docs/modules.md).</p></body></html>\", status: 404\n  end\n\n"
+    # authenticate :user, ->(u) { ... } do ... end: true when the request may go on
+    c << "  def rusp_tool_authenticate(acc)\n"
+    if info[0] == "1"
+      # signed out: the app's sign-in page (else the admin's login), back here after
+      user_login = info[2] == "1" ? "\"/sign_in\"" : (admin ? "(Rusp::Admin.has_login? ? Rusp::Admin.login_path : \"\")" : "\"\"")
+      c << "    u = current_user\n    if u.nil?\n      to = #{user_login}\n"
+      c << "      if request.get? && !to.empty?\n        session[:return_to] = request.target\n        redirect_to to, status: :see_other\n"
+      c << "      else\n        head(:unauthorized)\n      end\n      return false\n    end\n"
+      c << "    return true if acc.allows?(u)\n    head(:not_found)\n    false\n  end\n\n"
+    else
+      c << "    rusp_tool_refuse(\"authenticate in config/routes.rb needs the app's current_user (rusp generate authentication).\")\n    false\n  end\n\n"
+    end
+    unless name == "mailbox"
+      what = name == "dashboard" ? "The dashboard" : "The job monitor"
+      const = name == "jobs" ? "Rusp::Jobs" : "Rusp::Dashboard"
+      path = name == "jobs" ? "/jobs" : "/dashboard"
+      c << "  def rusp_tool_closed\n    render html: \"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"robots\\\" content=\\\"noindex\\\">" \
+           "<meta name=\\\"viewport\\\" content=\\\"width=device-width, initial-scale=1\\\"><title>Not found</title></head>" \
+           "<body style=\\\"font:16px/1.5 system-ui,sans-serif;max-width:600px;margin:15vh auto;padding:0 20px\\\">" \
+           "<h1>#{what} is closed here</h1><p>It opens without a sign-in only in development and test. Elsewhere, let people in " \
+           "from <code>config/routes.rb</code>:</p><pre style=\\\"background:#f4f4f5;padding:12px;border-radius:8px;overflow:auto\\\">" \
+           "authenticate :user, ->(u) { u.admin? } do\\n  mount #{const} =&gt; \\\"#{path}\\\"\\nend</pre>" \
+           "<p>(or a <code>constraints</code> block around the mount line; docs/modules.md)</p></body></html>\", status: 404\n  end\n\n"
+    end
     c << "  def rusp_tool_refuse(msg)\n    render html: \"<!doctype html><html lang=\\\"en\\\"><head><meta charset=\\\"utf-8\\\"><meta name=\\\"robots\\\" content=\\\"noindex\\\">" \
          "<title>Not allowed</title></head><body style=\\\"font:16px/1.5 system-ui,sans-serif;max-width:560px;margin:15vh auto;padding:0 20px\\\">" \
          "<h1>Not allowed</h1><p>\" + Rusp.escape_html(msg) + \"</p></body></html>\", status: 403\n  end\n"
     c
+  end
+
+  # The empty job monitor's snippet: one of the app's jobs enqueued as the
+  # app would write it (`CleanupJob.perform_later(user)`).
+  #: () -> String
+  def self.job_snippet
+    scan_classes("app/jobs").each do |c|
+      cls = c[0].to_s
+      next if cls == "ApplicationJob" || !cls.end_with?("Job")
+      m = c[2].find { |mm| mm[0].to_s == "perform" }
+      next if m.nil?
+      args = m[1].to_s.split(",").map do |a|
+        a = a.strip.sub(/\s*=.*\z/, "")
+        (km = a.match(/\A(\w+):/)) ? "#{km[1]}: #{km[1]}" : a.delete_prefix("&").delete_prefix("**").delete_prefix("*")
+      end.reject(&:empty?)
+      return "#{cls}.perform_later#{args.empty? ? "" : "(" + args.join(", ") + ")"}"
+    end
+    "CleanupJob.perform_later   # after: rusp generate job Cleanup"
+  end
+
+  # The empty inbox's snippet: a delivery through one of the app's own
+  # mailers, as the app would write it (`UserMailer.welcome(user).deliver_later`);
+  # the app's mailers first, the generated authentication's last.
+  #: () -> String
+  def self.mail_snippet
+    best = ""
+    scan_classes("app/mailers").each do |c|
+      cls = c[0].to_s
+      next if cls.end_with?("Preview") || cls == "ApplicationMailer"
+      m = c[2].find { |mm| mm[0].to_s != "initialize" && !mm[0].to_s.end_with?("?") && !mm[0].to_s.end_with?("!") }
+      next if m.nil?
+      args = m[1].to_s.split(",").map do |a|
+        a = a.strip.sub(/\s*=.*\z/, "")
+        (km = a.match(/\A(\w+):/)) ? "#{km[1]}: #{km[1]}" : a.delete_prefix("&").delete_prefix("**").delete_prefix("*")
+      end.reject(&:empty?)
+      line = "#{cls}.#{m[0]}#{args.empty? ? "" : "(" + args.join(", ") + ")"}.deliver_later"
+      return line unless cls == "AuthenticationMailer"
+      best = line if best.empty?
+    end
+    best.empty? ? "UserMailer.welcome(user).deliver_later   # after: rusp generate mailer User welcome" : best
   end
 
   # build/modules.rb (written only when something in it is used; removed
@@ -234,16 +314,18 @@ module RuspCLI
        %w[retry_all retry_all], %w[discard_all discard_all], %w[pause pause], %w[resume resume]].each do |pair|
         code << "  def #{pair[0]}\n    jobs_#{pair[1]}\n  end\n\n"
       end
+      code << "  def jobs_snippet\n    #{job_snippet.dump}\n  end\n\n"
       code << tool_guard_code("jobs", "Rusp::JobsMonitor.public?", "Rusp::JobsMonitor::HOOKS", info, admin) << "end\n\n"
     end
     if tools.include?("mailbox") && !tool_controller_overridden?("mailbox")
       used = true
-      code << "class RuspMailboxController < #{parent}\n  include Rusp::MailInbox::Actions\n  protect_from_forgery\n  before_action :rusp_mailbox_guard\n\n"
+      code << "class RuspMailboxController < #{parent}\n  include Rusp::MailInbox::Actions\n  protect_from_forgery\n  before_action :rusp_mailbox_guard\n  before_action :rusp_tool_guard\n\n"
       [%w[index index], %w[show show], %w[html html], %w[text text], %w[raw raw], %w[attachment attachment], %w[destroy destroy],
-       %w[clear clear], %w[poll poll]].each do |pair|
+       %w[clear clear], %w[poll poll], %w[send_test test]].each do |pair|
         code << "  def #{pair[0]}\n    inbox_#{pair[1]}\n  end\n\n"
       end
-      code << "end\n\n"
+      code << "  def inbox_snippet\n    #{mail_snippet.dump}\n  end\n\n"
+      code << tool_guard_code("mailbox", "", "", info, admin) << "end\n\n"
     end
     if auth && uses_db
       used = true
@@ -350,14 +432,16 @@ module RuspCLI
 
   # ---- rusp new ---------------------------------------------------------------------------
 
-  # config/routes.rb of a new app: the tools mounted, each on one line.
+  # config/routes.rb of a new app: the health check route, the
+  # tools mounted, each on one line, and how to open them in production.
   #: (Array[String]) -> String
   def self.new_app_routes(skipped)
     r = +"Rusp.routes do\n  # The page at \"/\". Until the app has one, development shows Rusp's welcome page there.\n  # root \"posts#index\"\n\n"
-    r << "  # 200 when the app boots and serves, for load balancers and uptime monitors (and the\n"
-    r << "  # Dockerfile's HEALTHCHECK). Delete the line to turn it off; Rusp.health_check \"/up\",\n"
-    r << "  # database: true in config/application.rb also checks the database (docs/modules.md).\n"
-    r << "  get \"/up\", to: \"rusp/health#show\", as: \"health_check\"\n"
+    r << "  # Health status on /up: 200 once the app boots and serves, 503 when a probe fails.\n"
+    r << "  # For load balancers and uptime monitors (and the Dockerfile's HEALTHCHECK).\n"
+    r << "  get \"up\" => \"rusp/health#show\", as: :rusp_health_check\n"
+    r << "  # health_probe :database                                       # SELECT 1 on every check\n"
+    r << "  # health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n"
     tools = +""
     tools << "  mount Rusp::Admin => \"/admin\"\n" unless skipped.include?("admin")
     tools << "  mount Rusp::Dashboard => \"/dashboard\"\n" unless skipped.include?("dashboard")
@@ -365,37 +449,76 @@ module RuspCLI
     tools << "  mount Rusp::Mailbox => \"/mail\" if Rusp.env.development?\n" unless skipped.include?("mailbox")
     unless tools.empty?
       r << "\n  # Rusp's tools (docs/modules.md): change a path, delete a line to leave a tool\n"
-      r << "  # out of the binary, or mount another module at the same path.\n" << tools
+      r << "  # out of the binary, or mount another module at the same path.\n"
+      open = %w[dashboard jobs].reject { |t| skipped.include?(t) }
+      unless open.empty?
+        r << "  # The dashboard and the job monitor open without a sign-in in development and\n"
+        r << "  # test; elsewhere they are closed (404) until you let people in, in every\n  # environment:\n  #\n"
+        r << "  #   authenticate :user, ->(u) { u.admin? } do\n"
+        r << "  #     mount Rusp::Dashboard => \"/dashboard\"\n" if open.include?("dashboard")
+        r << "  #     mount Rusp::Jobs => \"/jobs\"\n" if open.include?("jobs")
+        r << "  #   end\n"
+      end
+      r << tools
     end
     r << "end\n"
     r
   end
 
-  # config/admin.rb of a new app with authentication: the admin's login
-  # goes through the app's own sign-in code.
+  # config/admin.rb of a new app: the panel's settings only (who may use
+  # it is app/controllers/admin/application_controller.rb).
   NEW_ADMIN_CONFIG = <<~'RUBY'
-    # The admin panel at the path config/routes.rb mounts it on (docs/admin.md,
-    # docs/modules.md in Rusp). It is always behind a login: make the first
-    # admin with `bin/rusp admin:create you@example.com`.
+    # The admin panel's settings (docs/admin.md in Rusp). Who may use it, and
+    # how its login signs in: app/controllers/admin/application_controller.rb.
+    # The first admin: `bin/rusp admin:create you@example.com`.
     Rusp::Admin.brand "APP_BRAND"
-
-    # The login form: answer the user, or nil.
-    Rusp::Admin.sign_in_with do |controller, email, password|
-      user = User.find_by(email: email.to_s.strip.downcase)
-      ok = !user.nil? && user.authenticate(password.to_s) && !user.two_factor_enabled?
-      controller.start_new_session_for(user) if ok
-      ok ? user : nil
-    end
-    Rusp::Admin.sign_out_with { |controller| controller.terminate_session }
-
-    # Who may use the panel: superusers (users.admin) and users with a
-    # permission (their groups'); per model and action the permissions
-    # decide (the Groups page). Another rule: Rusp::Admin.authenticate_with { |controller| ... }
-    Rusp::Admin.authorize { |request, user| Rusp::Authorization.staff?(user) }
 
     # Dashboard widgets:
     # Rusp::Admin.metric("Users") { User.count }
   RUBY
+
+  # app/controllers/admin/application_controller.rb: who may use the admin
+  # panel and how its login form signs in and out, as plain methods over
+  # the app's authentication. sign_in: the login form's code (nil: no login
+  # form, signed-out visitors go to sign_in_path); rule: authorize_admin's body.
+  #: (String?, String, String) -> String
+  def self.admin_controller_source(sign_in, rule, sign_in_path)
+    c = +"# Who may use the admin panel (docs/admin.md in Rusp), and how its login signs in\n"
+    c << "# and out, through the app's authentication. The panel's pages run under this\n"
+    c << "# controller, so its filters apply to them too.\nmodule Admin\nend\n\n"
+    c << "class Admin::ApplicationController < Rusp::Admin::Controller\n  before_action :authenticate_admin\n\n  private\n\n"
+    c << "  # Every page but the login form: signed out, to the login; signed in, only\n  # the users authorize_admin accepts.\n"
+    c << "  def authenticate_admin\n    return if admin_login_page?\n    user = current_user\n"
+    if sign_in.nil?
+      c << "    if user.nil?\n      session[:return_to] = request.target if request.get?\n      redirect_to #{sign_in_path.dump}, alert: \"Please sign in to continue.\"\n      return\n    end\n"
+    else
+      c << "    return redirect_to_admin_login if user.nil?\n"
+    end
+    c << "    refuse_admin unless authorize_admin(user)\n  end\n\n"
+    unless sign_in.nil?
+      c << sign_in
+      c << "  def sign_out_admin\n    terminate_session\n  end\n\n"
+    end
+    c << rule
+    c << "end\n"
+    c
+  end
+
+  # sign_in_admin over Rusp's generated authentication (start_new_session_for).
+  #: (bool) -> String
+  def self.admin_sign_in_code(two_factor)
+    c = +"  # The login form: the user, or nil.#{two_factor ? " (Accounts with two-factor sign-in use /sign_in.)" : ""}\n"
+    c << "  def sign_in_admin(email, password)\n    user = User.find_by(email: email.to_s.strip.downcase)\n"
+    c << "    return nil if user.nil?\n    return nil unless user.authenticate(password.to_s)\n"
+    c << "    return nil if user.two_factor_enabled?\n" if two_factor
+    c << "    start_new_session_for(user)\n    user\n  end\n\n"
+    c
+  end
+
+  # authorize_admin: superusers and members of a group with a permission.
+  ADMIN_RULE_STAFF = "  # Who may use the panel: superusers (users.admin) and members of a group with a\n" \
+                     "  # permission; per model and action the permissions decide (the Groups page).\n" \
+                     "  def authorize_admin(user)\n    Rusp::Authorization.staff?(user)\n  end\n"
 
   # app/admin/user_admin.rb of a new app: no lists, so the table, the form
   # and the filters follow the users table on every build (a new column
@@ -426,6 +549,7 @@ module RuspCLI
     if !skipped.include?("admin")
       if auth
         write("config/admin.rb", NEW_ADMIN_CONFIG.sub("APP_BRAND", camelize(name.tr("-", "_")) + " admin"))
+        write("app/controllers/admin/application_controller.rb", admin_controller_source(admin_sign_in_code(true), ADMIN_RULE_STAFF, "/sign_in"))
         write("app/admin/user_admin.rb", NEW_USER_ADMIN)
       else
         write("config/admin.rb", "# The admin panel (docs/admin.md in Rusp). Without users it is behind HTTP Basic;\n" \
@@ -531,5 +655,250 @@ module RuspCLI
       out << "  #{l[0]} mounted at #{l[1]} (rusp_mount)" if mount_tool(l[0].to_s).empty?
     end
     out
+  end
+end
+
+module RuspCLI
+  # ---- the older places of the tools' settings (rusp check, rusp check --fix) ---------------
+  #
+  # These settings now live in the routes and in controllers; older apps have them in config files:
+  #
+  #   Rusp.health_check "/up", database: true   -> config/routes.rb: get "up" => "rusp/health#show", as: :rusp_health_check
+  #                                                (health_probe :database next to it)
+  #   Rusp.health_probe(:x) { ... }             -> config/routes.rb: health_probe(:x) { ... }
+  #   Rusp.dashboard authorize: ...             -> mount Rusp::Dashboard, inside authenticate ... do
+  #   Rusp::Jobs.authenticate :admin            -> authenticate :user, ->(u) { u.admin? } do mount ... end
+  #   Rusp::Admin.sign_in_with / sign_out_with / authorize
+  #                                             -> app/controllers/admin/application_controller.rb
+  #
+  # The old calls keep working; `rusp check` reports each with where it
+  # moves, `rusp check --fix` moves those it can move without guessing.
+
+  DEPRECATED_TOOL_CALLS = [
+    [/\ARusp\.health_check\b/, "Rusp.health_check", "the health check is its route in config/routes.rb: get \"up\" => \"rusp/health#show\", as: :rusp_health_check (and health_probe :database next to it for database: true)"],
+    [/\ARusp\.health_probe\b/, "Rusp.health_probe", "probes sit next to the health check's route in config/routes.rb: health_probe(:name) { ... }"],
+    [/\ARusp\.dashboard\b/, "Rusp.dashboard", "mount Rusp::Dashboard => \"/dashboard\" in config/routes.rb; who may see it: authenticate :user, ->(u) { u.admin? } do ... end around the mount line"],
+    [/\ARusp::(Dashboard|Jobs|Mailbox)\.authenticate\s*\(?\s*:admin\b/, "Rusp::<Tool>.authenticate :admin", "authenticate :user, ->(u) { u.admin? } do ... end around the tool's mount line in config/routes.rb"],
+    [/\ARusp::Admin\.(sign_in_with|sign_out_with|authorize)\b/, "Rusp::Admin hooks", "app/controllers/admin/application_controller.rb: sign_in_admin, sign_out_admin and authorize_admin, plain methods over the app's authentication (docs/admin.md)"]
+  ].freeze
+
+  # The config files the old calls sat in.
+  #: () -> Array[String]
+  def self.tool_config_files
+    (["config/application.rb", "config/app.rb", "config/admin.rb"] + Dir.glob("config/initializers/*.rb").sort +
+     Dir.glob("config/environments/*.rb").sort).select { |f| File.file?(f) }
+  end
+
+  # [file, line, the call's name, where it moves] of each old call.
+  #: () -> Array[Array[String]]
+  def self.tool_deprecations
+    out = [[""]].first(0)
+    tool_config_files.each do |f|
+      File.read(f).lines.each_with_index do |l, i|
+        code = l.strip
+        next if code.start_with?("#")
+        DEPRECATED_TOOL_CALLS.each do |d|
+          next unless code.match?(d[0])
+          name = d[1].to_s
+          name = code[/\ARusp::Admin\.\w+/].to_s if name == "Rusp::Admin hooks"
+          name = code[/\ARusp::\w+\.authenticate/].to_s + " :admin" if name.start_with?("Rusp::<Tool>")
+          out << [f, (i + 1).to_s, name, d[2].to_s]
+        end
+      end
+    end
+    out
+  end
+
+  # A sign_in_with block that ends in an `if` with no else answers, compiled,
+  # what a call inside it last answered when the `if` is false: a wrong
+  # password could sign in.
+  #: (String) -> bool
+  def self.sign_in_hook_ends_in_bare_if?(src)
+    block = src[/^\s*Rusp::Admin\.sign_in_with\s+do\b.*?^end\b/m].to_s
+    return false if block.empty?
+    body = block.lines[1..-2].to_a.map(&:strip).reject { |x| x.empty? || x.start_with?("#") }
+    return false if body.empty? || body.last != "end"
+    depth = 0
+    body.reverse_each do |x|
+      depth += 1 if x == "end"
+      depth -= 1 if x.match?(/\A(if|unless|case|while|until|begin)\b/) || x.match?(/\bdo(\s*\|[^|]*\|)?\z/)
+      return !body.include?("else") && x.match?(/\A(if|unless)\b/) if depth.zero?
+    end
+    false
+  end
+
+  # rusp check: each old call as a warning, with where it moves.
+  #: (Array[Array[String]]) -> void
+  def self.check_tool_deprecations(warns)
+    return unless File.exist?("config/routes.rb")
+    movable = tool_movable
+    tool_deprecations.each do |d|
+      how = movable.include?(d[0] + ":" + d[1]) ? "rusp check --fix (moves it), or by hand: #{d[3]}" : "move it by hand: #{d[3]}"
+      check_add(warns, "deprecated", d[0], d[1], "", "#{d[2]} (deprecated; still works)", how)
+    end
+    if File.exist?("config/admin.rb") && sign_in_hook_ends_in_bare_if?(File.read("config/admin.rb"))
+      check_add(warns, "security", "config/admin.rb", "", "", "the Rusp::Admin.sign_in_with block ends in an `if` with no `else`: compiled, it can answer a non-nil value for a wrong password",
+                "rusp check --fix (moves the login into app/controllers/admin/application_controller.rb), or end the block with `ok ? user : nil`")
+    end
+  end
+
+  # "file:line" of the old calls --fix moves.
+  #: () -> Array[String]
+  def self.tool_movable
+    out = [""].first(0)
+    tool_fix_plan.each { |p| out << p[0].to_s + ":" + p[1].to_s }
+    out
+  end
+
+  # [file, line, kind, argument] of each old call --fix can move:
+  # health (path, "1" for database:), probe (the probe's code), tool_login
+  # (tool), admin (the hooks rusp new wrote).
+  #: () -> Array[Array[String]]
+  def self.tool_fix_plan
+    plan = [[""]].first(0)
+    return plan unless tools_app?
+    routes = File.read("config/routes.rb")
+    tool_deprecations.each do |d|
+      f = d[0].to_s
+      next if f.start_with?("config/environments/") # (per environment: no single place in the routes)
+      line = File.read(f).lines[d[1].to_i - 1].to_s.strip
+      if (m = line.match(/\ARusp\.health_check\s*\(?\s*(false|nil|"[^"]*"|'[^']*')\s*(?:,\s*database:\s*(true|false)\s*)?\)?\s*\z/))
+        arg = m[1].to_s
+        plan << [f, d[1], "health", arg == "false" || arg == "nil" ? "" : arg[1..-2].to_s, m[2].to_s == "true" ? "1" : ""]
+      elsif (m = line.match(/\ARusp\.(health_probe\s*\(.*\{.*\}\s*)\z/)) && line.count("{") == line.count("}")
+        plan << [f, d[1], "probe", m[1].to_s, ""]
+      elsif (m = line.match(/\ARusp::(Dashboard|Jobs|Mailbox)\.authenticate\s*\(?\s*:admin\s*\)?\s*\z/))
+        tool = m[1].to_s.downcase
+        plan << [f, d[1], "tool_login", tool, ""] if tool_mounted?(tool) && !routes.match?(/^\s*authenticate\b/)
+      end
+    end
+    plan.concat(admin_hooks_plan)
+    plan
+  end
+
+  # The hooks of config/admin.rb, when they are those rusp new wrote (either
+  # shape) over its generated authentication: [file, line, "admin", rule, two_factor] per hook line.
+  #: () -> Array[Array[String]]
+  def self.admin_hooks_plan
+    out = [[""]].first(0)
+    f = "config/admin.rb"
+    return out if !File.exist?(f) || File.exist?(ADMIN_APP_CONTROLLER)
+    concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
+    return out unless concern.include?("def start_new_session_for") && concern.include?("def terminate_session")
+    src = File.read(f)
+    sin = src[/^Rusp::Admin\.sign_in_with\s+do\b.*?^end\s*$/m].to_s
+    return out if sin.empty?
+    flat = sin.gsub(/\s+/, " ")
+    return out unless flat.include?("User.find_by(email: email") && flat.include?("authenticate(password") && flat.include?("start_new_session_for(user)")
+    rule = ""
+    src.lines.each do |l|
+      x = l.strip
+      next unless x.start_with?("Rusp::Admin.authorize")
+      rule = "staff" if x.match?(/\ARusp::Admin\.authorize\s*\{\s*\|\s*\w+\s*,\s*user\s*\|\s*Rusp::Authorization\.staff\?\(user\)\s*\}\z/)
+      rule = "admin" if x.match?(/\ARusp::Admin\.authorize\s*\{\s*\|\s*\w+\s*,\s*user\s*\|\s*!user\.nil\?\s*&&\s*user\.admin\?\s*\}\z/)
+      rule = "?" if rule.empty?
+    end
+    return out if rule.empty? || rule == "?"
+    outs = src.lines.select { |l| l.strip.start_with?("Rusp::Admin.sign_out_with") }
+    return out unless outs.all? { |l| l.strip.match?(/\ARusp::Admin\.sign_out_with\s*\{\s*\|\s*(\w+)\s*\|\s*\1\.terminate_session\s*\}\z/) }
+    two = flat.include?("two_factor_enabled?") ? "1" : ""
+    src.lines.each_with_index do |l, i|
+      out << [f, (i + 1).to_s, "admin", rule, two] if l.strip.match?(/\ARusp::Admin\.(sign_in_with|sign_out_with|authorize)\b/)
+    end
+    out
+  end
+
+  # rusp check --fix: moves the old calls it can (tool_fix_plan).
+  #: (Array[String]) -> void
+  def self.fix_tool_deprecations(done)
+    return unless File.exist?("config/routes.rb")
+    plan = tool_fix_plan
+    return if plan.empty?
+    routes = File.read("config/routes.rb").lines
+    removed = {} # file => line numbers to delete
+    health = plan.find { |p| p[2] == "health" }
+    probes = plan.select { |p| p[2] == "probe" }
+    unless health.nil? && probes.empty?
+      hi = routes.index { |l| !l.strip.start_with?("#") && l.include?("rusp/health#show") }
+      if !health.nil? && health[3].to_s.empty?
+        routes.delete_at(hi) unless hi.nil? # Rusp.health_check false: no /up
+        done << "health check: turned off as config/routes.rb says it (Rusp.health_check false removed)"
+      else
+        path = health.nil? ? "/up" : health[3].to_s
+        line = "  get #{path.delete_prefix("/").dump} => \"rusp/health#show\", as: :rusp_health_check\n"
+        # (the comment an older rusp new wrote above the line names Rusp.health_check)
+        if !hi.nil? && hi >= 3 && routes[hi - 1].to_s.include?("database: true in config/application.rb") && routes[hi - 2].to_s.include?("Rusp.health_check")
+          routes[(hi - 3)..(hi - 1)] = ["  # Health status on /up: 200 once the app boots and serves, 503 when a probe fails.\n",
+                                        "  # For load balancers and uptime monitors (and the Dockerfile's HEALTHCHECK).\n"]
+          hi -= 1
+        end
+        if hi.nil?
+          at = routes.index { |l| l.match?(/\A\s*Rusp\.routes\s+do\b/) }
+          hi = at.nil? ? 0 : at + 1
+          routes.insert(hi, line)
+        else
+          routes[hi] = line
+        end
+        extra = [""].first(0)
+        extra << "  health_probe :database\n" if !health.nil? && health[4] == "1"
+        probes.each { |p| extra << "  #{p[3]}\n" }
+        routes.insert(hi + 1, *extra) unless extra.empty?
+        done << "health check: in config/routes.rb (get \"up\" => \"rusp/health#show\"#{extra.empty? ? "" : ", with its probes"})"
+      end
+      ([health] + probes).compact.each { |p| (removed[p[0]] ||= []) << p[1].to_i }
+    end
+    tools = plan.select { |p| p[2] == "tool_login" }
+    unless tools.empty?
+      nums = [0].first(0)
+      routes.each_with_index do |l, i|
+        m = l.chomp.match(MOUNT_LINE)
+        nums << i + 1 if !m.nil? && tools.any? { |t| mount_tool(m[2].to_s) == t[3] }
+      end
+      groups = [[0]].first(0)
+      nums.each { |n| groups.last && groups.last.last == n - 1 ? groups.last << n : groups << [n] }
+      groups.reverse_each do |g|
+        ind = routes[g.first - 1].to_s[/\A\s*/].to_s
+        body = g.map { |n| "  " + routes[n - 1].to_s }
+        routes[(g.first - 1)..(g.last - 1)] = ["#{ind}authenticate :user, ->(u) { u.admin? } do\n"] + body + ["#{ind}end\n"]
+      end
+      tools.each { |p| (removed[p[0]] ||= []) << p[1].to_i }
+      done << "#{tools.map { |t| t[3] }.join(", ")}: behind authenticate :user, ->(u) { u.admin? } in config/routes.rb (Rusp::<Tool>.authenticate :admin removed)"
+    end
+    File.write("config/routes.rb", routes.join)
+    admin = plan.select { |p| p[2] == "admin" }
+    unless admin.empty?
+      rule = admin[0][3] == "staff" ? ADMIN_RULE_STAFF : "  # Who may use the panel: users whose admin column is true.\n  def authorize_admin(user)\n    user.admin?\n  end\n"
+      write(ADMIN_APP_CONTROLLER, admin_controller_source(admin_sign_in_code(admin[0][4] == "1"), rule, "/sign_in"))
+      # the hooks' whole blocks, not only their first lines
+      src = File.read("config/admin.rb")
+      src = src.sub(/^Rusp::Admin\.sign_in_with\s+do\b.*?^end[ \t]*\n?/m, "")
+      src = src.lines.reject { |l| l.strip.match?(/\ARusp::Admin\.(sign_out_with|authorize)\b/) }.join
+      src = src.gsub(/^# The login form: answer the user, or nil\.\n/, "")
+      src = src.gsub(/^# Who may use the panel: superusers.*?\n(?:#[^\n]*\n)*/, "") # (the comment rusp new wrote above authorize)
+      write_or_drop_admin_config(src)
+      done << "admin: its login and access in #{ADMIN_APP_CONTROLLER} (the hooks of config/admin.rb moved there)"
+    end
+    removed.each do |f, nums|
+      next unless File.exist?(f)
+      lines = File.read(f).lines
+      nums.sort.reverse_each { |n| lines.delete_at(n - 1) }
+      if f == "config/admin.rb"
+        write_or_drop_admin_config(lines.join)
+      elsif f.start_with?("config/initializers/") && lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
+        File.delete(f) # (an initializer that held only the moved calls)
+      else
+        File.write(f, lines.join)
+      end
+    end
+  end
+
+  # config/admin.rb keeps the panel's settings; with none left it goes.
+  #: (String) -> void
+  def self.write_or_drop_admin_config(src)
+    if src.lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
+      File.delete("config/admin.rb") if File.exist?("config/admin.rb")
+    else
+      File.write("config/admin.rb", src.gsub(/\n{3,}/, "\n\n"))
+    end
   end
 end

@@ -183,8 +183,13 @@ class AdminFeatureTest < Minitest::Test
       user = File.read(File.join(d, "app/admin/user_admin.rb"))
       assert_match(/^  form :email, :admin, :password$/, user)
       refute_includes user, "password_digest"
+      # who may use it: a controller of the app (config/admin.rb keeps the panel's settings)
+      ctrl = File.read(File.join(d, "app/controllers/admin/application_controller.rb"))
+      assert_includes ctrl, "class Admin::ApplicationController < Rusp::Admin::Controller"
+      assert_includes ctrl, "def authorize_admin(user)\n    user.admin?\n  end"
       conf = File.read(File.join(d, "config/admin.rb"))
-      assert_includes conf, "Rusp::Admin.authorize { |request, user| !user.nil? && user.admin? }"
+      assert_includes conf, "Rusp::Admin.brand"
+      refute_includes conf, "Rusp::Admin.authorize"
       out, = Open3.capture2e(RUSP, "generate", "admin", "Product", chdir: d)
       assert_match(/identical  app\/admin\/product_admin\.rb/, out)
       out, st = Open3.capture2e(RUSP, "destroy", "admin", "Review", chdir: d)

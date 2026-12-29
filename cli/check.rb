@@ -556,8 +556,9 @@ module RuspCLI
 
   # `rusp check --fix`: sets up everything it can, then the checks run.
   # Idempotent; says what it did. Never runs sudo, installs no system
-  # package, edits no app code: a missing C compiler is reported with the
-  # command to run, and the fix stops there.
+  # package; of the app's code it only moves the tools' settings from their
+  # deprecated places (fix_tool_deprecations). A missing C compiler is
+  # reported with the command to run, and the fix stops there.
   #: (Array[String]) -> void
   def self.check_fix(done)
     if capture(["cc", "--version"]).strip.empty?
@@ -627,6 +628,7 @@ module RuspCLI
       done << "SQLite: compiled into #{sqlite_dir}"
     end
     return unless File.exist?("config/routes.rb")
+    fix_tool_deprecations(done) # the tools' settings moved to the routes and the admin's controller (cli/modules.rb)
     cur = spinel_revision
     if lock_spinel(".").empty?
       if cur.empty?
@@ -832,6 +834,7 @@ module RuspCLI
       steps << ["config", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
 
       check_query_names(warns)
+      check_tool_deprecations(warns) # the tools' settings in their older places (cli/modules.rb)
       n = probs.length
       if !usable
         steps << ["code", "skip", "needs the pinned Spinel (above)"]

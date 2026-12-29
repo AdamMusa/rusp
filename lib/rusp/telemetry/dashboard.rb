@@ -120,6 +120,7 @@ module Rusp
       return unless ENV["RUSP_DASHBOARD"] != "0" && configured?
       b = Dashboard.base # (reads RUSP_DASHBOARD_PATH while not yet mounted)
       DASHBOARD_STATE[0] = 1
+      Rusp.tool_mount_access(r, "dashboard") # an authenticate block or constraint around the mount line
       Telemetry.enable!
       ToolShell.register("Dashboard", "activity", b)
       Rusp.routes do
@@ -204,6 +205,7 @@ module Rusp
       DASHBOARD_PATH[0] = b
       return if ENV["RUSP_DASHBOARD"] == "0"
       DASHBOARD_STATE[0] = 1
+      Rusp.tool_mount_access(r, "dashboard") # an authenticate block or constraint around the mount line
       Telemetry.enable!
       ToolShell.register("Dashboard", "activity", b)
       Rusp.tool_warn_public("the dashboard", b, "config.dashboard.public") if Dashboard.public?
@@ -225,8 +227,9 @@ module Rusp
     # Rusp::Dashboard.authenticate_with { |controller| ... }: who may see
     # the mounted dashboard, instead of the default (a signed-in admin).
     # Several rules must all pass.
-    # Rusp::Dashboard.authenticate :admin -- behind the admin's login (a
-    # signed-in admin), in every environment.
+    # Rusp::Dashboard.authenticate :admin -- deprecated: behind a signed-in
+    # admin in every environment; `authenticate :user, ->(u) { u.admin? } do
+    # mount Rusp::Dashboard => "/dashboard" end` in config/routes.rb replaces it.
     def self.authenticate(who = :admin)
       Rusp.tool_login("dashboard")
     end
@@ -549,6 +552,15 @@ module Rusp
       [head, procs.reject { |p| p.size < 30 }]
     end
 
+    # Has a route of the app answered yet? (Assets, unmatched paths and
+    # the tools' own pages are not the app's traffic.)
+    def self.app_traffic?
+      TelemetryReport.routes.any? do |r|
+        a = TelemetryReport.str(r, 2)
+        a != "-#-" && !a.start_with?("rusp_") && !a.start_with?("rusp/")
+      end
+    end
+
     def self.page_home(o)
       hp = procs_and_head
       head = hp[0]
@@ -572,8 +584,16 @@ module Rusp
       out << card("Load", "#{TelemetryReport.str(head, 7)} #{TelemetryReport.str(head, 8)} #{TelemetryReport.str(head, 9)}")
       out << card("Trace sampling", "#{(Telemetry.sample_rate * 100).round(1)}% (slow > #{Telemetry.slow_ms.to_i} ms)")
       out << "</div>"
-      rows = TelemetryReport.series(1, 300)
-      out << series_charts(rows, 1, ["throughput", "latency"])
+      if !Dashboard.app_traffic?
+        # no request served yet: what will be here, and where to send one
+        out << ToolShell.blank(ToolArt.chart, "Waiting for the first request",
+                               "Requests per second, latency and errors appear here, pushed live once a second, as soon as your app serves its first page.",
+                               "<a class=\"btn primary\" href=\"/\" target=\"_blank\" rel=\"noopener\">#{ToolIcons.svg("eye")}Open your app</a>",
+                               "", ToolShell.docs("telemetry-and-dashboard.md"), "What the dashboard shows")
+      else
+        rows = TelemetryReport.series(1, 300)
+        out << series_charts(rows, 1, ["throughput", "latency"])
+      end
       out << "<h2>Processes</h2><table><tr><th>Process</th><th class=\"n\">PID</th><th>State</th><th class=\"n\">Up</th>" \
              "<th class=\"n\">RSS</th><th class=\"n\">CPU time</th><th class=\"n\">CPU %</th><th class=\"n\">Requests</th>" \
              "<th class=\"n\">5xx</th><th class=\"n\">WebSockets</th><th class=\"n\">Restarts</th><th class=\"n\">Heartbeat</th></tr>"

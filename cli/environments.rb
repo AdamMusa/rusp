@@ -664,18 +664,21 @@ module RuspCLI
   end
 
   # config/application.rb: the Application class (settings for every
-  # environment) and then `after`, code that runs once Rusp has loaded.
+  # environment) and its commented settings; then `after`, code an app of a kind
+  # runs once Rusp has loaded (an API app's CORS). Code that sets things up
+  # goes in config/initializers.
   #: (String, String) -> String
   def self.application_rb(name, after)
     <<~RUBY + after
-      # Settings for every environment. config/environments/<env>.rb
-      # override them and environment variables override both; `bin/rusp
-      # config` shows where each value came from. The code after the class
-      # runs once Rusp has loaded, before the models and controllers.
+      # Settings for every environment. config/environments/<env>.rb override
+      # them and environment variables override both; `bin/rusp config` shows
+      # where each value came from. Code that sets things up (feature flags,
+      # services) goes in config/initializers/*.rb.
       module #{camelize(name.tr("-", "_"))}
         class Application < Rusp::Application
           # config.time_zone = "UTC"
           # config.hosts << "#{name}.example.com"
+          # config.log_level = :info
         end
       end
     RUBY

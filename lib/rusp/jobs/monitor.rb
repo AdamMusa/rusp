@@ -47,6 +47,7 @@ module Rusp
       p = Rusp.tool_path(env.empty? ? at : env, "/jobs")
       PATH[0] = p
       return if ENV["RUSP_JOBS_MONITOR"] == "0"
+      Rusp.tool_mount_access(r, "jobs") # an authenticate block or constraint around the mount line
       ToolShell.register("Jobs", "layers", p)
       Rusp.tool_warn_public("the job monitor", p, "config.jobs.public") if JobsMonitor.public?
       r.cable "#{p}/cable" # the monitor's live view (Rusp::ToolLive)
@@ -128,13 +129,21 @@ module Rusp
     end
 
     #: (String, String, String, String) -> String
-    def self.index_html(state, queue, csrf, notice)
+    def self.index_html(state, queue, csrf, notice, snippet = "")
       base = JobsMonitor.path
       stats = Jobs.queue_stats
       t = JobsMonitor.totals(stats)
       st = state
       st = t[3] > 0 ? "failed" : "ready" unless Jobs::STATES.include?(st)
       o = +ToolShell.toast(notice, true)
+      if stats.empty? && queue.empty?
+        # no job has ever been enqueued: what this page will show, and how to start
+        o << "<div class=\"head\"><h1>Queues and jobs</h1></div>"
+        o << ToolShell.blank(ToolArt.jobs, "No jobs yet",
+                             "Jobs your app enqueues show up here as they wait, run, fail and finish, live. Failed ones keep their error and backtrace, ready to retry.",
+                             "", snippet, ToolShell.docs("modules.md#jobs"), "How background jobs work")
+        return o
+      end
       o << "<div class=\"head\"><h1>Queues and jobs</h1></div><div class=\"cards\">"
       [["Ready", 0, "layers"], ["Scheduled", 1, "clock"], ["Running", 2, "play"], ["Failed", 3, "alert"], ["Done (1 h)", 4, "check"]].each do |c|
         i = c[1].to_i
@@ -182,7 +191,13 @@ module Rusp
       end
       jobs = Jobs.list(st, queue, 200)
       if jobs.empty?
-        o << ToolShell.empty(st == "failed" ? "check" : "inbox", "No #{h(st)} jobs.", st == "failed" ? "Nothing has failed." : "")
+        if st == "failed"
+          o << "<div class=\"blank-compact\">" << ToolShell.blank(ToolArt.all_clear, "Nothing has failed",
+                                                                 "Every job so far has run cleanly. When one raises, it lands here with its error, its backtrace and a retry button.",
+                                                                 "", "", "", "") << "</div>"
+        else
+          o << ToolShell.empty(st == "done" ? "check" : "inbox", "No #{h(st)} jobs#{queue.empty? ? "" : " in this queue"}.", "")
+        end
         return o
       end
       o << "<div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th class=\"n\">ID</th><th>Job</th><th>queue</th><th class=\"n\">Attempts</th><th>Enqueued</th>"
@@ -303,7 +318,12 @@ module Rusp
         return render("rusp_jobs/index") if rusp_view?("rusp_jobs/index")
         response.headers["Cache-Control"] = "no-store"
         render html: JobsMonitor.layout("Queues", "jobs", JobsMonitor.index_html("#{params[:state]}", "#{params[:queue]}", "#{form_authenticity_token}",
-                                                                              "#{flash.notice}"))
+                                                                              "#{flash.notice}", jobs_snippet))
+      end
+
+      # The empty page's snippet (rusp build writes one from the app's jobs).
+      def jobs_snippet
+        "CleanupJob.perform_later"
       end
 
       def jobs_show
@@ -422,8 +442,9 @@ module Rusp
     # Rusp::Jobs.authenticate_with { |controller| ... }: who may use the
     # monitor, instead of the default (a signed-in admin). Several rules
     # must all pass.
-    # Rusp::Jobs.authenticate :admin -- behind the admin's login (a
-    # signed-in admin), in every environment.
+    # Rusp::Jobs.authenticate :admin -- deprecated: behind a signed-in
+    # admin in every environment; `authenticate :user, ->(u) { u.admin? } do
+    # mount Rusp::Jobs => "/jobs" end` in config/routes.rb replaces it.
     def self.authenticate(who = :admin)
       Rusp.tool_login("jobs")
     end

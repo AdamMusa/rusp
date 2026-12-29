@@ -134,4 +134,5 @@ db/migrate/TIMESTAMP_create_users.rb	rusp	the authentication rusp new generates 
 db/migrate/TIMESTAMP_create_sessions.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
 test/integration/authentication_test.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
 app/admin/user_admin.rb	rusp	the admin's resource for users (rusp generate admin; --skip-admin leaves it out)
-config/admin.rb	rusp	the admin's login and access hooks over the authentication (docs/modules.md)
+config/admin.rb	rusp	the admin panel's settings: its brand, its dashboard's widgets (docs/admin.md)
+app/controllers/admin/application_controller.rb	rusp	who may use the admin panel and how its login signs in, over the authentication (docs/admin.md; --skip-auth leaves it out)

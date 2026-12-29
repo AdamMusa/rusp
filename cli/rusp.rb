@@ -4338,6 +4338,7 @@ module RuspCLI
     ctrl = app_glob("app/controllers/**/*.rb").sort + app_glob("app/channels/**/*.rb").sort
     # The admin panel's RuspAdminController is itself generated (build/admin.rb,
     # written earlier in `build`); it needs dispatch like any app controller.
+    ctrl << "build/admin_controller.rb" if admin_app_controller? && File.exist?("build/admin_controller.rb") # (Rusp::Admin::Controller)
     ctrl << "build/admin.rb" if admin_used? && File.exist?("build/admin.rb")
     ctrl.concat(offline_dispatch_files) # Rusp::PwaController (cli/offline.rb)
     ctrl << "build/modules.rb" if File.exist?("build/modules.rb") # the mounted tools' controllers (cli/modules.rb)
@@ -4710,7 +4711,7 @@ module RuspCLI
     (ruby_files("app/validators") + models + ruby_files("app/resources") + app_code_files + ruby_files("app/jobs", "application_job.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || jobs_used?)) } +
      ruby_files("app/mailers", "application_mailer.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || mailer_used?)) } + ruby_files("app/mailboxes") + ruby_files("app/helpers") +
      compat_channel_files + # application_cable/* first (cli/compat.rb)
-     ruby_files("app/controllers", "application_controller.rb").reject { |f| tool_controller_file?(f) } +
+     admin_controller_order(ruby_files("app/controllers", "application_controller.rb").reject { |f| tool_controller_file?(f) }, uses_db) +
      ruby_files("app/components") + ruby_files("app/live")).each do |f|
       ctrl = app_rel(f).start_with?("controllers/") # (app/controllers/, or another app folder's)
       if !f.start_with?("build/") && !ctrl && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
@@ -5555,7 +5556,7 @@ module RuspCLI
     # No root route yet: development shows Rusp's welcome page at / until
     # the app routes it (lib/rusp/support/welcome.rb); the tools are mounted.
     write("config/routes.rb", new_app_routes($rusp_new_skip_tools)) # (cli/modules.rb)
-    write("config/application.rb", application_rb(name, "\n# Rusp::DB.path = \"db/production.sqlite3\"\n" + DASHBOARD_CONFIG_TEMPLATE + PLATFORM_CONFIG_TEMPLATE))
+    write("config/application.rb", application_rb(name, ""))
     hotwire = !$rusp_new_skip_hotwire # rusp new --skip-hotwire: no Turbo, no Stimulus
     write("config/importmap.rb", new_app_importmap(hotwire))
     write("app/javascript/application.js", new_app_application_js(hotwire))
@@ -5733,18 +5734,6 @@ module RuspCLI
       .record div { grid-template-columns: 1fr; gap: 2px; }
     }
   CSS
-
-  DASHBOARD_CONFIG_TEMPLATE = "\n# The operations dashboard (/rusp/dashboard) is on in development. In\n" \
-                              "# production it is off until you say who may see it (and set\n" \
-                              "# `dashboard true` in config/telemetry.rb so release builds include it):\n" \
-                              "# Rusp.dashboard authorize: ->(c) { User.find_by(id: c.session[:user_id])&.admin? }\n" \
-                              "# Rusp.dashboard username: \"ops\", password: ENV[\"DASHBOARD_PASSWORD\"]\n"
-
-  PLATFORM_CONFIG_TEMPLATE = "\n# Health check probes (GET /up answers 503 when one fails):\n" \
-                             "# Rusp.health_check \"/up\", database: true\n" \
-                             "# Rusp.health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n" \
-                             "\n# Feature flags (rusp features; feature_active?(:new_checkout) in views):\n" \
-                             "# Rusp.feature(:new_checkout) { |user| !user.nil? && user.admin? }\n"
 
   TEST_HELPER = "# Loaded before every test file by `rusp test`. Shared helpers go in\n" \
                 "# Rusp::TestCase (model tests) or Rusp::IntegrationTest (requests).\n" \

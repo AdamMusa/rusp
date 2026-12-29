@@ -143,11 +143,13 @@ module Rusp
       p = Rusp.tool_path(env.empty? ? at : env, "/mail")
       PATH[0] = p
       return if ENV["RUSP_MAIL_INBOX"] == "0"
+      Rusp.tool_mount_access(r, "mailbox") # an authenticate block or constraint around the mount line
       ToolShell.register("Mail", "mail", p)
       r.cable "#{p}/cable" # the inbox's live view (Rusp::ToolLive)
       r.get p, to: "rusp_mailbox#index"
       r.get p + "/poll", to: "rusp_mailbox#poll"
       r.post p + "/clear", to: "rusp_mailbox#clear"
+      r.post p + "/test", to: "rusp_mailbox#send_test" # the empty inbox's "Send a test email"
       r.get p + "/:id", to: "rusp_mailbox#show"
       r.get p + "/:id/html", to: "rusp_mailbox#html"
       r.get p + "/:id/text", to: "rusp_mailbox#text"
@@ -183,20 +185,32 @@ module Rusp
       t > 0 ? Time.at(t).strftime("%Y-%m-%d %H:%M:%S") : ""
     end
 
+    # The empty inbox: what lands here, a test email to see it work, and how
+    # the app sends one (snippet: a delivery through one of its mailers).
+    #: (String, String) -> String
+    def self.empty_html(csrf, snippet)
+      base = MailInbox.path
+      send = "<form method=\"post\" action=\"#{h(base)}/test\"><input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\">" \
+             "<button type=\"submit\" class=\"btn primary\">#{ToolIcons.svg("send")}Send a test email</button></form>"
+      ToolShell.blank(ToolArt.inbox, "Your inbox is empty",
+                      "Mail your app sends in development lands here instead of going out, and shows up the moment it is delivered.",
+                      send, snippet, ToolShell.docs("modules.md#mailbox"), "How the inbox works")
+    end
+
     # The page: the list on the left, the selected message (if any) on the right.
-    #: (Array[String], Hash[String, String]?, String, String) -> String
-    def self.page_html(ids, msg, tab, csrf)
+    #: (Array[String], Hash[String, String]?, String, String, String) -> String
+    def self.page_html(ids, msg, tab, csrf, snippet = "")
       base = MailInbox.path
       sel = msg.nil? ? "" : msg["id"].to_s
       nav = [["Inbox", "inbox", base, "1"]]
-      top = "<span class=\"who\">#{ToolIcons.svg("mail")} #{ids.size} message(s), development only</span>"
+      top = "<span class=\"who\">#{ToolIcons.svg("mail")} #{ids.empty? ? "Development only" : "#{ids.size} message(s), development only"}</span>"
       unless ids.empty?
         top += "<form class=\"inline\" method=\"post\" action=\"#{h(base)}/clear\" onsubmit=\"return confirm('Delete every message?')\">" \
                "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\"><button class=\"btn danger\">#{ToolIcons.svg("trash")}Clear all</button></form>"
       end
       o = +""
       if ids.empty?
-        o << ToolShell.empty("inbox", "No mail yet.", "Mail the app sends in development appears here as it is delivered.")
+        o << MailInbox.empty_html(csrf, snippet)
       else
         o << "<div class=\"mailbox\"><ul class=\"mlist\" id=\"inbox-list\">"
         ids.first(500).each do |id|
@@ -278,7 +292,7 @@ module Rusp
         @inbox_messages = ids
         return render("rusp_mailbox/index") if rusp_view?("rusp_mailbox/index")
         response.headers["Cache-Control"] = "no-store"
-        render html: MailInbox.page_html(ids, ids.empty? ? nil : MailInbox.message(ids[0].to_s), "#{params[:tab]}", "#{form_authenticity_token}")
+        render html: MailInbox.page_html(ids, ids.empty? ? nil : MailInbox.message(ids[0].to_s), "#{params[:tab]}", "#{form_authenticity_token}", inbox_snippet)
       end
 
       def inbox_show
@@ -288,7 +302,7 @@ module Rusp
         @inbox_messages = MailInbox.message_ids
         return render("rusp_mailbox/show") if rusp_view?("rusp_mailbox/show")
         response.headers["Cache-Control"] = "no-store"
-        render html: MailInbox.page_html(MailInbox.message_ids, m, "#{params[:tab]}", "#{form_authenticity_token}")
+        render html: MailInbox.page_html(MailInbox.message_ids, m, "#{params[:tab]}", "#{form_authenticity_token}", inbox_snippet)
       end
 
       # The HTML part on its own, for the sandboxed frame: no scripts,
@@ -340,6 +354,26 @@ module Rusp
         redirect_to MailInbox.path, notice: "#{n} message(s) deleted."
       end
 
+      # The empty inbox's snippet (rusp build writes one from the app's mailers).
+      def inbox_snippet
+        "UserMailer.welcome(user).deliver_later"
+      end
+
+      # "Send a test email": a sample message through the app's mail setup
+      # (its delivery method and default sender), which lands in the inbox.
+      def inbox_test
+        from = MAILER_DEFAULTS["ApplicationMailer"] || MAILER_DEFAULTS["Rusp::Mailer"] || "noreply@localhost"
+        text = "Hello from #{ToolShell.app_label}!\n\nThis is a test email, sent from the inbox at #{MailInbox.path}. " \
+               "Mail your app sends in development lands here the same way.\n"
+        html = "<!doctype html><html><body style=\"font:15px/1.6 system-ui,sans-serif;color:#1b1f24;max-width:520px;margin:24px auto;padding:0 16px\">" \
+               "<h1 style=\"font-size:20px\">Hello from #{MailInbox.h(ToolShell.app_label)}!</h1>" \
+               "<p>This is a test email, sent from the inbox at <code>#{MailInbox.h(MailInbox.path)}</code>.</p>" \
+               "<p>Mail your app sends in development lands here the same way: open its HTML, its text or its source, " \
+               "and download its attachments.</p></body></html>"
+        Mailer.new.mail(to: "you@example.com", from: from, subject: "Test email from #{ToolShell.app_label}", body: text, html: html).deliver_now
+        redirect_to MailInbox.path, notice: "Test email sent.", status: :see_other
+      end
+
       # { "count": n, "latest": "id" }: what the page polls for.
       def inbox_poll
         ids = MailInbox.message_ids
@@ -351,7 +385,9 @@ module Rusp
 
   # `mount Rusp::Mailbox => "/mail"` in config/routes.rb.
   class Mailbox
-    # Rusp::Mailbox.authenticate :admin -- behind the admin's login too.
+    # Rusp::Mailbox.authenticate :admin -- deprecated: behind a signed-in
+    # admin; `authenticate :user, ->(u) { u.admin? } do ... end` around the
+    # mount line in config/routes.rb replaces it.
     def self.authenticate(who = :admin)
       Rusp.tool_login("mailbox")
     end
