@@ -128,7 +128,7 @@ if [ "${INSTALL_TEST_CRLF:-}" = "1" ]; then
   grep -c "$(printf '\r')$" config/routes.rb
 fi
 # (not User: rusp new's authentication has it, and a second create_users
-# migration stops the generator, as in Rails)
+# migration stops the generator)
 step "rusp generate scaffold Account email:string password_digest:string, with has_secure_password (bcrypt)"
 rusp generate scaffold Account email:string password_digest:string
 # (plain sh: a stock container image may have no awk)
