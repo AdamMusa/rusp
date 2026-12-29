@@ -211,7 +211,9 @@ python_edit app/controllers/posts_controller.rb "  private
     \"controller-method-edit\"
   end
 "
-wait_for 90 bash -c "curl -fsS http://127.0.0.1:$P/boom | grep -q controller-method-edit"; check "rusp server: an edited controller method served" "" bash -c "curl -fsS http://127.0.0.1:$P/boom | grep -q controller-method-edit"
+wait_for 90 bash -c "curl -fsS http://127.0.0.1:$P/boom | grep -q controller-method-edit"
+sleep 2 # (a reload that restarts the workers: the previous ones answer until they are asked to drain, a few ms after the new ones run)
+check "rusp server: an edited controller method served" "" bash -c "curl -fsS http://127.0.0.1:$P/boom | grep -q controller-method-edit"
 cp app/controllers/posts_controller.rb "$WORK/pc.bak"
 start; python_edit app/controllers/posts_controller.rb "  def qa_marker
 " "  def qa_marker(
