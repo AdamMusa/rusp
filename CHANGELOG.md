@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.0.alpha6 (unreleased)
+
+### Development: memory and `db:` task time
+
+- **`rusp server` holds a quarter of what it did under traffic.** On a fresh `rusp new` app with a scaffold and four migrations, the app's processes and the `rusp` command beside them hold about 74 MB when quiet and about 105 MB right after a few seconds of traffic (macOS footprint, shared pages counted once). In 0.1.0.alpha5 they held about 115 MB quiet and about 400 MB after the same traffic, which forked a worker per core next to a job runner that sat idle. Rails 8.1's development server (`bin/rails server`) on the same app holds about 100 MB quiet and about 105 MB after the same traffic. The changes:
+  - **One web worker in development**, forked from the master that loaded the program (`RUSP_WORKERS` sets another count). Every worker holds its own copy of the interpreted program's heap, and one serves a page as fast as eight.
+  - **A quiet development server is the master alone.** The worker stops after `RUSP_WORKER0_IDLE_S` (5 s) with no connection, as worker 0 of a larger default pool already did, and the next request forks it again (a few milliseconds). An open page's live-reload socket keeps it running.
+  - **The job runner starts at the first enqueue**, unless the app has jobs, a schedule, an exporter or cache sweeps of its own. The telemetry's heartbeat no longer starts one by itself.
+  - **The master holds about 48 MB instead of 70 MB.** Fluxpinel built each `<<~` heredoc of the framework's C one line at a time, about 400 MB of garbage at boot. The C is now in plain heredocs, and the interpreter collects as a compiled program does: a full collection every second cycle, the first at 2 MB.
+  - **The `rusp` command beside the app** no longer loads Net::HTTP, RubyGems' tar reader or OpenSSL just to find the language server (the installer loads them only for a download). The live-reload push is one POST on a socket. That is 7 MB less for as long as the server runs.
+- **The dashboard tells how much memory the server really uses.** Each process shows its private memory next to its RSS, and the server's total counts the pages the workers share with the master once (Home, OS data; Prometheus: `rusp_process_private_memory_bytes`). Before, the RSS of every process was added up. The master samples its own memory too.
+- **`db:` tasks are faster.** On the same app, `db:migrate` of the 4 migrations into a new database takes about 0.55 s (0.65 s in 0.1.0.alpha5; Rails 8.1: 0.75 s). With nothing to migrate it takes 0.25-0.45 s (Rails: 0.7 s), and after a stylesheet edit 0.45 s (0.1.0.alpha5: about 4 s, because Fluxpinel compiled the asset blobs' C again); `db:rollback` 0.25 s (Rails: 0.75 s). The tasks' sources (`build/db_main.rb`) are written again only when something they come from changed (a digest in `build/db_main.stamp`). They hold the models, the migrations (Rusp's own included, such as the admin's audit table), the seeds and what those reach, without the web side, the tools, the import map or the development loop. Assets are read from their files on the interpreter instead of being embedded as C, and SQLite's check skips its checksum.
+
 ## 0.1.0.alpha5 (2026-12-29)
 
 Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server prebuilt, fixes `rusp console` and the commands around it, pushes live reload instead of polling, and turns the built-in tools into live views. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.

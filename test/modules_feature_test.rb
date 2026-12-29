@@ -931,9 +931,12 @@ class ModulesNewOptionsTest < Minitest::Test
   # Since 0.1.0.alpha5 (and its hotfix): development's memory and db: task time.
   ALPHA6_CORE = {
     "lib/rusp.rb" => "one web worker in development (dev_workers?)",
-    "lib/rusp/server/server.rb" => "the master samples its own memory for the dashboard",
+    "lib/rusp/server/server.rb" => "the master samples its own memory for the dashboard; a default pool of one worker stops it when quiet",
+    "lib/rusp/server/memory.rb" => "a default pool of one worker stops it when quiet ($rusp_solo_retire)",
     "lib/rusp/telemetry/telemetry.rb" => "Telemetry.master_tick: the master's memory",
     "lib/rusp/telemetry/native.rb" => "private memory per process",
+    "lib/rusp/telemetry/db.rb" => "the telemetry's heartbeat of the job runner starts no runner (a quiet hook)",
+    "lib/rusp/record/migration.rb" => "a database app: one web worker in development",
     "lib/rusp/jobs/jobs.rb" => "the job runner at the first enqueue when only the telemetry's heartbeat hooks it"
   }.freeze
   CORE_CHANGES["v0.1.0.alpha5"] = ALPHA6_CORE

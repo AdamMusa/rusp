@@ -836,11 +836,15 @@ an asset changed).
 `rusp server` runs one web worker in development (`RUSP_WORKERS` sets
 another count), forked from the master that loaded the program, and
 starts the job runner at the first enqueue unless the app has jobs or a
-schedule of its own. On a fresh `rusp new` app with a scaffold the master
+schedule of its own. The worker stops after `RUSP_WORKER0_IDLE_S` (5 s)
+without a connection (an open page's live-reload socket is one), and the
+next request forks it again. On a fresh `rusp new` app with a scaffold the master
 holds about 48 MB (the parsed program: Rusp's framework is most of it)
-and the worker 20-50 MB of its own (what it has run and allocated), next
-to the `rusp server` command itself (about 30 MB of Ruby); the dashboard
-shows each process's private memory beside its RSS
+and the worker 10-30 MB of its own (what it has run and allocated), next
+to the `rusp server` command itself (about 25 MB of Ruby): about 74 MB
+quiet and 105 MB right after a burst of requests, against about 100 MB
+and 105 MB for Rails 8.1's `bin/rails server` on the same app (macOS
+footprint, shared pages counted once). The dashboard shows each process's private memory beside its RSS
 ([docs/telemetry-and-dashboard.md](telemetry-and-dashboard.md#the-dashboard)).
 
 Spinel only writes warnings about the app's own files (app/, config/,
