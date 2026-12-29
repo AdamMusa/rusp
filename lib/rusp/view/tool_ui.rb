@@ -126,7 +126,7 @@ module Rusp
     # A whole page of a tool but the admin (whose layout knows its
     # resources): nav is [label, icon, href, "1" when current] per item.
     #: (String, String, String, String, Array[Array[String]], String, String, String, String, String) -> String
-    def self.page(title, tool, icon, base, nav, top, body, notice, extra, root)
+    def self.layout(title, tool, icon, base, nav, top, body, notice, extra, root)
       o = ToolShell.head(title + " · " + tool, extra, "", root)
       o << "<input type=\"checkbox\" id=\"adm-nav\" class=\"nav-toggle\" aria-hidden=\"true\" tabindex=\"-1\"><div class=\"shell\">"
       o << "<aside class=\"side\" aria-label=\"" << h(tool) << " navigation\">" << ToolShell.brand(base, tool, icon) << "<nav><ul>"

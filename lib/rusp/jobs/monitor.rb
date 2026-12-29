@@ -92,7 +92,7 @@ module Rusp
       base = JobsMonitor.path
       nav = [["Queues and jobs", "layers", base, current == "jobs" ? "1" : ""], ["Recurring", "clock", base + "/recurring", current == "recurring" ? "1" : ""]]
       top = "<span class=\"who\">#{ToolIcons.svg("activity")} Job monitor</span>"
-      ToolShell.page(title, "Jobs", "layers", base, nav, top, body, "", ToolLive.head_tags(base), ToolLive.root_open("jobs", base)) +
+      ToolShell.layout(title, "Jobs", "layers", base, nav, top, body, "", ToolLive.head_tags(base), ToolLive.root_open("jobs", base)) +
         ToolLive.root_close + "</body></html>"
     end
 
@@ -145,12 +145,12 @@ module Rusp
         o << ToolShell.empty("layers", "No jobs yet.", "Enqueue one with <code>bin/rusp generate job Cleanup</code>, then " \
                                                        "<code>CleanupJob.perform_later</code>: its queue appears here.")
       else
-        o << "<h2>Queues</h2><div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th>Queue</th><th class=\"n\">Ready</th><th class=\"n\">Scheduled</th>" \
+        o << "<h2>Queues</h2><div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th>queue</th><th class=\"n\">Ready</th><th class=\"n\">Scheduled</th>" \
              "<th class=\"n\">Running</th><th class=\"n\">Failed</th><th class=\"n\">Done (1 h)</th><th>State</th><th></th></tr></thead><tbody>"
         stats.keys.sort.each do |q|
           a = stats[q] || [0, 0, 0, 0, 0, 0]
           paused = a[5].to_i == 1
-          o << "<tr><td data-label=\"Queue\"><a href=\"#{h(base)}?queue=#{u(q)}&state=#{h(st)}\"><code>#{h(q)}</code></a></td>"
+          o << "<tr><td data-label=\"queue\"><a href=\"#{h(base)}?queue=#{u(q)}&state=#{h(st)}\"><code>#{h(q)}</code></a></td>"
           labels = ["Ready", "Scheduled", "Running", "Failed", "Done (1 h)"]
           5.times { |i| o << "<td class=\"n#{i == 3 && a[i].to_i > 0 ? " err-text" : ""}\" data-label=\"#{labels[i]}\">#{a[i].to_i}</td>" }
           o << "<td data-label=\"State\">#{paused ? "<span class=\"badge paused\">#{ToolIcons.svg("pause")}paused</span>" : "<span class=\"badge running\">#{ToolIcons.svg("play")}running</span>"}</td>"
@@ -174,7 +174,7 @@ module Rusp
         o << "<a#{s == st ? " class=\"on\" aria-current=\"page\"" : ""} href=\"#{h(base)}?state=#{s}#{queue.empty? ? "" : "&queue=" + u(queue)}\">#{s.capitalize} <span class=\"count\">#{n}</span></a>"
       end
       o << "</nav>"
-      o << "<p>Queue <code>#{h(queue)}</code> · <a href=\"#{h(base)}?state=#{h(st)}\">all queues</a></p>" unless queue.empty?
+      o << "<p>In queue <code>#{h(queue)}</code> · <a href=\"#{h(base)}?state=#{h(st)}\">all queues</a></p>" unless queue.empty?
       hidden = queue.empty? ? "" : "<input type=\"hidden\" name=\"queue\" value=\"#{h(queue)}\">"
       if st == "failed" && t[3] > 0
         o << "<div class=\"actions\" style=\"margin-bottom:12px\">" << button("#{base}/retry_all", "Retry all failed", csrf, "Retry every failed job?", false, hidden, "") << " "
@@ -185,7 +185,7 @@ module Rusp
         o << ToolShell.empty(st == "failed" ? "check" : "inbox", "No #{h(st)} jobs.", st == "failed" ? "Nothing has failed." : "")
         return o
       end
-      o << "<div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th class=\"n\">ID</th><th>Job</th><th>Queue</th><th class=\"n\">Attempts</th><th>Enqueued</th>"
+      o << "<div class=\"panel table-wrap\"><table class=\"data\"><thead><tr><th class=\"n\">ID</th><th>Job</th><th>queue</th><th class=\"n\">Attempts</th><th>Enqueued</th>"
       o << case st
            when "scheduled" then "<th>Runs at</th>"
            when "running" then "<th>Started</th>"
@@ -197,7 +197,7 @@ module Rusp
       jobs.each do |j|
         id = j["id"].to_s
         o << "<tr><td class=\"n\" data-label=\"ID\"><a href=\"#{h(base)}/jobs/#{h(id)}\">#{h(id)}</a></td><td data-label=\"Job\"><code>#{h(j["class"])}</code> #{JobsMonitor.badge(st)}</td>"
-        o << "<td data-label=\"Queue\">#{h(j["queue"])}</td><td class=\"n\" data-label=\"Attempts\">#{h(j["attempts"])}</td><td data-label=\"Enqueued\">#{stamp(j["created_at"].to_s)}</td>"
+        o << "<td data-label=\"queue\">#{h(j["queue"])}</td><td class=\"n\" data-label=\"Attempts\">#{h(j["attempts"])}</td><td data-label=\"Enqueued\">#{stamp(j["created_at"].to_s)}</td>"
         case st
         when "scheduled" then o << "<td data-label=\"Runs at\">#{stamp(j["run_at"].to_s)}</td>"
         when "running" then o << "<td data-label=\"Started\">#{stamp(j["started_at"].to_s)}</td>"
@@ -231,7 +231,7 @@ module Rusp
         o << button("#{base}/jobs/#{id}/discard", "Discard", csrf, "Delete job #{id}? This cannot be undone.", true, "", "")
       end
       o << "</div></div><div class=\"panel table-wrap\"><table class=\"data\"><tbody>"
-      [["Queue", "queue"], ["Attempts", "attempts"], ["Priority", "priority"]].each do |kv|
+      [["queue", "queue"], ["Attempts", "attempts"], ["Priority", "priority"]].each do |kv|
         v = j[kv[1].to_s].to_s
         o << "<tr><th>#{kv[0]}</th><td>#{h(v)}</td></tr>" unless v.empty?
       end

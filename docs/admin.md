@@ -153,7 +153,14 @@ Mounted from `config/routes.rb`, there are also `GET/POST /admin/login`,
 `/:id/edit`). `rusp routes` lists them. The slugs `audit`, `search`,
 `assets`, `groups`, `login` and `logout` are reserved. An app route with the same path as an admin route wins.
 
-Every page works without JavaScript. `/rusp-admin.js` (about 4 KB) adds
+Every page works without JavaScript, and with it every page is a live
+view ([modules.md: Live tools](modules.md#live-tools)): lists, search,
+filters, sorting and pagination change in place without page loads, the
+new and edit forms check each field as it is typed (nothing is saved
+until the form is submitted), saves and deletes run in place and their
+notice shows as a toast, and a record created, changed or deleted
+anywhere (another admin, a request, a job) shows up on every open admin
+page. `/rusp-tools.js` (about 4 KB, shared with the other tools) adds
 the dark/light switch (remembered per browser), select-all, confirmation
 dialogs, the belongs_to search boxes, and shortcuts: `/` focuses search,
 `n` opens the new form on an index, `e` edits on a show page, `Esc`

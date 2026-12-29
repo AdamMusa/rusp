@@ -128,6 +128,93 @@ class Browser
     t = token("/admin/login")
     post("/admin/login", "email" => email, "password" => password, "authenticity_token" => t)
   end
+
+  def cookie
+    @cookies.map { |k, v| "#{k}=#{v}" }.join("; ")
+  end
+
+  # The live view of a tool's page (Rusp::ToolLive) over its cable, joined:
+  # [socket, the join's reply].
+  def live(path, cable)
+    tok = get(path).body[/rusp-token="([^"]+)"/, 1]
+    raise "no live root on #{path}" if tok.nil?
+    ws = LiveSocket.new(@port, cable, cookie)
+    ws.send_text(JSON.generate("command" => "subscribe", "identifier" => JSON.generate("channel" => "Live", "n" => 1)))
+    ws.send_text(JSON.generate([1, { "action" => "j", "t" => tok, "u" => "http://127.0.0.1:#{@port}#{path}" }]))
+    [ws, ws.read_text]
+  end
+end
+
+# A minimal WebSocket client (actioncable-v1-json) for the live tools.
+class LiveSocket
+  def initialize(port, path, cookie)
+    @sock = TCPSocket.new("127.0.0.1", port)
+    key = [Random.bytes(16)].pack("m0")
+    @sock.write("GET #{path} HTTP/1.1\r\nHost: 127.0.0.1:#{port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: #{key}\r\n" \
+                "Sec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1:#{port}\r\nSec-WebSocket-Protocol: actioncable-v1-json\r\nCookie: #{cookie}\r\n\r\n")
+    raise "no upgrade" unless @sock.gets("\r\n").to_s.include?(" 101")
+    nil while (l = @sock.gets("\r\n")) && l != "\r\n"
+    @buf = +"".b
+  end
+
+  def send_text(text)
+    p = text.b
+    m = Random.bytes(4).bytes
+    n = p.bytesize
+    head = [0x81].pack("C") + (n < 126 ? [0x80 | n].pack("C") : [0x80 | 126, n].pack("Cn"))
+    @sock.write(head + m.pack("C*") + p.bytes.each_with_index.map { |b, i| b ^ m[i % 4] }.pack("C*"))
+  end
+
+  # The next live message (cable pings and confirmations skipped).
+  def read_text(timeout = 10)
+    Timeout.timeout(timeout) do
+      loop do
+        need(2)
+        len = @buf.getbyte(1) & 0x7f
+        h = 2
+        if len == 126
+          need(4)
+          len = @buf.byteslice(2, 2).unpack1("n")
+          h = 4
+        elsif len == 127
+          need(10)
+          len = @buf.byteslice(2, 8).unpack1("Q>")
+          h = 10
+        end
+        need(h + len)
+        op = @buf.getbyte(0) & 15
+        text = @buf.byteslice(h, len).force_encoding("UTF-8")
+        @buf = @buf.byteslice(h + len, @buf.bytesize - h - len) || +"".b
+        next unless op == 1
+        next if text.match?(/"type":"(ping|welcome|confirm_subscription)"/)
+        return text
+      end
+    end
+  end
+
+  # Messages until one matches (or the time is up).
+  def until_text(re, timeout = 15)
+    got = +""
+    Timeout.timeout(timeout) do
+      loop do
+        t = read_text(timeout)
+        got << t
+        return got if t.match?(re)
+      end
+    end
+  rescue Timeout::Error
+    got
+  end
+
+  def need(n)
+    @buf << @sock.readpartial(1 << 20).b while @buf.bytesize < n
+  end
+
+  def close
+    @sock.close
+  rescue IOError
+    nil
+  end
 end
 
 if SKIP_REASON.nil? && REUSE
@@ -468,6 +555,60 @@ class ModulesAppTest < Minitest::Test
     end
   end
 
+  def test_g2_the_tools_are_live_views
+    FileUtils.rm_f(File.join(APP, "tmp/flaky_ok"))
+    serve(BIN_A, 4) do |port, _log|
+      anon = Browser.new(port)
+      assert_nil anon.get("/admin/login").body[/rusp-token="([^"]+)"/, 1], "the login page is not a live view"
+      b = Browser.new(port)
+      b.admin_login("boss@example.com", "correct-horse-9")
+      r = b.get("/admin/posts")
+      assert_includes r.body, "rusp-live=\"Rusp::ToolLive\""
+      assert_includes r.body, "/admin/cable"
+      # a signed-out socket with the admin's page token: the in-process page is refused, the browser is sent to load it
+      tok = r.body[/rusp-token="([^"]+)"/, 1]
+      ws = LiveSocket.new(port, "/admin/cable", "")
+      ws.send_text(JSON.generate("command" => "subscribe", "identifier" => JSON.generate("channel" => "Live", "n" => 1)))
+      ws.send_text(JSON.generate([1, { "action" => "j", "t" => tok, "u" => "http://127.0.0.1:#{port}/admin/posts" }]))
+      reply = ws.read_text
+      assert_includes reply, "\"redirect\"", "no session: the page loads (and gets the login)"
+      refute_includes reply, "New post"
+      ws.close
+      # signed in: the page renders live, links are patches, forms run in place
+      ws, joined = b.live("/admin/posts", "/admin/cable")
+      assert_includes joined, "rusp-patch"
+      assert_includes joined, "rusp-submit=\"tl_get\""
+      t = b.token("/admin/posts/new")
+      assert_equal "303", b.post("/admin/posts", "post[title]" => "Seen live", "post[body]" => "x", "authenticity_token" => t).code
+      assert_includes ws.until_text(/Seen live/), "Seen live", "a record created elsewhere reaches the open page"
+      ws.send_text(JSON.generate([1, { "action" => "e", "e" => "tl_get", "v" => { "q" => "nothing-matches-this", "_target" => "q", "_rl_to" => "/admin/posts" } }]))
+      reply = ws.until_text(/nothing-matches-this|No posts match/)
+      assert_match(/No posts match/, reply, "live search")
+      assert_includes reply, "\"pr\"", "the address bar follows (replaced while typing)"
+      ws.send_text(JSON.generate([1, { "action" => "e", "e" => "tl_validate",
+                                       "v" => { "post[title]" => "", "_rl_to" => "/admin/posts", "authenticity_token" => t } }]))
+      assert_match(/can(&#39;|')t be blank/, ws.until_text(/blank/), "validation as typed")
+      ws.close
+      # jobs: a job that fails shows up in the open monitor
+      ws, joined = b.live("/jobs", "/jobs/cable")
+      assert_includes joined, "Queues and jobs"
+      assert_equal "queued", anon.get("/enqueue").body
+      assert_includes ws.until_text(/boom/), "FlakyJob", "the runner's broadcast reaches the monitor"
+      ws.close
+      # the dashboard: pushed by the server, the browser sends nothing
+      page = b.get("/dashboard/requests").body
+      refute_includes page, "rusp-every", "no client tick"
+      tok = page[/rusp-token="([^"]+)"/, 1]
+      ws = LiveSocket.new(port, "/dashboard/cable", b.cookie)
+      ws.send_text(JSON.generate("command" => "subscribe", "identifier" => JSON.generate("channel" => "Live", "n" => 1)))
+      ws.send_text(JSON.generate([1, { "action" => "j", "t" => tok, "u" => "http://127.0.0.1:#{port}/dashboard/requests" }]))
+      ws.read_text
+      anon.get("/posts")
+      assert_match(/\A\[\{/, ws.read_text(5), "a push (a one-element array), unasked")
+      ws.close
+    end
+  end
+
   def test_h_settings_move_and_open_with_a_production_warning
     serve(BIN_A, 5, "RUSP_ADMIN_PATH" => "/backoffice", "RUSP_JOBS_PUBLIC" => "1", "RUSP_DASHBOARD" => "0") do |port, log|
       anon = Browser.new(port)
@@ -518,7 +659,11 @@ class ModulesAppTest < Minitest::Test
       r = b.get("/mail")
       assert_equal "200", r.code, "no login: development only"
       assert_includes r.body, "No mail yet"
+      ws, joined = b.live("/mail", "/mail/cable")
+      assert_includes joined, "No mail yet", "the inbox's live view renders on join"
       assert_equal "sent", b.get("/send_mail?to=ann@example.com").body
+      assert_includes ws.until_text(/Notifier hello/), "Notifier hello", "a delivered mail appears in the open inbox"
+      ws.close
       r = b.get("/mail")
       assert_includes r.body, "Notifier hello"
       id = r.body[%r{href="/mail/(\d+-[0-9a-f]+)"}, 1]
@@ -610,7 +755,7 @@ class ModulesAppTest < Minitest::Test
     bin = File.binread(File.join(APP, "bin/shop"))
     refute_includes bin, "RuspDashboardController"
     refute_includes bin, "RuspAdminController"
-    refute_includes bin, "rusp-admin.css"
+    refute_includes bin, "rusp_admin_audit"
     refute File.exist?(File.join(APP, "build/admin.rb"))
   end
 

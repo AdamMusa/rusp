@@ -1049,7 +1049,7 @@ module Rusp
               "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
       top = "<span class=\"who\">#{ToolIcons.svg("activity")} #{h(app_name)}</span>"
       title = PAGES.find { |p| p[0] == page }.to_a[1].to_s
-      ToolShell.page(title, "Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + body + "</div>", notice, extra, "") + "</body></html>"
+      ToolShell.layout(title, "Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + body + "</div>", notice, extra, "") + "</body></html>"
     end
 
     OPTION_KEYS = %w[window sort q status min_ms kind level state queue trace job]

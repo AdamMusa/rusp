@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.0.alpha5 (unreleased)
+
+### The built-in tools are live, and look the part
+
+- **The admin panel, the job monitor, the mail inbox and the dashboard are live views** (Rusp::Live): they change in place, without page loads or polling. In the admin, lists, search (as you type), filters, sorting and pagination change without reloads, the new and edit forms check each field as it is typed (nothing is saved until you submit), saves and deletes run in place, and a record created, changed or deleted anywhere reaches every open admin page (a broadcast from committed writes). The job monitor follows jobs as they are enqueued, run, fail and finish (the job runner broadcasts), with retry, discard, pause and resume in place. A mail delivered in development appears in the open inbox at once; its HTML/text/source tabs open in place. The dashboard is pushed by the server, once a second and only what changed; the browser no longer sends a tick every second.
+- **Access is unchanged, by construction**: a tool's live view renders its pages by running them through the app in process with the socket's cookies (`Rusp::ToolLive`), so the same routes, constraints, before_actions, CSRF checks and the admin's login, groups and permissions decide every render and every action. A refused render sends the browser to load the page, which gets the login page, the 403 or the 404 as before.
+- **Small updates**: an update is a diff of the page's blocks (rows, list items, cards), so a changed row costs that row; see docs/modules.md#live-tools for the bytes and server instructions per event against the old pages.
+- **One modern look for all four tools**: one stylesheet (`/rusp-tools.css`, replacing `/rusp-admin.css` and `/rusp/dashboard.css`) and one script (`/rusp-tools.js`, replacing `/rusp-admin.js`); a sidebar with an icon for each section, resource and mounted tool, a header with search and the signed-in admin, cards with counts, row actions as icons, badges for job states and mail parts, empty states, toasts for flashes; light and dark following the system; responsive down to a phone. The icons are inline SVG drawn for Rusp (no icon font, no CDN).
+- Apps that mount none of these tools build the same binary as before: the live tools' code (`lib/rusp/view/tool_live.rb`, `tool_ui.rb`, `live_blocks.rb`) is compiled in only with a tool.
+
 ## 0.1.0.alpha4 (unreleased)
 
 Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby, downloads only what a command needs, the first time it needs it, and runs on Windows itself, without WSL2. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.

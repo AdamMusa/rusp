@@ -263,12 +263,16 @@ Pages, each updated once a second while open:
 | Supervision | the supervision tree, nested groups indented: groups (strategy, restart intensity, running or failed, with the reason and the retry countdown) and every child (kind, state, pid, uptime, restarts, restart policy, shutdown timeout, heartbeat, last exit), dynamic children by id; the boot steps with their timing; replacements (crashes, stall kills, heartbeat restarts, error-budget and memory-cap retirements) with reason, time and the exit-to-accepting latency; the unique-task keys running now (runner, time, waiters); docs/fault-tolerance.md |
 
 Pages are server-rendered (charts are inline SVG) and kept current by a
-`Rusp::Live` component on the dashboard's own cable endpoint
-(`/rusp/dashboard/cable`); the assets are `lib/rusp/assets/dashboard.css`,
-`dashboard.js` and `rusp.js`, embedded in the binary. If the socket is
-refused (an `ApplicationConnection#connect` that rejects anonymous sockets
-does, for example) `dashboard.js` falls back to fetching the page fragment
-every 2 seconds. The dashboard's own requests, scrapes and refreshes are
+`Rusp::Live` view on the dashboard's own cable endpoint
+(`/rusp/dashboard/cable`, or `<path>/cable` when mounted), pushed by the
+server: while a page is open, the worker that holds its socket reads the
+telemetry again once a second and sends the blocks of the page that
+changed (a row, a card, a chart), nothing when nothing did; the browser
+sends nothing. The assets are `lib/rusp/assets/tools.css` (the stylesheet
+every tool shares), `dashboard.js` and `rusp.js`, embedded in the binary.
+While the socket is refused or down (an `ApplicationConnection#connect`
+that rejects anonymous sockets refuses it, for example) `dashboard.js`
+fetches the page fragment every 2 seconds instead. The dashboard's own requests, scrapes and refreshes are
 left out of the numbers it shows.
 
 ## Jobs

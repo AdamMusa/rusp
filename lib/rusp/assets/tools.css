@@ -188,3 +188,4 @@ pre{white-space:pre-wrap;word-break:break-word;margin:0;font:12px/1.45 ui-monosp
 .dash .clock{float: right; color: var(--muted); font-size: 12px;}
 .dash details summary{cursor: pointer;}
 .dash .cards{grid-template-columns:repeat(auto-fill,minmax(140px,1fr))}
+.data td[data-label]::before{text-transform:capitalize}

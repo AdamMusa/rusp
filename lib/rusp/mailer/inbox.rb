@@ -210,7 +210,7 @@ module Rusp
         o << (msg.nil? ? ToolShell.empty("mail", "Pick a message.", "") : MailInbox.message_html(msg, tab, csrf))
         o << "</section></div>"
       end
-      ToolShell.page("Mail (#{ids.size})", "Mail", "mail", base, nav, top, o, "", ToolLive.head_tags(base), ToolLive.root_open("mail", base)) +
+      ToolShell.layout("Mail (#{ids.size})", "Mail", "mail", base, nav, top, o, "", ToolLive.head_tags(base), ToolLive.root_open("mail", base)) +
         ToolLive.root_close + "</body></html>"
     end
 

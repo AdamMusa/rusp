@@ -48,6 +48,8 @@ end
 - [Mailbox](#mailbox)
 - [Health check](#health-check)
 - [Access to the dashboard and the job monitor](#access-to-the-dashboard-and-the-job-monitor)
+- [Live tools](#live-tools)
+- [One look](#one-look)
 - [How it works](#how-it-works)
 - [Binary size](#binary-size)
 
@@ -290,9 +292,9 @@ ENV["ADMIN_PASSWORD"]` adds HTTP Basic in front.
 
 ## Dashboard
 
-`/dashboard`: what the server is doing, updated every second over its own
-live socket (`<path>/cable`), for the whole server whichever worker
-answers ([telemetry-and-dashboard.md](telemetry-and-dashboard.md)):
+`/dashboard`: what the server is doing, pushed by the server over its own
+live socket (`<path>/cable`) once a second when something changed, for
+the whole server whichever worker answers ([telemetry-and-dashboard.md](telemetry-and-dashboard.md)):
 
 | Page | Shows |
 |---|---|
@@ -326,9 +328,10 @@ Access: [below](#access-to-the-dashboard-and-the-job-monitor).
 the log (the `inbox` delivery method, the default of a development build
 that mounts it). A list of messages, each as HTML (in a sandboxed frame:
 no scripts, no forms), as text, as its raw source (or a `.eml` download),
-with its attachments; delete one or clear all. The page refreshes when a
-new message arrives. Messages are files in `tmp/mail_inbox/`, so mail sent
-by the job runner shows up too.
+with its attachments; delete one or clear all. The inbox is live: a mail
+delivered by any process appears in every open inbox at once, and the
+HTML/text/source tabs and deletes change in place. Messages are files in
+`tmp/mail_inbox/`, so mail sent by the job runner shows up too.
 
 It exists only in development: `rusp build` compiles it into development
 builds alone (a release binary does not contain it), and even there it
@@ -397,6 +400,72 @@ app:
    discard jobs.
 
 The mailbox needs no rule (development only); the admin has no `public`.
+
+## Live tools
+
+The admin panel, the job monitor, the mail inbox and the dashboard are
+live views ([Rusp::Live](views-and-frontend.md#live-views-rusplive)): they
+change in place as the app changes, without page loads or polling, over
+the tool's own cable endpoint (`<path>/cable`).
+
+* **Admin**: lists, search (as you type), filters, sorting and
+  pagination without reloads, the address bar following; the new and edit
+  forms checked field by field as they are typed, saves and deletes in
+  place; and a record of a model the admin shows that is created, changed
+  or destroyed anywhere (a committed write: `after_commit`) reaches every
+  open admin page.
+* **Jobs**: the counts, the queues and the job lists follow jobs as they
+  are enqueued, start, fail and finish (the job runner and the workers
+  broadcast, at most every 100 ms per process); retry, discard, pause and
+  resume run in place.
+* **Mail**: a message delivered by any process (a worker, the job runner)
+  appears in the open inbox; the message, its HTML/text/source tabs and
+  deletes change in place.
+* **Dashboard**: pushed by the server (above), no client tick.
+
+How: a tool's page is rendered by its own controller, guard and all,
+inside a live root (`Rusp::ToolLive`, `lib/rusp/view/tool_live.rb`). Once
+`rusp.js` has joined, the view in the worker that holds the socket renders
+the tool's pages by running them through the app in process, with the
+socket's cookies: the same routes, constraints, `before_action`s, CSRF
+checks and access rules (the admin's login, groups and permissions, the
+job monitor's admin rule, the inbox's this-machine rule) decide what it
+may show and do, exactly as for a page load. A request they refuse is
+answered as before: the browser loads the URL and gets the login page,
+the 403 or the 404. Signing out ends the session the socket's cookie
+names, so the next render of every open page is refused too. Links inside
+the tool become live patches, GET forms navigate as they are typed in,
+POST forms run in place and follow their redirect (a redirect out of the
+tool, or a download, loads normally), and a file upload goes with the
+page's own submit. A page's update is a diff of blocks (the page is cut
+after table rows, list items and other blocks): one changed row costs
+that row. A view's own form never refreshes it (it shows the answer, and
+its notice); changes from elsewhere render it again at most every 250 ms,
+and not while it holds a form's errors.
+
+Measured on a development build with one worker (`/admin/posts` with 25
+of 30 rows, the job monitor, the inbox, the dashboard's requests page;
+bytes are the WebSocket messages' or the page's, instructions the
+server's, both per event):
+
+| Event | Before (page load or poll) | Live |
+|---|---|---|
+LIVE_TABLE_PLACEHOLDER
+
+## One look
+
+The four tools share one stylesheet (`/rusp-tools.css`, from
+`lib/rusp/assets/tools.css`), one small script (`/rusp-tools.js`: the
+light/dark toggle, confirmations, shortcuts) and one page shell
+(`Rusp::ToolShell`, `lib/rusp/view/tool_ui.rb`): a sidebar with an icon
+for each section, each admin resource and each other mounted tool; a
+header with the admin's global search and the signed-in admin; cards with
+counts; tables whose row actions are icons (view, edit, delete; retry and
+discard); badges for job states and the parts of a mail; empty states
+with an icon and a hint; flashes as toasts. Light and dark follow the
+system (the header's toggle overrides it, per browser), and the pages
+work down to a phone's width. The icons are inline SVG drawn for Rusp
+(`Rusp::ToolIcons`): no icon font, no CDN, no request.
 
 ## How it works
 
