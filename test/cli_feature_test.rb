@@ -426,7 +426,8 @@ class CliTest < Minitest::Test
     assert_match "remove  db/migrate/#{File.basename(first[0])}", out
     now = Dir.glob(File.join(APP, "db/migrate/*_create_gadgets.rb"))
     assert_equal 1, now.size
-    refute_equal first, now
+    # (the new migration's own: within the same second as the first it has the
+    # same version, so its content says it was replaced)
     assert_match "size", File.read(now[0])
   ensure
     rusp("destroy", "scaffold", "Gadget")
