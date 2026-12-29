@@ -249,8 +249,7 @@ module Rusp
   # Worker processes when RUSP_WORKERS is not set: one per core
   # (rusp/record runs more for a PostgreSQL/MySQL app, whose workers
   # spend part of each request waiting on their database socket). In
-  # development one web worker (dev_workers), as Rails' development server
-  # runs one process.
+  # development one web worker (dev_workers?).
   def self.default_workers
     return 1 if dev_workers?
     Native.rusp_ncpu

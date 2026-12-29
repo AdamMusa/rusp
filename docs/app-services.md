@@ -52,8 +52,10 @@ WelcomeEmailJob.perform_now(...)                                # here, with cal
 * The runner claims jobs by priority, then due time. `RUSP_QUEUES=critical,default,*`
   orders queues (and, without `*`, restricts the runner to the listed ones).
 * The supervisor starts the job-runner process with the workers when the
-  app defines jobs of its own, uses the scheduler, the SQLite cache or
-  telemetry, or finds jobs already queued at boot. An app whose only jobs
+  app defines jobs of its own, uses the scheduler, the SQLite cache or a
+  telemetry exporter, or finds jobs already queued at boot (telemetry alone,
+  as with the dashboard, does not: the runner reports itself once it runs).
+  An app whose only jobs
   are Rusp's (mail delivery, notifications, event listeners) starts it on
   the first enqueue instead (the worker signals the master, SIGUSR2; the
   runner is up within ~50 ms and stays up, restarted if it dies), which

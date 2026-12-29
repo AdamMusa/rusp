@@ -549,7 +549,7 @@ module Rusp
              "disk_kb" => disk[0], "disk_free_kb" => disk[1] }
       { "page" => page, "rusp" => Rusp::VERSION, "environment" => ENV["RUSP_ENV"].to_s.empty? ? "production" : ENV["RUSP_ENV"].to_s,
         "uptime_s" => (TelemetryReport.int(head, 11) - TelemetryReport.int(head, 2)) / 1_000_000,
-        "processes" => list, "requests" => TelemetryReport.total(procs, TelemetryReport::P_REQ),
+        "processes" => list, "memory" => TelemetryReport.memory_total(procs), "requests" => TelemetryReport.total(procs, TelemetryReport::P_REQ),
         "sql" => TelemetryReport.total(procs, TelemetryReport::P_DB),
         "cache_hits" => TelemetryReport.total(procs, TelemetryReport::P_HIT), "cache_misses" => TelemetryReport.total(procs, TelemetryReport::P_MISS),
         "jobs_done" => TelemetryReport.total(procs, TelemetryReport::P_JOBS_OK), "jobs_failed" => TelemetryReport.total(procs, TelemetryReport::P_JOBS_FAIL),

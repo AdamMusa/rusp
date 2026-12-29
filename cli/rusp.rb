@@ -7899,15 +7899,21 @@ module RuspCLI
     [interp, File.join(Dir.pwd, script)]
   end
 
-  # What the db: tasks' sources are written from, as one String: the
-  # app's files (app/, config/, db/ but its databases, lib/, public/,
+  # What the db: tasks' sources are written from, as a digest: the app's
+  # files (app/, config/, db/ but its databases, lib/, public/,
   # vendor/javascript, the Gemfile, rusp.lock, .env) and Rusp's own (cli/,
   # lib/) with their sizes and times, and the RUSP_ and DATABASE_
-  # settings. Any change gives another String.
+  # settings (but those that change on every command). Any change gives
+  # another digest; no setting's value is written anywhere.
+  DB_STAMP_VOLATILE = %w[RUSP_STARTED_AT RUSP_CLI_REPORT RUSP_NESTED RUSP_TRACE RUSP_ADMIN_CREATE_PASSWORD RUSP_CONSOLE_ENV RUSP_CONSOLE_ARGV].freeze
+
   #: () -> String
   def self.db_sources_stamp
     s = +"#{RUSP_VERSION} #{RUSP_HOME}\n"
-    ENV.keys.sort.each { |k| s << k << "=" << ENV[k].to_s << "\n" if k.start_with?("RUSP_") || k.start_with?("DATABASE_") }
+    ENV.keys.sort.each do |k|
+      next unless k.start_with?("RUSP_") || k.start_with?("DATABASE_")
+      s << k << "=" << ENV[k].to_s << "\n" unless DB_STAMP_VOLATILE.include?(k)
+    end
     files = Dir.glob("{app,config,db,lib,public,vendor/javascript}/**/*") + Dir.glob("{Gemfile,Gemfile.lock,rusp.lock,.env,.env.*}")
     files.sort.each do |f|
       next if f.start_with?("db/") && f.match?(/\.(sqlite3?|db)(-wal|-shm|-journal)?\z/)
@@ -7917,7 +7923,7 @@ module RuspCLI
     Dir.glob(File.join(RUSP_HOME, "{cli,lib}/**/*.{rb,js,css,svg}")).sort.each do |f|
       s << f << " " << File.mtime(f).to_f.to_s << "\n"
     end
-    s
+    Rusp::Digest::SHA256.hexdigest(s).to_s
   end
 
   # The app's command on the interpreter, waited for (not exec'd: the
