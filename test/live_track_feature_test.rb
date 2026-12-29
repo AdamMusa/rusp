@@ -1,0 +1,154 @@
+# Live views' change tracking at build time (cli/live.rb, LiveTrack): what
+# each template part reads, what each handler may change, and which parts
+# are always evaluated. No build: the analysis runs on sources in a
+# temporary directory. test/views_feature_test.rb (LiveParityTest) checks
+# the compiled result over the socket and in a browser.
+#
+#   ruby test/live_track_feature_test.rb
+require "minitest/autorun"
+require "tmpdir"
+require "stringio"
+# the whole CLI (the template compiler calls into it); its main runs as
+# `rusp --version`, quietly
+args = ARGV.dup
+ARGV.replace(["--version"])
+out = $stdout
+err = $stderr
+$stdout = StringIO.new
+$stderr = StringIO.new
+begin
+  load File.expand_path("../cli/rusp.rb", __dir__)
+rescue SystemExit
+  nil
+ensure
+  $stdout = out
+  $stderr = err
+  ARGV.replace(args)
+end
+
+class LiveTrackTest < Minitest::Test
+  def track(src, app_defs = [])
+    dir = Dir.mktmpdir("rusp-live-track")
+    file = File.join(dir, "view_live.rb")
+    File.write(file, src)
+    RuspCLI::LiveTrack.for_class("ViewLive", [["ViewLive", "Rusp::Live", [], file]], app_defs)
+  ensure
+    FileUtils.rm_rf(dir) if dir
+  end
+
+  VIEW = <<~RUBY
+    class ViewLive < Rusp::Live
+      attr_reader :title
+
+      def mount(params)
+        @count = 0
+        @rows = []
+        @selected = nil
+        @title = "x"
+        @user = nil
+      end
+
+      def inc
+        @count += 1
+      end
+
+      def bump(params)
+        row = @rows[params[:i].to_i]
+        row.n += 1
+      end
+
+      def pick(params)
+        @selected = @rows[params[:i].to_i]
+      end
+
+      def rename(params)
+        @selected.name = params[:name]
+      end
+
+      def later
+        me = self
+        Rusp.spawn { me.send_info({}) }
+      end
+
+      def add(params)
+        stream_insert :items, params
+      end
+
+      def save
+        persist_everything
+      end
+
+      def label
+        "\#{@title}: \#{@count}"
+      end
+    end
+  RUBY
+
+  def mask(t, *vars)
+    vars.sum { |v| 1 << t.bits.fetch(v) }
+  end
+
+  def test_what_template_parts_read
+    t = track(VIEW)
+    assert_equal ["count"], t.reads("@count", {})
+    assert_equal ["user"], t.reads("@user.name.upcase", {})
+    assert_equal ["n"], t.reads("t(\"items\", count: @n)", {})
+    assert_equal ["rows"], t.reads("@rows.each do |r|\nr.n\nend", {})
+    assert_equal ["title", "count"].sort, t.reads("label", {}).sort, "through the view's own method"
+    assert_equal ["title"], t.reads("title", {}), "an attr_reader"
+    assert_equal ["rows"], t.reads("total", { "total" => ["rows"] }), "a template local"
+    assert_equal [], t.reads("Rusp::JS.toggle(to: \"#menu\")", {}), "pure: rendered once"
+    assert_equal ["x"], t.reads("form_with(model: @x) do |f|\nf.text_field :name\nend", {})
+    assert_nil t.reads("render \"row\", row: @row", {}), "a partial may read anything"
+    assert_nil t.reads("live_component Card, id: 1", {})
+    assert_nil t.reads("Time.now", {}), "a constant"
+    assert_nil t.reads("$counter", {}), "a global"
+    assert_nil t.reads("current_user.name", {}), "a helper not known to be pure"
+    assert_nil t.reads("total", { "total" => nil }), "a local that cannot be told"
+    assert_nil t.reads("@x +", {}), "code that does not parse"
+  end
+
+  def test_what_handlers_may_change
+    t = track(VIEW, ["persist_everything"])
+    %w[count rows selected title user streams].each { |v| t.mask([v]) }
+    assert_equal mask(t, "count"), t.write_mask("inc")
+    assert_equal mask(t, "rows", "selected"), t.write_mask("bump"), "a change in place through a read (and what may share its objects)"
+    assert_equal mask(t, "rows", "selected"), t.write_mask("rename"), "@selected = @rows[i] ties the two"
+    assert_equal RuspCLI::LiveTrack::ALL, t.write_mask("later"), "self passed along"
+    assert_equal RuspCLI::LiveTrack::ALL, t.write_mask("save"), "a method another file of the app defines"
+    assert_equal mask(t, "streams"), t.write_mask("add")
+    assert_equal 0, t.write_mask("handle_info"), "not defined: nothing"
+  end
+
+  def test_numbers_share_no_object
+    t = track(<<~RUBY)
+      class ViewLive < Rusp::Live
+        def mount(params)
+          @laps = []
+          @ticks = 0
+        end
+
+        def update_assigns(assigns)
+          @ticks = assigns[:ticks].to_i
+        end
+
+        def lap
+          @laps << @ticks
+        end
+      end
+    RUBY
+    t.mask(["laps"])
+    t.mask(["ticks"])
+    assert_equal mask(t, "ticks"), t.write_mask("update_assigns"), "@ticks only ever holds numbers: @laps << @ticks ties nothing"
+    assert_equal mask(t, "laps", "ticks"), t.write_mask("lap")
+  end
+
+  def test_generated_gates
+    t = track(VIEW)
+    code = RuspCLI.compile_live_diff("<p><%= @count %></p><% @rows.each do |r| %><i><%= r.n %></i><% end %><%= render \"x\" %>", "v.html.erb", "live.v", t)
+    assert_includes code, "__dm = @rusp_dirty.to_i"
+    assert_match(/if !__d\.kept\? \|\| \(__dm & #{1 << t.bits["rows"]}\) != 0\n    __d\.open_comp/, code, "the loop is evaluated only when @rows is dirty")
+    assert_match(/__d\.slot\(2, __s\)\n    __d\.close_root/, code, "the partial's slot is always evaluated")
+    assert_includes code, "@rusp_dirty = 0"
+  end
+end
