@@ -1200,7 +1200,7 @@ keeps one): parked requests for an app with no database and no park point
 (`RUSP_TURBO`), redirect routes (`RUSP_REDIRECTS`), and the multi-line
 request log unless it is configured (`RUSP_REQUEST_LOG`; `RUSP_LOG=1` then
 logs one line per request). hello: 2.81 MB (alpha4-final 2.77) to 2.61
-MB, 2.64 MB with solo's code; rust-actix is 2.71 MB, alpha3's hello 2.44.
+MB, 2.64 MB with solo's code; rust-actix is 2.71 MB, alpha3's hello 2.44. The page app 6.91 to 6.88 MB, CRUD 7.47 to 7.44 MB (their databases keep parked requests; the request log goes).
 What is left of the growth since alpha3 is mostly the lean master
 (~45 KB, C and the Ruby hand-off) and the elastic workers' connection
 sharing (~40 KB), and Spinel's `-falign-functions=64 -falign-loops=64`
