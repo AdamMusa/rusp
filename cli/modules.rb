@@ -66,7 +66,7 @@ module RuspCLI
   def self.tools_app?
     return true if mount_lines.any? { |l| !mount_tool(l[0].to_s).empty? }
     routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
-    routes.include?("docs/modules.md") # (the comment rusp new writes above the mount lines)
+    routes.include?("docs/modules.md") # (the comments rusp new writes: the health check, the mount lines)
   end
 
   # Which tools this build compiles in. mode/dev as for build; the
@@ -438,7 +438,7 @@ module RuspCLI
   def self.new_app_routes(skipped)
     r = +"Rusp.routes do\n  # The page at \"/\". Until the app has one, development shows Rusp's welcome page there.\n  # root \"posts#index\"\n\n"
     r << "  # Health status on /up: 200 once the app boots and serves, 503 when a probe fails.\n"
-    r << "  # For load balancers and uptime monitors (and the Dockerfile's HEALTHCHECK).\n"
+    r << "  # For load balancers, uptime monitors and the Dockerfile's HEALTHCHECK (docs/modules.md).\n"
     r << "  get \"up\" => \"rusp/health#show\", as: :rusp_health_check\n"
     r << "  # health_probe :database                                       # SELECT 1 on every check\n"
     r << "  # health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n"
@@ -829,7 +829,7 @@ module RuspCLI
         # (the comment an older rusp new wrote above the line names Rusp.health_check)
         if !hi.nil? && hi >= 3 && routes[hi - 1].to_s.include?("database: true in config/application.rb") && routes[hi - 2].to_s.include?("Rusp.health_check")
           routes[(hi - 3)..(hi - 1)] = ["  # Health status on /up: 200 once the app boots and serves, 503 when a probe fails.\n",
-                                        "  # For load balancers and uptime monitors (and the Dockerfile's HEALTHCHECK).\n"]
+                                        "  # For load balancers, uptime monitors and the Dockerfile's HEALTHCHECK (docs/modules.md).\n"]
           hi -= 1
         end
         if hi.nil?

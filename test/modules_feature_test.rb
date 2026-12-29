@@ -773,7 +773,7 @@ class ModulesAppTest < Minitest::Test
     # its own index view; the admin replaced by another module; the policy
     # layer replaced; the dashboard's line removed
     edit("config/routes.rb") do |s|
-      s.sub(/  authenticate :user.*?\n  end\n/m, "  constraints(->(r) { r.header(\"x-ops\") == \"1\" }) do\n    mount Rusp::Jobs => \"/ops/jobs\"\n  end\n")
+      s.sub(/^  authenticate :user.*?\n  end\n/m, "  constraints(->(r) { r.header(\"x-ops\") == \"1\" }) do\n    mount Rusp::Jobs => \"/ops/jobs\"\n  end\n")
        .sub("  mount Rusp::Admin => \"/admin\"\n", "  mount BackOffice => \"/admin\"\n")
        .sub("  get \"up\" => \"rusp/health#show\", as: :rusp_health_check\n", "")
     end

@@ -28,7 +28,7 @@ Rusp.routes do
   root "pages#home"
 
   # Health status on /up: 200 once the app boots and serves, 503 when a probe fails.
-  # For load balancers and uptime monitors (and the Dockerfile's HEALTHCHECK).
+  # For load balancers, uptime monitors and the Dockerfile's HEALTHCHECK (docs/modules.md).
   get "up" => "rusp/health#show", as: :rusp_health_check
   # health_probe :database                                       # SELECT 1 on every check
   # health_probe(:cache) { Rusp.cache.write("health", 1); true }
