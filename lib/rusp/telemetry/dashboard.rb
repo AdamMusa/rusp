@@ -1079,9 +1079,10 @@ module Rusp
       Rusp.spawn do # (ends with the view: send_info answers false once it is gone)
         t = Params.table
         t["tick"] = "1"
-        loop do
+        going = Co.current >= 0 # (on a coroutine of its own; never on the loop's stack)
+        while going
           Rusp.sleep_ms(EVERY_MS)
-          break unless me.send_info(t)
+          going = me.send_info(t)
         end
       end
     end

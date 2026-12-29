@@ -398,7 +398,7 @@ module Rusp
         if st[2] == 0 && Co.on?
           st[2] = 1
           Rusp.spawn do
-            Rusp.sleep_ms(LIVE_EVERY_MS)
+            Rusp.sleep_ms(LIVE_EVERY_MS) if Co.current >= 0 # (on the loop's own stack: at once)
             LIVE_STATE[2] = 0
             Jobs.rusp_changed_flush
           end

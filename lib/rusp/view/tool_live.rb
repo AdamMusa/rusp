@@ -183,7 +183,7 @@ module Rusp
         @tl_pending = true
         me = self
         Rusp.spawn do
-          Rusp.sleep_ms(wait)
+          Rusp.sleep_ms(wait) if Co.current >= 0 # (on the loop's own stack: at once)
           t = Params.table
           t["tl_due"] = "1"
           me.send_info(t)
