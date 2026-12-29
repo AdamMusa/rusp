@@ -1080,6 +1080,11 @@ module RuspCLI
         g.origin = "path"
         g.version = gems_dir_version(path)
         g.spec = Dir.glob(File.join(path, "*.gemspec")).first.to_s
+        # (an installed gem's directory: its gemspec is the installation's specifications/NAME-VERSION.gemspec)
+        if g.spec.empty?
+          sp = File.join(File.dirname(File.dirname(File.expand_path(path))), "specifications", File.basename(File.expand_path(path)) + ".gemspec")
+          g.spec = sp if File.file?(sp)
+        end
       else
         want = pin.empty? ? reqs : (reqs.empty? ? "= #{pin}" : "#{reqs}, = #{pin}")
         cands = gems_candidates(name, root)
