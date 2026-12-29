@@ -7303,6 +7303,7 @@ module RuspCLI
       dev_stop_if_asked(pid)
       dev_frontend_supervise
       dev_check_poll
+      dev_push_poll # the open pages told what changed (cli/devloop.rb)
       if pid > 0
         done = Process.wait(pid, Process::WNOHANG)
         unless done.nil?
@@ -7323,7 +7324,7 @@ module RuspCLI
         status("failed", "still serving the previous version; fix the error above and save (the browser shows it too)")
         next
       end
-      dev_note_change("full") # (stylesheet, template and method edits took dev_fast_reload)
+      dev_note_change("full", dev_changed_files(before, stamp)) # (stylesheet, script, template and method edits took dev_fast_reload)
       if pid > 0 && windows_host?
         # (Windows has no SIGHUP to send: the interpreter starts again with the new sources)
         stop_child(pid)
@@ -7883,6 +7884,7 @@ module RuspCLI
         build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
       elsif argv[1].to_s == "--views"
         compile_views # rusp server after a template edit: build/views.rb alone (cli/devloop.rb)
+        compile_live(dashboard_compiled?("app", true)) if File.exist?("build/live.rb") # and the live views' (build/live.rb)
       elsif argv[1].to_s == "--check"
         $rusp_cli_check = true # what `rusp check` runs: the build's steps, then with --deep spinel -c (cli/check.rb)
         $rusp_cli_check_deep = argv.include?("--deep")
