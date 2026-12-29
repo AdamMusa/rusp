@@ -7860,6 +7860,13 @@ module RuspCLI
     ENV["LD_LIBRARY_PATH"] = sq
     ENV["PATH"] = sq + File::PATH_SEPARATOR + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
     ENV["RUSP_INTERPRETER"] = interp
+    # The collector's settings a compiled program gets from its first C
+    # constructor (lib/rusp/server/memory.rb), which a program on the
+    # interpreter runs too late: a full collection every second cycle, the
+    # first one at 2 MB (a worker under `rusp server` held a fifth less).
+    # An operator's own setting wins.
+    ENV["SPINEL_GC_FULL_INTERVAL"] = "2" if ENV["SPINEL_GC_FULL_INTERVAL"].to_s.empty?
+    ENV["SPINEL_GC_THRESHOLD_KB"] = "2048" if ENV["SPINEL_GC_THRESHOLD_KB"].to_s.empty?
     if ENV["FLUXPINEL_CACHE"].to_s.empty?
       key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
       ENV["FLUXPINEL_CACHE"] = File.join(RUSP_CACHE_DIR, "fluxpinel", key) # (Fluxpinel makes it, 0700)
