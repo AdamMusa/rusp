@@ -207,7 +207,11 @@ module Rusp
           o << "<div class=\"m\">#{MailInbox.kinds(m)}<span>to #{h(m["to"])} · #{h(MailInbox.time_text(m["at"].to_s))}</span></div></a></li>"
         end
         o << "</ul><section class=\"msg\">"
-        o << (msg.nil? ? ToolShell.empty("mail", "Pick a message.", "") : MailInbox.message_html(msg, tab, csrf))
+        if msg.nil?
+          o << ToolShell.empty("mail", "Pick a message.", "")
+        else
+          o << MailInbox.message_html(msg, tab, csrf)
+        end
         o << "</section></div>"
       end
       ToolShell.layout("Mail (#{ids.size})", "Mail", "mail", base, nav, top, o, "", ToolLive.head_tags(base), ToolLive.root_open("mail", base)) +

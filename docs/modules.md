@@ -464,8 +464,10 @@ counts; tables whose row actions are icons (view, edit, delete; retry and
 discard); badges for job states and the parts of a mail; empty states
 with an icon and a hint; flashes as toasts. Light and dark follow the
 system (the header's toggle overrides it, per browser), and the pages
-work down to a phone's width. The icons are inline SVG drawn for Rusp
-(`Rusp::ToolIcons`): no icon font, no CDN, no request.
+work down to a phone's width. The icons are drawn for Rusp, one SVG
+sprite (`/rusp-tools.svg`, from `lib/rusp/assets/tools.svg`) that the
+browser caches with the stylesheet; a page carries a short `<use>` per
+icon (`Rusp::ToolIcons`). No icon font, no CDN.
 
 ## How it works
 

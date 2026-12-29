@@ -1379,6 +1379,7 @@ module RuspCLI
     if dashboard || $rusp_cli_tool_live == true || admin_used? # the tools' one stylesheet and script (lib/rusp/view/tool_ui.rb)
       builtin << ["/rusp-tools.css", File.join(RUSP_HOME, "lib/rusp/assets/tools.css")]
       builtin << ["/rusp-tools.js", File.join(RUSP_HOME, "lib/rusp/assets/tools.js")]
+      builtin << ["/rusp-tools.svg", File.join(RUSP_HOME, "lib/rusp/assets/tools.svg")] # the icons (Rusp::ToolIcons)
     end
     if srcs.include?("rich_text_area") # the rich-text editor's script and styles
       builtin << ["/rusp-rich-text.js", File.join(RUSP_HOME, "lib/rusp/assets/rich_text.js")]
