@@ -243,6 +243,9 @@ class ConvertTest < Minitest::Test
     assert_match(/^ +copy  \d+ files \(\d+ as they were, \d+ rewritten\), \d+ left out/, plain)
     assert_match(/^ +gemfile  \d+ kept, .*removed \(built in\)/, plain)
     assert_match(/^ +build  builds  /, plain)
+    # (no spinner in a pipe: the long steps say when they start)
+    assert_match(/^ +gemfile  Checking the Gemfile's gems with Spinel .*\.\.\.\n/, plain)
+    assert_match(/^ +build  Building the converted app .*\.\.\.\n/, plain)
     refute_match(/^ +create  app\/models\/application_record\.rb/, plain, "rusp new's own lines are muted")
     refute_match(/^ +route  /, plain)
     # one set of next steps, the conversion's, at the end (not the new app's)
@@ -310,9 +313,51 @@ class ConvertTest < Minitest::Test
       assert_match "<h1>Blog pack</h1>", res.body, "super: the template, as before"
       out, st = Open3.capture2e(env, bin, "db:status", chdir: DEST)
       assert_match "20250103000000", out, "the pack's own db/migrate"
+      # the app's own sign-in (bin/rails generate authentication's files, as they are)
+      sign_in_flow
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)
+    end
+  end
+
+  # Signed out, /account goes to the sign-in form; its POST (CSRF token,
+  # User.authenticate_by, a session row, cookies.signed.permanent) signs
+  # in, and /account then shows Current.user.
+  def sign_in_flow
+    Net::HTTP.start("127.0.0.1", PORT) do |http|
+      res = http.get("/account")
+      assert_equal "302", res.code, res.body
+      assert_match %r{/session/new\z}, res["location"].to_s
+      jar = {}
+      keep = ->(r) { r.get_fields("set-cookie").to_a.each { |c| k, v = c.split(";").first.split("=", 2); jar[k] = v } }
+      cookie = -> { jar.map { |k, v| "#{k}=#{v}" }.join("; ") }
+      form = http.get("/session/new")
+      assert_equal "200", form.code, form.body
+      assert_match 'name="email_address"', form.body
+      keep.call(form)
+      token = form.body[/name="authenticity_token" value="([^"]+)"/, 1].to_s
+      refute_empty token, form.body
+      post = lambda do |password|
+        req = Net::HTTP::Post.new("/session")
+        req["Cookie"] = cookie.call
+        req.set_form_data("authenticity_token" => token, "email_address" => "ann@example.com", "password" => password)
+        http.request(req)
+      end
+      res = post.call("not-the-password")
+      assert_equal "302", res.code, res.body
+      assert_match %r{/session/new\z}, res["location"].to_s, "a wrong password: back to the form"
+      refute jar.key?("session_id")
+      res = post.call("secret-password")
+      assert_equal "302", res.code, res.body
+      keep.call(res)
+      assert jar.key?("session_id"), res.to_hash.inspect
+      assert_match(/Max-Age=\d{9}/, res.get_fields("set-cookie").find { |c| c.start_with?("session_id=") }.to_s, "a permanent cookie")
+      req = Net::HTTP::Get.new("/account")
+      req["Cookie"] = cookie.call
+      res = http.request(req)
+      assert_equal "200", res.code, res.body
+      assert_equal "Signed in as ann@example.com", res.body, "the seed's address, normalized"
     end
   end
 

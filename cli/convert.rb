@@ -278,7 +278,7 @@ module RuspCLI
     end
     Dir.chdir(here)
     gem_constants = [["", ""]].first(0)
-    convert_step("gemfile", "Checking the Gemfile's gems with Spinel") do
+    convert_step("gemfile", "Checking the Gemfile's gems with Spinel (cached after the first time)", true) do
       gem_constants = convert_gemfile(src, dest)
       convert_gemfile_line
     end
@@ -298,7 +298,7 @@ module RuspCLI
       $cv_human.empty? ? "nothing for a human" : "#{$cv_human.size} place#{$cv_human.size == 1 ? "" : "s"} for a human (listed below)"
     end
     if check
-      convert_step("build", "Building the converted app (rusp build: Spinel compiles the whole program)") do
+      convert_step("build", "Building the converted app (rusp build: Spinel compiles the whole program)", true) do
         convert_check(dest)
         convert_build_line
       end
@@ -322,9 +322,12 @@ module RuspCLI
   # One step of the conversion: its lines muted (unless --verbose), a
   # spinner with LABEL while it runs, then one line: VERB, what the block
   # answers, and how long it took.
-  #: (String, String) { () -> String } -> void
-  def self.convert_step(verb, label)
+  # A long step (the gems' Spinel probes, the build) says what it is doing
+  # when it starts, where there is no spinner (output to a file or a pipe).
+  #: (String, String, ?bool) { () -> String } -> void
+  def self.convert_step(verb, label, long = false)
     t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    say "#{verb.rjust(12)}  #{label} ..." if long && !$cv_verbose && (!$stdout.tty? || $rusp_spinner_off)
     $rusp_say_mute = !$cv_verbose
     text = ""
     begin
