@@ -237,7 +237,7 @@ seen.pop
 Rusp::Co.run_all
 st = Rusp::Co.stats
 check("spawn runs and contains failures", seen.size == 300 && st["live"] == 0, "#{seen.size} #{st.inspect}")
-check("spawn frees failed slots", Rusp::CO_FREE_SLOTS.size >= 350, Rusp::CO_FREE_SLOTS.size.to_s)
+check("spawn frees failed slots", Rusp::CO_SPAWN_FREE.size >= 350, Rusp::CO_SPAWN_FREE.size.to_s)
 
 # 9. churn: many short coroutines leave nothing behind
 stats0 = Rusp::Co.stats
