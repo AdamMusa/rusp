@@ -248,6 +248,29 @@ class LeanMasterTest < Minitest::Test
     kids(pid).first
   end
 
+  # macOS: a process's footprint (phys_footprint, the kernel's count) in KB.
+  def footprint_kb(pid)
+    out = IO.popen(["footprint", "-p", pid.to_s, "--noCategories", "-f", "bytes"], err: File::NULL, &:read).to_s
+    out[/phys_footprint: (\d+) B/, 1].to_i / 1024
+  end
+
+  # On macOS arm64 the watchdog gives back what the system's libraries
+  # set up before its constructor ran (lean_master.rb, lm_wd_shed): a
+  # bare process is ~1.1 MB of footprint, the watchdog ~0.3 MB.
+  def assert_watchdog_shed(w)
+    return unless RUBY_PLATFORM.include?("arm64-darwin") || RUBY_PLATFORM.include?("aarch64-darwin")
+    fp = 0
+    Timeout.timeout(5) do
+      loop do
+        fp = footprint_kb(w)
+        break if fp > 0 && fp < 512
+        sleep 0.05
+      end
+    end
+  rescue Timeout::Error
+    flunk "the watchdog did not shed its libraries' memory (#{fp} KB of footprint)"
+  end
+
   def test_solo_one_process_serves_and_stops
     port = BASE + 8
     pid, log = solo_start(port)
@@ -256,6 +279,7 @@ class LeanMasterTest < Minitest::Test
       w = watchdog(pid)
       rss = `ps -o rss= -p #{w}`.to_i
       assert_operator rss, :<, 2048, "the watchdog is small (#{rss} KB): an empty process"
+      assert_watchdog_shed(w)
       assert_match(/\[rusp #{pid}\] Rusp .* listening on/, File.read(log))
       Process.kill("TERM", pid)
       _, st = Timeout.timeout(20) { Process.wait2(pid) }
@@ -426,6 +450,7 @@ class LeanMasterTest < Minitest::Test
     begin
       assert_equal "200", get(port)[0]
       w = watchdog(pid)
+      assert_watchdog_shed(w) # (what restarts the server below is the shed watchdog)
       Process.kill("KILL", pid)
       Process.wait(pid)
       t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)

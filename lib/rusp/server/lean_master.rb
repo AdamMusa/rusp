@@ -981,10 +981,139 @@ module Rusp
          the program again in its own process, solo, on the same socket --
          the kernel queued the connections meanwhile -- and the new server
          forks a watchdog of its own. */
-      static void lm_watchdog(int fd, int lfd) {
+      #if defined(__APPLE__) && defined(__aarch64__)
+      /* ---- the watchdog's shed (macOS arm64) ----
+         An exec'd process has paid for the system's libraries by the time
+         a constructor runs: malloc's zones and metadata, the libraries'
+         written data, dyld's own state -- about 1.1 MB of footprint, all of
+         it for code the watchdog never runs again. It needs a stack, its
+         plan (the program's path, argv, the environment it runs the
+         program in, the line it writes) and four system calls. So it makes
+         the plan in a mapping of its own, gives every other written region
+         back (mach_vm_deallocate, as the kernel's trap: no library state is
+         read after the first region goes), and waits with system calls that
+         touch nothing but the stack and the plan: ~0.2 MB. The kernel's
+         deferred-reclaim ring stays (the kernel kills a process that
+         unmaps it); so do the stack, the code and clean mappings. What
+         reads a process's images (vmmap, sample, footprint's categories)
+         cannot read the watchdog's any more; its footprint, which the
+         kernel keeps, it still reports. RUSP_WATCHDOG_SHED=0 keeps the
+         libraries (the plain wait below). */
+      #include <mach/mach.h>
+      #include <mach/mach_vm.h>
+      #include <sys/syscall.h>
+      #ifndef VM_MEMORY_VM_RECLAIM
+      #define VM_MEMORY_VM_RECLAIM 22
+      #endif
+      /* a system call, or with a negative number a Mach trap: the result, -errno on an error */
+      static inline __attribute__((always_inline)) long lm_sys3(long num, long a, long b, long c) {
+        register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x16 __asm__("x16") = num;
+        __asm__ volatile("svc #0x80\\n\\tb.cc 1f\\n\\tneg x0, x0\\n1:"
+                         : "+r"(x0), "+r"(x1), "+r"(x2)
+                         : "r"(x16)
+                         : "memory", "cc", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x17");
+        return x0;
+      }
+      static size_t lm_wd_len(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+      static char *lm_wd_put(char **at, const char *s) {
+        char *d = *at; size_t n = lm_wd_len(s) + 1;
+        memcpy(d, s, n); *at = d + n;
+        return d;
+      }
+      /* Never returns once it has shed; returns (nothing shed) if it cannot plan. */
+      __attribute__((noinline, no_stack_protector)) static void lm_wd_shed(int fd, int lfd, pid_t server) {
+        lm_solo_lfd = lfd;
+        lm_wd_fd = -1;
+        lm_solo_path();
+        char **env = lm_solo_env(SOLO_KILLED, 0);
+        if (!env) return;
+        int fl = fcntl(lfd, F_GETFD);
+        if (fl >= 0) fcntl(lfd, F_SETFD, fl & ~FD_CLOEXEC);
+        char say[256];
+        snprintf(say, sizeof say, "rusp: the solo process (pid %d) was killed; its watchdog runs the program again on the same socket\\n", (int)server);
+        size_t na = 0, ne = 0, bytes = 0;
+        while (lm_argv[na]) bytes += lm_wd_len(lm_argv[na++]) + 1;
+        while (env[ne]) bytes += lm_wd_len(env[ne++]) + 1;
+        bytes += (na + ne + 2) * sizeof(char *) + lm_wd_len(lm_solo_bin) + 1 + lm_wd_len(say) + 1;
+        enum { NDROP = 4096 }; /* (address space: only the pages written are paid for) */
+        size_t off = (bytes + 15) & ~(size_t)15;
+        size_t size = (off + NDROP * 2 * sizeof(uint64_t) + 16383) & ~(size_t)16383;
+        char *plan = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (plan == MAP_FAILED) return;
+        char **pargv = (char **)plan, **penv = pargv + na + 1;
+        char *s = (char *)(penv + ne + 1);
+        for (size_t i = 0; i < na; i++) pargv[i] = lm_wd_put(&s, lm_argv[i]);
+        pargv[na] = NULL;
+        for (size_t i = 0; i < ne; i++) penv[i] = lm_wd_put(&s, env[i]);
+        penv[ne] = NULL;
+        const char *bin = lm_wd_put(&s, lm_solo_bin);
+        const char *line = lm_wd_put(&s, say);
+        long line_len = (long)lm_wd_len(line);
+        uint64_t *drop = (uint64_t *)(plan + off);
+        int nd = 0;
+        /* what goes: every region written to that may be written to, but
+           the stack, the plan and the reclaim ring; neighbours merged */
+        mach_port_t task = mach_task_self();
+        volatile char here = 0;
+        uintptr_t sp = (uintptr_t)&here;
+        mach_vm_address_t a = 0;
+        natural_t depth = 0;
+        for (;;) {
+          mach_vm_size_t sz = 0;
+          vm_region_submap_info_data_64_t info;
+          mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+          if (mach_vm_region_recurse(task, &a, &sz, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) break;
+          if (info.is_submap) { depth++; continue; }
+          int keep = (sp >= a && sp < a + sz) || ((uintptr_t)plan < a + sz && (uintptr_t)plan + size > a) ||
+                     info.user_tag == VM_MEMORY_VM_RECLAIM || (info.protection & VM_PROT_EXECUTE) ||
+                     !(info.max_protection & VM_PROT_WRITE) || (info.pages_dirtied == 0 && info.pages_swapped_out == 0);
+          if (!keep) {
+            if (nd > 0 && drop[2 * nd - 2] + drop[2 * nd - 1] == a) drop[2 * nd - 1] += sz;
+            else if (nd < NDROP) { drop[2 * nd] = a; drop[2 * nd + 1] = sz; nd++; }
+          }
+          a += sz;
+        }
+        /* from here: no library code (its data is going), no global */
+        for (int i = 0; i < nd; i++) lm_sys3(-12 /* _kernelrpc_mach_vm_deallocate_trap */, (long)task, (long)drop[2 * i], (long)drop[2 * i + 1]);
+        for (;;) {
+          char b = 0;
+          union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } cm;
+          struct iovec io;
+          io.iov_base = &b; io.iov_len = 1;
+          struct msghdr mh;
+          mh.msg_name = NULL; mh.msg_namelen = 0; mh.msg_iov = &io; mh.msg_iovlen = 1;
+          mh.msg_control = cm.buf; mh.msg_controllen = sizeof cm.buf; mh.msg_flags = 0;
+          long n = lm_sys3(SYS_recvmsg, fd, (long)&mh, 0);
+          if (n == -EINTR) continue;
+          if (n < 0) lm_sys3(SYS_exit, 1, 0, 0);
+          if (n == 0) break;
+          if (mh.msg_controllen >= CMSG_LEN(sizeof(int)) && cm.h.cmsg_level == SOL_SOCKET && cm.h.cmsg_type == SCM_RIGHTS) {
+            int got = *(int *)CMSG_DATA(&cm.h);
+            /* (a new listening socket takes the old one's number, the one the plan names) */
+            if (got != lfd) { lm_sys3(SYS_dup2, got, lfd, 0); lm_sys3(SYS_close, got, 0, 0); }
+          }
+          if (b == 'Q') lm_sys3(SYS_exit, 0, 0, 0);
+        }
+        lm_sys3(SYS_write, 2, (long)line, line_len);
+        lm_sys3(SYS_close, fd, 0, 0);
+        /* TERM, INT and HUP stay blocked across the exec, as lm_solo_exec has them */
+        unsigned int held = (1u << (SIGTERM - 1)) | (1u << (SIGINT - 1)) | (1u << (SIGHUP - 1));
+        lm_sys3(SYS_sigprocmask, SIG_SETMASK, (long)&held, 0);
+        lm_sys3(SYS_execve, (long)bin, (long)pargv, (long)penv);
+        lm_sys3(SYS_exit, 1, 0, 0);
+        for (;;) {}
+      }
+      #endif
+      static void lm_watchdog(int fd, int lfd, int shed) {
         signal(SIGHUP, SIG_IGN); /* (a reload is the server's) */
         signal(SIGPIPE, SIG_IGN);
         pid_t server = getppid();
+      #if defined(__APPLE__) && defined(__aarch64__)
+        const char *no = getenv("RUSP_WATCHDOG_SHED");
+        if (shed && lfd >= 0 && !(no && strcmp(no, "0") == 0)) lm_wd_shed(fd, lfd, server);
+      #else
+        (void)shed;
+      #endif
         for (;;) {
           char b = 0;
           char cbuf[CMSG_SPACE(sizeof(int))];
@@ -1040,7 +1169,7 @@ module Rusp
           setenv("RUSP_LM_WATCHDOG_RUN", v, 1);
           lm_solo_path();
           execv(lm_solo_bin, lm_argv);
-          lm_watchdog(ws[1], (int)lfd); /* (the exec failed: wait here, a larger process) */
+          lm_watchdog(ws[1], (int)lfd, 0); /* (the exec failed: wait here, a larger process) */
         }
         close(ws[1]);
         lm_wd_fd = ws[0];
@@ -1402,7 +1531,7 @@ module Rusp
           unsetenv("RUSP_LM_WATCHDOG_RUN");
           lm_argv0 = argv[0];
           lm_argv = argv;
-          lm_watchdog(cfd, wlfd);
+          lm_watchdog(cfd, wlfd, 1);
         }
         const char *v = getenv("RUSP_LEAN_MASTER");
         if (v && strcmp(v, "0") == 0) return;
