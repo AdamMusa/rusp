@@ -164,7 +164,7 @@ module RuspCLI
     "solid_cache" => "", "solid_queue" => "", "solid_cable" => "", "mission_control-jobs" => "",
     "bootsnap" => "", "spring" => "", "spring-watcher-listen" => "not needed: the app is compiled", "listen" => "",
     "tzinfo-data" => "time zone data for platforms without a zoneinfo database: not needed", "tzinfo" => "",
-    "json" => "", "multi_json" => "", "oj" => "",
+    "json" => "", "multi_json" => "", "oj" => "", "ostruct" => "OpenStruct is built into Spinel (no require needed)",
     "debug" => "a debugger for the interpreter: the binary has none (`rusp console` is a REPL on the app's models)",
     "byebug" => "a debugger for the interpreter: `rusp console` is a REPL on the app's models",
     "pry" => "a REPL for the interpreter: `rusp console`", "pry-rails" => "a REPL for the interpreter: `rusp console`",

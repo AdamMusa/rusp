@@ -205,7 +205,7 @@ class ConvertTest < Minitest::Test
 
   def test_d_the_gemfile
     g = read("Gemfile")
-    %w[rails propshaft sqlite3 puma bcrypt bootsnap debug rubocop-rails-omakase].each do |name|
+    %w[rails propshaft sqlite3 puma bcrypt bootsnap debug rubocop-rails-omakase ostruct].each do |name|
       refute_match(/^\s*gem "#{name}"/, g, "#{name} is built in: removed")
     end
     assert_match(/^gem "shouty", "~> 1.2"$/, g)
@@ -227,6 +227,7 @@ class ConvertTest < Minitest::Test
     end
     assert_match "| config/application.rb:12 | `config.load_defaults` |", REPORT
     assert_match(/\| `puma` \| the HTTP server is Rusp's own/, REPORT)
+    assert_match(/\| `ostruct` \| OpenStruct is built into Spinel/, REPORT)
     assert_match(/\| `sqlite3` \| gem "rusp_sqlite": Rusp's adapter/, REPORT)
     assert_match(/\| `fastparse` \| a C extension/, REPORT)
     assert_match "* `shouty`: Spinel compiles it", REPORT
