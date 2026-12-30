@@ -2476,15 +2476,15 @@ module RuspCLI
     errs = gen_check_metaprogramming(app_glob("app/**/*.rb").sort + Dir.glob("lib/**/*.rb").sort)
     die(errs.join("\n")) unless errs.empty?
     Dir.glob("build/models/**/*.rb").each { |f| File.delete(f) }
+    $rusp_cli_app_current = [""].first(0)
     app_glob("app/models/**/*.rb").sort.each do |f|
       dest = File.join("build", app_rel(f))
-    $rusp_cli_app_current = [""].first(0)
       mkdir_p(File.dirname(dest))
       src = rt_rewrite(File.read(f), f) # run-time names as tables (cli/runtime_names.rb)
-      File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
-    end
       # class Current < ActiveSupport::CurrentAttributes: its attributes and delegates as methods (cli/lowering.rb)
       src = lower_current_attributes(src, $rusp_cli_app_current) if src.include?("ActiveSupport::CurrentAttributes")
+      File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
+    end
     fns
   end
 
@@ -3289,12 +3289,12 @@ module RuspCLI
           out << "  def #{a}_salt; read_attribute(#{(a + "_digest").dump}).to_s[0, 29]; end\n"
           if a == "password"
             out << "  def authenticate(plain); rusp_authenticate(\"password\", plain); end\n" unless own.include?("authenticate")
+            out << "  def self.authenticate_by(attrs = nil, **kw); rusp_authenticate_by(\"password\", attrs, kw); end\n" unless own.include?("authenticate_by")
             unless line.match?(/reset_token:\s*false/)
               out << "  def password_reset_token; generate_token_for(\"password_reset\"); end\n"
               out << "  def self.find_by_password_reset_token(t); find_by_token_for(\"password_reset\", t); end\n"
               out << "  def self.find_by_password_reset_token!(t); find_by_token_for!(\"password_reset\", t); end\n"
             end
-            out << "  def self.authenticate_by(attrs = nil, **kw); rusp_authenticate_by(\"password\", attrs, kw); end\n" unless own.include?("authenticate_by")
           end
         end
         if (m = line.match(/\A\s*(validates|validates!|validates_confirmation_of|validates_acceptance_of)\s+(.*)\z/))
@@ -4734,9 +4734,9 @@ module RuspCLI
     m << "require_relative #{File.join(root, "config/app").dump}\n" if File.exist?("config/app.rb")
     m << compile_initializers(root)
     m << lower_boot_lines if $rusp_cli_provided_boot # gems on Rusp's provided API (cli/gems.rb, cli/lowering.rb)
+    m << lower_current_reset_lines($rusp_cli_app_current) unless $rusp_cli_provided_boot # the app's own Current
     # Rack middleware the app or its gems register (cli/rack.rb): none, no Rack code
     rack = rack_stack_code(rack_sources)
-    m << lower_current_reset_lines($rusp_cli_app_current) unless $rusp_cli_provided_boot # the app's own Current
     unless rack.empty?
       File.write("build/rack_stack.rb", rack)
       m << "require_relative #{File.join(lib, "rusp/server/rack").dump}\n"
