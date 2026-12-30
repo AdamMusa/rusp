@@ -374,4 +374,29 @@ class ConvertTest < Minitest::Test
     assert_match(/^PostTest#\S.* = \d+ ms = \.$/, out)
     refute_match(/^NoteTest#/, out, "only the pack's folder was asked for")
   end
+
+  # rusp build's report of Spinel's refusals (`error: ...` then `--> file:line`,
+  # colored or not, under any locale) becomes one problem per refusal, at the
+  # app's file; the SQLite line and the closing count are not problems.
+  def test_l_the_build_report_is_read
+    script = <<~'RUBY'
+      module RuspCLI
+        def self.self_command = []
+        def self.capture(_argv) = File.binread(ARGV[0])
+        def self.say(_m) = nil
+      end
+      require ARGV[2]
+      RuspCLI.convert_check(ARGV[1])
+      $cv_check.each { |c| puts c.join(" | ") }
+      puts RuspCLI.convert_build_line
+    RUBY
+    out, st = Open3.capture2e({ "LANG" => "C", "LC_ALL" => "C" }, "ruby", "-e", script, File.join(ROOT, "test/fixtures/convert/build_refusals.log"),
+                              WORK, File.join(ROOT, "cli/convert.rb"))
+    assert st.success?, out
+    assert_equal ["Spinel refusal | app/controllers/magic_links_controller.rb:20 | undefined (undefined method 'find_by_magic_link_token' " \
+                  "for a Class: no class in the program defines a class method 'find_by_magic_link_token' (NoMethodError))",
+                  "Spinel refusal | db/migrate/20250101000000_create_things.rb:51 | undefined (undefined method 'configuration' " \
+                  "for a Class: no class in the program defines a class method 'configuration' (NoMethodError))",
+                  "2 problems (2 Spinel refusal)"], out.lines.map(&:chomp)
+  end
 end

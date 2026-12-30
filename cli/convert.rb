@@ -1578,7 +1578,7 @@ module RuspCLI
   #: (String) -> void
   def self.convert_check(dest)
     Dir.chdir(dest)
-    out = capture(self_command + ["build"])
+    out = capture(self_command + ["build"]).dup.force_encoding("UTF-8").scrub("?") # (its ✓ and ✗ under any locale)
     say out if $cv_verbose
     File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))
     $cv_built = out.include?("       built  ") ? "yes" : "no"
@@ -1586,9 +1586,18 @@ module RuspCLI
       convert_boot_check(dest)
       return
     end
+    pending = "" # an `error: ...` line of rusp build's report, until its `--> file:line`
     out.each_line do |raw|
-      l = raw.chomp
-      if (m = l.match(/\Aspinel: ([^:]+\.rb):(\d+)(?::\d+)?: (.*)\z/))
+      l = raw.chomp.gsub(/\e\[[\d;]*m/, "")
+      if (m = l.match(/\Aerror: (.*)\z/))
+        $cv_check << ["Spinel refusal", "", pending] unless pending.empty?
+        pending = m[1].to_s
+      elsif !pending.empty? && (m = l.match(/\A\s+--> ([^:\s]+):(\d+)/))
+        $cv_check << ["Spinel refusal", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", pending]
+        pending = ""
+      elsif l.match?(/\ASpinel refused \d+ construct/) || l.match?(/\Arusp: compiling /)
+        next # (the report's closing line; SQLite compiled once)
+      elsif (m = l.match(/\Aspinel: ([^:]+\.rb):(\d+)(?::\d+)?: (.*)\z/))
         next if m[3].to_s.start_with?("warning:")
         $cv_check << ["Spinel refusal", "#{convert_build_path(m[1].to_s, dest)}:#{m[2]}", m[3].to_s]
       elsif (m = l.match(/\Aspinel: (internal error|error)[: ]+(.*)\z/))
@@ -1607,6 +1616,7 @@ module RuspCLI
         $cv_check << ["build step", "", msg]
       end
     end
+    $cv_check << ["Spinel refusal", "", pending] unless pending.empty?
     if $cv_check.empty?
       $cv_check << ["build step", "", out.split("\n").last(3).join(" / ")]
     end
