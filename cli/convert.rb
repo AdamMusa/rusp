@@ -759,7 +759,7 @@ module RuspCLI
   def self.convert_app_folder_globs
     return $cv_app_globs if $cv_app_globs_read
     $cv_app_globs_read = true
-    rails_path_config($cv_src).each { |p| $cv_app_globs << p[1].to_s unless $cv_app_globs.include?(p[1].to_s) }
+    rails_path_config($cv_src).each { |p| $cv_app_globs << p[1].to_s unless p[0] == "lib" || $cv_app_globs.include?(p[1].to_s) }
     $cv_app_globs << "packs/*/app" unless $cv_app_globs.include?("packs/*/app") || Dir.glob(File.join($cv_src, "packs/*/app")).empty?
     $cv_app_globs
   end
@@ -1537,8 +1537,12 @@ module RuspCLI
     # lib/ is on the require path, but only app/ is loaded: a lib file
     # nothing requires is never compiled in
     all = files.map { |f| File.read(f) }.join("\n")
+    # (config.autoload_lib: rusp build compiles lib/ but the folders it ignores)
+    autoload = rails_path_config(dest).find { |p| p[0] == "lib" }
+    skip = autoload.nil? ? [""].first(0) : autoload[1].to_s.split
     Dir.glob(File.join(dest, "lib/**/*.rb")).sort.each do |f|
       feature = f.delete_prefix(File.join(dest, "lib") + "/").delete_suffix(".rb")
+      next if !autoload.nil? && skip.none? { |x| feature == x || feature.start_with?(x + "/") }
       next if all.include?("\"#{feature}\"") || all.include?("'#{feature}'") || all.include?(File.basename(feature) + "\"")
       convert_human(f.delete_prefix(dest + "/") + ":1", "a lib/ file nothing requires",
                     "Rusp compiles app/ and what it requires: add `require \"#{feature}\"` where it is used (lib/ is on the require path)")

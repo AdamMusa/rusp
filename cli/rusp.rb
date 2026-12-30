@@ -4566,6 +4566,16 @@ module RuspCLI
       end
     end
     app_paths_of("code").each { |d| Dir.glob(File.join(d, "**/*.rb")).sort.each { |f| out << f unless out.include?(f) } }
+    # config.autoload_lib(ignore: %w[assets tasks]): lib/'s files but those
+    # folders', as Rails eager-loads them in production
+    app_paths_of("lib").each do |ign|
+      skip = ign.split.map { |x| x.delete_suffix("/") }
+      Dir.glob("lib/**/*.rb").sort.each do |f|
+        rel = f.delete_prefix("lib/")
+        next if skip.any? { |x| rel == x || rel == x + ".rb" || rel.start_with?(x + "/") }
+        out << f unless out.include?(f)
+      end
+    end
     out
   end
 

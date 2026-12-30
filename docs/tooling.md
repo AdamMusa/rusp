@@ -367,6 +367,7 @@ conventional layout and what `rusp new` does with it.
   | `config.paths["config/routes.rb"] << ...` | more routes, loaded after config/routes.rb |
   | `config.paths["db/migrate"] << ...` | more migrations, in version order with db/migrate's |
   | `config.autoload_paths << ...`, `eager_load_paths +=`, `config.paths.add "x", eager_load: true` | a folder of plain Ruby, loaded after the models |
+  | `config.autoload_lib(ignore: %w[assets tasks])` (what `rails new` writes since 7.1) | lib/'s Ruby files but those in the folders it ignores, loaded after the models, as Rails eager-loads them; a lib/ file the app also `require`s is compiled once |
 
   `packs/*/app` needs no setting, and `Rusp.app_folders "components/*/app"`
   (literal globs; nothing at run time) is Rusp's own spelling of the first
@@ -374,7 +375,8 @@ conventional layout and what `rusp new` does with it.
   `db/migrate/` and `test/` beside it (packs/blog/test runs with `rusp test`).
   Any folder of app/ (or of another app folder) Rusp does not compile by
   kind, such as app/services/, is plain Ruby loaded after the models.
-  lib/ keeps its own handling.
+  Without `autoload_lib`, lib/ keeps its own handling: `require "x"` finds
+  lib/x.rb.
 * **Implicit rendering** goes through `default_render`, which a controller
   or a concern it includes may define (`super` renders the action's
   template, else 204); `view_assigns` answers the instance variables the

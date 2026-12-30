@@ -162,7 +162,7 @@ class ConvertTest < Minitest::Test
     refute_match "require", app
     refute_match "Bundler", app
     refute_match "load_defaults", app
-    refute_match "autoload_lib", app
+    assert_match "config.autoload_lib(ignore: %w[assets tasks])", app, "rusp build compiles lib/ as Rails autoloads it"
     # the code paths stay as written: rusp build reads them
     assert_match "Dir[root.join(\"packs/*\")].select { |path| File.directory?(path) }.sort.each do |pack|", app
     assert_match "config.paths[\"app\"] << File.join(pack, \"app\")", app
@@ -277,6 +277,7 @@ class ConvertTest < Minitest::Test
       assert_match "<h1>Notes</h1>", res.body
       assert_match "Notes, converted (v1.4.2)", res.body # the initializer ran, and required lib/notebook/version.rb
       assert_match "Welcome", res.body          # the seed
+      assert_match "<p>1 note</p>", res.body    # lib/notebook/note_count.rb, autoloaded (config.autoload_lib); lib/assets is not
       # a package vendored as a folder named like a file, pinned into and with pin_all_from
       core = res.body[%r{"highlight\.js":"(/assets/highlight\.js/core-\h+\.js)"}, 1]
       assert core, res.body
