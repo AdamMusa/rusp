@@ -1060,9 +1060,17 @@ module RuspCLI
   def self.convert_routes(src, rel)
     out = +""
     n = 0
+    cable = rel == "config/routes.rb" && convert_cable_used? && !src.match?(/^\s*(cable|mount\s+ActionCable)\b/)
     src.each_line do |line|
       n += 1
       code = gen_strip_comment(line.chomp)
+      if cable && code.match?(/\A\s*(Rails\.application\.routes\.draw|Rusp\.routes)\s+do\s*(\|\w*\|)?\s*\z/)
+        # Rails mounts Action Cable at /cable itself; Rusp's routes say so
+        out << line << "  cable \"/cable\" # rusp: Action Cable's endpoint, which Rails mounts by itself\n"
+        $cv_notes << "cable \"/cable\" added (Action Cable's endpoint)"
+        cable = false
+        next
+      end
       if code.match?(/["']rails\/health#show["']/)
         out << line.sub(/\A(\s*)/) { $1.to_s + "# rusp: GET /up is built in (Rusp.health_check)  " }
         $cv_notes << "the rails/health route commented out (GET /up is built in)"
@@ -1080,6 +1088,17 @@ module RuspCLI
 
   # config/database.yml: the separate cache, queue and cable databases go
   # (Rusp keeps those tables itself); the rest is read as written.
+  # Does the app use Action Cable (channels, or Turbo Streams over it), with
+  # its endpoint where Rails mounts it (config.action_cable.mount_path not nil)?
+  #: () -> bool
+  def self.convert_cable_used?
+    return false if Dir.glob(File.join($cv_src, "config/**/*.rb")).any? { |f| File.read(f).match?(/^\s*config\.action_cable\.mount_path\s*=\s*nil/) }
+    return true unless Dir.glob(File.join($cv_src, "app/channels/**/*_channel.rb")).reject { |f| File.basename(f) == "channel.rb" }.empty?
+    (Dir.glob(File.join($cv_src, "app/views/**/*.erb")) + Dir.glob(File.join($cv_src, "app/models/**/*.rb"))).any? do |f|
+      File.read(f).match?(/\bturbo_stream_from\b|\bbroadcasts(_to|_refreshes)?\b|\bbroadcast_\w+_to\b/)
+    end
+  end
+
   #: (String, String) -> String
   def self.convert_database_yml(src, rel)
     out = [""].first(0)

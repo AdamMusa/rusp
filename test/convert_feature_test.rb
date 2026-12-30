@@ -187,6 +187,8 @@ class ConvertTest < Minitest::Test
     assert_match "filter_parameters += [ :body ]", init, "a setting Rusp has (the request log filters it)"
     assert File.exist?(File.join(DEST, "config/initializers/filter_parameter_logging.rb")), "the filter list is kept"
     assert_match "# rusp: GET /up is built in", read("config/routes.rb")
+    # Action Cable's endpoint, which Rails mounts itself (the app streams Turbo broadcasts)
+    assert_match(/\ARails\.application\.routes\.draw do\n  cable "\/cable"/, read("config/routes.rb"))
     helper = read("test/test_helper.rb")
     refute_match "config/environment", helper
     refute_match "rails/test_help", helper
@@ -288,6 +290,7 @@ class ConvertTest < Minitest::Test
       assert_match "Notes, converted (v1.4.2)", res.body # the initializer ran, and required lib/notebook/version.rb
       assert_match "Welcome", res.body          # the seed
       assert_match "<p>1 note</p>", res.body    # lib/notebook/note_count.rb, autoloaded (config.autoload_lib); lib/assets is not
+      assert_match "<turbo-cable-stream-source", res.body # turbo_stream_from "notes" (the seed's create broadcast to it: broadcasts_to)
       # a package vendored as a folder named like a file, pinned into and with pin_all_from
       core = res.body[%r{"highlight\.js":"(/assets/highlight\.js/core-\h+\.js)"}, 1]
       assert core, res.body

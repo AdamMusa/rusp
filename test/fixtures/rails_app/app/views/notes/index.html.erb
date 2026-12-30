@@ -1,4 +1,5 @@
 <h1>Notes</h1>
+<%= turbo_stream_from "notes" %>
 <p><%= NOTEBOOK_GREETING %></p>
 <p><%= Notebook::NoteCount.label(@notes.size) %></p>
 
