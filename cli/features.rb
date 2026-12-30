@@ -18,15 +18,26 @@ module RuspCLI
   end
 
   # Model macros expanded before the model rewrite, one line for one line
-  # (so file:line messages stay right): `soft_deletes` -> a default scope.
+  # (so file:line messages stay right): `soft_deletes` -> a default scope;
+  # turbo-rails' broadcasts_to / broadcasts (model_broadcasts_line), and the
+  # broadcast_*_to methods it gives every model (include Rusp::Broadcasts).
   #: (String) -> String
   def self.expand_model_macros(src)
-    return src unless src.include?("soft_deletes") || src.include?("has_rich_text")
+    turbo = src.match?(/^\s*[^#\n]*\bbroadcast(s|s_to|s_refreshes(_to)?|_\w+)\b/) && !src.include?("Rusp::Broadcasts")
+    return src unless src.include?("soft_deletes") || src.include?("has_rich_text") || turbo
     out = +""
+    n = 0
     src.each_line do |line|
       col = soft_deletes_column(line.chomp)
       rt = line.match(/\A(\s*)has_rich_text\s+:(\w+)\s*(#.*)?\z/)
-      if rt
+      bc = turbo ? model_broadcasts_line(line.chomp, n) : ""
+      n += 1 unless bc.empty?
+      if turbo && line.match?(/\A\s*class\s+[A-Z][\w:]*\s*<\s*[\w:]+\s*(#.*)?\z/)
+        # turbo-rails gives every model the broadcast_*_to methods
+        out << line.chomp.sub(/\s*#.*\z/, "") << "; include Rusp::Broadcasts\n"
+      elsif !bc.empty?
+        out << bc << "\n"
+      elsif rt
         # has_rich_text :body -- the column keeps HTML, sanitized on assignment
         # (Rusp::RichText; the editor is f.rich_text_area)
         out << "#{rt[1]}normalizes :#{rt[2]}, with: ->(html) { Rusp::RichText.sanitize(html) }\n"
@@ -38,6 +49,61 @@ module RuspCLI
       end
     end
     out
+  end
+
+  # turbo-rails' model macros, on one line (callbacks and the stream's
+  # method), or "" for any other line:
+  #   broadcasts_to ->(product) { [product.store, "products"] }, inserts_by: :prepend, target: "list"
+  #   broadcasts_to :room                 (a method of the record: its stream)
+  #   broadcasts / broadcasts "products"  (created: to that stream, "plural" by default; changed: to the record's own)
+  #   broadcasts_refreshes / broadcasts_refreshes_to :room
+  # Each create appends (inserts_by:) the record's partial to the target
+  # (the table name by default), an update replaces it, a destroy removes it.
+  #: (String, Integer) -> String
+  def self.model_broadcasts_line(line, n)
+    m = line.match(/\A(\s*)(broadcasts_to|broadcasts_refreshes_to|broadcasts_refreshes|broadcasts)\b\s*(.*?)\s*\z/)
+    return "" if m.nil?
+    ind = m[1].to_s
+    kind = m[2].to_s
+    rest = m[3].to_s.sub(/\A\(/, "").sub(/\)\z/, "")
+    stream = ""
+    opts = rest
+    if (lm = rest.match(/\A(?:->\s*(?:\(\s*(\w+)\s*\)|(\w+))?\s*\{(.*)\}|lambda\s*\{\s*(?:\|\s*(\w+)\s*\|)?(.*)\})\s*(?:,\s*(.*))?\z/))
+      var = (lm[1] || lm[2] || lm[4]).to_s
+      body = (lm[3] || lm[5]).to_s.strip
+      stream = var.empty? ? body : "#{var} = self; #{body}"
+      opts = lm[6].to_s
+    elsif (sm = rest.match(/\A:(\w+[?!]?)\s*(?:,\s*(.*))?\z/))
+      stream = sm[1].to_s
+      opts = sm[2].to_s
+    elsif (qm = rest.match(/\A("[^"]*"|'[^']*')\s*(?:,\s*(.*))?\z/))
+      stream = qm[1].to_s
+      opts = qm[2].to_s
+    elsif rest.match?(/\A\w+:/) || rest.empty?
+      opts = rest
+    else
+      return ""
+    end
+    action = opts[/\binserts_by:\s*:(\w+)/, 1].to_s
+    action = "append" if action.empty?
+    target = opts[/\btarget:\s*("[^"]*"|'[^']*'|:\w+)/, 1].to_s
+    target = target.start_with?(":") ? target[1..].to_s.dump : target
+    m_stream = "rusp_broadcasts_stream_#{n}"
+    tgt = target.empty? ? "" : ", target: #{target}"
+    case kind
+    when "broadcasts_to"
+      "#{ind}def #{m_stream}; #{stream}; end; after_create_commit { broadcast_#{action}_to(#{m_stream}#{tgt}) }; " \
+        "after_update_commit { broadcast_replace_to(#{m_stream}) }; after_destroy_commit { broadcast_remove_to(#{m_stream}) }"
+    when "broadcasts"
+      stream = "self.class.table_name.to_s" if stream.empty?
+      "#{ind}def #{m_stream}; #{stream}; end; after_create_commit { broadcast_#{action}_to(#{m_stream}#{tgt}) }; " \
+        "after_update_commit { broadcast_replace_to(self) }; after_destroy_commit { broadcast_remove_to(self) }"
+    when "broadcasts_refreshes_to"
+      "#{ind}def #{m_stream}; #{stream}; end; after_commit { broadcast_refresh_to(#{m_stream}) }"
+    else
+      "#{ind}after_create_commit { broadcast_refresh_to(self.class.table_name.to_s) }; after_update_commit { broadcast_refresh_to(self) }; " \
+        "after_destroy_commit { broadcast_refresh_to(self) }"
+    end
   end
 
   # build/soft_deletes.rb for every model with `soft_deletes`, and the
