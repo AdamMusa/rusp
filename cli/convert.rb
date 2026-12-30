@@ -242,7 +242,7 @@ module RuspCLI
     force = args.include?("--force")
     check = !args.include?("--no-check")
     pos = args.reject { |a| a.start_with?("-") }
-    die("usage: rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check] (rusp convert --help)") if pos.size != 2
+    die("usage: rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check] [--verbose] (rusp convert --help)") if pos.size != 2
     src = File.expand_path(pos[0].to_s)
     dest = File.expand_path(pos[1].to_s)
     die("#{pos[0]}: no such directory") unless Dir.exist?(src)
@@ -266,26 +266,90 @@ module RuspCLI
     die("#{pos[1]} exists and is a file") if File.exist?(dest) && !File.directory?(dest)
     $cv_src = src
     $cv_dest = dest
+    $cv_verbose = $rusp_cli_verbose || args.include?("--verbose") || args.include?("-v") # (the rusp command takes --verbose off argv: take_cli_flags)
     here = Dir.pwd
-    status("convert", "#{src} -> #{dest}")
-    convert_fresh_app(dest)
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    say "Converting #{pos[0]} to a Rusp app in #{pos[1]} (#{pos[0]} is only read)"
+    say ""
+    convert_step("new", "Writing a new Rusp app") do
+      convert_fresh_app(dest)
+      "#{pos[1]}, as `rusp new #{File.basename(dest)}` writes it"
+    end
     Dir.chdir(here)
-    gem_constants = convert_gemfile(src, dest)
-    walked = [""].first(0)
-    convert_walk(src, "", walked)
-    walked.each { |rel| convert_file(rel) }
-    convert_keep_authentication(dest)
-    convert_adapter_gems(dest)
-    convert_prune_keeps(dest, "")
-    convert_scan(dest, gem_constants)
+    gem_constants = [["", ""]].first(0)
+    convert_step("gemfile", "Checking the Gemfile's gems with Spinel") do
+      gem_constants = convert_gemfile(src, dest)
+      convert_gemfile_line
+    end
+    convert_step("copy", "Copying and rewriting the app's files") do
+      walked = [""].first(0)
+      convert_walk(src, "", walked)
+      walked.each { |rel| convert_file(rel) }
+      convert_keep_authentication(dest)
+      convert_adapter_gems(dest)
+      convert_prune_keeps(dest, "")
+      "#{$cv_copied.size + $cv_rewritten.size} files (#{$cv_copied.size} as they were, #{$cv_rewritten.size} rewritten), " \
+        "#{$cv_left.size} left out, #{$cv_settings.size} setting#{$cv_settings.size == 1 ? "" : "s"} Rusp does not use removed" +
+        $cv_gem_replaced.map { |g| g[0] == "(none)" ? ", gem \"#{g[1][/rusp_\w+/]}\" added" : ", gem \"#{g[0]}\" -> \"#{g[1][/rusp_\w+/]}\"" }.join
+    end
+    convert_step("scan", "Scanning the code for what Rusp does not have") do
+      convert_scan(dest, gem_constants)
+      $cv_human.empty? ? "nothing for a human" : "#{$cv_human.size} place#{$cv_human.size == 1 ? "" : "s"} for a human (listed below)"
+    end
     if check
-      convert_check(dest)
+      convert_step("build", "Building the converted app (rusp build: Spinel compiles the whole program)") do
+        convert_check(dest)
+        convert_build_line
+      end
+      if $cv_built == "yes"
+        convert_step("boot", "Starting the binary once") do
+          convert_boot_check(dest)
+          $cv_built == "yes" ? "bin/#{File.basename(dest)} routes: every class loads" : "bin/#{File.basename(dest)} routes: #{$cv_check.last.to_a[2]}"
+        end
+      end
     else
       $cv_built = "skipped"
     end
     Dir.chdir(here)
     File.write(File.join(dest, "CONVERSION.md"), convert_report_md(pos[0].to_s, pos[1].to_s))
-    convert_summary(pos[1].to_s)
+    status("create", File.join(pos[1].to_s, "CONVERSION.md") + " (every file, gem and setting, and why)")
+    convert_summary(pos[0].to_s, pos[1].to_s, Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0)
+  end
+
+  $cv_verbose = false # --verbose: every file each step writes, as rusp new and rusp build print them
+
+  # One step of the conversion: its lines muted (unless --verbose), a
+  # spinner with LABEL while it runs, then one line: VERB, what the block
+  # answers, and how long it took.
+  #: (String, String) { () -> String } -> void
+  def self.convert_step(verb, label)
+    t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    $rusp_say_mute = !$cv_verbose
+    text = ""
+    begin
+      text = $cv_verbose ? yield : with_spinner(label) { yield }
+    ensure
+      $rusp_say_mute = false
+    end
+    status(verb, "#{text}  #{dim(duration_text(Process.clock_gettime(Process::CLOCK_MONOTONIC) - t))}")
+  end
+
+  # The Gemfile in one line: what was kept, replaced, removed, commented out.
+  #: () -> String
+  def self.convert_gemfile_line
+    parts = ["#{$cv_gem_kept.size} kept"]
+    parts << "#{$cv_gem_compat.size} as Rusp-compatible gems" unless $cv_gem_compat.empty?
+    parts << "#{$cv_gem_replaced.size} database driver#{$cv_gem_replaced.size == 1 ? "" : "s"} as Rusp's adapter" unless $cv_gem_replaced.empty?
+    parts << "#{$cv_gem_removed.size} removed (built in)"
+    parts << "#{$cv_gem_commented.size} commented out"
+    parts.join(", ")
+  end
+
+  # rusp build's outcome in one line.
+  #: () -> String
+  def self.convert_build_line
+    return "builds" if $cv_built == "yes"
+    "#{$cv_check.size} problem#{$cv_check.size == 1 ? "" : "s"} (#{convert_kinds.map { |k| "#{$cv_check.count { |c| c[0] == k }} #{k}" }.join(", ")})"
   end
 
   # rusp new gave the app authentication (its concern, and the admin's login
@@ -1211,7 +1275,6 @@ module RuspCLI
     text = File.read(path)
     decls = gems_parse_gemfile(text, src)
     verdict = [["", "", ""]].first(0) # [line number, "keep"/"remove"/"comment", note]
-    status("gems", "checking the Gemfile's gems with Spinel (cached after the first time)")
     decls.each do |d|
       next if d.name.empty?
       name = d.name
@@ -1514,9 +1577,9 @@ module RuspCLI
   # [kind, file:line, message] entries.
   #: (String) -> void
   def self.convert_check(dest)
-    status("check", "rusp build (the compile step reports what Rusp cannot compile yet)")
     Dir.chdir(dest)
-    out = with_spinner("Building the converted app (rusp build: Spinel compiles the whole program)") { capture(self_command + ["build"]) }
+    out = capture(self_command + ["build"])
+    say out if $cv_verbose
     File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))
     $cv_built = out.include?("       built  ") ? "yes" : "no"
     if $cv_built == "yes"
@@ -1732,26 +1795,34 @@ module RuspCLI
     s.gsub("|", "\\|").gsub("\n", " ")
   end
 
-  #: (String) -> void
-  def self.convert_summary(dest_arg)
+  # The end: what was done, in a few lines, then what needs a human
+  # (file:line and the fix, the first 12; CONVERSION.md has them all), then
+  # what to run.
+  #: (String, String, Float) -> void
+  def self.convert_summary(src_arg, dest_arg, secs)
     say ""
-    say "Converted to #{dest_arg} (the old app is unchanged):"
-    say "  #{$cv_copied.size + $cv_rewritten.size} files converted automatically (#{$cv_copied.size} copied, #{$cv_rewritten.size} rewritten)"
-    say "  #{$cv_left.size} left out, #{$cv_rusp.size} replaced by Rusp's own"
-    say "  Gemfile: #{$cv_gem_kept.size} kept, #{$cv_gem_compat.size} as Rusp-compatible gems, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out#{$cv_gem_replaced.empty? ? "" : ", #{$cv_gem_replaced.size} adapter gem line#{$cv_gem_replaced.size == 1 ? "" : "s"}"}"
-    say "  #{$cv_settings.size} settings Rusp does not use, removed"
-    case $cv_built
-    when "yes" then say "  rusp build: builds"
-    when "no" then say "  rusp build: #{$cv_check.size} problem#{$cv_check.size == 1 ? "" : "s"} (#{convert_kinds.map { |k| "#{$cv_check.count { |c| c[0] == k }} #{k}" }.join(", ")})"
-    else say "  rusp build: not run (--no-check)"
-    end
+    built = case $cv_built
+            when "yes" then "it builds"
+            when "no" then "it does not build yet"
+            else "not built (--no-check)"
+            end
+    say "#{paint("Converted", "bold green")} #{src_arg} to #{dest_arg} in #{duration_text(secs)}: #{built}."
     total = $cv_human.size + $cv_check.size
-    if total > 0
-      say "  #{total} item#{total == 1 ? "" : "s"} need a human:"
-      ($cv_check.map { |c| "#{c[1].empty? ? c[0] : c[1]}: #{c[2]}" } + $cv_human.map { |h| "#{h[0]}: #{h[2]}" }).first(12).each { |l| say "    #{l[0, 150]}" }
-      say "    ... #{total - 12} more" if total > 12
+    if total == 0
+      say "  Nothing needs a human."
+    else
+      say ""
+      heading("  Needs a human (#{total}):")
+      lines = $cv_check.map { |c| [c[1].empty? ? c[0] : c[1], "#{c[2]}: #{convert_fix_for(c[2])}"] } + $cv_human.map { |h| [h[0], h[2]] }
+      w = 0
+      lines.first(12).each { |l| w = l[0].to_s.length if l[0].to_s.length > w && l[0].to_s.length <= 48 }
+      lines.first(12).each { |l| say "    #{l[0].to_s.ljust(w)}  #{dim(l[1].to_s[0, 150].to_s)}" }
+      say "    ... #{total - 12} more in CONVERSION.md" if total > 12
     end
-    say "Report: #{File.join(dest_arg, "CONVERSION.md")}"
-    next_steps("Next steps", ["cd #{dest_arg}", "bin/rusp db:migrate", "bin/rusp server"])
+    steps = ["cd #{dest_arg}"]
+    steps << "bin/rusp build        # until it builds" if $cv_built != "yes"
+    steps << "bin/rusp db:migrate"
+    steps << "bin/rusp server"
+    next_steps("Next steps", steps)
   end
 end

@@ -14,7 +14,7 @@ files, code Spinel refuses).
 ## `rusp convert`
 
 ```
-rusp convert PATH/TO/RAILS_APP PATH/TO/NEW_APP [--force] [--no-check]
+rusp convert PATH/TO/RAILS_APP PATH/TO/NEW_APP [--force] [--no-check] [--verbose]
 ```
 
 (`rusp migrate-from-rails` is the same command.) It writes a new Rusp app
@@ -98,19 +98,31 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    kept / removed / commented gems, the settings removed (file:line of the
    old app), every path left out with its reason, the files where Rusp's
    own version was kept, the copied files by folder, and the next steps.
-   The terminal gets the same counts and the first items.
+   The terminal gets one line per step, with its time (a spinner while
+   it runs), then what needs a human (file:line and the fix, the first
+   12) and what to run. `--verbose` (`-v`) prints every file each step
+   writes instead, and `rusp build`'s own output.
 
 ```
 $ rusp convert ~/src/blog ~/src/blog-rusp
-...
-Converted to /Users/me/src/blog-rusp (the old app is unchanged):
-  49 files converted automatically (38 copied, 11 rewritten)
-  32 left out, 5 replaced by Rusp's own
-  Gemfile: 0 kept, 20 removed (built in), 2 commented out, 1 adapter gem line
-  33 settings Rusp does not use, removed
-  rusp build: builds
-Report: /Users/me/src/blog-rusp/CONVERSION.md
-$ cd ~/src/blog-rusp && bin/rusp db:migrate && bin/rusp server
+Converting ~/src/blog to a Rusp app in ~/src/blog-rusp (~/src/blog is only read)
+
+         new  ~/src/blog-rusp, as `rusp new blog-rusp` writes it  0.9s
+     gemfile  0 kept, 20 removed (built in), 2 commented out  0.4s
+        copy  49 files (38 as they were, 11 rewritten), 32 left out, 33 settings Rusp does not use removed, gem "sqlite3" -> "rusp_sqlite"  0.2s
+        scan  nothing for a human  0.8s
+       build  builds  6m 12s
+        boot  bin/blog-rusp routes: every class loads  0.3s
+      create  ~/src/blog-rusp/CONVERSION.md (every file, gem and setting, and why)
+
+Converted ~/src/blog to ~/src/blog-rusp in 6m 15s: it builds.
+  Nothing needs a human.
+
+  ╭─ Next steps ─────────────╮
+  │  cd ~/src/blog-rusp      │
+  │  bin/rusp db:migrate     │
+  │  bin/rusp server         │
+  ╰──────────────────────────╯
 ```
 
 What `rusp convert` does not do: port code that calls a gem it commented

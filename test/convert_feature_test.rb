@@ -78,7 +78,7 @@ if READY
   ISRC = File.join(WORK, "pages-rails")
   IDEST = File.join(WORK, "pages")
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/rails_inertia_app"), ISRC)
-  IOUT, ISTATUS = Open3.capture2e(ENVS, RUSP, "convert", ISRC, IDEST, "--no-check", chdir: WORK)
+  IOUT, ISTATUS = Open3.capture2e(ENVS, RUSP, "convert", ISRC, IDEST, "--no-check", "--verbose", chdir: WORK)
   IREPORT = File.exist?(File.join(IDEST, "CONVERSION.md")) ? File.read(File.join(IDEST, "CONVERSION.md")) : ""
 end
 
@@ -220,12 +220,24 @@ class ConvertTest < Minitest::Test
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Left out.*?(?=\n## |\z)/m].to_s, "the credentials are not left out")
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Rusp's own file kept.*?(?=\n## |\z)/m].to_s)
     assert_match "cd #{DEST}", REPORT
-    assert_match(/\d+ files converted automatically/, OUT)
-    assert_match "rusp build: builds", OUT
+    # one line per step, each with its time; not the files rusp new writes
+    plain = OUT.gsub(/\e\[[\d;]*m/, "")
+    %w[new gemfile copy scan build boot].each do |step|
+      assert_match(/^ +#{step}  .*  \d+(\.\d+)?(ms|s)$|^ +#{step}  .*  \d+m \d+s$/, plain, "the #{step} step's line, timed")
+    end
+    assert_match(/^ +copy  \d+ files \(\d+ as they were, \d+ rewritten\), \d+ left out/, plain)
+    assert_match(/^ +gemfile  \d+ kept, .*removed \(built in\)/, plain)
+    assert_match(/^ +build  builds  /, plain)
+    refute_match(/^ +create  app\/models\/application_record\.rb/, plain, "rusp new's own lines are muted")
+    refute_match(/^ +route  /, plain)
     # one set of next steps, the conversion's, at the end (not the new app's)
-    refute_match "generate scaffold", OUT
-    refute_match(/Created \S+, a Rusp/, OUT)
-    assert_match(/Report: .*CONVERSION\.md\n\n.*Next steps.*\n.*cd #{Regexp.escape(DEST)} .*\n.*bin\/rusp db:migrate .*\n.*bin\/rusp server /, OUT)
+    refute_match "generate scaffold", plain
+    refute_match(/Created \S+, a Rusp/, plain)
+    assert_match(/^Converted #{Regexp.escape(SRC)} to #{Regexp.escape(DEST)} in [\dms. ]+: it builds\.\n/, plain)
+    assert_match(/create  #{Regexp.escape(DEST)}\/CONVERSION\.md/, plain)
+    assert_match(/Next steps.*\n.*cd #{Regexp.escape(DEST)} .*\n.*bin\/rusp db:migrate .*\n.*bin\/rusp server /, plain)
+    # --verbose: every file, as rusp new writes them
+    assert_match(/^ +create  config\/routes\.rb$/, IOUT)
   end
 
   def test_f_it_builds_and_serves

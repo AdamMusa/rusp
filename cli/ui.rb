@@ -277,6 +277,7 @@ module RuspCLI
     end
   end
   $rusp_spinner_off = false
+  $rusp_say_mute = false # rusp convert: say prints nothing while a step runs (cli/convert.rb, convert_step)
   $rusp_spinner_on = false
   $rusp_out_lock = Mutex.new # (the spinner's redraws and the command's own lines, one at a time)
 
