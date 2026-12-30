@@ -14,7 +14,11 @@
 #   bench/lock.sh run ruby bench/startup_run.rb
 #   ROUNDS=9 ONLY=Rusp,Rust,C bench/lock.sh run ruby bench/startup_run.rb
 #   RUSP_HELLO_BIN=build/hello-x ruby bench/startup_run.rb   # another build
+#   CRUD=1 ONLY=Rusp,Rust,C bench/lock.sh run ruby bench/startup_run.rb
+#     # plus the CRUD servers (bench/crud), each started on a fresh copy of
+#     # the seed and asked for /articles/1 (RUSP_CRUD_BIN: another build)
 require "socket"
+require "fileutils"
 require "json"
 require_relative "bench_lock"
 require_relative "mem"
@@ -42,7 +46,18 @@ SERVERS = [
   { name: "Go net/http", port: 3002, cmd: [bin.("go-nethttp")] },
   { name: "Bun", port: 10_705, cmd: [BUN, File.join(RIVALS, "bench/bun-hello/server.js")], env: { "PORT" => "10705" } },
   { name: "Phoenix", port: 10_706, cmd: [PHX, "start"], env: { "PORT" => "10706" }, settle: 15 },
-].select { |s| s[:cmd][0] && File.executable?(s[:cmd][0]) }
+]
+if ENV["CRUD"] == "1"
+  seed = [File.join(ROOT, "bench/crud/seed.sqlite3"), File.join(RIVALS, "bench/crud/seed.sqlite3")].find { |f| File.exist?(f) } or
+    abort "no bench/crud/seed.sqlite3 (ruby bench/crud/seed.rb)"
+  crud = ENV["RUSP_CRUD_BIN"] || File.join(ROOT, "build/crud")
+  SERVERS.concat([
+    { name: "Rusp CRUD", port: 10_710, cmd: [crud] },
+    { name: "C CRUD", port: 10_711, cmd: [bin.("crud-c")] },
+    { name: "Rust CRUD", port: 10_712, cmd: [bin.("crud-rust")] },
+  ].each { |s| s.merge!(seed: seed, path: "/articles/1", env: { "PORT" => s[:port].to_s }) })
+end
+SERVERS.select! { |s| s[:cmd][0] && File.executable?(s[:cmd][0]) }
 SERVERS.select! { |s| ONLY.any? { |o| s[:name].start_with?(o) } } unless ONLY.empty?
 
 def tree(pid)
@@ -55,9 +70,9 @@ def counters(pids)
   { cpu_ms: v[0] / 1e6, ins: v[1], cyc: v[2] }
 end
 
-def get200(port)
+def get200(port, path = "/")
   c = TCPSocket.new("127.0.0.1", port)
-  c.write("GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+  c.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
   r = c.readpartial(4096)
   c.close
   r.start_with?("HTTP/1.1 200")
@@ -68,12 +83,23 @@ end
 STARTED = []
 at_exit { STARTED.each { |pid| Process.kill("-KILL", pid) rescue nil } }
 
+DB_DIR = File.join(ROOT, "tmp/startup-db")
+
 def start(s)
+  env = s[:env] || {}
+  if s[:seed]
+    # (a fresh copy of the seed each start: what a first start finds)
+    FileUtils.mkdir_p(DB_DIR)
+    db = File.join(DB_DIR, "#{s[:port]}.sqlite3")
+    ["", "-wal", "-shm", "-journal"].each { |x| File.delete(db + x) if File.exist?(db + x) }
+    FileUtils.cp(s[:seed], db)
+    env = env.merge("CRUD_DB" => db)
+  end
   t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-  pid = Process.spawn(s[:env] || {}, *s[:cmd], out: File::NULL, err: File::NULL, pgroup: true)
+  pid = Process.spawn(env, *s[:cmd], out: File::NULL, err: File::NULL, pgroup: true)
   STARTED << pid
   loop do
-    break if get200(s[:port])
+    break if get200(s[:port], s[:path] || "/")
     if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > 30
       stop(pid)
       raise "#{s[:name]} gave no 200 within 30 s"
