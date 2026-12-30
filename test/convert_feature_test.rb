@@ -461,4 +461,28 @@ class ConvertTest < Minitest::Test
                   "for a Class: no class in the program defines a class method 'configuration' (NoMethodError))",
                   "2 problems (2 Spinel refusal)"], out.lines.map(&:chomp)
   end
+
+  # A gem's Spinel probe has a time limit (RUSP_GEMS_PROBE_TIMEOUT): a
+  # probe that runs on is stopped, with its process group, and said so.
+  def test_m_a_probe_has_a_time_limit
+    script = <<~'RUBY'
+      module RuspCLI
+        def self.windows_host? = false
+        def self.capture(_a) = ""
+      end
+      src = File.read(ARGV[0])
+      RuspCLI.module_eval(src[src.index("  def self.gems_probe_timeout")...src.index("  # The feature that loads a gem")])
+      t = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      out, why = RuspCLI.capture_limited(["sh", "-c", "echo started; sleep 60 & sleep 60; echo finished"], 1)
+      puts [out.strip, why, (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t) < 20].inspect
+      puts RuspCLI.capture_limited(["sh", "-c", "echo quick"], 30).inspect
+      ENV["RUSP_GEMS_PROBE_TIMEOUT"] = "0"
+      puts RuspCLI.gems_probe_timeout
+      ENV.delete("RUSP_GEMS_PROBE_TIMEOUT")
+      puts RuspCLI.gems_probe_timeout
+    RUBY
+    out, st = Open3.capture2e("ruby", "-e", script, File.join(ROOT, "cli/gems.rb"))
+    assert st.success?, out
+    assert_equal ['["started", "timeout", true]', '["quick\n", ""]', "0", "1800"], out.lines.map(&:chomp)
+  end
 end
