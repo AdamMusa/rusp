@@ -1752,6 +1752,12 @@ module RuspCLI
         md << "\n"
       end
     end
+    checks = convert_to_check
+    unless checks.empty?
+      md << "## To check\n\nNothing here stops the app from building and running; it works differently, or was not carried over:\n\n"
+      checks.each { |c| md << "* #{c}\n" }
+      md << "\n"
+    end
     md << "## Rewritten\n\n"
     if $cv_rewritten.empty?
       md << "Nothing.\n\n"
@@ -1834,6 +1840,32 @@ module RuspCLI
     s.gsub("|", "\\|").gsub("\n", " ")
   end
 
+  # What works differently in the new app, or was not carried over, though
+  # nothing needs fixing for it to build and run: one line each.
+  #: () -> Array[String]
+  def self.convert_to_check
+    out = [""].first(0)
+    jb = $cv_left.count { |l| l[0].to_s.end_with?(".jbuilder") }
+    if jb > 0
+      out << "#{jb} Jbuilder template#{jb == 1 ? " was" : "s were"} left out: the actions' JSON responses need `render json:` (or Rusp::Resource) before a client asks for them"
+    end
+    st = File.join($cv_src, "storage")
+    if Dir.exist?(st) && !Dir.glob(File.join(st, "**/*")).reject { |f| File.directory?(f) || File.basename(f) == ".keep" }.empty?
+      out << "storage/ (the SQLite databases and uploads) is not copied: copy it into the new app to keep the data"
+    end
+    if $cv_left.any? { |l| l[0].to_s.end_with?(".active_storage.rb") }
+      out << "attachments live in Rusp's storage_blobs and storage_attachments tables: an old database's active_storage_* rows are not read"
+    end
+    if $rusp_new_skip_tools.include?("auth")
+      out << "the app keeps its own sign-in; the admin panel, when its routes mount it, is behind HTTP Basic (RUSP_ADMIN_USER, RUSP_ADMIN_PASSWORD)"
+    end
+    unless $cv_settings.empty?
+      out << "#{$cv_settings.size} setting#{$cv_settings.size == 1 ? "" : "s"} Rusp does not use #{$cv_settings.size == 1 ? "was" : "were"} removed (CONVERSION.md lists them with their file:line)"
+    end
+    out << "#{$cv_gem_commented.size} gem#{$cv_gem_commented.size == 1 ? " is" : "s are"} commented out in the Gemfile (a `# rusp:` line above each says why)" unless $cv_gem_commented.empty?
+    out
+  end
+
   # The end: what was done, in a few lines, then what needs a human
   # (file:line and the fix, the first 12; CONVERSION.md has them all), then
   # what to run.
@@ -1857,6 +1889,12 @@ module RuspCLI
       lines.first(12).each { |l| w = l[0].to_s.length if l[0].to_s.length > w && l[0].to_s.length <= 48 }
       lines.first(12).each { |l| say "    #{l[0].to_s.ljust(w)}  #{dim(l[1].to_s[0, 150].to_s)}" }
       say "    ... #{total - 12} more in CONVERSION.md" if total > 12
+    end
+    checks = convert_to_check
+    unless checks.empty?
+      say ""
+      heading("  To check (#{checks.size}):")
+      checks.each { |c| say "    #{dim("-")} #{c}" }
     end
     steps = ["cd #{dest_arg}"]
     steps << "bin/rusp build        # until it builds" if $cv_built != "yes"

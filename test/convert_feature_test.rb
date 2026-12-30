@@ -233,6 +233,12 @@ class ConvertTest < Minitest::Test
     assert_match "* `shouty`: Spinel compiles it", REPORT
     refute_match(/Migration\[x\.y\] ->/, REPORT)
     assert_match "| `rusp build` | builds |", REPORT
+    # what works differently, or was not carried over
+    check = REPORT[/## To check\n.*?(?=\n## )/m].to_s
+    assert_match "1 Jbuilder template was left out", check
+    assert_match "storage/ (the SQLite databases and uploads) is not copied", check
+    assert_match "Active Storage", check.sub("active_storage_*", "Active Storage") # (the attachment tables)
+    assert_match(/^  To check \(\d+\):\n    - 1 Jbuilder template was left out/, OUT.gsub(/\e\[[\d;]*m/, ""))
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Left out.*?(?=\n## |\z)/m].to_s, "the credentials are not left out")
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Rusp's own file kept.*?(?=\n## |\z)/m].to_s)
     assert_match "cd #{DEST}", REPORT

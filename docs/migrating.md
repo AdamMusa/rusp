@@ -106,9 +106,14 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    kept / removed / commented gems, the settings removed (file:line of the
    old app), every path left out with its reason, the files where Rusp's
    own version was kept, the copied files by folder, and the next steps.
+   "To check" lists what works differently or was not carried over,
+   though nothing stops the app from running: Jbuilder templates left out
+   (those JSON responses), `storage/` not copied, attachments in Rusp's
+   own tables, the admin panel behind HTTP Basic when the app has its own
+   sign-in, the settings removed and the gems commented out.
    The terminal gets one line per step, with its time (a spinner while
    it runs), then what needs a human (file:line and the fix, the first
-   12) and what to run. `--verbose` (`-v`) prints every file each step
+   12), what to check, and what to run. `--verbose` (`-v`) prints every file each step
    writes instead, and `rusp build`'s own output.
 
 ```
