@@ -111,15 +111,26 @@ class LeanMasterTest < Minitest::Test
     end
   end
 
-  def test_a_burst_forks_every_worker_then_the_master_alone_serves_the_next_request
+  # Connections one worker carries fork no other (each would sit idle at a
+  # process's footprint); a load that saturates it forks what the elastic
+  # controller's probe asks for; quiet again, the master alone serves the
+  # next request with a worker 0 forked for it.
+  def test_a_saturating_load_grows_then_the_master_alone_serves_the_next_request
     port = BASE + 1
     pid, log = start(port, "RUSP_WORKER_IDLE_S" => "1", "RUSP_WORKER0_IDLE_S" => "2")
     begin
       socks = Array.new(24) { TCPSocket.new("127.0.0.1", port) }
       socks.each { |c| c.write("GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n") }
-      Timeout.timeout(20) { sleep 0.1 until kids(pid).size == Etc.nprocessors }
-      assert_match(/on-demand: \d+ connections; \d+ worker\(s\) forked/, File.read(log))
+      socks.each { |c| assert_match(%r{\AHTTP/1.1 200}, c.readpartial(4096)) }
+      sleep 1
+      assert_equal 1, kids(pid).size, "24 connections one worker carries fork no other"
       socks.each(&:close)
+      # (On a machine loaded past its cores the clients may not keep one loop
+      # saturated for long: they are given 15 s.)
+      load = hammer(port, [Etc.nprocessors * 2, 8].max, 15)
+      Timeout.timeout(25) { sleep 0.1 until kids(pid).size > 1 }
+      assert_match(/on-demand: elastic target; \d+ worker\(s\) forked/, File.read(log))
+      load.each { |k| Process.wait(k) }
       Timeout.timeout(40) { sleep 0.2 until kids(pid).empty? }
       st, body = Timeout.timeout(10) { get(port, "/json") }
       assert_equal "200", st, "the first request after the quiet spell is served"
@@ -267,6 +278,33 @@ class LeanMasterTest < Minitest::Test
     end
   end
 
+  # Keep-alive clients sending as fast as the answers come back (64
+  # pipelined at a time, so the client's own cost does not cap the rate),
+  # from processes of their own, for secs seconds.
+  def hammer(port, procs, secs)
+    Array.new(procs) do
+      fork do
+        s = TCPSocket.new("127.0.0.1", port)
+        t_end = Process.clock_gettime(Process::CLOCK_MONOTONIC) + secs
+        while Process.clock_gettime(Process::CLOCK_MONOTONIC) < t_end
+          begin
+            s.write("GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n" * 64)
+            buf = +""
+            buf << s.readpartial(262_144) until buf.scan('"Hello, World!"}').size >= 64
+          rescue EOFError, SystemCallError # (closed across the hand-over: a new connection)
+            s.close
+            s = TCPSocket.new("127.0.0.1", port)
+          end
+        end
+        exit!(0)
+      rescue StandardError
+        exit!(1)
+      end
+    end
+  end
+
+  # Connections alone do not hand over (one loop carries them); a load
+  # that saturates the loop does.
   def test_solo_hands_over_to_the_master_under_load
     port = BASE + 9
     pid, log = solo_start(port)
@@ -274,6 +312,10 @@ class LeanMasterTest < Minitest::Test
       socks = Array.new(24) { TCPSocket.new("127.0.0.1", port) }
       socks.each { |c| c.write("GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n") }
       socks.each { |c| assert_match(%r{\AHTTP/1.1 200}, c.readpartial(4096)) }
+      sleep 1
+      refute_match(/the master takes over/, File.read(log), "24 quiet connections stay with the solo process")
+      assert_equal 1, kids(pid).size, "only the watchdog beside it"
+      load = hammer(port, [Etc.nprocessors * 2, 8].max, 8)
       # Keep-alive requests go on across the hand-over: the old generation
       # answers the next request on each connection it took over (closing
       # it), where it used to lose its event queue in the fork and leave
@@ -295,6 +337,7 @@ class LeanMasterTest < Minitest::Test
       end
       assert_match(/the master takes over/, File.read(log))
       Timeout.timeout(20) { sleep 0.1 until kids(pid).any? { |k| `ps -o command= -p #{k}`.include?("hello") } }
+      load.each { |k| Process.wait(k) }
       socks.each(&:close)
       Timeout.timeout(20) { sleep 0.1 until get(port, "/json")[0] == "200" }
       assert_match(/\[rusp #{pid}\] worker 0 booted/, File.read(log), "the same pid is the master now")

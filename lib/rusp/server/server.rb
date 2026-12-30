@@ -472,7 +472,7 @@ module Rusp
       @solo_last = 0
       @solo_waited = 0
       @solo_sat = 0
-      @solo_busy = 0
+      @solo_ran = -1
       @solo_next = 0
       @solo_base_kb = -1
       @solo_served = false
@@ -681,6 +681,7 @@ module Rusp
       @shout = IO::Buffer.new(SH_TAKE_MAX * 3 * 4) # (fd, slot, generation) offered by rusp_sh_look
       @dup_n = 0 # duplicates of other workers' connections held (the table is in C: rusp_sh_add)
       @el_run = 0 # the share of the last tick this loop was runnable with no core (permille)
+      @el_load = 0 # the load it published at the last tick (permille)
       @sh_long_ms = -SH_LONG_MS # when this loop last had a pass of SH_LONG_US or more
       @sh_long = false # ... less than SH_LONG_MS ago (sh_sharing?)
       @sh_n = 0 # shared connections this worker owns
@@ -2106,7 +2107,6 @@ module Rusp
     # decided here, on the tick, each by handing over to the program run
     # again in this process on the same socket.
 
-    SOLO_GROW_CONNS = 16 # connections that make the master fork every worker (LM_GROW_CONNS)
 
     # After the first pass (the first answer written): the crash handlers
     # and the stall watchdog, the boot lines (in C, as the master writes
@@ -2144,16 +2144,27 @@ module Rusp
       end
       return unless @accepting
       # Load as the elastic board counts it: the share of the wall clock not
-      # spent waiting for events (permille).
+      # spent waiting for events (permille); and the share it was ready to
+      # run with no core (the kernel's runnable time), which the load does
+      # not show: a loop woken with work and no core is still in its wait.
       waited = Native.rusp_waited_us
+      ran = ElasticNative.rusp_runnable_us
       dt = now - @solo_last
       load = dt > 0 && @solo_last > 0 ? 1000 - (waited - @solo_waited) / dt : 0
+      run = ran >= 0 && @solo_ran >= 0 && dt > 0 && @solo_last > 0 ? (ran - @solo_ran) / dt : 0
       @solo_last = now
       @solo_waited = waited
-      @solo_sat = load >= Elastic::SATURATED ? @solo_sat + 1 : 0
-      @solo_busy = load >= Memory::BUSY ? @solo_busy + 1 : 0
-      if $rusp_solo_workers > 1 && (@conns.size >= SOLO_GROW_CONNS || @solo_sat >= 2 || @solo_busy >= 4)
-        Rusp.log("solo: #{@conns.size} connections, load #{load}; the master takes over") if @el_verbose
+      @solo_ran = ran
+      # Saturated, or starved of a core with connections to serve (as
+      # ElasticControl#tick counts its active loops): the master takes over
+      # and its elastic controller adds what pays. Not for connections
+      # alone, nor at a busy share: the master would only start workers a
+      # load one loop carries leaves idle (each a process's footprint);
+      # past Elastic::SPREAD_AT connections, though, as the controller.
+      starved = run >= Elastic::STARVED && @conns.size > 0
+      @solo_sat = load >= Elastic::SATURATED || starved ? @solo_sat + 1 : 0
+      if $rusp_solo_workers > 1 && (@solo_sat >= 2 || @conns.size >= Elastic::SPREAD_AT)
+        Rusp.log("solo: #{@conns.size} connections, load #{load}, runnable #{run}; the master takes over") if @el_verbose
         solo_hand_over(now, LeanMaster::SOLO_GROW)
         return
       end
@@ -2195,7 +2206,6 @@ module Rusp
         Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(-r)}); still serving alone")
         @solo_next = now + 5000
         @solo_sat = 0
-        @solo_busy = 0
         return
       end
       # The old generation: a fork, which the kernel's event queue is not
@@ -2237,25 +2247,8 @@ module Rusp
       idle = @n_ws == 0 && @conns.size <= (@hub ? 1 : 0) + (@inbox ? 1 : 0)
       # One of the WebSocket workers stays while any socket is open.
       idle = false if idle && @el && $rusp_hub_slot < Elastic.ws_workers && Elastic.ws_open?($rusp_el_base)
-      if idle && @el
-        # Not the first spare while an accepting worker is busy: that one
-        # is the spare the supervisor keeps for the elastic controller to
-        # add (and would only fork again).
-        base = $rusp_el_base
-        me = $rusp_hub_slot
-        acc = Elastic.acceptors(base)
-        busy = false
-        acc.each { |a| busy = true if a != me && ElasticNative.rusp_el_load(base, a) >= Memory::BUSY }
-        if busy
-          j = 0
-          first = -1
-          while j < $rusp_el_workers && first < 0
-            first = j if j != me && !acc.include?(j) && Elastic.available?(base, j)
-            j += 1
-          end
-          idle = false if first < 0 || first > me
-        end
-      end
+      # (No spare is kept for the elastic controller: its probe asks the
+      # supervisor for the workers it adds, Supervisor#on_demand_tick.)
       if !idle
         if @retiring
           @retiring = false
@@ -3054,6 +3047,13 @@ module Rusp
       el_fd_room(now)
       http = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
       ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, load, @n_ws, http, @work)
+      # Busy again after a quiet tick: the master, which sleeps while every
+      # worker's load is 0, looks at the board now -- the elastic
+      # controller's target is read there (Supervisor#on_demand_tick). (A
+      # loop that held its connections through the quiet spell was not in
+      # an idle wait, so its accepts did not wake it.)
+      SupervisionNative.rusp_sv_wake($rusp_sv_wake) if load > 0 && @el_load == 0 && $rusp_on_demand && $rusp_sv_wake >= 0
+      @el_load = load
       el_gate_ok # (publishes this worker's count: the accept gate, Elastic.acceptors)
       el_log_counts(now) if @el_verbose && now >= @el_count_log && Elastic.leader == $rusp_hub_slot
       # The first live worker decides how many are active.
@@ -4716,9 +4716,7 @@ module Rusp
       @on_demand = false
       @slot_pid = [0]
       @slot_pid.pop
-      @sat_checks = 0 # consecutive checks with every accepting worker saturated
-      @stuck_checks = 0 # ... with no worker able to accept
-      @busy_checks = 0 # ... with an accepting worker past Memory::BUSY and none spare
+      @stuck_checks = 0 # consecutive checks with no worker able to accept
       @grown_at = 0
       @verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
       # The tree's children and groups, and the rules that act on them,
@@ -5229,14 +5227,15 @@ module Rusp
 
     # ---- On-demand workers (Config#min_workers) ----
     #
-    # Every 50 ms, from the elastic board (elastic.rb): fork workers when
-    # the ones accepting are all saturated and none is spare for the
-    # elastic controller to add (twice as many as run, up to `workers`);
-    # one when no worker can accept (all stuck in long requests or full of
-    # WebSockets); one spare when an accepting worker is past
-    # Memory::BUSY and none is spare. A worker past the first min_workers
-    # stops by itself once idle (EventLoop#retire_check) and is not
-    # restarted.
+    # Every 50 ms, from the elastic board (elastic.rb): fork the workers
+    # the elastic controller is about to activate (its probe's target,
+    # ElasticControl#tick), and one when no worker can accept (all stuck in
+    # long requests or full of WebSockets). Nothing else forks for load: a
+    # worker the controller's probe does not keep would sit idle at a
+    # process's footprint (2-3 MB), and under a load one loop carries (the
+    # hello app at 64 connections) every one forked at a burst did. A
+    # worker past the first min_workers stops by itself once idle
+    # (EventLoop#retire_check) and is not restarted.
     def on_demand_tick
       base = $rusp_el_base
       n = @cfg.workers
@@ -5249,7 +5248,6 @@ module Rusp
       @od_quiet = now >= @od_awake_until && on_demand_quiet?(base, n)
       return if @eager && eager_tick(base, n)
       return if @od_quiet
-      return if on_demand_burst(base, n)
       live = 0
       avail = 0
       blocked = 0 # on the board to accept, but stuck in a long request or full of WebSockets
@@ -5272,20 +5270,6 @@ module Rusp
         j += 1
       end
       acc = Elastic.acceptors(base)
-      sat = false
-      busy = false
-      # (only workers that are really accepting count: acceptors falls back to every live one)
-      if avail > 0
-        sat = true
-        acc.each do |a|
-          l = ElasticNative.rusp_el_load(base, a)
-          sat = false if l < Elastic::SATURATED
-          busy = true if l >= Memory::BUSY
-        end
-      end
-      spare = avail > acc.size
-      @sat_checks = sat && !spare ? @sat_checks + 1 : 0
-      @busy_checks = busy && !spare ? @busy_checks + 1 : 0
       # (A worker off the board -- stopping, recycling, draining -- is not stuck.)
       @stuck_checks = avail == 0 && blocked > 0 ? @stuck_checks + 1 : 0
       # A worker forked a moment ago may not be on the board yet.
@@ -5309,17 +5293,8 @@ module Rusp
         # run it -- following it then forked the extras that had just
         # stopped, over and over.)
         grow(live, n, want, "elastic target")
-      elsif @sat_checks >= 2
-        # Saturated: every worker is forked at once (the elastic controller
-        # then activates them as its probes pay off). Doubling took three
-        # rounds of fork-and-warm-up to reach eight, inside the first cell.
-        grow(live, n, n, "saturated")
       elsif @stuck_checks >= 2
         grow(live, n, live + 1, "stuck")
-      elsif @busy_checks >= 4
-        # One spare ahead of the elastic controller: when it adds a worker
-        # it gets one that has finished starting, not one forking now.
-        grow(live, n, live + 1, "busy")
       end
     end
 
@@ -5385,30 +5360,6 @@ module Rusp
     # following the elastic controller's target.
     LOADED = 200
 
-    # A burst: the running workers hold GROW_CONNS open connections or more
-    # between them. Every other worker forks at once, so the burst finds them
-    # all within a tick or two (waiting for saturation took several ticks per
-    # step and lost most of a short burst's throughput). A lone visitor's
-    # few keep-alive connections do not count.
-    GROW_CONNS = 16
-
-    #: (Integer, Integer) -> bool
-    def on_demand_burst(base, n)
-      live = 0
-      conns = 0
-      j = 0
-      while j < n
-        if @slot_pid[j] != 0
-          live += 1
-          conns += ElasticNative.rusp_el_http(base, j)
-        end
-        j += 1
-      end
-      return false if live >= n || conns < GROW_CONNS || Native.rusp_now_ms < @grown_at + 300
-      grow(live, n, n, "#{conns} connections")
-      true
-    end
-
     # While every worker is idle the master sleeps until something happens
     # (a child's exit, a worker out of its idle wait, a request: all through
     # the wake pipe; with no worker, a connection on the listener). It wakes
@@ -5461,9 +5412,7 @@ module Rusp
         end
         j += 1
       end
-      @sat_checks = 0
       @stuck_checks = 0
-      @busy_checks = 0
       @grown_at = Native.rusp_now_ms
       Rusp.log("on-demand: #{why}; #{added} worker(s) forked (#{live + added} of #{n})") if @verbose
     end

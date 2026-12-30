@@ -9,8 +9,10 @@
 #     on-demand (one worker at boot), RUSP_MIN_WORKERS=-1 forks every worker;
 #   * the default pool's worker 0 stops after RUSP_WORKER0_IDLE_S of quiet
 #     (the master alone) and the next request is served;
-#   * a burst forks every worker at once; the extras stop once quiet and the
-#     worker left serves the next request.
+#   * a burst of connections one worker carries forks no other worker (each
+#     would sit idle at a process's footprint); a load that saturates it
+#     forks what the elastic controller's probe asks for, and the extras
+#     stop once quiet while the worker left serves the next request.
 #   RUSP_TEST_PORT=8600 ruby test/on_demand_feature_test.rb [examples/ops/bin/ops]
 require "minitest/autorun"
 require "socket"
@@ -146,23 +148,63 @@ class OnDemandTest < Minitest::Test
     end
   end
 
-  # A burst of connections forks every other worker at once; once they go
-  # quiet the extras (parked off the listener first) stop, and the next
-  # request is served at once by the worker left, which then blocks idle.
-  def test_burst_forks_every_worker_then_the_extras_stop_and_the_next_request_is_served
+  # Keep-alive clients sending one request after another, as fast as each
+  # answer comes back, from processes of their own; until `stop` is set.
+  def hammer(port, procs, secs)
+    Array.new(procs) do
+      fork do
+        s = TCPSocket.new("127.0.0.1", port)
+        req = "GET /ops/pid HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        t_end = Process.clock_gettime(Process::CLOCK_MONOTONIC) + secs
+        while Process.clock_gettime(Process::CLOCK_MONOTONIC) < t_end
+          begin
+            s.write(req * 8)
+            buf = +""
+            buf << s.readpartial(65_536) until buf.scan("HTTP/1.1 200").size >= 8
+          rescue EOFError, SystemCallError
+            s.close
+            s = TCPSocket.new("127.0.0.1", port)
+          end
+        end
+        exit!(0)
+      rescue StandardError
+        exit!(1)
+      end
+    end
+  end
+
+  # A burst of connections that one worker carries forks no other worker:
+  # forked at the burst, they would sit idle (2-3 MB of footprint each)
+  # while the elastic controller keeps one active. A load that saturates
+  # the worker forks what the controller's probe asks for; once quiet the
+  # extras stop, and the next request is served by the worker left.
+  def test_a_burst_one_worker_carries_forks_none_and_a_saturating_load_grows
     port = BASE + 5
     pid, log = start(port, "RUSP_WORKER_IDLE_S" => "1", "RUSP_WORKER0_IDLE_S" => "0")
     begin
       assert_equal 1, workers(pid, log).size
       socks = Array.new(24) { TCPSocket.new("127.0.0.1", port) }
       socks.each { |c| c.write("GET /ops/pid HTTP/1.1\r\nHost: localhost\r\n\r\n") }
-      Timeout.timeout(15) { sleep 0.1 until workers(pid, log).size == Etc.nprocessors }
-      assert_match(/on-demand: \d+ connections; \d+ worker\(s\) forked/, File.read(log))
+      socks.each { |c| c.readpartial(4096) }
+      sleep 1.5
+      assert_equal 1, workers(pid, log).size, "24 connections one worker carries fork no other"
+      refute_match(/worker\(s\) forked/, File.read(log))
       socks.each(&:close)
+      kids = hammer(port, [Etc.nprocessors * 2, 8].max, 6)
+      grew = false
+      Timeout.timeout(15) do
+        until grew
+          grew = workers(pid, log).size > 1
+          sleep 0.1
+        end
+      end
+      kids.each { |k| Process.wait(k) }
+      assert grew, "a saturating load forks workers"
+      assert_match(/on-demand: elastic target; \d+ worker\(s\) forked/, File.read(log))
       Timeout.timeout(30) { sleep 0.2 until workers(pid, log).size == 1 }
       # ...and stay stopped: nothing forks them again while all is quiet.
       forks = File.read(log).scan(/worker\(s\) forked/).size
-      sleep 4
+      sleep 3
       assert_equal 1, workers(pid, log).size, "the extras stay stopped while quiet"
       assert_equal forks, File.read(log).scan(/worker\(s\) forked/).size, "no fork while quiet"
       st = Timeout.timeout(5) { get(port, "/ops/pid")[0] }

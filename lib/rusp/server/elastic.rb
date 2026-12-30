@@ -1444,7 +1444,9 @@ module Rusp
         set(n)
         return
       end
-      if @sat_ticks >= 3 && k < live && now >= @backoff_until
+      # (k < @workers, not k < live: with on-demand workers the ones a step
+      # adds may not run yet, and the supervisor forks them for the step.)
+      if @sat_ticks >= 3 && k < @workers && now >= @backoff_until
         # Starved: the active loops were ready to run for a fifth of the
         # wall clock longer than they ran (another process had the core),
         # or waited that long for one after a wake-up.
@@ -1481,9 +1483,17 @@ module Rusp
         target = n
         n = live if n > live
         @short = target > n ? target : 0
-        set(n)
         # On-demand workers not running yet are forked up to the target
         # now (Supervisor#on_demand_tick), not after the probe.
+        if n <= k
+          # None of them runs yet: no probe until they have booted (the
+          # @short step above starts it then).
+          @probing = false
+          @db_probe = false
+          ElasticNative.rusp_el_set_want(base, target)
+          return
+        end
+        set(n)
         ElasticNative.rusp_el_set_want(base, target)
         return
       end
