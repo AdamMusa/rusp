@@ -969,6 +969,13 @@ module Rusp
     DB.kind == 0
   end
 
+  # (a transaction holds the worker's one connection: no other request
+  # runs on it before it ends)
+  #: () -> bool
+  def self.preempt_ok?
+    DB.transaction_depth == 0
+  end
+
   #: (Integer) -> bool
   def self.park_ticket_ready?(t)
     SQLite.rusp_sq_wready(DB.path + "-wlock", t) != 0 # (1: its turn; -1: lost, a new ticket when it runs)

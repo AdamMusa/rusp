@@ -225,6 +225,46 @@ module Rusp
     true
   end
 
+  # Preemption (lib/rusp/server/coroutine.rb, RUSP_PREEMPT_MS): the hook
+  # calls this once the running request's coroutine has run its slice. The
+  # request goes back to the loop as Rusp.park_sleep(0) sends it (behind
+  # what is ready, its request-scoped state kept by park_yield) where it
+  # may park: on its own coroutine, not inside a stack it runs, and
+  # outside a database transaction (Rusp.preempt_ok?: the worker's one
+  # connection is shared by its requests). Otherwise it runs on and is
+  # asked again a slice later.
+  #: () -> void
+  def self.co_preempt
+    pr = $rusp_park_cur
+    return nil if pr.nil?
+    co = pr.co
+    return nil if co < 0 || Co.rusp_co_can_park(co) != 1
+    return nil unless Rusp.preempt_ok?
+    Rusp.park_sleep(0)
+    nil
+  end
+
+  # May the running request be preempted now? (rusp/record: not inside
+  # a transaction.)
+  #: () -> bool
+  def self.preempt_ok?
+    true
+  end
+
+  # (the preemption hook calls Rusp.co_preempt by the C name Spinel gives
+  # it, as the trampoline calls Rusp.co_entry: a mismatch is a compile
+  # error; the call at load keeps the method in every build)
+  module ParkPreempt
+    ffi_source <<~C
+      static void sp_Rusp_s_co_preempt(void);
+      extern void (*rusp_co_preempt_fn)(void);
+      intptr_t rusp_park_preempt_on(void) { rusp_co_preempt_fn = sp_Rusp_s_co_preempt; return 1; }
+    C
+    ffi_func :rusp_park_preempt_on, [], :long
+  end
+  Rusp.co_preempt
+  ParkPreempt.rusp_park_preempt_on
+
   # Makes a waiting request runnable (it resumes in this pass or the next,
   # after those woken before it). A request sleeping on a timer for a wait
   # with a limit (Rusp::Co.wait) is woken early; its timer is then dropped.
