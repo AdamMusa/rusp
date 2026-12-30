@@ -566,16 +566,21 @@ module Rusp
         if (lm_od_quiet) return;
         if (lm_od_burst()) return;
         intptr_t live = 0, avail = 0, blocked = 0;
+        int inboxed = 0;
         for (intptr_t j = 0; j < n; j++) {
           if (lm_slot_pid[j]) {
             live++;
             if (lm_available(j) && rusp_el_ws(lm_el, j) < lm_ws_full) avail++;
             else if (rusp_el_accepting(lm_el, j) == 1) blocked++;
           } else if (lm_slot_free(j) && !lm_web_failed() && rusp_el_inbox(lm_el, j) >= 0 && lm_fd_ready(rusp_el_inbox(lm_el, j))) {
-            lm_spawn(j); /* connections passed to a worker that stopped before reading them */
-            return;
+            /* connections passed to a worker that stopped before reading them,
+               or upgrades placed on a slot not running (EventLoop#ws_target):
+               every such slot in this look, not one a look */
+            lm_spawn(j);
+            inboxed = 1;
           }
         }
+        if (inboxed) return;
         intptr_t acc[LM_MAX_WORKERS];
         intptr_t na = lm_acceptors(acc);
         int sat = 0, busy = 0;

@@ -6,7 +6,11 @@
 #   * an upgrade too large for one hand-off datagram stays on the worker
 #     that read it, and works;
 #   * with on-demand workers, the WebSocket workers are forked and kept
-#     while sockets are open, however idle.
+#     while sockets are open, however idle;
+#   * a burst of upgrades that comes while those workers are not running
+#     (on-demand, or the default pool after a quiet spell) is spread over
+#     them all the same: the slots start for the sockets handed to them.
+#     (The master is stopped during the burst, so no fork can win the race.)
 #   RUSP_TEST_PORT=8600 ruby test/ws_placement_feature_test.rb [build/wsbench]
 require "minitest/autorun"
 require "socket"
@@ -32,11 +36,24 @@ IDENT = '{"channel":"BenchChannel"}'
 class Cable
   attr_reader :io
 
-  def initialize(port, pad: 0)
-    @io = TCPSocket.new("127.0.0.1", port)
+  def self.upgrade(pad = 0)
     extra = pad > 0 ? "X-Pad: #{"p" * pad}\r\n" : ""
-    @io.write("GET /cable HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
-              "Sec-WebSocket-Key: #{Base64.strict_encode64(Random.bytes(16))}\r\nSec-WebSocket-Version: 13\r\n#{extra}\r\n")
+    "GET /cable HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
+      "Sec-WebSocket-Key: #{Base64.strict_encode64(Random.bytes(16))}\r\nSec-WebSocket-Version: 13\r\n#{extra}\r\n"
+  end
+
+  # (io: a connected socket whose upgrade request was sent already)
+  def initialize(port, pad: 0, io: nil)
+    if io
+      @io = io
+    else
+      @io = TCPSocket.new("127.0.0.1", port)
+      @io.write(Cable.upgrade(pad))
+    end
+    finish
+  end
+
+  def finish
     head = +""
     Timeout.timeout(10) { head << @io.readpartial(1) until head.end_with?("\r\n\r\n") }
     raise "no 101: #{head}" unless head.start_with?("HTTP/1.1 101")
@@ -137,6 +154,59 @@ class WsPlacementTest < Minitest::Test
     assert_equal counts, per_worker(pid)
   ensure
     socks&.each(&:close)
+    stop(pid) if pid
+  end
+
+  # n upgrades sent back to back while the master is stopped, so that no
+  # worker can be forked until every one has been placed (a burst that
+  # outruns the forks, as a load generator's 64 or 1,000 clients do), then
+  # each socket's handshake and subscription finished.
+  def burst(pid, port, n)
+    reqs = Array.new(n) { Cable.upgrade }
+    Process.kill("STOP", pid)
+    begin
+      ios = reqs.map do |r|
+        io = TCPSocket.new("127.0.0.1", port)
+        io.write(r)
+        io
+      end
+      sleep 0.3 # (every request read and placed by worker 0)
+    ensure
+      Process.kill("CONT", pid)
+    end
+    ios.map { |io| Cable.new(port, io: io) }
+  end
+
+  def assert_spread(pid, socks, want)
+    # (a slot started for its sockets reads them as it boots)
+    counts = per_worker(pid)
+    deadline = Time.now + 15
+    while counts.values.sum < socks.size && Time.now < deadline
+      sleep 0.2
+      counts = per_worker(pid)
+    end
+    held = counts.values.select(&:positive?)
+    assert_equal socks.size, counts.values.sum, counts.inspect
+    assert_equal want, held.size, "sockets on #{held.size} workers, not #{want}: #{counts.inspect}"
+    assert held.all? { |n| n >= socks.size / want / 3 }, counts.inspect
+    socks.each_with_index { |s, i| s.message("echo", i) }
+    socks.each_with_index { |s, i| assert_equal i, s.read_json&.dig("message", "id") }
+    socks.first.message("broadcast", 77)
+    socks.each { |s| assert_equal 77, s.read_json&.dig("message", "id") }
+  end
+
+  # On-demand workers (the default pool after a quiet spell is the same:
+  # worker 0 forked by the first connection, the others later): only
+  # worker 0 runs when the upgrades come. Before, every socket of such a
+  # burst stayed on it (sockets never move), and the WebSocket workers
+  # forked for them got none.
+  def test_a_burst_before_the_websocket_workers_run_is_spread_over_them
+    pid = start(BASE + 3, { "RUSP_WORKERS" => "6", "RUSP_MIN_WORKERS" => "1" })
+    assert_equal 1, `pgrep -P #{pid}`.split.size, "only worker 0 runs before the burst"
+    socks = burst(pid, BASE + 3, 48)
+    assert_spread(pid, socks, 4)
+  ensure
+    socks&.each { |s| s&.close }
     stop(pid) if pid
   end
 
