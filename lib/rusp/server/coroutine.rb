@@ -816,6 +816,7 @@ module Rusp
         if (!rusp_co_rss[i].listed) { rusp_co_rss[i].listed = 1; rusp_co_rs_free[rusp_co_rs_nfree++] = i; }
       }
 
+      static void rusp_co_buf_put(char *b, size_t cap);
       static void rusp_co_release(rusp_co *c) {
         if (c->has_err) { free(c->err); c->has_err = 0; }
         c->state = CO_FREE; c->nroots = 0; c->queued = 0; c->wake_at = 0;
@@ -833,7 +834,7 @@ module Rusp
              reused): a burst of parked coroutines leaves no stacks, stack
              copies or handler contexts behind */
           rusp_co_unmap(c);
-          free(c->save); c->save = NULL; c->save_cap = 0;
+          rusp_co_buf_put(c->save, c->save_cap); c->save = NULL; c->save_cap = 0;
           if (c->exc) { sp_exc_ctx_free(c->exc); c->exc = NULL; }
         }
         c->next_free = rusp_co_pool; rusp_co_pool = c; rusp_co_pooled++;
@@ -849,14 +850,40 @@ module Rusp
         for (; i + 128 <= n; i += 128) { rusp_co_blk128 t; __builtin_memcpy(&t, s + i, 128); __builtin_memcpy(d + i, &t, 128); }
         for (; i < n; i += 8) { uint64_t a; __builtin_memcpy(&a, s + i, 8); __builtin_memcpy(d + i, &a, 8); }
       }
+      /* Stack-copy buffers of finished coroutines, kept for the next ones
+         by size (16-byte classes up to 8 KB, at most 1 MB in all): a group
+         restart's children copy out into their predecessors' buffers
+         instead of a malloc and a free each, and a burst still leaves no
+         more than this behind. Linked through their first word. */
+      #define RUSP_CO_BUF_CLASSES 512
+      #define RUSP_CO_BUF_KEEP (1024 * 1024)
+      static char *rusp_co_bufs[RUSP_CO_BUF_CLASSES];
+      static size_t rusp_co_buf_bytes;
+      static void rusp_co_buf_put(char *b, size_t cap) {
+        if (!b) return;
+        size_t k = cap / 16;
+        if (cap % 16 == 0 && k > 0 && k < RUSP_CO_BUF_CLASSES && rusp_co_buf_bytes + cap <= RUSP_CO_BUF_KEEP) {
+          *(char **)b = rusp_co_bufs[k]; rusp_co_bufs[k] = b; rusp_co_buf_bytes += cap;
+        } else free(b);
+      }
+      static inline char *rusp_co_buf_take(size_t cap) {
+        size_t k = cap / 16;
+        if (k >= RUSP_CO_BUF_CLASSES || !rusp_co_bufs[k]) return NULL;
+        char *b = rusp_co_bufs[k]; rusp_co_bufs[k] = *(char **)b; rusp_co_buf_bytes -= cap;
+        return b;
+      }
       /* The parked coroutine whose frames sit on its run stack: copied out
          to its own buffer, the stack free for another. */
       static void rusp_co_evict(rusp_co *o) {
         size_t used = (size_t)(rusp_co_rss[o->rs].hi - (char *)o->sp);
         if (o->save_cap < used || o->save_cap > 4 * used + 4096) {
           size_t cap = (used + 15) & ~(size_t)15;
-          char *nb = (char *)realloc(o->save, cap);
-          if (!nb) { fputs("rusp: out of memory (parked coroutine)\\n", stderr); _exit(70); }
+          char *nb = rusp_co_buf_take(cap);
+          if (nb) { rusp_co_buf_put(o->save, o->save_cap); }
+          else {
+            nb = (char *)realloc(o->save, cap);
+            if (!nb) { fputs("rusp: out of memory (parked coroutine)\\n", stderr); _exit(70); }
+          }
           o->save = nb; o->save_cap = (unsigned)cap;
         }
         rusp_co_copy(o->save, (const char *)o->sp, used);
