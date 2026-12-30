@@ -368,6 +368,10 @@ class ConvertTest < Minitest::Test
       res = http.request(req)
       assert_equal "200", res.code, res.body
       assert_equal "Signed in as ann@example.com", res.body, "the seed's address, normalized"
+      # over the rate limit (to: 10 a client): the controller's with: handler, not a 429
+      9.times { post.call("not-the-password") }
+      res = post.call("not-the-password")
+      assert_equal "302", res.code, "rate_limit with: -> { redirect_to new_session_path, alert: \"Try again later.\" }"
     end
   end
 

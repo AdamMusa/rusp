@@ -595,7 +595,8 @@ module RuspCLI
 
   #: (String, String) -> String
   def self.lower_controller_blocks(src, key)
-    return src unless src.match?(/_action\b|rescue_from|^\s*etag\b/)
+    return src unless src.match?(/_action\b|rescue_from|^\s*etag\b|^\s*rate_limit\b/)
+    rl_names = [""].first(0) # the file's rate_limit with: handlers (rusp_rate_limit_with)
     words = CB_WORDS.join("|")
     n = 0
     out = +""
@@ -661,6 +662,15 @@ module RuspCLI
         prm = m[2].to_s.empty? ? m[3].to_s : m[2].to_s
         prm = "rusp_error" if prm.empty?
         line = "#{ind}rescue_from #{m[1]}, with: :#{name}; def #{name}(#{prm}) = (#{m[4].to_s.strip})\n"
+      elsif (m = code.match(/\A\s*rate_limit\b\s*\(?(.*?),\s*with:\s*(?:->|proc|lambda)\s*(?:\(\s*\))?\s*\{(.*)\}\s*(,.*?)?\)?\s*\z/))
+        # rate_limit to: 10, within: 3.minutes, with: -> { redirect_to ... }: the
+        # handler a method, run by name over the limit (Controller#rusp_rate_limit_with)
+        n += 1
+        name = "rusp_rl_#{key}_#{n}"
+        rl_names << name
+        cases = rl_names.map { |x| "h == #{x.dump} ? (#{x}; true) : " }.join
+        line = "#{ind}rate_limit #{m[1]}, with: :#{name}#{m[3]}; def #{name}; #{m[2].to_s.strip}; end; " \
+               "def rusp_rate_limit_with(h) = (#{cases}super)\n"
       elsif (m = code.match(/\A\s*etag\s*(?:\{\s*(.*)\}\s*|do\s*)\z/))
         n += 1
         name = "rusp_etag_#{key}_#{n}"
