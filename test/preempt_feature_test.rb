@@ -18,7 +18,7 @@ require "timeout"
 require "tmpdir"
 
 ROOT = File.expand_path("..", __dir__)
-BIN = File.expand_path(ARGV.shift || File.join(ROOT, "build/fault-rusp"))
+BIN = File.expand_path(ARGV.first && !ARGV.first.start_with?("-") ? ARGV.shift : File.join(ROOT, "build/fault-rusp"))
 APP = File.join(ROOT, "bench/fault-rusp/app.rb")
 SPINEL_BIN = ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel")
 HOOK = File.read(File.join(File.dirname(SPINEL_BIN), "lib/sp_sched.h")).include?("sp_poll_hook") rescue false
@@ -96,7 +96,7 @@ class PreemptTest < Minitest::Test
     took = []
     3.times do
       a = now
-      assert_equal [200, "ok"], get("/")
+      assert_equal [200, "ok"], get("/"), File.read(File.join(DIR, "server.log"))
       took << now - a
     end
     assert now - t0 < 0.55, "answered before the hog's end"

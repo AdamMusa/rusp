@@ -158,7 +158,7 @@ has a `config.<tool>.*` setting that writes the variable.
 | `RUSP_CO_RUN_STACKS` | `64` | (compact) how many 1 MB run stacks may be mapped: up to this many parked coroutines keep their frames in place and switch without a copy; past it, the one the clock hand finds is copied out. Each stack in use keeps about 80 KB resident once requests have run on it; 1024 suits rings of hundreds of hot coroutines |
 | `RUSP_CO_POOL` | `64` | (private stacks) finished coroutine stacks kept mapped for the next spawn; stacks past this are unmapped |
 | `RUSP_PREEMPT_MS` | `2` | a request running on a coroutine (`RUSP_PARK`) that has computed this long without a pause is parked at the back of its worker's queue, so the worker serves its other connections and resumes it (as the BEAM time-shares a process that spins); decimals allowed; `0`: a request runs to its end. Needs a build with Spinel's counted polls (`RUSP_PREEMPT`); never inside a database transaction |
-| `RUSP_PREEMPT_EVERY` | `1024` | (preemption) the loop passes and calls between two looks at the clock while a request runs (Spinel's poll budget; a scalar-only `while` loop counts one per 1,024 passes) |
+| `RUSP_PREEMPT_EVERY` | adapts | (preemption) Spinel's poll budget while a request runs: the loop passes between two looks at the clock (a scalar-only `while` loop counts one per 1,024 passes). Unset, it adapts so the looks come every 1/64 to 1/16 of the slice |
 | `RUSP_PG_PIPELINE`, `RUSP_MYSQL_PIPELINE` | `32`, `8` | statements pipelined per round trip |
 | `RUSP_DB_NOTICES` | | `1`: print the server's notices |
 | `RUSP_DB_CHECKPOINT_MS` | `200` | SQLite WAL checkpoint interval in the master (`0`: left to each worker's COMMIT) |
