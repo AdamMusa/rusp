@@ -133,6 +133,18 @@ class ConvertTest < Minitest::Test
     assert_match "api_key: sk_test_rails_51", out
     out, = Open3.capture2(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil), RUSP, "credentials:fetch", "aws.access_key_id", "-e", "production", chdir: DEST) # (standard output: the value alone)
     assert_equal "AKIAPRODUCTION\n", out
+    # the app's own users: rusp new's sign-in is not added beside them
+    assert_equal ["db/migrate/20250104000000_create_users.rb"], Dir.glob("db/migrate/*_create_users.rb", base: DEST)
+    assert_equal ["db/migrate/20250104000001_create_sessions.rb"], Dir.glob("db/migrate/*_create_sessions.rb", base: DEST)
+    assert_equal File.read(File.join(SRC, "app/models/user.rb")), read("app/models/user.rb")
+    %w[app/controllers/registrations_controller.rb app/controllers/two_factor_controller.rb app/controllers/magic_links_controller.rb
+       app/controllers/confirmations_controller.rb app/controllers/concerns/authentication.rb app/controllers/admin/application_controller.rb
+       app/admin/user_admin.rb test/integration/authentication_test.rb].each do |f|
+      refute File.exist?(File.join(DEST, f)), "#{f}: rusp new's sign-in, not the app's"
+    end
+    refute_match "include Authentication", read("app/controllers/application_controller.rb")
+    assert_match "Rusp::Admin.http_basic", read("config/admin.rb")
+    assert_match "rusp new notebook --skip-auth", OUT.gsub(/\e\[[\d;]*m/, "")
     refute Dir.exist?(File.join(DEST, "app/views/pwa")), "no empty folder"
     refute Dir.exist?(File.join(DEST, "node_modules"))
   end

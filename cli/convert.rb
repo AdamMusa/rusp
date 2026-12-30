@@ -273,7 +273,8 @@ module RuspCLI
     say ""
     convert_step("new", "Writing a new Rusp app") do
       convert_fresh_app(dest)
-      "#{pos[1]}, as `rusp new #{File.basename(dest)}` writes it"
+      own = $rusp_new_skip_tools.include?("auth") ? " --skip-auth` writes it (the app has its own users and sign-in)" : "` writes it"
+      "#{pos[1]}, as `rusp new #{File.basename(dest)}#{own}"
     end
     Dir.chdir(here)
     gem_constants = [["", ""]].first(0)
@@ -357,6 +358,7 @@ module RuspCLI
   # includes it too, unless the app signs users in its own way.
   #: (String) -> void
   def self.convert_keep_authentication(dest)
+    return if $rusp_new_skip_tools.include?("auth") # (the app's own users: convert_own_users?)
     ctrl = File.join(dest, "app/controllers/application_controller.rb")
     return unless File.exist?(ctrl) && File.exist?(File.join(dest, "app/controllers/concerns/authentication.rb"))
     src = File.read(ctrl)
@@ -373,6 +375,10 @@ module RuspCLI
   def self.convert_fresh_app(dest)
     name = File.basename(dest)
     $rusp_new_summary_quiet = true # (convert_summary says what to run next)
+    # An app with its own users keeps its own sign-in: rusp new's (its users
+    # and sessions migrations, controllers, views and the admin's login over
+    # them) would be a second one, over the app's users table.
+    $rusp_new_skip_tools << "auth" if convert_own_users?($cv_src)
     if Dir.exist?(dest) && !Dir.children(dest).empty?
       tmp = File.join(File.dirname(dest), ".rusp-convert-#{Time.now.to_i}")
       mkdir_p(tmp)
@@ -387,6 +393,14 @@ module RuspCLI
       Dir.chdir(File.dirname(dest))
       new_app(name)
     end
+  end
+
+  # Does the app sign users in itself (a User model, a users table of its
+  # migrations, or an Authentication concern)?
+  #: (String) -> bool
+  def self.convert_own_users?(src)
+    File.exist?(File.join(src, "app/models/user.rb")) || File.exist?(File.join(src, "app/controllers/concerns/authentication.rb")) ||
+      !Dir.glob(File.join(src, "db/migrate/*_create_users.rb")).empty?
   end
 
   #: (String, String, String) -> void
@@ -1693,6 +1707,10 @@ module RuspCLI
   def self.convert_report_md(src_arg, dest_arg)
     md = +"# Conversion to Rusp\n\n"
     md << "`rusp convert #{src_arg} #{dest_arg}` wrote this app from the one in `#{$cv_src}` (left unchanged).\n\n"
+    if $rusp_new_skip_tools.include?("auth")
+      md << "The app has its own users, so it keeps its own sign-in: the new app started as `rusp new --skip-auth` writes it " \
+            "(no second users table, sign-in controllers or views; the admin panel, if mounted, is behind HTTP Basic: config/admin.rb).\n\n"
+    end
     md << "| | |\n|---|---|\n"
     md << "| Files copied as they were | #{$cv_copied.size} |\n"
     md << "| Files rewritten | #{$cv_rewritten.size} |\n"

@@ -27,6 +27,12 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
 1. **A fresh app.** `NEW_APP` starts as what `rusp new` writes (named
    after the directory), so `bin/rusp`, the credentials, the error pages
    and anything else the app has no version of come from Rusp.
+   An app with its own users (`app/models/user.rb`, a `create_users`
+   migration or an `Authentication` concern, as `bin/rails generate
+   authentication` writes them) keeps its own sign-in: the new app is
+   what `rusp new --skip-auth` writes, so there is no second users table,
+   no second set of sign-in controllers and views, and the admin panel
+   (when the routes mount it) is behind HTTP Basic (`config/admin.rb`).
 2. **The app's own code and data are copied:** `app/` (models,
    controllers, views, helpers, jobs, mailers, channels, assets,
    javascript, components), `config/routes.rb`, `config/locales`,
