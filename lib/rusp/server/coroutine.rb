@@ -20,18 +20,26 @@
 #
 # A switch carries what Spinel keeps per stack, as its own fibers do:
 #   * the GC's shadow root stack: each coroutine has its own, from index 0,
-#     saved and loaded at each switch; while it is parked a GC hook marks
-#     its saved roots (and the loop's, while a coroutine runs);
+#     saved and loaded at each switch -- a parking coroutine's in its own
+#     park frame, so they travel with its stack copy; while it is parked a
+#     GC hook marks them (and the loop's, while a coroutine runs);
 #   * the exception context: armed rescue/ensure handlers, catch and
-#     break scopes, the proc-return chain (sp_exc_ctx save/load).
+#     break scopes, the proc-return chain. A park with only its base
+#     handler and the frames above it armed (the rule) keeps those frames
+#     in its park frame too, and its base handler is its run stack's; any
+#     other takes Spinel's sp_exc_ctx save/load.
+# In a batch (rusp_co_run) a parking coroutine hands the stack straight to
+# the next ready one: a hop through a channel is one switch, not two.
 # Nothing is switched inside an FFI call that borrows a String's buffer:
 # park and resume take no String, so no C code ever holds one across a
 # switch and Spinel's FFI string arguments stay uncopied (a Fiber.new or
 # an ffi_callback in the program would make Spinel copy every one).
 #
 # Entering Ruby on a fresh stack: the trampoline calls Rusp.co_entry(slot)
-# directly, by the C name Spinel gives it (sp_Rusp_s_co_entry), declared
-# below with the signature Spinel generates for it. If that name or
+# (or, for a Rusp.spawn block and a Rusp::Task, co_entry_spawn and
+# co_entry_task) directly, by the C names Spinel gives them
+# (sp_Rusp_s_co_entry...), declared below with the signature Spinel
+# generates for them. If such a name or
 # signature ever changes the program does not compile (a conflicting or
 # missing definition), so it can never misbehave at run time;
 # test/coroutine_feature_test.rb builds it on every run.
