@@ -51,6 +51,8 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    `bin/rake`, `bin/bundle`, `Procfile`, `Gemfile.lock`, `.ruby-version`),
    tool configuration (RuboCop, Brakeman, bundler-audit, Thruster, Kamal,
    CI), Solid Cache/Queue/Cable schemas and `config/recurring.yml`,
+   Active Storage's migrations (`*.active_storage.rb`: Rusp creates its
+   own `storage_blobs` and `storage_attachments` tables),
    Jbuilder templates, `app/views/pwa`, `public/assets` (precompiled),
    `node_modules`, `vendor/bundle`, and the contents of `tmp/`, `log/`
    and `storage/` (copy `storage/` yourself to keep the data). The

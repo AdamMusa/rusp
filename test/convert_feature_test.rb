@@ -133,6 +133,9 @@ class ConvertTest < Minitest::Test
     assert_match "api_key: sk_test_rails_51", out
     out, = Open3.capture2(ENVS.merge("RUSP_MASTER_KEY" => nil, "RAILS_MASTER_KEY" => nil), RUSP, "credentials:fetch", "aws.access_key_id", "-e", "production", chdir: DEST) # (standard output: the value alone)
     assert_equal "AKIAPRODUCTION\n", out
+    # Rusp creates its own attachment tables
+    refute File.exist?(File.join(DEST, "db/migrate/20250104000002_create_active_storage_tables.active_storage.rb"))
+    assert_match(/^\| db\/migrate\/20250104000002_create_active_storage_tables\.active_storage\.rb \| an Active Storage migration .*storage_blobs/, REPORT)
     # the app's own users: rusp new's sign-in is not added beside them
     assert_equal ["db/migrate/20250104000000_create_users.rb"], Dir.glob("db/migrate/*_create_users.rb", base: DEST)
     assert_equal ["db/migrate/20250104000001_create_sessions.rb"], Dir.glob("db/migrate/*_create_sessions.rb", base: DEST)

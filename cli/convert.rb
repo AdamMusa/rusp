@@ -544,6 +544,10 @@ module RuspCLI
     if rel.start_with?("app/views/") && rel.end_with?(".jbuilder")
       return "a Jbuilder template: Rusp renders JSON with `render json:` and Rusp::Resource (rusp generate serializer)"
     end
+    if rel.match?(%r{(\A|/)db/migrate/\d+_\w+\.active_storage\.rb\z})
+      return "an Active Storage migration (active_storage_* tables): Rusp keeps attachments in its own tables, storage_blobs " \
+             "and storage_attachments, which it creates itself (has_one_attached and the rest are unchanged; copy storage/ and the rows yourself to keep old uploads)"
+    end
     if rel.start_with?("db/") && (rel.end_with?(".sqlite3") || rel.include?(".sqlite3-"))
       return "a database file: run-time data"
     end
