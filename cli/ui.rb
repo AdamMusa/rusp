@@ -151,8 +151,10 @@ module RuspCLI
 
   #: (String, String, Array[String]) -> void
   def self.new_summary(name, mode, steps)
-    toolchain_new_app # the database adapter, the first time (cli/toolchain.rb)
+    toolchain_new_app # SQLite's libraries, the first time (cli/toolchain.rb)
     return if $rusp_new_summary_quiet
+    gem = $rusp_cli_new_missing_gem.to_s
+    steps = steps.first(1) + ["bundle install   # #{gem}, the database adapter (or rusp check --fix)"] + steps.drop(1) unless gem.empty?
     lock = File.exist?("rusp.lock") ? File.read("rusp.lock")[/^spinel (\S+)/, 1].to_s : ""
     say ""
     say "  #{result_mark(true)}Created #{paint(name, "bold")}, a Rusp #{RUSP_VERSION} #{mode}app" +

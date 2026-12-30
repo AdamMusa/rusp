@@ -4624,7 +4624,7 @@ module RuspCLI
     # without the web side (controllers, channels, dispatch, routes).
     db = mode == "db"
     mode = "app" if db
-    need_adapter_gems(app_db_families) unless $rusp_cli_check # (`rusp check` downloads nothing: it reports)
+    require_adapter_gems(app_db_families) unless $rusp_cli_check # (installs nothing: `rusp check --fix` does; `rusp check` reports)
     check_spinel_lock # rusp.lock (cli/spinel_lock.rb)
     t_all = Time.now.to_f
     mkdir_p("build")
@@ -7828,6 +7828,8 @@ module RuspCLI
   # they stop with how to install it.
   #: () -> String
   def self.dev_runner
+    # (a missing adapter gem stops the command before anything is downloaded)
+    require_adapter_gems(app_db_families) if File.exist?("config/routes.rb") && !$rusp_cli_check
     need_spinel(cli_command_name) # Spinel ships Fluxpinel (cli/toolchain.rb)
     interp = dev_interpreter
     why = interp.empty? ? "" : RuspLoad.problem(interp) # run once: does it load here?

@@ -7,8 +7,9 @@
 #   - `rusp --version` downloads nothing; `rusp new` (SQLite) downloads
 #     SQLite only, with one line saying what, how big and why, its progress
 #     bar on a terminal, dropped connections tried again (resuming with a
-#     Range request); `rusp new --database postgresql` installs the rusp_pg
-#     gem (from the assets' directory) and downloads no SQLite; never Spinel;
+#     Range request); `rusp new --database postgresql` installs no gem (its
+#     next steps say `bundle install`; a db: task stops with Bundler's
+#     advice) and downloads no SQLite; never Spinel;
 #   - a Spinel download that keeps failing is never followed silently by a
 #     build: without a terminal both commands are printed; on one, the
 #     choice is offered and a source build shows its stages;
@@ -179,8 +180,8 @@ module Inst
   def self.cache(h) = File.join(h, ".cache", "rusp", V)
   def self.spinels(h) = File.join(h, ".cache", "rusp", "spinel")
 
-  def self.rusp(h, *args, extra: {})
-    out, st = Open3.capture2e(env(h, extra), RbConfig.ruby, File.join(GEM, "exe/rusp"), *args, chdir: h)
+  def self.rusp(h, *args, extra: {}, dir: h)
+    out, st = Open3.capture2e(env(h, extra), RbConfig.ruby, File.join(GEM, "exe/rusp"), *args, chdir: dir)
     [out.force_encoding("UTF-8"), st]
   end
 
@@ -243,16 +244,28 @@ class InstallerTest < Minitest::Test
     refute_match "Downloading", out
   end
 
-  def test_b_new_postgresql_installs_its_gem_and_no_sqlite
+  def test_b_new_postgresql_installs_no_gem_and_no_sqlite
     h = Inst.home("b")
-    out, st = Inst.rusp(h, "new", "pgapp", "--database", "postgresql", extra: { "RUSP_TOOLCHAIN_URL" => "file://#{Inst::ASSETS}" })
+    url = { "RUSP_TOOLCHAIN_URL" => "file://#{Inst::ASSETS}" }
+    out, st = Inst.rusp(h, "new", "pgapp", "--database", "postgresql", extra: url)
     assert st.success?, out
-    assert_match(/^Installing rusp_pg 9\.9\.9 from .*rusp_pg-9\.9\.9\.gem: the new app's database is PostgreSQL$/, out)
-    assert_match(/✓ rusp_pg 9\.9\.9: installed/, out)
-    assert File.directory?(File.join(h, "gems/gems/rusp_pg-9.9.9")), "the gem is installed"
+    refute_match "Installing", out
+    assert_match "bundle install   # rusp_pg, the database adapter", out, "the next steps say how to get the adapter gem"
+    refute File.directory?(File.join(h, "gems/gems/rusp_pg-9.9.9")), "rusp new installs no gem"
+    gemfile = File.read(File.join(h, "pgapp/Gemfile"))
+    assert_match(/\Asource "https:\/\/rubygems\.org"\n/, gemfile, "bundle install needs a source")
+    assert_match "gem \"rusp_pg\", \"9.9.9\"", gemfile, "Rusp's own gems at its version (prereleases resolve)"
     refute_match "SQLite", out
     refute File.exist?(File.join(Inst.cache(h), "sqlite")), "no SQLite for a PostgreSQL app"
     refute File.exist?(Inst.spinels(h)), "no Spinel"
+    # a command that needs the gem stops with Bundler's advice, no backtrace, and installs nothing
+    out, st = Inst.rusp(h, "db:migrate", extra: url, dir: File.join(h, "pgapp"))
+    refute st.success?, out
+    assert_match "Could not find gem 'rusp_pg (= 9.9.9)' in locally installed gems (the app's database is PostgreSQL)", out
+    assert_match "Run `bundle install` in #{File.realpath(File.join(h, "pgapp"))} to install missing gems, or `rusp check --fix`", out
+    refute_match(/\.rb:\d+:in /, out, "no backtrace")
+    refute File.directory?(File.join(h, "gems/gems/rusp_pg-9.9.9")), "nothing installed"
+    refute File.exist?(Inst.spinels(h)), "it stops before anything is downloaded"
   end
 
   def test_b2_on_a_terminal_the_progress_bar

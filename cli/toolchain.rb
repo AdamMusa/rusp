@@ -222,6 +222,27 @@ module RuspCLI
     ok
   end
 
+  # Every command but `rusp check --fix`: the adapter gem of each database
+  # family the app uses must be there already; a missing one stops the
+  # command with Bundler's advice, as Rails does, and nothing is installed
+  # (an install on the way to a db:migrate made it slow and surprising).
+  # A few File.exist? calls: no gem specification is read.
+  #: (Array[String], String) -> void
+  def self.require_adapter_gems(families, whose = "the app's")
+    ADAPTER_GEM_FOR.each do |fam, gem, label|
+      next unless families.include?(fam)
+      next if first_party_gem_present?(gem)
+      die(missing_gem_message(gem, "#{whose} database is #{label}"))
+    end
+  end
+
+  # Bundler's words for a gem that is not installed, and what to run.
+  #: (String, String) -> String
+  def self.missing_gem_message(gem, why)
+    "Could not find gem '#{gem} (= #{RUSP_VERSION})' in locally installed gems (#{why}).\n" \
+      "Run `bundle install` in #{Dir.pwd} to install missing gems, or `rusp check --fix`, which installs what the app needs."
+  end
+
   # Can gems be installed into `dir` (it, or the first of its parents that
   # exists, is writable)?
   #: (String) -> bool
@@ -308,10 +329,11 @@ module RuspCLI
   # command that compiles or runs the app.
   #: () -> void
   def self.toolchain_new_app
-    return unless toolchain || !first_party_gem_present?("rusp_pg") || !first_party_gem_present?("rusp_mysql")
     fam = db_adapter_family($rusp_cli_new_database.to_s.empty? ? "sqlite3" : $rusp_cli_new_database.to_s)
     label = { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[fam]
-    need_database([fam], "the new app's database is #{label}")
+    need_sqlite("the new app's database is #{label}") if fam == "sqlite3" && toolchain
+    # (an adapter gem is not installed here: the next steps say `bundle install`)
+    ADAPTER_GEM_FOR.each { |f, gem, _| $rusp_cli_new_missing_gem = gem if f == fam && !first_party_gem_present?(gem) }
   end
 
   # `rusp check --fix [--all]`'s downloads, before its checks: in an app,

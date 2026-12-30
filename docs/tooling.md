@@ -420,10 +420,15 @@ needs it, and only then:
 | `sqlite-<key>-source.tar.gz` | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, which the gem leaves out | only where no prebuilt SQLite fits (another platform, musl) | the gem's `vendor/sqlite/` |
 | `rusp-lsp-<version>-<platform>.tar.gz` | `rusp-lsp`, the language server (gems/rusp_lsp) compiled by that Spinel | the editor's first `rusp lsp`, or ahead: `rusp check --fix` in an app whose Gemfile has `rusp_lsp`, an app's bin/setup, `rusp lsp --build` | `~/.cache/rusp/<version>/lsp/` |
 
-and from RubyGems, `rusp_pg` or `rusp_mysql`, the adapter of an app whose
-database is PostgreSQL or MySQL: `rusp new demo --database postgresql`
-installs `rusp_pg` (and downloads no SQLite), as does the first build of an
-existing app whose Gemfile or `config/database.yml` names it. An app whose
+Gems are never installed by a `rusp` command but `rusp check --fix`: the
+Gemfile's gems come from `bundle install`, as in Rails (a new app's
+Gemfile names RubyGems as its source and Rusp's own gems at its version).
+`rusp_pg` or `rusp_mysql` is the adapter of an app whose database is
+PostgreSQL or MySQL: `rusp new demo --database postgresql` downloads no
+SQLite and lists `bundle install` in its next steps when the gem is not
+installed; a command that needs a missing adapter gem stops with
+Bundler's words ("Could not find gem 'rusp_pg (= VERSION)' in locally
+installed gems ... Run `bundle install`") and installs nothing. An app whose
 databases are all PostgreSQL or MySQL links Rusp's stand-in for SQLite
 (`vendor/sqlite/stub.c`, compiled in a second): the SQLite binding's calls
 resolve, and opening a SQLite database fails with a message saying why.
@@ -431,8 +436,8 @@ resolve, and opening a SQLite database fails with a message saying why.
 | `rusp new demo ...` | Downloads at `rusp new` | Then, at the first `rusp server`, `build`... |
 |---|---|---|
 | (`--database sqlite3`, the default) | SQLite for the platform, 2 MB | Spinel with Fluxpinel, 22-26 MB |
-| `--database postgresql` | the `rusp_pg` gem, 17 KB | Spinel with Fluxpinel |
-| `--database mysql` | the `rusp_mysql` gem, 24 KB | Spinel with Fluxpinel |
+| `--database postgresql` | nothing (`bundle install`: the `rusp_pg` gem, 17 KB) | Spinel with Fluxpinel |
+| `--database mysql` | nothing (`bundle install`: the `rusp_mysql` gem, 24 KB) | Spinel with Fluxpinel |
 
 `rusp --version`, `help`, `new`, `generate` and `destroy` download nothing
 else. Each download is one line saying what it is, its size and why,
@@ -544,8 +549,9 @@ is released with:
 
 1. It finds that version's `toolchain.json` and checks it can be trusted
    (below). From 0.1.0.alpha4 on, a version's command and framework are its
-   gem: `rusp upgrade` installs it (`gem install rusp -v VERSION`, through
-   RubyGems) when it is not installed. Going back before 0.1.0.alpha4, it
+   gem, which `rusp upgrade` does not install: without it, it stops and
+   says to run `gem install rusp -v VERSION` (or `bundle install` once the
+   Gemfile's rusp lines name it), then `rusp upgrade VERSION` again. Going back before 0.1.0.alpha4, it
    downloads and verifies that version's framework, its compiled command
    and its Spinel into `~/.cache/rusp/<version>/` and
    `~/.cache/rusp/spinel/<rev>/`, as that version did.

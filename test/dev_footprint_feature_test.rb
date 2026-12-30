@@ -93,7 +93,11 @@ class DevFootprintTest < Minitest::Test
   DB_MAIN = File.join(APP, "build/db_main.rb")
 
   def test_a_db_tasks_reuse_their_sources_and_compile_nothing
-    rusp!("db:migrate") # (the schema file the first one wrote)
+    # db: tasks resolve no gems (and install none): no resolution is written, no gems line said
+    Dir.glob(File.join(APP, "build/gems_resolution_*")).each { |f| File.delete(f) }
+    out, = rusp!("db:migrate") # (the schema file the first one wrote)
+    assert_empty Dir.glob(File.join(APP, "build/gems_resolution_*")), "db:migrate resolved the Gemfile"
+    refute_match(/^\s*gems\b|Installing|Fetching/, out)
     mtime = File.mtime(DB_MAIN)
     objects = compiled_objects
     out, secs = rusp!("db:migrate")
