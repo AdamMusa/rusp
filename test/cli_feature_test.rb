@@ -237,7 +237,7 @@ class CliTest < Minitest::Test
     # and its inspect is #<ActiveRecord::Relation [...]>
     out = console.call("products = Product.all\nproducts[0].name\nproducts[-1..].size\nproducts[5]\nProduct.all\nproducts.name\n")
     assert_match(/^"Kept"\n1\nnil\n#<ActiveRecord::Relation \[#<Product id: \d+, name: "Kept", [^\]]*>\]>\n/, out)
-    assert_match(/^\(irb\):6:in '<main>': undefined method 'name' for an instance of Product::ActiveRecord_Relation \(NoMethodError\)$/, out)
+    assert_match(/^\(irb\):6:in '<main>': undefined method 'name' for an instance of ActiveRecord::Relation \(NoMethodError\)$/, out)
   end
 
   # IRB as a terminal starts it (TEST_IRB_FORCE_INTERACTIVE: its completor

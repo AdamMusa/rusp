@@ -213,12 +213,10 @@ class RecordFeatureTest < Minitest::Test
   end
 
   # A column name on a relation (Book.where(...).title) is a NoMethodError,
-  # its message "undefined method 'title' for an instance of ..." naming
-  # the relation's class (`rusp console` names the model's,
-  # Book::ActiveRecord_Relation: test/cli_feature_test.rb).
+  # worded as test/rails_parity_test.rb checks (test/cli_feature_test.rb: the console's).
   def test_relation_has_no_column_readers
     msg = check("relation_arrays")["no_method"]
-    assert_match(/\Aundefined method 'title' for an instance of [\w:]+Relation\z/, msg)
+    assert_equal "undefined method 'title' for an instance of ActiveRecord::Relation", msg
   end
 
   def test_relation_enumerable
@@ -517,7 +515,7 @@ class RecordFeatureTest < Minitest::Test
   def test_optimistic_locking
     r = check("locking")
     assert_equal 1, r["lock_version"]
-    assert_equal "Rusp::StaleObjectError", r["stale"]
+    assert_equal "ActiveRecord::StaleObjectError", r["stale"]
     assert_equal "first wins", r["title"]
     assert_equal "stale", r["stale_destroy"]
   end

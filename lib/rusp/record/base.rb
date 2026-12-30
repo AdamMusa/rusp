@@ -677,7 +677,7 @@ module Rusp
 
     # Runs the block in a transaction: committed when it returns, rolled
     # back when it raises (the exception propagates, except
-    # Rusp::Rollback, which only rolls back). Nested calls use
+    # ActiveRecord::Rollback, which only rolls back). Nested calls use
     # savepoints, so an inner failure undoes only the inner block. (This
     # is the framework's own form; Record.transaction / Rusp.transaction
     # differ: a nested call joins the outer transaction
@@ -1076,7 +1076,7 @@ module Rusp
   end
 
   # The model-level transaction: a nested call joins the enclosing
-  # transaction (raising Rusp::Rollback in it is swallowed there and
+  # transaction (raising ActiveRecord::Rollback in it is swallowed there and
   # rolls nothing back), unless requires_new: true makes it a savepoint.
   def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
     DB.route_tx if $rusp_multi_db
@@ -1715,7 +1715,7 @@ module Rusp
     end
 
     # default_scope { where(deleted_at: nil) } (rusp build passes the
-    # block as rusp_fn:, a method of Rusp::Relation).
+    # block as rusp_fn:, a method of ActiveRecord::Relation).
     def self.default_scope(scope = nil, rusp_fn: nil, all_queries: nil, &blk)
       fn = rusp_fn.nil? ? scope : rusp_fn
       raise Error, "#{name}.default_scope needs `rusp build` (its block becomes a method)" unless fn.is_a?(FnRef)
@@ -1857,7 +1857,7 @@ module Rusp
     end
 
     # A fresh relation with the default scope applied (no scoping block).
-    #: (singleton(Rusp::Record)) -> Rusp::Relation
+    #: (singleton(Rusp::Record)) -> ActiveRecord::Relation
     def self.scoped_relation(klass)
       info = klass.table_info
       r = info.type_slot < 0 ? Relation.new(klass) : Record.base_relation(klass)
@@ -2144,7 +2144,7 @@ module Rusp
 
     # Relation.new, plus the type condition of an STI subclass
     # (Car.all: WHERE type IN ('Car', 'SportsCar')).
-    #: (singleton(Rusp::Record)) -> Rusp::Relation
+    #: (singleton(Rusp::Record)) -> ActiveRecord::Relation
     def self.base_relation(klass)
       r = Relation.new(klass)
       return r if klass.table_info.type_slot < 0 || klass.base_class.name.to_s == klass.name.to_s
@@ -2374,7 +2374,7 @@ module Rusp
       Record.bulk_insert(self, rows, "skip", returning, unique_by, record_timestamps, nil)
     end
 
-    # Raises Rusp::RecordNotUnique on a duplicate instead of skipping it.
+    # Raises ActiveRecord::RecordNotUnique on a duplicate instead of skipping it.
     def self.insert_all!(rows, returning: nil, record_timestamps: true)
       Record.bulk_insert(self, rows, "raise", returning, nil, record_timestamps, nil)
     end
@@ -2453,7 +2453,7 @@ module Rusp
 
     # ---- scoping (used by generated scope methods) -------------------------------
 
-    #: (singleton(Rusp::Record)) -> Rusp::Relation?
+    #: (singleton(Rusp::Record)) -> ActiveRecord::Relation?
     def self.current_scope(klass)
       return nil if SCOPE_STACK.empty?
       i = SCOPE_STACK.size - 1
@@ -2465,7 +2465,7 @@ module Rusp
       nil
     end
 
-    #: (Rusp::Relation) -> void
+    #: (ActiveRecord::Relation) -> void
     def self.push_scope(rel)
       SCOPE_STACK << rel
       nil
@@ -2681,7 +2681,7 @@ module Rusp
     # A model's own writer (`password=`, a virtual attribute, an association
     # writer, nested attributes) wins (rusp build generates
     # rusp_assign_virtual with a `case` over them); a key that is neither
-    # raises Rusp::UnknownAttributeError.
+    # raises ActiveModel::UnknownAttributeError.
     def assign_attributes(attrs)
       return self if attrs.nil?
       if attrs.is_a?(Params) && !attrs.permitted?
@@ -2871,6 +2871,8 @@ module Rusp
       e.each { |k, v| h[k] = v } if e
       m = @rusp_more
       m.typed_names.each { |k| h[k] = m.typed_get(k) if h.key?(k) } unless m.nil?
+      # (a record of select(:title) still has its id, nil)
+      h["id"] = nil if !h.key?("id") && info.slot("id") >= 0
       h
     end
 
@@ -3680,8 +3682,30 @@ module Rusp
       h
     end
 
+    # #<Post id: 1, title: "Hello", created_at: "2026-12-29 22:41:32.368044000 +0000">,
+    # each attribute as the console shows it: a time to the nanosecond
+    # with its zone, a String past 50 characters cut with "...".
     def inspect
-      "#<#{self.class.name} " + attributes.map { |k, v| "#{k}: #{v.inspect}" }.join(", ") + ">"
+      info = @info
+      parts = attributes.map do |k, v|
+        sl = info.slot(k)
+        if !v.nil? && sl >= 0 && info.time_at?(sl)
+          k + ": " + Record.inspect_time(read_slot(sl))
+        elsif v.is_a?(String) && v.length > 50
+          k + ": " + (v[0, 50].to_s + "...").inspect
+        else
+          k + ": " + v.inspect
+        end
+      end
+      "#<#{self.class.name} " + parts.join(", ") + ">"
+    end
+
+    # A stored time as inspect shows it: "2026-12-29 22:41:32.368044000 +0000".
+    def self.inspect_time(raw)
+      s = raw.to_s
+      return s.inspect unless Record.db_time?(s) # (db_time?: digits after the ".", nothing else)
+      frac = s.bytesize > 20 ? s.byteslice(20, 9).to_s : ""
+      "\"" + s.byteslice(0, 10).to_s + " " + s.byteslice(11, 8).to_s + "." + frac + "000000000".byteslice(0, 9 - frac.bytesize).to_s + " +0000\""
     end
 
     # ---- internals ---------------------------------------------------------------

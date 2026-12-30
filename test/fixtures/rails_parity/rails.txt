@@ -1,0 +1,324 @@
+## find
+=> "Hello"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+## find missing
+=> ActiveRecord::RecordNotFound: Couldn't find Post with 'id'=999
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 999 LIMIT 1 /*application='RailsAr'*/
+## find ids
+=> ["Hello", "Rails"]
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" IN (1, 2) /*application='RailsAr'*/
+## find_by
+=> 20
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."title" = 'Rails' LIMIT 1 /*application='RailsAr'*/
+## find_by missing
+=> nil
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."title" = 'Nope' LIMIT 1 /*application='RailsAr'*/
+## find_by! missing
+=> ActiveRecord::RecordNotFound: Couldn't find Post with [WHERE "posts"."title" = ?]
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."title" = 'Nope' LIMIT 1
+## where hash
+=> 3
+SQL: SELECT COUNT(*) FROM "posts" WHERE "posts"."published" = TRUE /*application='RailsAr'*/
+## where array
+=> ["Hello", "Rails"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."id" IN (1, 2) /*application='RailsAr'*/
+## where range
+=> ["Hello", "Ruby"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."views" BETWEEN 5 AND 15 /*application='RailsAr'*/
+## where nil
+=> ["Draft"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."body" IS NULL /*application='RailsAr'*/
+## where.not
+=> ["Draft"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."published" != TRUE /*application='RailsAr'*/
+## or
+=> ["Rails", "Draft"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE ("posts"."published" = FALSE OR "posts"."views" = 20) /*application='RailsAr'*/
+## where string
+=> ["Rails", "Ruby"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE (views > 10) /*application='RailsAr'*/
+## first
+=> "Hello"
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC LIMIT 1 /*application='RailsAr'*/
+## last
+=> "Ruby"
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" DESC LIMIT 1 /*application='RailsAr'*/
+## take
+=> "Hello"
+SQL: SELECT "posts".* FROM "posts" LIMIT 1 /*application='RailsAr'*/
+## first(2)
+=> ["Hello", "Rails"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC LIMIT 2 /*application='RailsAr'*/
+## last(2)
+=> ["Draft", "Ruby"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" DESC LIMIT 2 /*application='RailsAr'*/
+## take(2)
+=> ["Hello", "Rails"]
+SQL: SELECT "posts".* FROM "posts" LIMIT 2 /*application='RailsAr'*/
+## find_each
+=> ["Hello", "Rails", "Draft", "Ruby"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC LIMIT 2 /*application='RailsAr'*/
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" > 2 ORDER BY "posts"."id" ASC LIMIT 2 /*application='RailsAr'*/
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" > 4 ORDER BY "posts"."id" ASC LIMIT 2 /*application='RailsAr'*/
+## find_or_create_by found
+=> 2
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."title" = 'Rails' LIMIT 1
+## find_or_create_by new
+=> "Cy"
+SQL: SELECT "authors".* FROM "authors" WHERE "authors"."name" = 'Cy' LIMIT 1 /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "authors" ("name", "created_at", "updated_at") VALUES ('Cy', '2026-12-29 22:53:10.329542', '2026-12-29 22:53:10.329542') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+## order
+=> ["Draft", "Hello", "Ruby", "Rails"]
+SQL: SELECT "posts"."title" FROM "posts" ORDER BY "posts"."views" ASC /*application='RailsAr'*/
+## order desc
+=> ["Rails", "Ruby", "Hello", "Draft"]
+SQL: SELECT "posts"."title" FROM "posts" ORDER BY "posts"."views" DESC /*application='RailsAr'*/
+## limit offset
+=> ["Rails", "Draft"]
+SQL: SELECT "posts"."title" FROM "posts" ORDER BY "posts"."id" ASC LIMIT 2 OFFSET 1 /*application='RailsAr'*/
+## select
+=> {"title" => "Hello", "id" => nil}
+SQL: SELECT "posts"."title" FROM "posts" ORDER BY "posts"."id" ASC LIMIT 1 /*application='RailsAr'*/
+## pluck two
+=> [[1, "Hello"], [2, "Rails"], [3, "Draft"], [4, "Ruby"]]
+SQL: SELECT "posts"."id", "posts"."title" FROM "posts" ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## pick
+=> "Draft"
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."author_id" = 2 ORDER BY "posts"."id" ASC LIMIT 1 /*application='RailsAr'*/
+## ids
+=> [1, 2, 4]
+SQL: SELECT "posts"."id" FROM "posts" WHERE "posts"."published" = TRUE /*application='RailsAr'*/
+## distinct
+=> [1, 2]
+SQL: SELECT DISTINCT "posts"."author_id" FROM "posts" ORDER BY "posts"."author_id" ASC /*application='RailsAr'*/
+## group count
+=> {1 => 2, 2 => 2}
+SQL: SELECT COUNT(*) AS "count_all", "posts"."author_id" AS "posts_author_id" FROM "posts" GROUP BY "posts"."author_id" /*application='RailsAr'*/
+## having
+=> {1 => 2}
+SQL: SELECT COUNT(*) AS "count_all", "posts"."author_id" AS "posts_author_id" FROM "posts" GROUP BY "posts"."author_id" HAVING (SUM(views) > 20) /*application='RailsAr'*/
+## joins
+=> ["Draft", "Ruby"]
+SQL: SELECT "posts"."title" FROM "posts" INNER JOIN "authors" ON "authors"."id" = "posts"."author_id" WHERE "authors"."name" = 'Bob' ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## includes
+=> [2, 1, 0, 0]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+SQL: SELECT "comments".* FROM "comments" WHERE "comments"."post_id" IN (1, 2, 3, 4) /*application='RailsAr'*/
+## preload
+=> ["Ann", "Ann", "Bob", "Bob"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+SQL: SELECT "authors".* FROM "authors" WHERE "authors"."id" IN (1, 2) /*application='RailsAr'*/
+## eager_load
+=> [2, 1, 0, 0]
+SQL: SELECT "posts"."id" AS t0_r0, "posts"."author_id" AS t0_r1, "posts"."title" AS t0_r2, "posts"."body" AS t0_r3, "posts"."published" AS t0_r4, "posts"."views" AS t0_r5, "posts"."created_at" AS t0_r6, "posts"."updated_at" AS t0_r7, "comments"."id" AS t1_r0, "comments"."post_id" AS t1_r1, "comments"."body" AS t1_r2, "comments"."approved" AS t1_r3, "comments"."created_at" AS t1_r4, "comments"."updated_at" AS t1_r5 FROM "posts" LEFT OUTER JOIN "comments" ON "comments"."post_id" = "posts"."id" ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## left_joins
+=> {1 => 2, 2 => 1, 3 => 0, 4 => 0}
+SQL: SELECT COUNT("comments"."id") AS "count_comments_id", "posts"."id" AS "posts_id" FROM "posts" LEFT OUTER JOIN "comments" ON "comments"."post_id" = "posts"."id" GROUP BY "posts"."id" ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## merge
+=> ["Rails"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."author_id" = 1 AND "posts"."views" = 20 /*application='RailsAr'*/
+## none
+=> []
+## unscope
+=> 4
+SQL: SELECT COUNT(*) FROM "posts" /*application='RailsAr'*/
+## reorder
+=> ["Draft", "Hello", "Rails", "Ruby"]
+SQL: SELECT "posts"."title" FROM "posts" ORDER BY "posts"."title" ASC /*application='RailsAr'*/
+## rewhere
+=> ["Draft"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."published" = FALSE /*application='RailsAr'*/
+## scope
+=> 3
+SQL: SELECT COUNT(*) FROM "posts" WHERE "posts"."published" = TRUE /*application='RailsAr'*/
+## scope on relation
+=> 2
+SQL: SELECT COUNT(*) FROM "posts" WHERE "posts"."author_id" = 1 AND "posts"."published" = TRUE /*application='RailsAr'*/
+## scope with argument
+=> ["Rails", "Ruby"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE (views >= 12) ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## class method on relation
+=> ["Hello", "Rails", "Ruby"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."published" = TRUE ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## count
+=> 4
+SQL: SELECT COUNT(*) FROM "posts"
+## count column
+=> 3
+SQL: SELECT COUNT("posts"."body") FROM "posts" /*application='RailsAr'*/
+## sum
+=> 37
+SQL: SELECT SUM("posts"."views") FROM "posts" /*application='RailsAr'*/
+## average
+=> 0.925e1
+SQL: SELECT AVG("posts"."views") FROM "posts" /*application='RailsAr'*/
+## minimum
+=> 0
+SQL: SELECT MIN("posts"."views") FROM "posts" /*application='RailsAr'*/
+## maximum
+=> 20
+SQL: SELECT MAX("posts"."views") FROM "posts" /*application='RailsAr'*/
+## exists?
+=> true
+SQL: SELECT 1 AS one FROM "posts" WHERE "posts"."title" = 'Ruby' LIMIT 1 /*application='RailsAr'*/
+## exists? id
+=> false
+SQL: SELECT 1 AS one FROM "posts" WHERE "posts"."id" = 999 LIMIT 1 /*application='RailsAr'*/
+## any?
+=> true
+SQL: SELECT 1 AS one FROM "posts" WHERE "posts"."views" = 0 LIMIT 1 /*application='RailsAr'*/
+## many?
+=> false
+SQL: SELECT COUNT(*) FROM (SELECT 1 AS one FROM "posts" WHERE "posts"."views" = 0 LIMIT 2) AS subquery_for_count /*application='RailsAr'*/
+## empty?
+=> true
+SQL: SELECT 1 AS one FROM "posts" WHERE "posts"."views" = 1000 LIMIT 1 /*application='RailsAr'*/
+## size not loaded
+=> 4
+SQL: SELECT COUNT(*) FROM "posts"
+## length
+=> 4
+SQL: SELECT "posts".* FROM "posts" /*application='RailsAr'*/
+## size loaded
+=> 4
+## each
+=> [5, 20, 0, 12]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+## map
+=> ["Hello", "Rails", "Draft", "Ruby"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+## select block
+=> ["Rails", "Ruby"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+## [0]
+=> "Hello"
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+## [1..2]
+=> ["Rails", "Draft"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+## to_a
+=> 4
+SQL: SELECT "posts".* FROM "posts"
+## group_by
+=> {1 => 2, 2 => 2}
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+## index_by
+=> ["Hello", "Rails", "Draft", "Ruby"]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC
+## sum block
+=> 37
+SQL: SELECT "posts".* FROM "posts"
+## record inspect
+=> #<Post id: 1, author_id: 1, title: "Hello", body: "First", published: true, views: 5, created_at: TIME, updated_at: TIME>
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+## relation inspect
+=> #<ActiveRecord::Relation [#<Post id: 1, author_id: 1, title: "Hello", body: "First", published: true, views: 5, created_at: TIME, updated_at: TIME>]>
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 /* loading for inspect */ LIMIT 11 /*application='RailsAr'*/
+## none inspect
+=> #<ActiveRecord::Relation []>
+## association inspect
+=> #<ActiveRecord::Associations::CollectionProxy [#<Post id: 3, author_id: 2, title: "Draft", body: nil, published: false, views: 0, created_at: TIME, updated_at: TIME>, #<Post id: 4, author_id: 2, title: "Ruby", body: "Fourth", published: true, views: 12, created_at: TIME, updated_at: TIME>]>
+SQL: SELECT "authors".* FROM "authors" WHERE "authors"."id" = 2 LIMIT 1 /*application='RailsAr'*/
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."author_id" = 2 /* loading for inspect */ LIMIT 11 /*application='RailsAr'*/
+## save invalid
+=> false
+## errors
+=> ["Title can't be blank"]
+## save! invalid
+=> ActiveRecord::RecordInvalid: Validation failed: Title can't be blank
+## create invalid
+=> false
+## create! invalid
+=> ActiveRecord::RecordInvalid: Validation failed: Title can't be blank
+## update
+=> true
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 3 LIMIT 1 /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: UPDATE "posts" SET "views" = 1, "updated_at" = '2026-12-29 22:53:10.417319' WHERE "posts"."id" = 3 /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+## update invalid
+=> false
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 3 LIMIT 1 /*application='RailsAr'*/
+## update! invalid
+=> ActiveRecord::RecordInvalid: Validation failed: Title can't be blank
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 3 LIMIT 1
+## update_all
+=> 2
+SQL: UPDATE "posts" SET "views" = 2 WHERE "posts"."author_id" = 2 /*application='RailsAr'*/
+## delete_all
+=> 1
+SQL: DELETE FROM "comments" WHERE "comments"."approved" = FALSE /*application='RailsAr'*/
+## destroy
+=> true
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (1, 'Gone', NULL, FALSE, 0, '2026-12-29 22:53:10.426937', '2026-12-29 22:53:10.426937') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: SELECT "comments".* FROM "comments" WHERE "comments"."post_id" = 5 /*application='RailsAr'*/
+SQL: DELETE FROM "posts" WHERE "posts"."id" = 5 /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+## destroy_all
+=> []
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."title" = 'Nothing' /*application='RailsAr'*/
+## has_many create
+=> 4
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 4 LIMIT 1 /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (4, 'Hi', FALSE, '2026-12-29 22:53:10.434929', '2026-12-29 22:53:10.434929') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+## build
+=> [true, 4]
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 4 LIMIT 1 /*application='RailsAr'*/
+## <<
+=> 1
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 3 LIMIT 1 /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (3, 'Pushed', FALSE, '2026-12-29 22:53:10.439063', '2026-12-29 22:53:10.439063') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: SELECT COUNT(*) FROM "comments" WHERE "comments"."post_id" = 3 /*application='RailsAr'*/
+## association count
+=> 1
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+SQL: SELECT COUNT(*) FROM "comments" WHERE "comments"."post_id" = 1 /*application='RailsAr'*/
+## association cache
+=> 1
+## belongs_to
+=> "Hello"
+SQL: SELECT "comments".* FROM "comments" WHERE "comments"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1
+## dependent destroy
+=> [0, 0]
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "authors" ("name", "created_at", "updated_at") VALUES ('Dee', '2026-12-29 22:53:10.452261', '2026-12-29 22:53:10.452261') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (4, 'Temp', NULL, FALSE, 0, '2026-12-29 22:53:10.454699', '2026-12-29 22:53:10.454699') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (6, 'x', FALSE, '2026-12-29 22:53:10.459335', '2026-12-29 22:53:10.459335') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."author_id" = 4 /*application='RailsAr'*/
+SQL: SELECT "comments".* FROM "comments" WHERE "comments"."post_id" = 6 /*application='RailsAr'*/
+SQL: DELETE FROM "comments" WHERE "comments"."id" = 6 /*application='RailsAr'*/
+SQL: DELETE FROM "posts" WHERE "posts"."id" = 6 /*application='RailsAr'*/
+SQL: DELETE FROM "authors" WHERE "authors"."id" = 4 /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: SELECT COUNT(*) FROM "posts" WHERE "posts"."title" = 'Temp' /*application='RailsAr'*/
+SQL: SELECT COUNT(*) FROM "comments" WHERE "comments"."body" = 'x' /*application='RailsAr'*/
+## relation column
+=> NoMethodError: undefined method 'title' for an instance of ActiveRecord::Relation
+## record missing method
+=> NoMethodError: undefined method 'nope' for an instance of Post
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC LIMIT 1 /*application='RailsAr'*/
+## unknown attribute
+=> ActiveModel::UnknownAttributeError: unknown attribute 'nope' for Post.
+## unknown column
+=> ActiveRecord::StatementInvalid: SQLite3::SQLException: no such column: posts.nope:
+SELECT "posts".* FROM "posts" WHERE "posts"."nope" = 1 /*application='RailsAr'*/
+                                    ^
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."nope" = 1 /*application='RailsAr'*/
+## find nil
+=> ActiveRecord::RecordNotFound: Couldn't find Post without an ID

@@ -1394,7 +1394,8 @@ module Rusp
         next if !drop.empty? && sql.include?(drop)
         begin
           DB.execute(sql)
-        rescue SQLError
+        rescue SQLError => e
+          raise unless e.code == 1 # (a constraint or a busy database is not this)
           nil # an index on a column that no longer exists
         end
       end

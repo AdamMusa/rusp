@@ -416,9 +416,10 @@ module Rusp
 
     # posts.include?(post): from the loaded records, else one EXISTS query
     # (the records themselves when a limit, offset or HAVING decides which
-    # are in); a record of another model is never in.
+    # are in); a record of another table is never in (one of another class
+    # on the same table, STI, is up to the query's type condition).
     def include?(rec)
-      return false unless rec.is_a?(Record) && Record.chain(rec.class).include?(@klass.name.to_s)
+      return false unless rec.is_a?(Record) && rec.class.table_name == @klass.table_name
       l = @loaded
       return l.include?(rec) if l
       return o_pending_include?(rec) if rec.new_record?
@@ -804,7 +805,10 @@ module Rusp
     # ---- readers and writers (called by the methods rusp build generates) --------
 
     # post.comments -> a Relation (eager-loaded when includes() loaded it;
-    # just the built records while the owner is new)
+    # just the built records while the owner is new). A saved record keeps
+    # the one relation it answers, so records it loads once serve the next
+    # post.comments.size, each, [] (reload or post.comments.reset reads
+    # again; post.reload forgets it).
     def rusp_collection(n)
       a = Record.association_for!(self.class, n)
       if association_cached?(n)
@@ -816,6 +820,8 @@ module Rusp
         list = Record.record_list
         rusp_pending_for(n).each { |r| list << r }
         rel.set_loaded(list)
+      else
+        set_assoc_cache(n, rel)
       end
       rel
     end
@@ -1586,7 +1592,7 @@ module Rusp
     # Loads the named associations ("comments", "comments.author") for all
     # the records: one query per association and level.
     #: (Array[Rusp::Record], Array[String]) -> void
-    def self.preload(records, paths)
+    def self.rusp_preload(records, paths)
       return nil if records.empty? || paths.empty?
       heads = [""]
       heads.clear
@@ -1635,7 +1641,7 @@ module Rusp
           a = association_for!(recs[0].class, h)
           children = preload_association(recs, a)
           sub = rest[h]
-          preload(children, sub) if sub && !children.empty?
+          rusp_preload(children, sub) if sub && !children.empty?
         end
       end
       nil
@@ -1725,7 +1731,7 @@ module Rusp
     # associated record (one object per id, shared like preload's), cached
     # on the association; a NULL id caches nil. The other includes, and the
     # paths below a joined one, are preloaded as usual.
-    #: (Rusp::Relation, Array[Rusp::Association]) -> Array[Rusp::Record]
+    #: (ActiveRecord::Relation, Array[Rusp::Association]) -> Array[Rusp::Record]
     def self.load_joined(rel, heads)
       klass = rel.klass
       info = klass.table_info
@@ -1806,7 +1812,7 @@ module Rusp
           d = p.index(".")
           sub << p[(d + 1)..].to_s if d && p[0, d].to_s == g.assoc_name
         end
-        preload(f, sub) unless sub.empty? || f.empty?
+        rusp_preload(f, sub) unless sub.empty? || f.empty?
         i += 1
       end
       rel.includes_list.each do |p|
@@ -1816,7 +1822,7 @@ module Rusp
         segs.each { |x| joined = true if x.assoc_name == h }
         rest << p unless joined
       end
-      preload(out, rest) unless rest.empty? || out.empty?
+      rusp_preload(out, rest) unless rest.empty? || out.empty?
       out
     end
 
