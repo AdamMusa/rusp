@@ -407,6 +407,16 @@ class ConvertTest < Minitest::Test
     assert_equal File.read(File.join(ISRC, "config/vite.json")), iread("config/vite.json")
   end
 
+  # An app whose routes serve its PWA files (rails/pwa#manifest, as Rails 8
+  # writes them, uncommented): they come along, for Rusp's PWA controller.
+  def test_n_a_routed_pwa_comes_along
+    %w[app/views/pwa/manifest.json.erb app/views/pwa/service-worker.js].each { |f| assert File.exist?(File.join(IDEST, f)), f }
+    assert_match "get \"manifest\" => \"rails/pwa#manifest\"", iread("config/routes.rb")
+    assert_match(/^pin "rusp-offline", to: "rusp-offline.js"/, iread("config/importmap.rb"), "the runtime its service worker loads")
+    refute_match "rails/pwa", IREPORT[/## Needs a human.*?## Rewritten/m].to_s
+    refute_match(/^\| app\/views\/pwa\//, IREPORT)
+  end
+
   def test_i_csp_i18n_and_stimulus
     csp = iread("config/initializers/content_security_policy.rb")
     assert_match "Rusp.content_security_policy do |policy|", csp

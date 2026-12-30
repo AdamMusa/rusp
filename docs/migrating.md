@@ -53,7 +53,9 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    CI), Solid Cache/Queue/Cable schemas and `config/recurring.yml`,
    Active Storage's migrations (`*.active_storage.rb`: Rusp creates its
    own `storage_blobs` and `storage_attachments` tables),
-   Jbuilder templates, `app/views/pwa`, `public/assets` (precompiled),
+   `app/views/pwa` (unless the routes serve it: `rails/pwa#manifest` is
+   Rusp's PWA controller too, and `rusp-offline` is pinned for its service
+   worker), `public/assets` (precompiled),
    `node_modules`, `vendor/bundle`, and the contents of `tmp/`, `log/`
    and `storage/` (copy `storage/` yourself to keep the data). The
    credentials are copied as they are (`config/credentials.yml.enc`,

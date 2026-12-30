@@ -456,6 +456,7 @@ module RuspCLI
       path = File.join(src, r)
       if File.directory?(path)
         reason = CONVERT_SKIP_DIRS[r].to_s
+        reason = "" if r == "app/views/pwa" && convert_pwa_routed? # (served: Rusp's offline layer reads these files)
         if reason.empty? && convert_vite_output_dirs.include?(r)
           reason = "files the old stack's Vite gem built: `rusp build` builds the frontend and embeds it under /vite/"
         end
@@ -1076,9 +1077,7 @@ module RuspCLI
         $cv_notes << "the rails/health route commented out (GET /up is built in)"
         next
       end
-      if code.match?(/["']rails\/pwa#/)
-        convert_human("#{rel}:#{n}", code.strip, "the progressive web app's manifest or service worker (app/views/pwa, left out): this Rusp has no controller for them; remove the route, or serve a static public/manifest.json")
-      elsif code.match?(/["']rails\/(info|welcome|mailers|conductor)[#\/]/) || code.match?(/\bmount\s+[A-Z]/)
+      if code.match?(/["']rails\/(info|welcome|mailers|conductor)[#\/]/) || code.match?(/\bmount\s+[A-Z]/)
         convert_human("#{rel}:#{n}", code.strip, "a route to an engine or a controller of the old framework: remove it or point it at a controller of the app")
       end
       out << line
@@ -1088,6 +1087,16 @@ module RuspCLI
 
   # config/database.yml: the separate cache, queue and cable databases go
   # (Rusp keeps those tables itself); the rest is read as written.
+  # Does the app serve its progressive web app files (a route of its
+  # config/routes.rb, not commented out, to rails/pwa#manifest or
+  # #service_worker)? Then app/views/pwa comes along: Rusp's PWA controller
+  # serves the same routes (docs/offline.md).
+  #: () -> bool
+  def self.convert_pwa_routed?
+    r = File.join($cv_src, "config/routes.rb")
+    File.exist?(r) && File.read(r).each_line.any? { |l| gen_strip_comment(l.chomp).match?(/["']rails\/pwa#(manifest|service_worker)["']/) }
+  end
+
   # Does the app use Action Cable (channels, or Turbo Streams over it), with
   # its endpoint where Rails mounts it (config.action_cable.mount_path not nil)?
   #: () -> bool
@@ -1179,6 +1188,11 @@ module RuspCLI
         $cv_notes << "the pin of #{name} commented out"
         convert_human("#{rel}:#{n}", code, "#{to} is not in app/javascript or vendor/javascript: download it into vendor/javascript/#{to} and restore the line")
       end
+    end
+    if convert_pwa_routed? && File.exist?(File.join($cv_src, "app/views/pwa/service-worker.js")) && !out.include?("\"rusp-offline\"")
+      # the service worker the app serves loads Rusp's offline runtime (docs/offline.md)
+      out << "pin \"rusp-offline\", to: \"rusp-offline.js\" # rusp: the runtime its service worker loads (vendored with Rusp)\n"
+      $cv_notes << "rusp-offline pinned (the service worker loads it)"
     end
     out
   end
