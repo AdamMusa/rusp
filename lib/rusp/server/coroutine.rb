@@ -43,6 +43,11 @@ module Rusp
   # Raised at a coroutine's park point when it is cancelled
   # (Rusp::Task#cancel) or its wait times out; ensure blocks run.
   class Cancelled < StandardError; end
+  # What a cancel raises: one object, a sentinel like Go's
+  # context.Canceled (on Spinel making an exception and its message is
+  # most of a raise: a supervisor restarting 1,000 children raises it
+  # 1,000 times). A timed-out wait raises its own, with the time.
+  CANCEL = Cancelled.new("cancelled")
   # A push to a closed channel, or a wait off any coroutine.
   class TaskChannelError < StandardError; end
 
@@ -1589,7 +1594,7 @@ module Rusp
         return 0 if job.nil?
         return job.co_wait(ms)
       end
-      raise Cancelled, "cancelled" if r == CANCELLED
+      raise CANCEL if r == CANCELLED
       r
     end
 
@@ -1771,7 +1776,7 @@ module Rusp
     #: (Integer) -> Integer
     def co_wait(ms)
       r = Co.rusp_co_park_ms(ms)
-      raise Cancelled, "cancelled" if r == Co::CANCELLED
+      raise CANCEL if r == Co::CANCELLED
       r
     end
 

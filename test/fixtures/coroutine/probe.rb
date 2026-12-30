@@ -156,6 +156,14 @@ rescue Rusp::Cancelled => e
   cerr = e
 end
 check("cancel runs ensure", log == %w[start ensure] && !cerr.nil?, log.inspect)
+# (a cancel raises the one Rusp::CANCEL, its message "cancelled", every time;
+# object_id, as equal? on a rescued exception is false on Spinel 49eda357)
+t2 = Rusp::Task.spawn { Rusp.sleep_ms(10_000) }
+Rusp::Co.run_ready
+t2.cancel
+t2.join
+check("cancel raises the sentinel", !cerr.nil? && cerr.object_id == Rusp::CANCEL.object_id && t2.error.object_id == Rusp::CANCEL.object_id && cerr.message == "cancelled",
+      "#{cerr.inspect} #{t2.error.inspect}")
 
 # 6. break / next / return from blocks across parks
 def find_first_over(limit, ch)
