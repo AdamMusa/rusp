@@ -2063,8 +2063,13 @@ module Rusp
       @buf = [nil]
       @buf.pop
       @head = 0
+      # the coroutines waiting in #pop (takers) and in #push (givers),
+      # oldest first: the first in an Integer (-1: none), the rest in a list
+      # (one waiter is the rule: no Array work for it)
+      @taker = -1
       @takers = [0]
       @takers.pop
+      @giver = -1
       @givers = [0]
       @givers.pop
       @closed = false
@@ -2083,54 +2088,92 @@ module Rusp
     def push(v)
       raise TaskChannelError, "push to a closed channel" if @closed
       while @cap > 0 && queued >= @cap
-        me = Co.current
+        me = Co.rusp_co_current
         raise TaskChannelError, "channel full and not on a coroutine" if me < 0
-        @givers << me
+        if @giver < 0
+          @giver = me
+        elsif @giver != me && !@givers.include?(me)
+          @givers << me
+        end
         Co.wait(-1)
         raise TaskChannelError, "push to a closed channel" if @closed
       end
       @buf << v
-      Co.wake(@takers.shift) unless @takers.empty?
+      t = @taker
+      if t >= 0
+        @taker = @takers.empty? ? -1 : @takers.shift.to_i
+        Co.wake(t) if Co.rusp_co_wake_fast(t) == 2 # (a task's is queued by then; a request's through its job)
+      end
       self
     end
 
     # The next value; nil once closed and empty. Waits at most ms (-1: no
     # limit), then raises Rusp::Cancelled.
     def pop(ms = -1)
-      deadline = ms < 0 ? 0 : Co.rusp_co_clock_ms + ms
-      while queued == 0
-        return nil if @closed
-        me = Co.current
-        raise TaskChannelError, "channel empty and not on a coroutine" if me < 0
-        left = -1
-        if ms >= 0
-          left = deadline - Co.rusp_co_clock_ms
-          if left <= 0
-            @takers.delete(me)
-            raise Cancelled, "timed out after #{ms} ms"
-          end
-        end
-        @takers << me unless @takers.include?(me)
-        Co.wait(left)
-      end
+      return nil if @head >= @buf.size && !pop_wait(ms)
       v = @buf[@head]
-      @buf[@head] = nil
       @head += 1
-      if @head > 64 && @head * 2 > @buf.size
-        @buf = @buf[@head..] || []
+      if @head == @buf.size # (drained: the list is reused from its start, nothing allocated)
+        @buf.clear
         @head = 0
+      else
+        @buf[@head - 1] = nil
+        if @head > 64 && @head * 2 > @buf.size
+          @buf = @buf[@head..] || []
+          @head = 0
+        end
       end
-      Co.wake(@givers.shift) unless @givers.empty?
+      g = @giver
+      if g >= 0
+        @giver = @givers.empty? ? -1 : @givers.shift.to_i
+        Co.wake(g) if Co.rusp_co_wake_fast(g) == 2
+      end
       v
     end
 
     def close
       @closed = true
       ts = @takers + @givers
+      ts.unshift(@giver) if @giver >= 0
+      ts.unshift(@taker) if @taker >= 0
+      @taker = -1
+      @giver = -1
       @takers.clear
       @givers.clear
       ts.each { |h| Co.wake(h) }
       nil
+    end
+
+    private
+
+    # (#pop's wait: true once a value is there, false when it is closed and empty)
+    #: (Integer) -> bool
+    def pop_wait(ms)
+      deadline = ms < 0 ? 0 : Co.rusp_co_clock_ms + ms
+      while @head >= @buf.size
+        return false if @closed
+        me = Co.rusp_co_current
+        raise TaskChannelError, "channel empty and not on a coroutine" if me < 0
+        left = -1
+        if ms >= 0
+          left = deadline - Co.rusp_co_clock_ms
+          if left <= 0
+            if @taker == me
+              @taker = @takers.empty? ? -1 : @takers.shift.to_i
+            else
+              @takers.delete(me)
+            end
+            raise Cancelled, "timed out after #{ms} ms"
+          end
+        end
+        if @taker < 0
+          @taker = me
+        elsif @taker != me && !@takers.include?(me)
+          @takers << me
+        end
+        Co.wait(left)
+      end
+      true
     end
   end
 
