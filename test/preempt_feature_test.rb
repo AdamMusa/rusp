@@ -53,12 +53,28 @@ class PreemptTest < Minitest::Test
         retry
       end
     end
+    # (serving: its workers up, past a solo start's hand-over)
+    Timeout.timeout(20) do
+      sleep 0.05 until (get("/")[0] == 200 rescue false)
+    end
   end
 
   def teardown
     return unless @pid
     Process.kill("-TERM", @pid) rescue nil
     Process.wait(@pid) rescue nil
+    # (until no process of it holds the port: the next test's server is
+    # the one that answers there)
+    Timeout.timeout(10) do
+      loop do
+        TCPSocket.new("127.0.0.1", PORT).close
+        sleep 0.05
+      rescue Errno::ECONNREFUSED
+        break
+      rescue SystemCallError
+        sleep 0.05
+      end
+    end
   end
 
   def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
