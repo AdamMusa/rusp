@@ -153,6 +153,31 @@ module Rusp
       nil
     end
 
+    # A solo process (lib/rusp/server/lean_master.rb): no master, no
+    # checkpointer process; it checkpoints itself, on a quiet tick of its
+    # event loop (no connection, nothing served since the last tick), at
+    # most every checkpoint_interval_ms, and only when its connection has
+    # written since (SQLite's automatic checkpoint in a COMMIT stays at its
+    # default, the net for a solo process that is never quiet: it hands
+    # over to the master before that matters).
+    @@solo_seen = 0
+
+    def self.solo_checkpoint(now_ms)
+      c = @@conn
+      return nil if c.nil? || now_ms < @@ckpt_next || !master_checkpoints? || @@pid != Native.rusp_getpid
+      @@ckpt_next = now_ms + checkpoint_interval_ms
+      v = c.version
+      return nil if v == @@solo_seen
+      begin
+        c.exec("PRAGMA wal_checkpoint(PASSIVE)")
+        @@solo_seen = v
+      rescue StandardError => e
+        # a busy or locked database: the next quiet tick tries again
+        nil
+      end
+      nil
+    end
+
     def self.disconnect!
       c = @@conn
       # A connection inherited across fork belongs to the parent: forget it

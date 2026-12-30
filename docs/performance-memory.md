@@ -1195,6 +1195,24 @@ framework's and the app's top-level code and routes, 0.25 M for
 `App#boot!`, 0.17 M (0.45-0.77 M cycles: socket, bind, listen) to open the
 listener, 0.12 M to the event loop, 0.4 M for the first request.
 
+**Solo for a database app.** `rusp build` marks a database app solo too
+(no WebSockets, no job classes, no tree of its own). Its setup -- the check
+for pending migrations, which worker 0 runs under the master -- runs in the
+process before its socket opens; with no master there is no checkpointer
+process, so the event loop runs a PASSIVE WAL checkpoint itself on a quiet
+tick (no connection, nothing served since the last tick), at most every
+`RUSP_DB_CHECKPOINT_MS`, and only when its connection wrote since the last
+one (`DB.solo_checkpoint`); SQLite's own automatic checkpoint stays at its
+default for a solo process that is never quiet, which hands over to the
+master first. Each hand-over keeps the database safe: a run of the program
+again in the same process closes the connection first; the old generation
+of a hand-over under load is a fork, which holds none of its parent's file
+locks, so it forgets the inherited connection and opens its own. The CRUD
+benchmark app (bench/crud-rusp), probe of 5 starts at load ~90: one process
+plus the watchdog, 3.08 MB idle and 37.2 M instructions to the first answer,
+against 4.27 MB and 50.4 M with the master (`RUSP_SOLO=0`, same binary);
+Rust (axum) 1.92 MB, 27.0 M.
+
 **The watchdog's shed (macOS arm64).** A bare process's ~1.1 MB of
 footprint is what the system's libraries set up before any constructor of
 the program runs: malloc's zones and their metadata (~450 KB), the

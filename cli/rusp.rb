@@ -6122,9 +6122,10 @@ module RuspCLI
     # -c, where clang warns that the linker flag is unused.)
     cc = darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1" ? " -Wl,-exported_symbol,_main" : ""
     # Solo (lib/rusp/server/lean_master.rb): a lean-master build of an app
-    # with no database and no WebSockets is served by the process it starts
-    # in until it needs the master (RUSP_SOLO=0 at run time: never).
-    solo = !incremental && !tree && !tel && !windows_host? && !File.read(src).include?("rusp/record/base\"") && argv.include?("RUSP_WEBSOCKETS=false")
+    # with no WebSockets is served by the process it starts in until it
+    # needs the master (RUSP_SOLO=0 at run time: never); a database app's
+    # setup and WAL checkpoints run in it.
+    solo = !incremental && !tree && !tel && !windows_host? && argv.include?("RUSP_WEBSOCKETS=false")
     cc += " -DRUSP_SOLO_BUILD=1" if solo
     argv << "--cc=cc#{cc}" unless cc.empty?
     # Windows: lib/rusp/win32 first on the C include path, the POSIX headers

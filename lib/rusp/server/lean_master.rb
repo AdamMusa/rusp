@@ -1827,19 +1827,32 @@ module Rusp
     # Solo (the C above): an app whose master has nothing to do yet is
     # served by the process it started in, which is its own supervisor
     # until the master's work begins. One that needs the master from the
-    # start (a database step, a job runner, several workers at once,
-    # several loops, telemetry, extra listeners) runs again under it.
-    # Does not return.
+    # start (a database boot step of the tree's, a job runner, several
+    # workers at once, several loops, telemetry, extra listeners) runs
+    # again under it. A database app's setup (pending migrations, the job
+    # tables: what worker 0 does under the master) runs here, before the
+    # socket opens, and its WAL checkpoints on the loop's quiet ticks
+    # (Rusp.solo_tick). Does not return.
     #: (Integer) -> void
     def lean_solo(n)
       cfg = @cfg
       on_demand = n > 1 && cfg.min_workers >= 0 && cfg.min_workers <= 1
       ok = cfg.threads == 1 && n >= 1 && n <= LeanMaster::MAX_WORKERS && (n == 1 || on_demand) && !$rusp_telemetry &&
-           $rusp_db_setup == 0 && $rusp_db_step == 0 && !Rusp.jobs_enabled? && $rusp_extra_lfds.empty? && !RUSP_WEBSOCKETS
+           $rusp_db_step == 0 && !Rusp.jobs_enabled? && $rusp_extra_lfds.empty? && !RUSP_WEBSOCKETS
       unless ok
         e = LeanMaster.rusp_lm_solo_exec(LeanMaster::SOLO_LEAN)
         Rusp.log("solo: cannot run the program again under the master (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
         exit!(1)
+      end
+      if $rusp_db_setup != 0
+        begin
+          Rusp.boot_database($rusp_db_setup == 1)
+        rescue => e
+          Rusp.log_error(e, "database setup")
+          Rusp.log("database setup failed; not starting")
+          exit!(1)
+        end
+        $rusp_db_setup = 0
       end
       open_listener
       $rusp_solo = true

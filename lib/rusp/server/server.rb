@@ -2159,6 +2159,7 @@ module Rusp
       end
       @solo_base_kb = Memory.footprint_kb if @solo_base_kb < 0 && @worked && $rusp_solo_recycle_kb > 0
       return unless @conns.size == 0 && !@worked
+      Rusp.solo_tick(now) # (a database app: the WAL checkpoint the master's checkpointer would run)
       if $rusp_solo_retire_s > 0 && @quiet_secs >= $rusp_solo_retire_s
         Rusp.log("solo: quiet for #{@quiet_secs}s; the master alone until the next connection") if @el_verbose
         solo_exec(now, LeanMaster::SOLO_IDLE)
@@ -2183,6 +2184,7 @@ module Rusp
 
     #: (Integer, Integer) -> void
     def solo_exec(now, mode)
+      Rusp.child_exiting # (a database app's connection closed, its WAL checkpointed: the program run again opens its own)
       e = LeanMaster.rusp_lm_solo_exec(mode)
       Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(e)}); still serving alone")
       @solo_next = now + 5000
@@ -2202,6 +2204,9 @@ module Rusp
       # part of on every system. A new one with this loop's connections;
       # the listener left to the program run again, and a drain.
       $rusp_solo = false
+      # (a database app: the connection is the parent's -- a fork holds none
+      # of its file locks --, forgotten here and opened again when needed)
+      Rusp.child_exiting
       # (the old one closed first: a fork has no kqueue of its parent's, so
       # the new one may get the same number, which a close after would end)
       Native.rusp_close(@pfd)

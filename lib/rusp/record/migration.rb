@@ -2070,6 +2070,10 @@ module Rusp
     DB.master_checkpoint(now_ms)
   end
 
+  def self.solo_tick(now_ms)
+    DB.solo_checkpoint(now_ms)
+  end
+
   # The supervision tree's checkpointer (lib/rusp/server/supervision.rb).
   def self.checkpointer?
     DB.master_checkpoints?

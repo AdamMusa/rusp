@@ -317,6 +317,13 @@ module Rusp
     nil
   end
 
+  # A solo process (lib/rusp/server/lean_master.rb) has no master to run
+  # master_tick: its event loop calls this on a quiet tick instead
+  # (rusp/record checkpoints the SQLite WAL it wrote since the last one).
+  def self.solo_tick(now_ms)
+    nil
+  end
+
   # The WAL checkpointer (rusp/record redefines these for a writable
   # SQLite database): whether the supervision tree has one, and its loop
   # when it runs as a process of its own (RUSP_CHECKPOINTER=process; by
