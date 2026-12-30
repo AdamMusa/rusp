@@ -5401,7 +5401,13 @@ module RuspCLI
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
   def self.services_requires(m, lib, uses_db)
-    services_used.each do |s|
+    used = services_used
+    # A compiled app with a database is a service that may well run with JSON
+    # logs (RUSP_LOG_FORMAT=json at run time): their lines are formatted in
+    # C whether or not the build was told (the Ruby lines, a Hash and
+    # JSON.generate per request, cost ~100k instructions more per request).
+    used << "log_json" if uses_db && !$rusp_cli_interpreted && !used.include?("log_json")
+    used.each do |s|
       next unless uses_db || NO_DB_SERVICES.include?(s)
       m << "require_relative #{File.join(lib, "rusp/" + service_path(s)).dump}\n"
     end
