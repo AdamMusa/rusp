@@ -2478,10 +2478,13 @@ module RuspCLI
     Dir.glob("build/models/**/*.rb").each { |f| File.delete(f) }
     app_glob("app/models/**/*.rb").sort.each do |f|
       dest = File.join("build", app_rel(f))
+    $rusp_cli_app_current = [""].first(0)
       mkdir_p(File.dirname(dest))
       src = rt_rewrite(File.read(f), f) # run-time names as tables (cli/runtime_names.rb)
       File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
     end
+      # class Current < ActiveSupport::CurrentAttributes: its attributes and delegates as methods (cli/lowering.rb)
+      src = lower_current_attributes(src, $rusp_cli_app_current) if src.include?("ActiveSupport::CurrentAttributes")
     fns
   end
 
@@ -4733,6 +4736,7 @@ module RuspCLI
     m << lower_boot_lines if $rusp_cli_provided_boot # gems on Rusp's provided API (cli/gems.rb, cli/lowering.rb)
     # Rack middleware the app or its gems register (cli/rack.rb): none, no Rack code
     rack = rack_stack_code(rack_sources)
+    m << lower_current_reset_lines($rusp_cli_app_current) unless $rusp_cli_provided_boot # the app's own Current
     unless rack.empty?
       File.write("build/rack_stack.rb", rack)
       m << "require_relative #{File.join(lib, "rusp/server/rack").dump}\n"

@@ -1484,6 +1484,15 @@ module RuspCLI
      Dir.glob(File.join(root, "lib/**/*.rb"))).sort
   end
 
+  # Does the app's own code use ActiveSupport's concern or current
+  # attributes (as `bin/rails generate authentication` writes them)?
+  #: (String) -> bool
+  def self.gems_app_provided?(root)
+    gems_app_sources(root).any? do |f|
+      File.read(f).each_line.any? { |l| !l.lstrip.start_with?("#") && l.match?(/\bActiveSupport::(Concern|CurrentAttributes)\b/) }
+    end
+  end
+
   # The -I roots of the found third-party gems (a first-party gem is an
   # integration: its manifest loads it, with require_relative), and when a
   # gem depends on a library whose API Rusp provides, lib/rusp/provided and
@@ -2021,6 +2030,13 @@ module RuspCLI
     # once the app is loaded (after config/initializers; a single-file app
     # right after its gems)
     $rusp_cli_provided_boot = gems_rails_provided?(found)
+    # The app's own concerns (`extend ActiveSupport::Concern`, `included do`)
+    # and Current (`< ActiveSupport::CurrentAttributes`), with no gem on the
+    # provided API: ActiveSupport alone (Current's reset as each request
+    # begins: lower_current_reset_lines)
+    if !$rusp_cli_provided_boot && gems_app_provided?(root)
+      lines << "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/active_support").dump}\n"
+    end
     lines << lower_boot_lines if $rusp_cli_provided_boot && !File.exist?(File.join(root, "config/routes.rb"))
     unless File.exist?(File.join(root, "config/routes.rb"))
       # a single-file app (no integrations_requires): the Gemfile's
