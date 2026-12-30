@@ -3,7 +3,8 @@
 #   * the master is a small process; worker 0 serves;
 #   * a burst forks every worker, each booting afresh; once quiet the
 #     server is the master alone, and the next request is served;
-#   * a worker killed is replaced and the server keeps answering;
+#   * a worker killed is replaced and the server keeps answering; the
+#     master killed, a worker runs the program again on the same socket;
 #   * SIGHUP runs the new binary on the same socket and the master keeps
 #     its pid; SIGTERM stops everything and the master exits 0;
 #   * RUSP_LEAN_MASTER=0 gives the master in Ruby, a larger process;
@@ -273,7 +274,26 @@ class LeanMasterTest < Minitest::Test
       socks = Array.new(24) { TCPSocket.new("127.0.0.1", port) }
       socks.each { |c| c.write("GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n") }
       socks.each { |c| assert_match(%r{\AHTTP/1.1 200}, c.readpartial(4096)) }
-      Timeout.timeout(20) { sleep 0.1 until File.read(log).include?("the master takes over") }
+      # Keep-alive requests go on across the hand-over: the old generation
+      # answers the next request on each connection it took over (closing
+      # it), where it used to lose its event queue in the fork and leave
+      # them unanswered. Each connection sends again as soon as it has its
+      # answer, and opens a new one after a close.
+      t_end = Time.now + 20
+      closes = 0
+      until (File.read(log).include?("the master takes over") && closes >= socks.size) || Time.now > t_end
+        socks.each_with_index do |c, i|
+          c.write("GET /json HTTP/1.1\r\nHost: localhost\r\n\r\n")
+          r = +""
+          Timeout.timeout(5) { r << c.readpartial(4096) until r.include?('"Hello, World!"}') }
+          assert_match(%r{\AHTTP/1.1 200}, r, "a keep-alive request across the hand-over")
+          next unless r =~ /^Connection: close\r$/i
+          closes += 1
+          c.close
+          socks[i] = TCPSocket.new("127.0.0.1", port)
+        end
+      end
+      assert_match(/the master takes over/, File.read(log))
       Timeout.timeout(20) { sleep 0.1 until kids(pid).any? { |k| `ps -o command= -p #{k}`.include?("hello") } }
       socks.each(&:close)
       Timeout.timeout(20) { sleep 0.1 until get(port, "/json")[0] == "200" }
@@ -358,6 +378,45 @@ class LeanMasterTest < Minitest::Test
       Timeout.timeout(15) { Process.wait(pid) }
     ensure
       stop(pid) rescue nil
+    end
+  end
+
+  # The master killed without a word: its workers drain, and the first to
+  # notice runs the program again on the same socket, so the server
+  # answers again within a second or two instead of not at all.
+  def test_a_killed_master_is_succeeded_on_the_same_socket
+    port = BASE + 15
+    pid, log = start(port, "RUSP_WORKER0_IDLE_S" => "0")
+    heir = nil
+    begin
+      assert_equal "200", get(port)[0]
+      w = kids(pid).first
+      Process.kill("KILL", pid)
+      Process.wait(pid)
+      t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      Timeout.timeout(10) { sleep 0.02 until File.read(log) =~ /the master \(pid #{pid}\) is gone; draining, pid (\d+) serves in its place/ }
+      heir = File.read(log)[/pid (\d+) serves in its place/, 1].to_i
+      st = Timeout.timeout(10) do
+        loop do
+          r = begin
+            get(port, "/json")[0]
+          rescue SystemCallError, NoMethodError
+            nil
+          end
+          break r if r
+          sleep 0.01
+        end
+      end
+      ms = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000
+      assert_equal "200", st
+      assert_operator ms, :<, 3000, "served again #{ms.round} ms after the master's death"
+      Timeout.timeout(15) { sleep 0.05 while (Process.kill(0, w) rescue false) } # (the old worker drained and exited)
+      assert_equal "200", get(port, "/json")[0], "the successor serves alone"
+    ensure
+      if heir && heir > 0
+        Process.kill("TERM", heir) rescue nil
+        Timeout.timeout(15) { sleep 0.05 while (Process.kill(0, heir) rescue false) } rescue Process.kill("KILL", heir)
+      end
     end
   end
 

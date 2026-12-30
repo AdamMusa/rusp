@@ -14,6 +14,8 @@
 #     collections), and runs while a coroutine allocates;
 #   * 100,000 short coroutines leave nothing live and only the warm pool
 #     of stacks mapped;
+#   * in the server: a stop, and a solo process's hand-over to the master,
+#     answer the requests parked when they begin;
 #   * all of it with compact parking (the default: one shared run stack, a
 #     parked coroutine keeps a copy of what it used, read by the GC through
 #     an address translation) and with private stacks.
@@ -135,6 +137,16 @@ class CoroutineServerTest < Minitest::Test
     assert bin, "bench/fault-rusp did not build:\n#{log}"
     # (Windows: RUSP_WORKERS=0 serves in the started process, no supervisor)
     group = WINDOWS ? { new_pgroup: true } : { pgroup: true }
+    # (the previous test's server gone from the port first: its last
+    # processes may still be draining, and a connect would reach them)
+    Timeout.timeout(20) do
+      loop do
+        TCPSocket.new("127.0.0.1", PORT).close
+        sleep 0.05
+      rescue SystemCallError
+        break
+      end
+    end
     # (a production boot needs a secret: SECRET_KEY_BASE_DUMMY makes one per boot)
     pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => WINDOWS ? "0" : "1", "SECRET_KEY_BASE_DUMMY" => "1" }.merge(env), bin,
                         out: File::NULL, err: File::NULL, **group)
@@ -146,7 +158,7 @@ class CoroutineServerTest < Minitest::Test
         retry
       end
     end
-    yield
+    yield pid
   ensure
     if pid
       Process.kill(WINDOWS ? "KILL" : "-TERM", pid) rescue nil
@@ -204,6 +216,36 @@ class CoroutineServerTest < Minitest::Test
       assert_equal [200] * 6, threads.map(&:value)
       assert Time.now - t0 >= 1.5, "#{(Time.now - t0).round(2)} s: the sleeps overlapped with parking off"
     end
+  end
+
+  # Requests parked when a drain begins are in flight, not idle: a stop
+  # answers them (within RUSP_SHUTDOWN_GRACE_MS), and so does the old
+  # generation of a solo process's hand-over to the master under load
+  # (more than 16 connections), which used to close them unanswered.
+  def assert_parked_answered(env, n)
+    with_server(env) do |pid|
+      socks = Array.new(n) { TCPSocket.new("127.0.0.1", PORT) }
+      socks.each { |s| s.write("GET /sleep?ms=1500 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n") }
+      sleep 0.5
+      yield pid if block_given?
+      codes = socks.map do |s|
+        s.read.to_s[/\AHTTP\/1\.1 (\d+)/, 1].to_i
+      rescue SystemCallError
+        0
+      ensure
+        s.close
+      end
+      assert_equal [200] * n, codes, "parked requests closed unanswered: #{codes.tally.inspect}"
+    end
+  end
+
+  def test_a_stop_answers_parked_requests
+    assert_parked_answered({}, 8) { |pid| Process.kill("TERM", pid) }
+  end
+
+  def test_a_solo_hand_over_answers_parked_requests
+    skip "no solo on Windows" if WINDOWS
+    assert_parked_answered({ "RUSP_WORKERS" => "4" }, 40)
   end
 
   def assert_overlap(path)

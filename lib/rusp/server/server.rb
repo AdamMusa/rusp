@@ -542,6 +542,7 @@ module Rusp
       @ping_sec = -1
       @accepting = true
       @drain_deadline = 0
+      @drain_soft = false # (a hand-over, not a stop: drain_keep?)
       @drain_began = 0
       # WebSockets: the sockets themselves, their subscriptions, streams and
       # output live on the C side (Rusp::WsNative), one context per loop;
@@ -1796,7 +1797,7 @@ module Rusp
         @drain_deadline = now + @cfg.shutdown_grace_ms
         doomed = []
         @conns.each_value do |c|
-          doomed << c if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && !drain_keep?(c, now)
+          doomed << c if c.kind == Connection::KIND_HTTP && !c.parked && c.inbuf.empty? && c.out.empty? && !drain_keep?(c, now)
         end
         doomed.each { |c| close(c) }
         # Tell cable clients to reconnect (to the next process).
@@ -1809,7 +1810,11 @@ module Rusp
       if now >= @next_sweep
         @next_sweep = now + 1000
         if @master > 1 && @accepting && Native.rusp_getppid != @master
-          Rusp.log("the master (pid #{@master}) is gone; draining")
+          # (killed without a word: the first worker to notice runs the
+          # program again on this socket, unless a process manager restarts
+          # the server -- see master_successor)
+          heir = master_successor
+          Rusp.log(heir > 0 ? "the master (pid #{@master}) is gone; draining, pid #{heir} serves in its place" : "the master (pid #{@master}) is gone; draining")
           $rusp_stopping = true
         end
       end
@@ -1992,11 +1997,33 @@ module Rusp
     # yet, or a connection accepted but not yet written to (for the first
     # DRAIN_FRESH_MS of the drain, or as long after its accept): closing
     # either drops a request the client has sent (a SIGHUP reload, a stop).
+    # A solo process's hand-over to the master (@drain_soft) keeps every
+    # idle keep-alive connection for the first DRAIN_FRESH_MS: a client
+    # under load sends its next request within it, which is answered with
+    # Connection: close, where a close at once races the request the client
+    # is writing (a reset it would see as a failed request).
+    # (A parked request's connection is never idle: its answer is pending.)
     DRAIN_FRESH_MS = 1000
+
+    # A lean master killed without a word (SIGKILL, the OOM killer): the
+    # pid of the server the first worker to notice runs again on the
+    # listening socket (LeanMaster.rusp_lm_successor), 0 if another worker
+    # did or none is wanted. As with a solo process's watchdog, none under
+    # systemd (INVOCATION_ID set), which restarts the service itself, and
+    # RUSP_SOLO_WATCHDOG=0/1 decides. (A master that was PID 1 never gets
+    # here: the check above needs @master > 1.)
+    #: () -> Integer
+    def master_successor
+      return 0 unless RUSP_LEAN_MASTER && LeanMaster.rusp_lm_role >= 0
+      wd = ENV["RUSP_SOLO_WATCHDOG"].to_s
+      return 0 if wd == "0" || (wd != "1" && !ENV["INVOCATION_ID"].to_s.empty?)
+      LeanMaster.rusp_lm_successor(@lfd)
+    end
 
     #: (Rusp::Connection, Integer) -> bool
     def drain_keep?(c, now)
       return true if Native.rusp_pending(c.fd) > 0
+      return true if @drain_soft && now - @drain_began < DRAIN_FRESH_MS
       c.fresh && (now - @drain_began < DRAIN_FRESH_MS || now - c.last_ms < DRAIN_FRESH_MS)
     end
 
@@ -2175,9 +2202,10 @@ module Rusp
       # part of on every system. A new one with this loop's connections;
       # the listener left to the program run again, and a drain.
       $rusp_solo = false
-      old = @pfd
+      # (the old one closed first: a fork has no kqueue of its parent's, so
+      # the new one may get the same number, which a close after would end)
+      Native.rusp_close(@pfd)
       @pfd = Native.rusp_poller
-      Native.rusp_close(old)
       @conns.each_value do |c|
         next if c.fd < 0
         Native.rusp_watch(@pfd, c.fd, 0)
@@ -2188,9 +2216,10 @@ module Rusp
       @accepting = false
       @drain_began = now
       @drain_deadline = now + @cfg.shutdown_grace_ms
+      @drain_soft = true
       doomed = []
       @conns.each_value do |c|
-        doomed << c if c.kind == Connection::KIND_HTTP && c.inbuf.empty? && c.out.empty? && !drain_keep?(c, now)
+        doomed << c if c.kind == Connection::KIND_HTTP && !c.parked && c.inbuf.empty? && c.out.empty? && !drain_keep?(c, now)
       end
       doomed.each { |c| close(c) }
     end
