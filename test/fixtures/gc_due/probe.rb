@@ -17,7 +17,7 @@ def check(name, cond, detail = "")
 end
 
 # The policy a worker installs: survivors plus 25%, at least 2 MB.
-Rusp::Native.rusp_gc_policy(2048, 25)
+Rusp::Native.rusp_gc_policy(2048, 25, 0) # (a fixed room: the pace off)
 
 # About 16 MB that stays live: four times the room the policy leaves.
 keep = [""]

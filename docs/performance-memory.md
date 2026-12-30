@@ -1207,6 +1207,81 @@ sharing (~40 KB), and Spinel's `-falign-functions=64 -falign-loops=64`
 pads every function: compiled without them hello is 83 KB smaller (a
 flag `--cc` cannot override, as Spinel's own flags come after it).
 
+### 18. Under load: workers the controller asks for, and a smaller collector room
+
+Audited on alpha5 (hello, page, CRUD; footprint by category with
+`footprint -p`, under bench/lock.sh at load averages of 13-570 from the
+other sessions sharing the machine). Each worker under load was the
+process floor, ~1.6 MB (allocator metadata 0.41-0.44, page tables
+0.25-0.27, the binary's and the system libraries' writable data ~0.75,
+the dyld cache's unused area 0.11), plus what it allocates:
+
+| per worker under load | hello `/`, 64 | page `/rooms/1` x16, 64 |
+|---|--:|--:|
+| Untagged (Spinel's slab) | 1.25-2.39 MB | 1.36-1.94 MB |
+| Malloc Small + Tiny | 0.28-0.35 MB | 1.48-6.05 MB |
+| floor | ~1.6 MB | ~1.6 MB |
+
+**Workers.** The master forked every worker at 16 open connections
+(and on saturation), the solo process handed over at 16, while the
+elastic controller starts at one active worker and keeps more only when
+its probes pay: under a load one loop carries the others sat idle at
+2.3-3.5 MB each. Load now forks only up to the probe's target
+(`rusp_el_want`), plus one when no worker can accept; the controller
+may start a probe with workers that do not run yet (it waits for them);
+the solo process hands over when its loop is saturated or starved of a
+core two ticks in a row, or at `RUSP_WORKER_SPREAD` connections; no
+spare is kept; and a worker whose load leaves 0 wakes the master.
+hello, 64 keep-alive connections with a request on each every 0.3 s:
+9 processes and 18.7-19.1 MB before, 2 (the solo process and its
+watchdog) and 3.95-3.97 MB after (Rust's hello peak under the
+scoreboard's load: 4.64 MB). A closed-loop 64-client cell on this
+machine still ends at eight workers in both builds: past a load average
+of ~50 the controller sees its loop starved of a core and steps to every
+worker (each process is one more share of the cores), even at 1,000
+requests a second.
+
+**The collector's room.** The trigger was what survived plus 25%, at
+least 2 MB (round 4), and the runtime's floor 2 MB
+(`SPINEL_GC_THRESHOLD_KB`): every worker's heap held ~2 MB past its live
+set (0.3-0.6 MB) between two collections, pages the slab keeps and
+blocks macOS's allocator keeps once freed. A fixed pool of eight
+workers (`RUSP_WORKERS=8 RUSP_ELASTIC_ACTIVE=8 RUSP_RECYCLE_MB=0`, so
+that the instructions of every worker are counted), the room set by
+`RUSP_GC_HEADROOM_KB` and `SPINEL_GC_THRESHOLD_KB` together, two
+interleaved rounds, load average 160-400:
+
+| room | page: peak footprint | page: instructions/req (4 cells) | CRUD: peak | CRUD: instructions/req |
+|---|--:|--:|--:|--:|
+| 2048 KB | 79.3 / 73.6 MB | 364k, 331k, 332k, 308k | 77.9 / 73.0 MB | 300k / 338k |
+| 512 KB | 46.6 / 48.6 MB | 372k, 338k, 338k, 294k | 50.5 / 52.6 MB | 310k / 327k |
+| 256 KB | 41.0 / 41.3 MB | 379k, 353k, 322k, 321k | 48.2 / 50.0 MB | 320k / 311k |
+
+At 512 KB the page app's and CRUD's instructions per request did not
+move beyond this machine's run-to-run spread (5-15% between rounds). A
+pipelined hello did: one worker, `/users/42` x50, 13.1-13.2k
+instructions a request against 12.5k, the collector 4-5% of the wall
+clock against 0.6%. Every collection walks all of the program's globals
+and roots whatever the garbage (`SPINEL_GC_PHASES`: 975 collections,
+mark 0.229 s, of it 0.134 s globals), ~0.14 ms on hello: a room
+collected seven times as often pays that seven times. (A Spinel
+proposal with a repro: a minor cycle walking only the global slots
+written since the last cycle; 3,000 constants cost 0.3-0.9 ms a cycle.)
+
+So the room is paced (`Native.rusp_gc_retune`): `RUSP_GC_HEADROOM_KB`
+(512), doubled while collections come closer than `RUSP_GC_PACE_MS` (20)
+of the process's CPU apart, up to four times it (2 MB, the old room),
+and halved once they are four times that apart; the event loop lowers
+the runtime's floor to it when it starts (the boot keeps 2 MB, so no
+process collects while booting; an operator's `SPINEL_GC_THRESHOLD_KB`
+is kept). A page or a query allocates little per microsecond of CPU and
+keeps the small room; the pipelined hello goes back to 2 MB: 122-126
+collections and 12.2k instructions a request against 141-142 and
+12.2-12.4k before. Every second cycle stays full
+(`SPINEL_GC_FULL_INTERVAL=2`): at 256 KB a full every 8th cycle peaked
+at 50 MB, the runtime's adaptive cadence at 65-113 MB (promoted
+in-flight garbage).
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the

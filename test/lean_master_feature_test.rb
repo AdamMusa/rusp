@@ -142,6 +142,37 @@ class LeanMasterTest < Minitest::Test
     end
   end
 
+  # The boot runs with the collector's floor at 2 MB (no collection while
+  # booting); the event loop's collections then leave RUSP_GC_HEADROOM_KB
+  # (512 KB) past what survived, so a worker's heap is its live set plus
+  # about that, not plus 2 MB. The room is paced: a load that allocates
+  # fast enough to collect more often than every RUSP_GC_PACE_MS of CPU
+  # gets up to four times it. An operator's SPINEL_GC_THRESHOLD_KB is kept.
+  def test_the_loop_collects_with_its_own_paced_room_unless_the_operator_named_a_floor
+    cases = [[{ "RUSP_GC_PACE_MS" => "0" }, ->(t) { t < 1.5 }, "a fixed 512 KB room"],
+             [{}, ->(t) { t >= 1.0 && t < 3.0 }, "paced up to 2 MB under a fast allocating load"],
+             [{ "SPINEL_GC_THRESHOLD_KB" => "4096" }, ->(t) { t >= 4.0 }, "the operator's 4 MB"]]
+    cases.each_with_index do |(env, ok, what), k|
+      port = BASE + 30 + k
+      pid, log = start(port, { "SPINEL_GC_STATS" => "1", "RUSP_WORKER0_IDLE_S" => "0" }.merge(env))
+      begin
+        s = TCPSocket.new("127.0.0.1", port)
+        400.times do
+          s.write("GET /users/42 HTTP/1.1\r\nHost: localhost\r\n\r\n" * 50)
+          buf = +""
+          buf << s.readpartial(262_144) until buf.scan("User 42").size >= 50
+        end
+        s.close
+      ensure
+        stop(pid)
+      end
+      worker = File.read(log).lines.grep(/^\[gc\] \d+ collections/).map { |l| [l[/(\d+) collections/, 1].to_i, l[/trigger ([\d.]+) MB/, 1].to_f] }.max_by(&:first)
+      refute_nil worker, "the worker's collector reported (#{what})"
+      assert_operator worker[0], :>, 0, "it collected under load (#{what})"
+      assert ok.call(worker[1]), "trigger #{worker[1]} MB: #{what}"
+    end
+  end
+
   def test_a_killed_worker_is_replaced
     port = BASE + 2
     pid, log = start(port, "RUSP_WORKER0_IDLE_S" => "0")

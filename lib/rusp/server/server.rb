@@ -399,9 +399,18 @@ module Rusp
     GC_BUSY_KB = (ENV["RUSP_GC_BUSY_KB"] || "0").to_i
     # The collector's next trigger: what survived a collection plus
     # RUSP_GC_PCT percent of it (25), at least RUSP_GC_HEADROOM_KB more
-    # (2048) (Native.rusp_gc_policy). RUSP_GC_PCT=0: the runtime's own rule.
+    # (512) (Native.rusp_gc_policy); also the loop's floor once it starts
+    # (the boot's is 2 MB, Memory). RUSP_GC_PCT=0: the runtime's own rule.
+    # The room is what a worker's heap holds past its live set between two
+    # collections, pages it keeps (the slab) and blocks macOS's allocator
+    # keeps: at 2 MB the page app's eight workers peaked at 73-79 MB under
+    # load, at 512 KB at 47-49 (docs/performance-memory.md, section 18).
     GC_PCT = (ENV["RUSP_GC_PCT"] || "25").to_i
-    GC_HEADROOM_KB = (ENV["RUSP_GC_HEADROOM_KB"] || "2048").to_i
+    GC_HEADROOM_KB = (ENV["RUSP_GC_HEADROOM_KB"] || "512").to_i
+    # ...paced (Native.rusp_gc_retune): while collections come closer than
+    # RUSP_GC_PACE_MS of CPU apart (20) the room doubles, up to four times
+    # RUSP_GC_HEADROOM_KB; 0 keeps it fixed.
+    GC_PACE_MS = (ENV["RUSP_GC_PACE_MS"] || "20").to_i
     NO_BYTES = "".b.freeze
     HUB_NO_INPUT = "".b.freeze # a hub ring with no partial record: shared, never written to
     # Shared connections (see "Shared connections"). RUSP_SHARED_CONNECTIONS:
@@ -480,8 +489,13 @@ module Rusp
       # The collector's floor while busy (GC_BUSY_KB), back to the runtime's
       # own when a second passes without a request.
       @gc_busy = false
+      # The boot ran with the runtime's floor at 2 MB (Memory: no collection
+      # while booting); from here on a collection leaves this loop's room.
+      if GC_PCT > 0 && !Native::INTERPRETED && Memory.rusp_gc_floor_default == 1 && GC_HEADROOM_KB > 0
+        Native.rusp_gc_floor_kb(GC_HEADROOM_KB)
+      end
       @gc_idle_kb = GC_BUSY_KB > 0 && !Native::INTERPRETED ? Native.rusp_gc_floor_kb(0) : 0
-      Native.rusp_gc_policy(GC_HEADROOM_KB, GC_PCT) if GC_PCT > 0 && !Native::INTERPRETED
+      Native.rusp_gc_policy(GC_HEADROOM_KB, GC_PCT, GC_PACE_MS) if GC_PCT > 0 && !Native::INTERPRETED
       # Recycling (Config#recycle_mb): supervised single-loop workers only,
       # staggered by slot so that the workers of an idle server are never
       # all being replaced at once. Not under an interpreter (`rusp server`
