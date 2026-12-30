@@ -224,7 +224,7 @@ module RuspCLI
 
   # Every command but `rusp check --fix`: the adapter gem of each database
   # family the app uses must be there already; a missing one stops the
-  # command with Bundler's advice, as Rails does, and nothing is installed
+  # command with Bundler's advice, and nothing is installed
   # (an install on the way to a db:migrate made it slow and surprising).
   # A few File.exist? calls: no gem specification is read.
   #: (Array[String], String) -> void
