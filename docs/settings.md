@@ -235,6 +235,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
 | `RUSP_LIVE_RELOAD` | `rusp server` sets it to `1`: development pages get the live-reload client, which hears each change over one WebSocket, pushed, and asks nothing while idle (stylesheets swapped, templates and Ruby morphed in with Turbo, Stimulus controllers registered again, live views rendered again with their state, errors shown and cleared without a refresh; [tooling.md](tooling.md#the-development-loop-in-the-browser)). `0` before `rusp server` turns it off. A release build has none of it |
+| `RUSP_LIVE_TRACKING` | `0`: live views without change tracking: every slot outside loops is evaluated on every render and compared by its hash, as before change tracking ([views-and-frontend.md](views-and-frontend.md#change-tracking)) |
 | `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script or method edit too, instead of loading the views and the edited methods in place and serving stylesheets and scripts from disk |
 | `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) at boot and on each change |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |

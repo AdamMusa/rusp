@@ -468,13 +468,8 @@ render, inside the page) and into its *static parts* and *dynamic slots*.
   `{"k":{"8":7}}`), new items in full and the new length (`{"n":999}`).
 * Block helpers (`form_with ... do`, `content_tag ... do`) are one slot
   each; inside a loop body, branches and inner loops are one slot each.
-* A slot outside loops that reads only instance variables (`<%= @count %>`,
-  `<%= @n == 1 ? "item" : "items" %>`, `<%= @total.round %>`: literals,
-  operators and a few pure methods such as `to_s`, `round`, `zero?`) is
-  not even rendered when each of those variables holds an Integer, Float,
-  Symbol, true, false or nil equal to its value at the last render.
-  Anything else (Strings, records, collections, helpers) renders and is
-  compared by its hash.
+* Outside loop bodies, a slot, branch or loop whose instance variables
+  the event did not change is not even evaluated (change tracking, below).
 
 A loop renders every item on every render of its view: the server keeps
 no copy of the collection, so a change made in place (`@rows[3].n += 1`)
@@ -489,28 +484,108 @@ stay, a focused input keeps its value and caret.
 Every client message gets exactly one reply (possibly `{}`), which is how
 the browser knows when to drop loading classes.
 
+### Change tracking
+
+As in Phoenix LiveView, a render after an event evaluates only the parts
+of the template that depend on what the event changed; the rest is not
+run at all, so it costs nothing and sends nothing. `rusp build` works it
+out from the source, with no API to call:
+
+* **What each part reads.** Every slot, branch (`if`/`unless`/`case`) and
+  loop outside loop bodies gets the instance variables it reads: directly
+  (`<%= @user.name %>`), through locals the template set
+  (`<% total = @cart.total %>`), through the view's own methods and
+  `attr_reader`s it calls (`<%= price_label %>`), and through block
+  helpers (`form_with model: @product do |f|`). Each such variable gets a
+  bit.
+* **What each handler may change.** Each event's method, `handle_event`,
+  `handle_info`, `handle_params` and a component's `update_assigns` gets
+  every instance variable it mentions, through the view's methods it
+  calls. A read counts too, since it can lead to a change in place
+  (`row = @rows[i]; row.n += 1` changes `@rows`), and variables that may
+  hold the same objects count together (after `@selected = @rows[i]`, a
+  change through `@selected` re-renders what reads `@rows`). Variables only
+  ever set to numbers, true, false, nil or symbols never share an object.
+  `stream`, `stream_insert` and `stream_delete` change `@streams`.
+* **At run time** the dispatch marks the handler's bits dirty before it
+  runs; the render evaluates a part only when it was never rendered or one
+  of its bits is dirty, then clears them. An evaluated part's output is
+  still hashed and sent only when it changed, so a handler that sets a
+  variable to the value it had sends nothing.
+
+```erb
+<p>Count: <%= @count %></p>                      <%# reads @count %>
+<% @rows.each do |row| %><tr><td><%= row.n %></td></tr><% end %>   <%# reads @rows %>
+```
+
+```ruby
+def inc; @count += 1; end            # marks @count: the loop over 1,000 rows is not evaluated
+def bump(params); @rows[params[:i].to_i].n += 1; end   # marks @rows: the loop runs, one row is sent
+```
+
+`bench/live_run.rb`'s dashboard view is that page: an `inc` there costs
+what a counter's does (below), against 2.41 million instructions when
+every slot ran. A live component tracks its own variables: an event aimed
+at it, or the parent's render calling its `update_assigns`, evaluates only
+the component's parts that read what changed.
+
+A part is always evaluated, as without tracking, when its inputs cannot be
+told from the source: it reads a global, a class variable, a constant other
+than `Rusp::JS`, `self`, or calls a helper that is not a pure function of
+its arguments (`render`, `live_component`, `uploads`, `live_file_input`,
+`params`, `current_user`, `cycle`, ...). Pure helpers (`t`, `l`,
+`link_to`, `number_to_currency`, `dom_id`, `*_path`, `live_patch`,
+`Rusp::JS`, ...) are followed through their arguments; a part that reads no
+variable at all is rendered once. A handler that passes `self` along
+(`me = self; Rusp.spawn { me.send_info(...) }`), calls a method by a
+computed name (`send`, `instance_variable_set`) or calls a method another
+file of the app defines marks every bit. Code outside the view that
+changes its variables directly is not seen: hand the change to the view
+with `send_info` (its `handle_info` is tracked). `RUSP_LIVE_TRACKING=0`
+at build time turns tracking off.
+
 ### Events and attributes
 
-| Attribute | Sends |
+| Attribute | Sends / does |
 |---|---|
-| `rusp-click="event"` | a click (also `rusp-click-away`, clicks outside the element) |
-| `rusp-submit="event"` | the form's fields (submit buttons disabled until the reply) |
-| `rusp-change="event"` | on a form: all its fields plus `_target` (the field that changed); on an input: its value |
-| `rusp-blur`, `rusp-focus` | the field's `value` |
-| `rusp-keydown`, `rusp-keyup` | `key` and `value`; `rusp-key="Enter"` filters; `rusp-window-keydown` listens on the window |
+| `rusp-click="event"` | a click: the element's `rusp-value-*` and its `value` attribute (plus `Rusp.metadata.click(e, el)`); also `rusp-click-away`, clicks outside the element |
+| `rusp-submit="event"` | the form's fields and the submit button's name and value (inputs read-only, submit buttons disabled until the reply) |
+| `rusp-change="event"` | on a form: all its fields plus `_target` (the field that changed) and `_unused_<name>` for fields not touched yet; on an input: its value. A reset button sends one with `_target` its name. A number field holding no number sends nothing |
+| `rusp-blur`, `rusp-focus` | the field's `value` (never rate-limited) |
+| `rusp-window-focus`, `rusp-window-blur` | the page gained or lost focus |
+| `rusp-keydown`, `rusp-keyup` | `key` and `value` (plus `Rusp.metadata.keydown`); `rusp-key="Escape"` filters; `rusp-window-keydown` / `rusp-window-keyup` listen on the window |
 | `rusp-value-<name>="..."` | an extra param |
-| `rusp-target="#selector"` or `"<%= myself %>"` | the event goes to a live component |
-| `rusp-debounce="300"` / `"blur"` | waits for a pause (text inputs: 150 ms by default) or for the field to lose focus |
-| `rusp-throttle="300"` | at most one event per period |
-| `rusp-disable-with="Saving..."` | the element's text until the reply |
+| `rusp-target="#selector"` or `"<%= myself %>"` | the event goes to a live component (or the live view the selector is in) |
+| `rusp-debounce="300"` / `"blur"` | waits for a pause (empty: 300 ms; text inputs wait 150 ms without it) or for the field to lose focus; on an input it applies to that input only |
+| `rusp-throttle="300"` | at most one event per period (empty: 300 ms); on `rusp-keydown` only a key held down is throttled. A submit, or a change of another field, cancels a form's waiting events |
+| `rusp-page-loading` | the element's events dispatch `rusp:page-loading-start` / `-stop` on window |
+| `rusp-disable-with="Saving..."` | the button's text until the reply (empty: the button is only disabled); on a form's buttons it applies during a submit |
 | `rusp-feedback-for="name"` | hidden until the user touched field `name` (errors under a field) |
-| `rusp-update="stream"`, `"append"`, `"prepend"`, `"ignore"` | how the element's children are patched |
+| `rusp-no-unused-field` | on a form or input: no `_unused_` params |
+| `rusp-auto-recover="event"` / `"ignore"` | the event a form sends after a reconnect (default: its `rusp-change`) |
+| `rusp-trigger-action` | rendered on a form, the form is submitted over HTTP to its `action` (after a last validation over the socket) |
+| `rusp-update="stream"`, `"append"`, `"prepend"`, `"ignore"` | how the element's children are patched (`ignore`: neither its children nor its attributes, `data-*` merged) |
 | `rusp-ignore` | the element is never patched |
+| `rusp-patch-focused` | a focused input is patched too (normally the user's typing wins) |
+| `rusp-mounted="<%= Rusp::JS... %>"` | commands run when the element is added (or when its view first joins) |
+| `rusp-remove="<%= Rusp::JS... %>"` | commands run when the element is removed; it stays until their transitions end |
+| `rusp-connected`, `rusp-disconnected` | commands run on the view's elements when its socket joins or drops |
+| `rusp-viewport-top="event"`, `rusp-viewport-bottom="event"` | on a container (a stream's): the event when its first child comes into view at the top, or its last at the bottom (infinite scroll) |
+| `rusp-drop-target="name"` | files dropped on it go to upload `name` (`live_file_input :name`) |
 | `rusp-hook="Name"` | a client hook |
 
 While a reply is pending the element has the class `rusp-click-loading`
-(`-submit-`, `-change-`, ...); a root whose socket dropped has
-`rusp-disconnected`.
+(`rusp-submit-loading` on a submitting form, `rusp-change-loading` on the
+form and the input that changed, `rusp-keydown-loading`, ..., and on the
+elements a push's `loading:` names); a root whose socket dropped has
+`rusp-disconnected`. The page-loading events also fire around the first
+join (`detail.kind` `"initial"`), live patches (`"patch"`) and live
+navigation (`"redirect"`), for a progress bar:
+
+```js
+window.addEventListener("rusp:page-loading-start", (e) => topbar.show())
+window.addEventListener("rusp:page-loading-stop", (e) => topbar.hide())
+```
 
 ### Live navigation and URL state
 
@@ -604,10 +679,17 @@ end
 ```
 
 `rusp-feedback-for` keeps a field's errors hidden until the user has
-typed in it or left it (or submitted the form). After a reconnect, every
-form with `rusp-change` sends its current values once
+typed in it or left it (or submitted the form); on the server,
+`params.require(:product).used_input?(:name)` says the same (fields not
+touched yet arrive as `_unused_<name>`, as in Phoenix). After a reconnect,
+every form with `rusp-change` sends its current values once
 (`rusp-auto-recover="other_event"` names another event, `"ignore"` none),
-so what the user typed survives a server restart.
+so what the user typed survives a server restart. During a submit the
+form has `rusp-submit-loading`, its inputs are read-only and its submit
+buttons disabled (with `rusp-disable-with`'s text); the button that
+submitted it sends its name and value. To finish over HTTP (a sign-in that
+sets the session), render `rusp-trigger-action` on the form once the
+socket's validation passed: the browser then submits it to its `action`.
 
 ### Live components
 
@@ -683,18 +765,68 @@ ref)` drops one. The chunks are kept in memory until consumed, so keep
 ### JS commands
 
 `Rusp::JS` builds DOM operations that run in the browser without a round
-trip, optionally ending with an event to the server:
+trip, optionally ending with an event to the server; every command of
+Phoenix.LiveView.JS is here with the same options. Put a chain in any event
+attribute (`rusp-click`, `rusp-submit`, `rusp-change`, `rusp-keydown`, ...,
+`rusp-mounted`, `rusp-remove`, `rusp-connected`) or in a data attribute that
+`exec` runs:
 
 ```erb
-<button rusp-click="<%= Rusp::JS.toggle(to: "#menu", transition: ["fade", "opacity-0", "opacity-100"]) %>">Menu</button>
+<button rusp-click="<%= Rusp::JS.toggle(to: "#menu", transition_in: ["ease-out duration-200", "opacity-0", "opacity-100"]) %>">Menu</button>
 <div id="menu" rusp-click-away="<%= Rusp::JS.hide(to: "#menu").push("menu_closed") %>">...</div>
+
+<div id="modal" data-cancel="<%= Rusp::JS.hide(to: "#modal").pop_focus %>"
+     rusp-window-keydown="<%= Rusp::JS.exec("data-cancel", to: "#modal") %>" rusp-key="Escape">...</div>
+<button rusp-click="<%= Rusp::JS.push_focus.show(to: "#modal").focus_first(to: "#modal") %>">Open</button>
 ```
 
-`show`, `hide`, `toggle` (with `transition:` `[running, start, end]`
-classes and `time:`), `add_class`, `remove_class`, `toggle_class`,
-`transition`, `set_attribute`, `remove_attribute`, `focus`, `dispatch`,
-`push(event, value:)`, `navigate(href)`, `patch(href)`; they chain. Classes
-and styles a command set survive later patches of the element.
+**Targets.** Every command that acts on elements takes one of `to: "css"`
+(matched in the document), `inner: "css"` (inside the element the command
+runs on), `closest: "css"` (its nearest ancestor that matches) -- Phoenix's
+`to: {:inner, ...}` and `to: {:closest, ...}` -- or none: the element itself.
+
+**Transitions** are `[running, start, end]` class lists: the running and
+start classes are added, on the next frame start gives way to end, and
+after `time:` ms (200 by default) running and end are removed. One String
+of classes is held for `time:`. `blocking: false` lets the server's patches
+in during the transition (by default they wait for it, as in Phoenix).
+
+| Command | Options | Does |
+|---|---|---|
+| `show` | target, `transition:`, `time:`, `display:` (`"block"`; table rows and cells get theirs), `blocking:` | shows hidden elements; `rusp:show-start` and `rusp:show-end` events |
+| `hide` | target, `transition:`, `time:`, `blocking:` | hides visible elements; `rusp:hide-start` / `rusp:hide-end` |
+| `toggle` | target, `transition_in:`, `transition_out:` (Phoenix's `in:`/`out:`; `transition:` sets both), `time:`, `display:`, `blocking:` | show or hide |
+| `add_class(names)` / `remove_class(names)` / `toggle_class(names)` | target, `transition:`, `time:`, `blocking:` | names: `"a b"` or `["a", "b"]` |
+| `transition(classes)` | target, `time:`, `blocking:` | runs a transition |
+| `set_attribute(name, value)` | target | also `set_attribute([name, value])`; not for DOM properties such as an input's value (use `dispatch`) |
+| `remove_attribute(name)` | target | |
+| `toggle_attribute(name, value)` / `toggle_attribute(name, value, other)` | target | sets or removes; or switches between two values |
+| `ignore_attributes(names)` | target | the server's later changes to these attributes (and their removal) are not applied; `"data-*"` is a wildcard, `"*"` every attribute |
+| `focus` / `focus_first` | target | the element, or its first focusable child |
+| `push_focus` / `pop_focus` | target / none | remembers the element; focuses the last one remembered |
+| `dispatch(event)` | target, `detail:`, `bubbles:` (true), `blocking:` (false: true holds patches until the listener calls `event.detail.done()`) | a CustomEvent (a MouseEvent for `"click"`) |
+| `push(event)` | `value:` (merged over `rusp-value-*`), `target:` (selector or component id, over `rusp-target`), `loading:` (a selector whose elements get the loading class too), `page_loading:` | an event to the server; inside `rusp-submit`/`rusp-change` it carries the form's fields |
+| `exec(attr)` | target | runs the commands in that attribute of the target (or of the element) |
+| `navigate(href)` / `patch(href)` | `replace:` | live navigation / live patch (a plain page load outside live views) |
+| `concat(other)` | | this chain, then the other's |
+
+Commands chain (`Rusp::JS.add_class("open").push("opened")`); `Rusp::JS.new`
+is an empty chain. They are **patch-aware**: what a command set -- classes
+added or removed, attributes set or removed, the visibility from
+show/hide, the classes of a running transition -- stays on the element when
+the server patches it later, as in Phoenix. Commands that do not need the
+server work outside live views too.
+
+From the server, `exec_js(Rusp::JS.show(to: "#saved"))` runs commands on
+the root after the render (`exec_js(js, to: "#el")` on other elements); with
+a data attribute this is Phoenix's `push_event` + `liveSocket.execJS`
+pattern in one call. In the browser, `Rusp.execJS(el, encoded)` runs an
+encoded chain and `Rusp.js()` (or a hook's `this.js()`) has the commands
+as functions: `show(el, opts)`, `hide`, `toggle`, `addClass(el, names,
+opts)`, `removeClass`, `toggleClass`, `transition(el, classes, opts)`,
+`setAttribute(el, name, value)`, `removeAttribute`, `toggleAttribute(el,
+name, v1, v2)`, `ignoreAttributes(el, names)`, `push(el, event, opts)`,
+`navigate(href, opts)`, `patch(href, opts)`, `exec(encoded)`.
 
 ### Client hooks
 
@@ -703,18 +835,40 @@ and styles a command set survive later patches of the element.
   window.RuspHooks = {
     Chart: {
       mounted() { this.chart = draw(this.el); this.handleEvent("points", (p) => this.chart.add(p)) },
+      beforeUpdate(toEl) { this.scroll = this.el.scrollTop },
       updated() { this.chart.refresh() },
       destroyed() { this.chart.dispose() },
+    },
+    Search: {
+      async mounted() { const r = await this.pushEvent("suggest", { q: "ru" }); this.show(r.items) },
     },
   }
 </script>
 <canvas id="chart" rusp-hook="Chart"></canvas>
 ```
 
-`mounted`, `updated`, `destroyed`, `disconnected`, `reconnected`;
-`this.el`, `this.pushEvent(event, value)`, `this.pushEventTo(selector,
-event, value)`, `this.handleEvent(name, fn)` (the server's `push_event`).
-Hooks added later go in `Rusp.hooks.Name = {...}`.
+Callbacks: `mounted`, `beforeUpdate(toEl)`, `updated`, `destroyed`,
+`disconnected`, `reconnected`. In a hook: `this.el`, `this.liveSocket`
+(`window.Rusp`), `this.pushEvent(event, value, cb)` (without `cb`, a
+promise of the server's reply: `reply({ "items" => [...] })` in the
+handler), `this.pushEventTo(selectorOrElement, event, value, cb)`,
+`this.handleEvent(name, fn)` (the server's `push_event`; answers a ref for
+`this.removeHandleEvent(ref)`), `this.upload(name, files)` /
+`this.uploadTo(target, name, files)` (files into `live_file_input :name`)
+and `this.js()`. Hooks added later go in `Rusp.hooks.Name = {...}`.
+
+The client (`window.Rusp`): `connect()`, `disconnect()`, `isConnected()`,
+`execJS(el, encoded)`, `js()`, `enableDebug()` / `disableDebug()` (every
+live message logged in the console, kept for the tab's session),
+`enableLatencySim(ms)` / `disableLatencySim()`, `Rusp.connectParams =
+{...}` (or a function of the view's root; also `window.RuspConnectParams`
+before rusp.js loads): sent with each join, read in `mount` with
+`connect_params[:tz]`; `Rusp.metadata = { click: (e, el) => ({ x: e.clientX }),
+keydown: (e, el) => ({ meta: e.metaKey }) }`: more values for each such
+event; `Rusp.dom.onBeforeElUpdated = (from, to) => {...}`: before each
+element's patch. `push_event` dispatches `rusp:<name>` on the view's root;
+it bubbles, so `window.addEventListener("rusp:name", (e) => e.detail)`
+hears it too.
 
 ### Server pushes and presence
 
@@ -781,6 +935,62 @@ process with the socket's cookies, so the tool's own access rules decide
 every render; its diff cuts the page into blocks (`Rusp::LiveBlocks`) so
 an update carries the rows that changed.
 
+### Phoenix LiveView parity
+
+What Phoenix LiveView 1.2's client offers (the JS commands, bindings, form
+bindings and JS interop guides) and its Rusp name. *done*: Rusp had it;
+*added*: added in the next release; *gap*: not in Rusp, and why.
+
+| Phoenix | Rusp | Status |
+|---|---|---|
+| Change tracking of assigns | instance variables, tracked by `rusp build` (above) | added |
+| `JS.show`, `hide`, `toggle` (`display:`, `in:`/`out:`, `time:`, `blocking:`) | `Rusp::JS.show`, `hide`, `toggle` (`transition_in:`/`transition_out:`) | done; options added |
+| `JS.add_class`, `remove_class`, `toggle_class` with `transition:`/`time:`/`blocking:` | same names | done; transitions added |
+| `JS.transition` | `transition` | done |
+| `JS.set_attribute`, `remove_attribute` | same names | done |
+| `JS.toggle_attribute`, `ignore_attributes`, `focus_first`, `push_focus`, `pop_focus`, `exec`, `concat` | same names | added |
+| `JS.dispatch` (`detail:`, `bubbles:`, `blocking:`) | `dispatch` | done; `bubbles:`/`blocking:` added |
+| `JS.push` (`value:`, `target:`, `loading:`, `page_loading:`) | `push` | done; `loading:`/`page_loading:` added |
+| `JS.navigate`, `JS.patch` (`replace:`) | `navigate`, `patch` | done |
+| `to: {:inner, sel}` / `{:closest, sel}` | `inner: sel` / `closest: sel` | added |
+| Commands patch-aware (sticky across patches) | classes, attributes, visibility, transitions kept | added (classes and styles only before) |
+| `phx-click`, `phx-click-away` (value attribute, click metadata) | `rusp-click`, `rusp-click-away` (`Rusp.metadata`) | done; value and metadata added |
+| `phx-focus`, `phx-blur` | `rusp-focus`, `rusp-blur` | done |
+| `phx-window-focus`, `phx-window-blur` | `rusp-window-focus`, `rusp-window-blur` | added |
+| `phx-keydown`, `phx-keyup`, `phx-window-keydown`/`-keyup`, `phx-key` | `rusp-` names | done; repeat-only throttle on keydown added |
+| `phx-debounce` (ms, `blur`), `phx-throttle` | `rusp-debounce`, `rusp-throttle` | done; empty value 300 ms, timers reset on submit/other field, throttle on clicks added |
+| `phx-value-*`, `phx-target` | `rusp-value-*`, `rusp-target` | done; a selector in another live view added |
+| `phx-mounted`, `phx-remove` | `rusp-mounted`, `rusp-remove` | added |
+| `phx-connected`, `phx-disconnected` | `rusp-connected`, `rusp-disconnected` | added |
+| `phx-viewport-top`, `phx-viewport-bottom` | `rusp-viewport-top`, `rusp-viewport-bottom` | added (without the `_overran` flag) |
+| `phx-page-loading`, `phx:page-loading-start`/`-stop` | `rusp-page-loading`, `rusp:page-loading-start`/`-stop` | added |
+| `phx-click-loading`, `phx-submit-loading`, `phx-change-loading` | `rusp-click-loading`, ... | done; on the changed input, on `loading:` targets and read-only inputs during a submit added |
+| `phx-update` `replace`, `stream`, `ignore` | `rusp-update` (also `append`, `prepend`) | done; `ignore` now also keeps attributes (merging `data-*`) |
+| `phx-patch-focused` | `rusp-patch-focused` | added |
+| `phx:show-start`/`-end`, `phx:hide-start`/`-end` | `rusp:` names | added |
+| `phx-hook` | `rusp-hook` | done |
+| `phx-change` (`_target`), `phx-submit` | `rusp-change`, `rusp-submit` | done; submitter, form reset, number fields without a number added |
+| `_unused_` params, `used_input?`, `phx-no-unused-field` | same, `Params#used_input?`, `rusp-no-unused-field` | added (`rusp-feedback-for` also does it in the browser) |
+| `phx-auto-recover` | `rusp-auto-recover` | done |
+| `phx-trigger-action` | `rusp-trigger-action` | added |
+| `phx-disable-with` | `rusp-disable-with` | done; empty value (disable only) and buttons of a submitting form added |
+| Uploads (`allow_upload`, `live_file_input`, progress, `consume_uploaded_entries`) | `allow_upload`, `live_file_input`, `consume_uploads` | done |
+| `phx-drop-target` | `rusp-drop-target` | added |
+| Hook callbacks `mounted`, `updated`, `destroyed`, `disconnected`, `reconnected` | same | done |
+| `beforeUpdate` | same | added |
+| `pushEvent` with a reply (callback or promise), `{:reply, map, socket}` | `pushEvent`, `reply(map)` | reply and promise added |
+| `pushEventTo`, `handleEvent`, `removeHandleEvent`, `upload`, `uploadTo`, `this.js()`, `this.liveSocket` | same | pushEventTo/handleEvent done; the rest added |
+| `push_event` (heard on window) | `push_event` (`rusp:name`, bubbles to window) | done |
+| JS from the server (`push_event` + `liveSocket.execJS`) | `exec_js(js, to:)`, `Rusp.execJS` | added |
+| `liveSocket.enableDebug`, `enableLatencySim`, `connect`, `disconnect`, `isConnected`, `js()` | `Rusp.` same | latency done; the rest added |
+| LiveSocket `params` (`get_connect_params`), `metadata`, `dom.onBeforeElUpdated` | `Rusp.connectParams` (`connect_params`), `Rusp.metadata`, `Rusp.dom.onBeforeElUpdated` | added |
+| `lv:clear-flash` | -- | gap: live views have no flash of their own (`push_event` or a slot does it) |
+| `phx-track-static` | -- | gap: a deploy restarts the server and the client joins again; stale assets are not detected in open tabs |
+| Colocated hooks (`ColocatedHook`) | -- | gap: live templates have no JavaScript build step; hooks live in `window.RuspHooks` or an importmap module |
+| `bindingPrefix` | -- | gap: the prefix is `rusp-` |
+| Uploaders (direct to cloud storage) | -- | gap: live uploads go over the socket (`direct_upload` exists for plain forms) |
+| `enableProfiling` | -- | gap: `enableDebug` logs each message; no timing profile |
+
 ### The wire
 
 Live views ride the cable WebSocket (actioncable-v1-json). The browser
@@ -796,18 +1006,23 @@ array, `[{"0":"11"}]`.
 
 `bench/live_run.rb` compares Rusp with Phoenix LiveView on the same views
 (a counter; 1,000 table rows of which each event changes one, as a loop
-and as a stream; a form validated on each change):
+and as a stream; a form validated on each change), and has two views of
+its own: the dashboard, a counter beside the 1,000 rows whose event changes
+only the counter, and noop, an event that changes nothing (Rusp's rows
+measured 2026-12-29 on a loaded machine, change tracking on):
 
 | view | server | update bytes | event bytes | mount bytes | instructions/event | p50 µs |
 |---|---|---:|---:|---:|---:|---:|
-| counter | Rusp | 67 | 28 | 240 | 92k | 89 |
+| counter | Rusp | 67 | 28 | 240 | 84k | 80 |
 | counter | Phoenix LiveView | 93 | 85 | 300 | 378k | 202 |
-| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.76M | 472 |
+| rows (loop) | Rusp | 85 | 44 | 27,884 | 2.48M | 471 |
 | rows (loop) | Phoenix LiveView | 121 | 94 | 49,846 | 6.32M | 2,420 |
-| rows (stream) | Rusp | 123 | 44 | 35,919 | 112k | 86 |
+| rows (stream) | Rusp | 123 | 44 | 35,919 | 97k | 100 |
 | rows (stream) | Phoenix LiveView | 204 | 94 | 88,769 | 430k | 321 |
-| form | Rusp | 89 | 82 | 360 | 221k | 158 |
+| form | Rusp | 89 | 82 | 360 | 194k | 119 |
 | form | Phoenix LiveView | 318 | 166 | 479 | 613k | 497 |
+| dashboard (a counter beside the rows) | Rusp | 67 | 28 | 27,994 | 79k (2.41M without change tracking) | 88 |
+| noop (an event that changes nothing) | Rusp | 60 | 29 | 240 | 74k | 90 |
 
 A `Rusp::Live.broadcast` to 100 subscribed views costs each view 70 bytes
 down, none up and 36k server instructions (150 bytes down, 36 up and 112k
@@ -828,7 +1043,10 @@ asks for it.
 A loop re-renders all its items to find the ones that changed (one hash
 per item; an unchanged item costs no more); a stream renders only what
 was inserted, so an event that changes one row of a stream costs about
-what a counter's does.
+what a counter's does. The noop row is the floor of an event: 74k
+instructions with no render at all, 59% of its CPU time in the kernel's
+socket work (the read, the write and the event loop's wakeup); a
+counter's render adds about 4k.
 
 ## Mail
 

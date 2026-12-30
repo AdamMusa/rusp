@@ -1,0 +1,60 @@
+<section id="parity" rusp-connected="<%= Rusp::JS.add_class("is-connected", to: "#conn") %>" rusp-disconnected="<%= Rusp::JS.remove_class("is-connected", to: "#conn") %>">
+  <p id="conn">connection</p>
+  <p id="mnt" rusp-mounted="<%= Rusp::JS.add_class("mounted-ran") %>">mounted</p>
+  <p>a: <output id="a"><%= @a %></output> <output id="b"><%= @probe.seen(@b) %></output> report: <output id="report"><%= @report %></output></p>
+  <button id="touch-a" rusp-click="touch_a">a</button>
+  <button id="touch-b" rusp-click="touch_b">b</button>
+  <button id="report-btn" rusp-click="report">report</button>
+  <button id="patch" rusp-click="patch_all">patch</button>
+  <button id="server-js" rusp-click="server_js">server js</button>
+  <p id="srv">server</p>
+  <div id="sticky" class="base <%= @tick.even? ? "even" : "odd" %>" data-tick="<%= @tick %>">sticky</div>
+  <button id="add-class" rusp-click="<%= Rusp::JS.add_class("js-added", to: "#sticky") %>">add</button>
+  <button id="remove-class" rusp-click="<%= Rusp::JS.remove_class("base", to: "#sticky") %>">remove</button>
+  <button id="set-attr" rusp-click="<%= Rusp::JS.set_attribute("aria-expanded", "true", to: "#sticky") %>">set</button>
+  <div id="panel" style="display: none" class="panel-<%= @tick %>">panel</div>
+  <button id="show" rusp-click="<%= Rusp::JS.show(to: "#panel") %>">show</button>
+  <div id="ign" title="t<%= @tick %>">ignored</div>
+  <button id="ignore" rusp-click="<%= Rusp::JS.ignore_attributes("title", to: "#ign") %>">ignore</button>
+  <div id="tattr">toggled</div>
+  <button id="toggle-attr" rusp-click="<%= Rusp::JS.toggle_attribute("aria-pressed", "true", "false", to: "#tattr") %>">toggle attr</button>
+  <div id="tr" class="tr-<%= @tick %>">transition</div>
+  <button id="transition" rusp-click="<%= Rusp::JS.transition(["t-run", "t-start", "t-end"], to: "#tr", time: 400) %>">transition</button>
+  <button id="transition-nb" rusp-click="<%= Rusp::JS.transition(["t-run", "t-start", "t-end"], to: "#tr", time: 600, blocking: false) %>">transition, not blocking</button>
+  <div id="ld">loading target</div>
+  <button id="push-loading" rusp-click="<%= Rusp::JS.push("touch_a", loading: "#ld") %>">push</button>
+  <input id="f1"> <input id="f2"> <div id="ff"><span>x</span><input id="f3"></div>
+  <button id="push-focus" rusp-click="<%= Rusp::JS.push_focus(to: "#f1").focus(to: "#f2") %>">push focus</button>
+  <button id="pop-focus" rusp-click="<%= Rusp::JS.pop_focus %>">pop focus</button>
+  <button id="focus-first" rusp-click="<%= Rusp::JS.focus_first(to: "#ff") %>">focus first</button>
+  <div id="d">dispatch target</div>
+  <button id="dispatch" rusp-click="<%= Rusp::JS.dispatch("custom", to: "#d", detail: { "x" => 1 }) %>">dispatch</button>
+  <div id="cmds" data-open="<%= Rusp::JS.add_class("opened", to: "#ex") %>"></div><div id="ex">exec target</div>
+  <button id="exec" rusp-click="<%= Rusp::JS.exec("data-open", to: "#cmds") %>">exec</button>
+  <div id="cc">concat</div>
+  <button id="concat" rusp-click="<%= Rusp::JS.add_class("c1", to: "#cc").concat(Rusp::JS.add_class("c2", to: "#cc")) %>">concat</button>
+  <div class="card"><button id="closest" rusp-click="<%= Rusp::JS.add_class("hit", closest: ".card") %>">closest</button></div>
+  <div id="menu"><button id="inner" rusp-click="<%= Rusp::JS.add_class("hit", inner: "span") %>"><span>inner</span></button></div>
+  <% if @rm %><div id="rm" rusp-remove="<%= Rusp::JS.transition(["rm-run", "rm-start", "rm-end"], time: 400) %>">leaving</div><% end %>
+  <button id="drop-rm" rusp-click="drop_rm">drop</button>
+  <div id="hook" rusp-hook="Pinger"></div>
+  <ul id="enc">
+    <li data-js="<%= Rusp::JS.show(to: "#x", transition: ["a", "b", "c"], time: 100, display: "flex") %>"></li>
+    <li data-js="<%= Rusp::JS.hide(inner: ".y", transition: "fade", blocking: false) %>"></li>
+    <li data-js="<%= Rusp::JS.toggle(closest: ".z", transition_in: ["i", "i0", "i1"], transition_out: "o", display: "grid") %>"></li>
+    <li data-js="<%= Rusp::JS.add_class(["p", "q"], to: "#x", transition: ["r", "s", "t"], time: 50) %>"></li>
+    <li data-js="<%= Rusp::JS.remove_class("p q") %>"></li>
+    <li data-js="<%= Rusp::JS.toggle_class("on", to: "#x") %>"></li>
+    <li data-js="<%= Rusp::JS.transition("shake", to: "#x", time: 300) %>"></li>
+    <li data-js="<%= Rusp::JS.set_attribute(["aria-busy", "true"]) %>"></li>
+    <li data-js="<%= Rusp::JS.remove_attribute("disabled", to: "#x") %>"></li>
+    <li data-js="<%= Rusp::JS.toggle_attribute("open", "true") %>"></li>
+    <li data-js="<%= Rusp::JS.ignore_attributes(["open", "data-*"], to: "details") %>"></li>
+    <li data-js="<%= Rusp::JS.focus(to: "#x").focus_first(inner: "form").push_focus.pop_focus %>"></li>
+    <li data-js="<%= Rusp::JS.dispatch("click", to: "#x", bubbles: false, blocking: true) %>"></li>
+    <li data-js="<%= Rusp::JS.push("save", value: { "id" => 5 }, target: "#form", loading: ".spin", page_loading: true) %>"></li>
+    <li data-js="<%= Rusp::JS.exec("data-confirm", closest: ".modal") %>"></li>
+    <li data-js="<%= Rusp::JS.navigate("/a", replace: true).patch("/b") %>"></li>
+    <li data-js="<%= Rusp::JS.new %>"></li>
+  </ul>
+</section>

@@ -8,6 +8,11 @@
 #   rows-stream  the same as a stream: the event inserts the changed row again
 #   form     a form validated on each change (an error appears, then goes)
 #
+# Rusp alone: dashboard, a counter beside the 1,000 rows; each event adds
+# one to the counter (change tracking leaves the rows' loop unevaluated);
+# noop, an event of the counter that changes nothing (the round trip
+# without a render: socket, parse, dispatch, reply).
+#
 # Rusp alone (the rival app has no such view): a broadcast, BCAST views
 # subscribed to one topic (bench/live-rusp's /ticker); per view and
 # broadcast, the bytes down and up and the server's instructions.
@@ -43,7 +48,7 @@ ROUNDS = (ENV["ROUNDS"] || "3").to_i
 CONNS = (ENV["CONNS"] || "10000").to_i
 MOUNTS = (ENV["MOUNTS"] || "15").to_i
 BCAST = (ENV["BCAST"] || "100").to_i
-VIEWS = (ENV["VIEWS"] || "counter,rows,rows-stream,form").split(",")
+VIEWS = (ENV["VIEWS"] || "counter,rows,rows-stream,form,dashboard").split(",")
 PB = (ENV["PORT_BASE"] || "8940").to_i
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
 PIDSTAT = File.join(ROOT, "bench/bin/pidstat")
@@ -335,7 +340,7 @@ end
 # One view: join, then EVENTS events -> the cell's numbers.
 def cell(s, pid, view)
   klass = CLIENTS[s[:name]]
-  path = { "counter" => "/counter", "rows" => "/rows", "rows-stream" => "/rows-stream", "form" => "/form" }[view]
+  path = { "counter" => "/counter", "rows" => "/rows", "rows-stream" => "/rows-stream", "form" => "/form", "dashboard" => "/dashboard", "noop" => "/counter" }[view]
   page = klass.page(s[:port], path)
   # the join (mount over the socket): the median of MOUNTS fresh sockets,
   # after one to warm up
@@ -354,7 +359,8 @@ def cell(s, pid, view)
   # the form's name goes from valid to too short (the error appears)
   ev = lambda do |i|
     case view
-    when "counter" then c.event("inc")
+    when "counter", "dashboard" then c.event("inc")
+    when "noop" then c.event("noop")
     when "rows", "rows-stream" then c.event("bump", { "id" => (1 + (i * 7) % 1000).to_s })
     else c.event("validate", nil, form: { "product[name]" => i.even? ? "ab" : "abcd", "product[price]" => "" })
     end
@@ -457,6 +463,7 @@ ROUNDS.times do |r|
   order.each do |s|
     pid = start(s)
     VIEWS.each do |view|
+      next if %w[dashboard noop].include?(view) && s[:name] != "Rusp" # (the rival app has no such view)
       results[[s[:name], view]][:runs] << cell(s, pid, view)
     end
     results[[s[:name], "broadcast"]][:runs] << broadcast(s, pid) if BCAST > 0 && s[:name] == "Rusp"
