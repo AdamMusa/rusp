@@ -271,6 +271,24 @@ class LeanMasterTest < Minitest::Test
     flunk "the watchdog did not shed its libraries' memory (#{fp} KB of footprint)"
   end
 
+  # rusp build on macOS binds each import to the system library that
+  # exports it (cli/rusp.rb, libsystem_parts): dyld then finds it there
+  # instead of searching every library libSystem re-exports.
+  def test_macos_imports_are_bound_to_the_libraries_that_export_them
+    return skip("macOS only") unless RUBY_PLATFORM.include?("darwin")
+    from = `dyld_info -imports #{BIN}`.scan(/\(from (\S+)\)/).flatten
+    assert_operator from.size, :>, 100
+    assert_operator from.count("libsystem_c"), :>, 50, "libc's functions bound to libsystem_c"
+    assert_operator from.count("libSystem"), :<, 10, "few left to libSystem's search"
+    assert_equal "200", begin
+      port = BASE + 15
+      pid, = start(port)
+      get(port)[0]
+    ensure
+      stop(pid) if pid
+    end
+  end
+
   def test_solo_one_process_serves_and_stops
     port = BASE + 8
     pid, log = solo_start(port)

@@ -1188,7 +1188,7 @@ against 2.78.
 
 Where a solo start's instructions go (marks reading the process's own
 counters, one build): ~20 M before any initializer of the program (exec,
-dyld, libSystem: the same for any program spawned the same way), 0.37 M
+dyld, libSystem; most of it dyld binding the imports, below), 0.37 M
 of constructors, 0.93 M in Spinel's `main` before the program's first
 line, 0.25 M for rusp/support/environment, ~0.8 M for the rest of the
 framework's and the app's top-level code and routes, 0.25 M for
@@ -1212,6 +1212,27 @@ benchmark app (bench/crud-rusp), probe of 5 starts at load ~90: one process
 plus the watchdog, 3.08 MB idle and 37.2 M instructions to the first answer,
 against 4.27 MB and 50.4 M with the master (`RUSP_SOLO=0`, same binary);
 Rust (axum) 1.92 MB, 27.0 M.
+
+**Imports bound to the libraries that export them (macOS).** What a
+start spends before the program's first constructor is not the same for
+every program: a C program that imports nothing reaches its first
+constructor in 13.2 M instructions, and the same program importing
+hello's 234 functions from libSystem in 21.4-22.5 M. libSystem exports
+nothing itself; it re-exports ~40 libraries (libcache, libcommonCrypto,
+..., libsystem_c 14th, libsystem_kernel 32nd), and dyld finds each import
+bound to it by searching them in turn: ~50 k instructions an import (the
+22 of libcommonCrypto, 2nd in the list, cost nothing). Binary size, a
+large zero-fill region, 9,000 fixups, thread-locals and classic lazy
+binding (`-no_fixup_chains`: dyld binds at launch anyway) made no
+difference. Bound to the library that exports it (the SDK's
+usr/lib/system/*.tbd before libSystem on the link line), the same program
+starts in 12.85 M. `rusp build` does that on macOS (cli/rusp.rb,
+`libsystem_parts`, with `-dead_strip_dylibs`: hello keeps 10 of them):
+hello at its first constructor 23.4 M -> 15.3 M instructions, to its first
+answer 24.9-27.2 M -> 19.4-22.3 M (probe, load ~240). The binary is then
+bound to the libraries of the macOS it was built for: a later macOS that
+moved one of its functions to another system library would refuse to start
+it (rebuild, or `RUSP_DIRECT_BIND=0`).
 
 **The watchdog's shed (macOS arm64).** A bare process's ~1.1 MB of
 footprint is what the system's libraries set up before any constructor of
