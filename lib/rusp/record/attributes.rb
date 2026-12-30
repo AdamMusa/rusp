@@ -750,6 +750,44 @@ module Rusp
       r
     end
 
+    # User.authenticate_by(email_address: "...", password: "...") (or a
+    # permitted params): the record whose other attributes match and whose
+    # password is right, else nil. A digest is computed when no record
+    # matches too, so the time taken does not tell whether one exists.
+    def self.rusp_authenticate_by(a, attrs, kw)
+      cond = { "" => "" }
+      cond.clear
+      plain = ""
+      given = false
+      pairs = attrs.is_a?(Params) ? attrs.table : attrs
+      unless pairs.nil?
+        pairs.each do |k, v|
+          if k.to_s == a
+            plain = v.to_s
+            given = true
+          else
+            cond[k.to_s] = v.to_s
+          end
+        end
+      end
+      kw.each do |k, v|
+        if k.to_s == a
+          plain = v.to_s
+          given = true
+        else
+          cond[k.to_s] = v.to_s
+        end
+      end
+      raise ArgumentError, "One or more password arguments are required" unless given
+      raise ArgumentError, "One or more finder arguments are required" if cond.empty?
+      rec = plain.empty? ? nil : find_by(cond)
+      if rec.nil?
+        Rusp::BCrypt.create(plain.empty? ? "-" : plain)
+        return nil
+      end
+      rec.rusp_authenticate(a, plain) ? rec : nil
+    end
+
     # has_secure_password :password
     def rusp_set_secure_password(a, plain)
       p = plain.nil? ? nil : plain.to_s

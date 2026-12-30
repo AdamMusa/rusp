@@ -3291,6 +3291,7 @@ module RuspCLI
               out << "  def self.find_by_password_reset_token(t); find_by_token_for(\"password_reset\", t); end\n"
               out << "  def self.find_by_password_reset_token!(t); find_by_token_for!(\"password_reset\", t); end\n"
             end
+            out << "  def self.authenticate_by(attrs = nil, **kw); rusp_authenticate_by(\"password\", attrs, kw); end\n" unless own.include?("authenticate_by")
           end
         end
         if (m = line.match(/\A\s*(validates|validates!|validates_confirmation_of|validates_acceptance_of)\s+(.*)\z/))
