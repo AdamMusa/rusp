@@ -1283,13 +1283,15 @@ module Rusp
       ok
     end
 
-    # The preemption slice (RUSP_PREEMPT_MS, default 2; 0: off), where
+    # The preemption slice (RUSP_PREEMPT_MS, default 1; 0: off), where
     # the Spinel that built the program can preempt (rusp_co_preempt_built).
+    # (sup_run's "cpu hog 1%", good requests per second at load ~260:
+    # 0.5 ms 9.2k, 1 ms 9.1k, 2 ms 8.8k; Phoenix 5.8k, Rust 5.6k)
     #: () -> void
     def self.preempt_start
       return nil if Co.rusp_co_preempt_built != 1
       v = ENV["RUSP_PREEMPT_MS"].to_s
-      us = v.empty? ? 2000 : (v.to_f * 1000).to_i
+      us = v.empty? ? 1000 : (v.to_f * 1000).to_i
       Co.rusp_co_preempt_init(us < 0 ? 0 : us)
       nil
     end
