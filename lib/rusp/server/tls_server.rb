@@ -424,6 +424,22 @@ module Rusp
       return false if $rusp_tls_server
       rusp_ws_hand_off_plain(c, data)
     end
-    private :el_move, :ws_hand_off
+
+    # Nor is a TLS connection shared ("Shared connections" in server.rb):
+    # another worker holding a duplicate of its descriptor has no session
+    # for it, so it would read the records as plain bytes, answer them as a
+    # bad request and close the connection (on a crowded machine, where
+    # connections are shared by default, a client saw some of its requests
+    # fail this way).
+    alias_method :rusp_sh_join_plain, :sh_join
+    def sh_join
+      if $rusp_tls_server
+        @sh = false
+        @db_share = false
+        return
+      end
+      rusp_sh_join_plain
+    end
+    private :el_move, :ws_hand_off, :sh_join
   end
 end

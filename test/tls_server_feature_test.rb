@@ -6,6 +6,9 @@
 # - keep-alive, pipelined requests, a 300 KB response (partial writes) and
 #   a 200 KB request body (reads of many records);
 # - two workers (the master loads the certificate before forking);
+# - no TLS connection is shared with another worker (it has no session
+#   for it): with sharing forced on and a worker stopped, its connections
+#   wait for it and every request is answered once, by its owner;
 # - JSON request logs formatted in C (the app is built with
 #   RUSP_LOG_FORMAT=json too, rusp/support/log_json);
 # - refusals at boot (exit status 78): a missing certificate file, a key
@@ -56,6 +59,10 @@ APP = <<~RUBY
     def echo
       render plain: request.body.bytesize.to_s
     end
+
+    def pid
+      render plain: Rusp::Native.rusp_getpid.to_s
+    end
   end
 
   class TalkChannel < Rusp::Channel
@@ -90,6 +97,7 @@ APP = <<~RUBY
     root "pages#hello"
     get "/big", to: "pages#big"
     post "/echo", to: "pages#echo"
+    get "/pid", to: "pages#pid"
     cable "/cable"
   end
 
@@ -347,6 +355,45 @@ class TLSServerTest < Minitest::Test
       s.close
     end
     20.times { s = tls(port); assert_equal 200, get(s, "/")[0]; s.close }
+  end
+
+  # Shared connections (server.rb) would let another worker read a
+  # stopped worker's connection: without its TLS session it read records
+  # as plain bytes and closed the connection, and the client's requests
+  # failed. Sharing is forced on here (by default it starts on a crowded
+  # machine); the stopped worker's connections wait for it instead.
+  def test_tls_connections_are_never_shared
+    port = BASE + 7
+    pid, log = start(port, { "RUSP_WORKERS" => "3", "RUSP_ELASTIC_ACTIVE" => "3", "RUSP_SHARED_CONNECTIONS" => "1" })
+    sleep 0.5 # every worker has joined the board
+    conns = Array.new(18) { tls(port) }
+    owner = {}
+    t = Time.now + 2.5 # open long enough to be shared, and found by the sweep
+    while Time.now < t
+      conns.each_with_index do |s, i|
+        st, _, body = get(s, "/pid")
+        assert_equal 200, st
+        owner[i] = body.to_i
+      end
+      sleep 0.05
+    end
+    victim = owner.values.tally.max_by { |_, n| n }[0]
+    assert_includes `pgrep -P #{pid}`.split.map(&:to_i), victim
+    Process.kill("STOP", victim)
+    begin
+      conns.each { |s| s.write("GET /pid HTTP/1.1\r\nHost: localhost\r\n\r\n") }
+      sleep 1.0 # (time for the others to take the stopped worker's connections, had they been shared)
+    ensure
+      Process.kill("CONT", victim)
+    end
+    conns.each_with_index do |s, i|
+      st, _, body = Timeout.timeout(10) { read_response(s) }
+      assert_equal 200, st, "connection #{i}"
+      assert_equal owner[i], body.to_i, "connection #{i} is answered by the worker that accepted it"
+    end
+    conns.each_with_index { |s, i| assert_equal owner[i], get(s, "/pid")[2].to_i }
+    conns.each(&:close)
+    refute_match(/error|crash/i, File.read(log))
   end
 
   def test_plain_http_on_a_tls_port_is_refused
