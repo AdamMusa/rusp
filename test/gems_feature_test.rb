@@ -218,13 +218,13 @@ class GemsTest < Minitest::Test
     out, st = rusp(dir, "gems:check", "--fast")
     assert st.success?, out
     assert_match(/ok\s+railsy 0\.1\.0: vendor\/gems\/railsy-0\.1\.0 \(5 files scanned\)/, out)
-    assert_match "ok       railties (for railsy): provided by Rusp (its 8.1.0 API): Rails::Railtie / Rails::Engine", out
-    assert_match "ok       activesupport (for railsy): provided by Rusp (its 8.1.0 API): ActiveSupport::Concern", out
+    assert_match "ok       railties (for railsy): provided by Rusp (its 8.1.4 API): Rails::Railtie / Rails::Engine", out
+    assert_match "ok       activesupport (for railsy): provided by Rusp (its 8.1.4 API): ActiveSupport::Concern", out
     refute_match(/concurrent-ruby|zeitwerk|i18n|MISSING/, out)
     dir = app("tooold", "gem \"oldrails\"\n", %w[oldrails-0.1.0])
     out, st = rusp(dir, "gems:check", "--fast")
     refute st.success?
-    assert_match "CONFLICT  activesupport: oldrails needs < 7; Rusp provides its 8.1.0 API", out
+    assert_match "CONFLICT  activesupport: oldrails needs < 7; Rusp provides its 8.1.4 API", out
   end
 
   # The real build: the gem's `require "active_support"`, `require

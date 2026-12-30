@@ -39,7 +39,7 @@
 require_relative "../support/core_ext"
 
 module ActiveSupport
-  VERSION = "8.1.0"
+  VERSION = "8.1.4"
 
   def self.version
     VERSION

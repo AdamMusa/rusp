@@ -215,7 +215,7 @@ module RuspCLI
 
   # The version of that API Rusp answers a gemspec's requirement with
   # (`railties >= 7.0` is met; `< 7` is a conflict).
-  GEMS_RUSP_API_VERSION = "8.1.0"
+  GEMS_RUSP_API_VERSION = "8.1.4"
   # ...and of Zeitwerk's loader API.
   GEMS_RUSP_ZEITWERK_VERSION = "2.7.0"
   # ...and of Rack's.

@@ -1636,7 +1636,7 @@ framework. A dependency on one of `rails`, `railties`, `activesupport`,
 `actionpack`, `actionview`, `activemodel`, `activerecord`, `activejob`,
 `actionmailer`, `actioncable`, `activestorage`, `actiontext`,
 `actionmailbox` (or `zeitwerk`, below) resolves against Rusp's implementation of its API
-(version 8.1.0 for the gemspec's requirement: `>= 7.0` is met, `< 7` is
+(version 8.1.4 for the gemspec's requirement: `>= 7.0` is met, `< 7` is
 a conflict), its dependencies are not followed, and `rusp gems:check`
 lists it as `provided by Rusp`. The gem's requires then find
 `lib/rusp/provided` (a feature root of such a build only):
