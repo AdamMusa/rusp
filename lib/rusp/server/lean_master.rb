@@ -325,7 +325,7 @@ module Rusp
       }
       static char **lm_argv;
       /* solo (below): how the program ran before this exec, if it was a solo process (RUSP_LM_FROM) */
-      enum { SOLO_GROW = 1, SOLO_RELOAD = 2, SOLO_IDLE = 3, SOLO_CRASH = 4, SOLO_FRESH = 5, SOLO_LEAN = 6, SOLO_KILLED = 7 };
+      enum { SOLO_GROW = 1, SOLO_RELOAD = 2, SOLO_IDLE = 3, SOLO_CRASH = 4, SOLO_FRESH = 5, SOLO_LEAN = 6, SOLO_KILLED = 7, SOLO_JOBS = 8 };
       static int lm_from_mode, lm_from_sig;
       static int lm_idle_start; /* (the first child hands off and stops: the master starts alone) */
       /* It could not take this program (telemetry on, ...): run it again
@@ -742,7 +742,7 @@ module Rusp
           if (p > 0) { kill((pid_t)p, SIGTERM); n++; if (lm_n_old < 64) lm_old_pids[lm_n_old++] = (pid_t)p; }
         }
         char m[96];
-        if (lm_from_mode == SOLO_GROW) snprintf(m, sizeof m, "the solo process's connections drain in the old generation (pid %s)", list);
+        if (lm_from_mode == SOLO_GROW || lm_from_mode == SOLO_JOBS) snprintf(m, sizeof m, "the solo process's connections drain in the old generation (pid %s)", list);
         else snprintf(m, sizeof m, "reloaded; asked %" PRIdPTR " previous process(es) to drain", n);
         lm_log(1, m);
       }
@@ -763,7 +763,9 @@ module Rusp
            * a quiet spell (RUSP_WORKER0_IDLE_S): the master alone;
            * a crash (a fatal signal, an event loop that has not turned for
              RUSP_WORKER_STALL_MS, an exception out of the loop): the
-             program again under the master, in the same process.
+             program again under the master, in the same process;
+           * the first job queued by an app whose job runner starts lazily:
+             as more load, the master with the job runner from its start.
          The old generation's death is no one's business but the new
          program's (RUSP_OLD_PIDS: drained, then reaped). */
       #ifndef RUSP_SOLO_BUILD
@@ -826,6 +828,7 @@ module Rusp
         else if (mode == SOLO_CRASH) out[k++] = lm_solo_crash_var;
         else if (mode == SOLO_LEAN) out[k++] = "RUSP_LM_FROM=lean";
         else if (mode == SOLO_KILLED) out[k++] = "RUSP_LM_FROM=killed";
+        else if (mode == SOLO_JOBS) out[k++] = "RUSP_LM_FROM=jobs";
         /* (solo again: the watchdog goes on watching this process) */
         if ((mode == SOLO_RELOAD || mode == SOLO_FRESH) && lm_wd_fd >= 0) { snprintf(v, sizeof v, "RUSP_LM_WATCHDOG=%d", lm_wd_fd); out[k++] = strdup(v); }
         out[k] = NULL;
@@ -1432,6 +1435,7 @@ module Rusp
         lm_grown_at = rusp_now_ms();
         lm_publish();
         if (lm_from_mode == SOLO_GROW) lm_log(1, "solo: more load than one worker serves; the master takes over");
+        else if (lm_from_mode == SOLO_JOBS) lm_log(1, "solo: a job was queued; the master takes over with the job runner");
         else if (lm_from_mode == SOLO_CRASH) {
           if (lm_from_sig == SIGALRM) snprintf(m, sizeof m, "solo: the event loop stalled; serving under the master from now on");
           else if (lm_from_sig > 0) snprintf(m, sizeof m, "solo: the process crashed (signal %d); serving under the master from now on", lm_from_sig);
@@ -1553,6 +1557,7 @@ module Rusp
           else if (strncmp(v, "crash:", 6) == 0) { lm_from_mode = SOLO_CRASH; lm_from_sig = atoi(v + 6); }
           else if (strcmp(v, "lean") == 0) lm_from_mode = SOLO_LEAN;
           else if (strcmp(v, "killed") == 0) lm_from_mode = SOLO_KILLED;
+          else if (strcmp(v, "jobs") == 0) lm_from_mode = SOLO_JOBS;
           unsetenv("RUSP_LM_FROM");
         }
         lm_idle_start = lm_from_mode == SOLO_IDLE;
@@ -1703,6 +1708,7 @@ module Rusp
     SOLO_CRASH = 4
     SOLO_FRESH = 5
     SOLO_LEAN = 6
+    SOLO_JOBS = 8 # (7, SOLO_KILLED, is the C's alone: a killed solo process's watchdog)
 
     # The hand-off's numbers (the C enum above).
     K_WORKERS = 0
@@ -1827,32 +1833,43 @@ module Rusp
     # Solo (the C above): an app whose master has nothing to do yet is
     # served by the process it started in, which is its own supervisor
     # until the master's work begins. One that needs the master from the
-    # start (a database boot step of the tree's, a job runner, several
-    # workers at once, several loops, telemetry, extra listeners) runs
-    # again under it. A database app's setup (pending migrations, the job
-    # tables: what worker 0 does under the master) runs here, before the
-    # socket opens, and its WAL checkpoints on the loop's quiet ticks
-    # (Rusp.solo_tick). Does not return.
+    # start (a job runner at boot, several workers at once, several loops,
+    # telemetry, extra listeners) runs again under it. A database app's
+    # setup (pending migrations, the job tables: what worker 0 or the
+    # database step does under the master) runs here, before the socket
+    # opens, and its WAL checkpoints on the loop's quiet ticks
+    # (Rusp.solo_tick). An app whose job runner starts lazily (the
+    # framework's own jobs, nothing queued) stays solo until its first
+    # enqueue, which hands over to the master with the runner. Does not
+    # return.
     #: (Integer) -> void
     def lean_solo(n)
       cfg = @cfg
       on_demand = n > 1 && cfg.min_workers >= 0 && cfg.min_workers <= 1
       ok = cfg.threads == 1 && n >= 1 && n <= LeanMaster::MAX_WORKERS && (n == 1 || on_demand) && !$rusp_telemetry &&
-           $rusp_db_step == 0 && !Rusp.jobs_enabled? && $rusp_extra_lfds.empty? && !RUSP_WEBSOCKETS
+           ($rusp_db_step == 0 || Rusp.jobs_enabled?) && $rusp_extra_lfds.empty? && !RUSP_WEBSOCKETS
       unless ok
         e = LeanMaster.rusp_lm_solo_exec(LeanMaster::SOLO_LEAN)
         Rusp.log("solo: cannot run the program again under the master (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
         exit!(1)
       end
-      if $rusp_db_setup != 0
+      # (a job runner from the start -- the app's own job classes, runner
+      # hooks, one before a reload -- is the master's: it starts it)
+      lean_solo_runner if Rusp.jobs_enabled? && Rusp.jobs_runner_at_boot?
+      setup = $rusp_db_setup != 0 ? $rusp_db_setup : $rusp_db_step
+      if setup != 0
+        queued = false
         begin
-          Rusp.boot_database($rusp_db_setup == 1)
+          Rusp.boot_database(setup == 1)
+          queued = Rusp.jobs_waiting?
         rescue => e
           Rusp.log_error(e, "database setup")
           Rusp.log("database setup failed; not starting")
           exit!(1)
         end
         $rusp_db_setup = 0
+        $rusp_db_step = 0
+        lean_solo_runner if queued # (jobs queued already: the runner now)
       end
       open_listener
       $rusp_solo = true
@@ -1895,6 +1912,16 @@ module Rusp
       LeanMaster.rusp_lm_solo_wait_olds(cfg.shutdown_grace_ms + 1000) # (an old generation still draining)
       LeanMaster.rusp_lm_log(1, "shut down cleanly")
       exit!(0)
+    end
+
+    # The program again under the master, with the job runner from its
+    # start (RUSP_JOBS_RUNNER=1). Does not return.
+    def lean_solo_runner
+      Rusp.child_exiting
+      Rusp.jobs_before_exec(true)
+      e = LeanMaster.rusp_lm_solo_exec(LeanMaster::SOLO_LEAN)
+      Rusp.log("solo: cannot run the program again under the master (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
+      exit!(1)
     end
 
     # What #run does before it forks, and the hand-off of its results.

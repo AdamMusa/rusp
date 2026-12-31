@@ -1196,9 +1196,16 @@ framework's and the app's top-level code and routes, 0.25 M for
 listener, 0.12 M to the event loop, 0.4 M for the first request.
 
 **Solo for a database app.** `rusp build` marks a database app solo too
-(no WebSockets, no job classes, no tree of its own). Its setup -- the check
-for pending migrations, which worker 0 runs under the master -- runs in the
-process before its socket opens; with no master there is no checkpointer
+(no WebSockets, no tree of its own). Its setup -- the check for pending
+migrations and the job tables, which worker 0 or the database step runs
+under the master -- runs in the process before its socket opens; an app
+whose job runner starts lazily (the framework's own jobs, such as mail
+delivery; none queued) stays solo until its first enqueue: the job is in
+the database, the process flags itself (the wake an enqueue sends a parent
+master) and its next tick hands over to the master with the runner
+(`RUSP_JOBS_RUNNER=1`), its connections draining in the old generation as
+under load; one with job classes of its own, runner hooks or jobs queued
+at boot runs under the master from the start; with no master there is no checkpointer
 process, so the event loop runs a PASSIVE WAL checkpoint itself on a quiet
 tick (no connection, nothing served since the last tick), at most every
 `RUSP_DB_CHECKPOINT_MS`, and only when its connection wrote since the last

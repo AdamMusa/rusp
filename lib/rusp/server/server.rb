@@ -2142,6 +2142,19 @@ module Rusp
         solo_hand_over(now, LeanMaster::SOLO_RELOAD)
         return
       end
+      if Rusp.jobs_runner_requested? && !Rusp.stopping?
+        # The first job queued (already in the database, the queue): the
+        # master with the job runner from its start (RUSP_JOBS_RUNNER=1),
+        # this process's connections draining in the old generation.
+        Rusp.log("solo: a job was queued; the master takes over with the job runner") if @el_verbose
+        Rusp.jobs_before_exec(true)
+        solo_hand_over(now, LeanMaster::SOLO_JOBS)
+        if $rusp_solo # (it could not: still serving alone, the job waiting)
+          ENV.delete("RUSP_JOBS_RUNNER")
+          Rusp.jobs_listen
+        end
+        return
+      end
       return unless @accepting
       # Load as the elastic board counts it: the share of the wall clock not
       # spent waiting for events (permille).
