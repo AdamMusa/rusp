@@ -145,11 +145,12 @@ class LeanMasterTest < Minitest::Test
   # The boot runs with the collector's floor at 2 MB (no collection while
   # booting); the event loop's collections then leave RUSP_GC_HEADROOM_KB
   # (512 KB) past what survived, so a worker's heap is its live set plus
-  # about that, not plus 2 MB. The room is paced: a load that allocates
-  # fast enough to collect more often than every RUSP_GC_PACE_MS of CPU
-  # gets up to four times it. An operator's SPINEL_GC_THRESHOLD_KB is kept.
+  # about that, not plus 2 MB. The room is paced: a load whose collections
+  # take more than RUSP_GC_SHARE permille of the loop's CPU (a pipelined
+  # hello: cheap requests, fast garbage) gets up to four times it. An
+  # operator's SPINEL_GC_THRESHOLD_KB is kept.
   def test_the_loop_collects_with_its_own_paced_room_unless_the_operator_named_a_floor
-    cases = [[{ "RUSP_GC_PACE_MS" => "0" }, ->(t) { t < 1.5 }, "a fixed 512 KB room"],
+    cases = [[{ "RUSP_GC_SHARE" => "0" }, ->(t) { t < 1.5 }, "a fixed 512 KB room"],
              [{}, ->(t) { t >= 1.0 && t < 3.0 }, "paced up to 2 MB under a fast allocating load"],
              [{ "SPINEL_GC_THRESHOLD_KB" => "4096" }, ->(t) { t >= 4.0 }, "the operator's 4 MB"]]
     cases.each_with_index do |(env, ok, what), k|

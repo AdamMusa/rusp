@@ -1268,16 +1268,21 @@ collected seven times as often pays that seven times. (A Spinel
 proposal with a repro: a minor cycle walking only the global slots
 written since the last cycle; 3,000 constants cost 0.3-0.9 ms a cycle.)
 
-So the room is paced (`Native.rusp_gc_retune`): `RUSP_GC_HEADROOM_KB`
-(512), doubled while collections come closer than `RUSP_GC_PACE_MS` (20)
-of the process's CPU apart, up to four times it (2 MB, the old room),
-and halved once they are four times that apart; the event loop lowers
-the runtime's floor to it when it starts (the boot keeps 2 MB, so no
-process collects while booting; an operator's `SPINEL_GC_THRESHOLD_KB`
-is kept). A page or a query allocates little per microsecond of CPU and
-keeps the small room; the pipelined hello goes back to 2 MB: 122-126
-collections and 12.2k instructions a request against 141-142 and
-12.2-12.4k before. Every second cycle stays full
+So the room is paced (`Native.rusp_gc_collect`, a wrapper around the
+runtime's collector that reads the thread's CPU clock before and after
+each collection): `RUSP_GC_HEADROOM_KB` (512), doubled while the
+collections' own CPU is more than `RUSP_GC_SHARE` permille (15) of the
+loop's, up to four times it (2 MB, the old room), and halved once it is
+under a quarter of that; the event loop lowers the runtime's floor to
+it when it starts (the boot keeps 2 MB, so no process collects while
+booting; an operator's `SPINEL_GC_THRESHOLD_KB` is kept). A collection
+that waited for a core costs nothing on that clock, so the pace does not
+follow the machine's load. A page or a query keeps the small room; a
+pipelined hello gets 2 MB back. (A first version paced by the CPU
+between collections, 20 ms: a page collects every few milliseconds of
+CPU in 512 KB however cheap each collection is, so it went to 2 MB too,
+a trigger of 2.5-2.6 MB against 2.0 before, and the page app's peak
+rose to 72 MB against 61-65.) Every second cycle stays full
 (`SPINEL_GC_FULL_INTERVAL=2`): at 256 KB a full every 8th cycle peaked
 at 50 MB, the runtime's adaptive cadence at 65-113 MB (promoted
 in-flight garbage).
