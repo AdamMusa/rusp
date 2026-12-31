@@ -1204,10 +1204,13 @@ tick (no connection, nothing served since the last tick), at most every
 `RUSP_DB_CHECKPOINT_MS`, and only when its connection wrote since the last
 one (`DB.solo_checkpoint`); SQLite's own automatic checkpoint stays at its
 default for a solo process that is never quiet, which hands over to the
-master first. Each hand-over keeps the database safe: a run of the program
-again in the same process closes the connection first; the old generation
-of a hand-over under load is a fork, which holds none of its parent's file
-locks, so it forgets the inherited connection and opens its own. The CRUD
+master first. Each hand-over closes the connection first, as a master closes its own
+before it forks: SQLite keeps a file's shared-memory index mapped and its
+locks counted per process, a fork holds the mapping but none of the
+locks, and a connection the old generation opened on that state let the
+master's first worker reset the index under it (a SIGBUS in the old
+generation under load). The old generation and the master's workers then
+open connections of their own. The CRUD
 benchmark app (bench/crud-rusp), probe of 5 starts at load ~90: one process
 plus the watchdog, 3.08 MB idle and 37.2 M instructions to the first answer,
 against 4.27 MB and 50.4 M with the master (`RUSP_SOLO=0`, same binary);

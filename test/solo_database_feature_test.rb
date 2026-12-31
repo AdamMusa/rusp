@@ -109,16 +109,17 @@ class SoloDatabaseTest < Minitest::Test
     JSON.generate({ "article" => { "title" => title, "body" => "b", "author_id" => 1 } })
   end
 
-  def count(db, where = "")
+  # Articles in db (titled title when given).
+  def count(db, title = nil)
     d = SQLite3::Database.new(db, readonly: true)
-    n = d.execute("SELECT count(*) FROM articles #{where}").first.first
+    n = title ? d.execute("SELECT count(*) FROM articles WHERE title = ?", [title]).first.first : d.execute("SELECT count(*) FROM articles").first.first
     d.close
     n
   end
 
   def test_one_process_sets_the_database_up_serves_checkpoints_and_stops
     port = BASE
-    pid, log = start(port, "RUSP_SOLO_WATCHDOG" => "0")
+    pid, log = start(port, "RUSP_SOLO_WATCHDOG" => "0", "RUSP_WORKER0_IDLE_S" => "0") # (no quiet hand-over to the master alone)
     begin
       assert_equal [], kids(pid), "one process: no master, no database step, no checkpointer"
       st, _, body = call(port, "POST", "/articles", create_body("first"))
@@ -133,7 +134,7 @@ class SoloDatabaseTest < Minitest::Test
         until found
           sleep 0.3
           FileUtils.cp(@db, copy)
-          found = count(copy, "WHERE title = 'first'") == 1
+          found = count(copy, "first") == 1
           File.delete(copy)
         end
       end

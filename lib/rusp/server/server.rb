@@ -2192,6 +2192,12 @@ module Rusp
 
     #: (Integer, Integer) -> void
     def solo_hand_over(now, mode)
+      # (a database app's connection closed first, as a master closes its
+      # own before it forks: SQLite keeps a file's shared-memory index
+      # mapped and its locks counted per process, a fork holds the mapping
+      # but none of the locks, and a connection the fork opened on that
+      # state let the master's first worker reset the index under it)
+      Rusp.before_fork
       r = LeanMaster.rusp_lm_solo_handover(mode)
       if r != 0
         Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(-r)}); still serving alone")
@@ -2204,9 +2210,6 @@ module Rusp
       # part of on every system. A new one with this loop's connections;
       # the listener left to the program run again, and a drain.
       $rusp_solo = false
-      # (a database app: the connection is the parent's -- a fork holds none
-      # of its file locks --, forgotten here and opened again when needed)
-      Rusp.child_exiting
       # (the old one closed first: a fork has no kqueue of its parent's, so
       # the new one may get the same number, which a close after would end)
       Native.rusp_close(@pfd)
