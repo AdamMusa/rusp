@@ -1277,8 +1277,14 @@ under a quarter of that; the event loop lowers the runtime's floor to
 it when it starts (the boot keeps 2 MB, so no process collects while
 booting; an operator's `SPINEL_GC_THRESHOLD_KB` is kept). A collection
 that waited for a core costs nothing on that clock, so the pace does not
-follow the machine's load. A page or a query keeps the small room; a
-pipelined hello gets 2 MB back. (A first version paced by the CPU
+follow the machine's load. The pipelined hello gets 2 MB back (12,346
+instructions a request against 12,365, 143 collections against 142). So
+does the page app, mostly: its collections take more than 1.5% of its
+CPU in 512 KB, which the instruction counts above, 5-15% apart from
+round to round, could not show; page_run.rb's default pool peaked at
+74.4 / 77.0 MB against 78.7 / 78.2 (load 83-141). The 47-49 MB of a
+fixed 512 KB room wait for the Spinel change that makes a collection's
+fixed cost small. (A first version paced by the CPU
 between collections, 20 ms: a page collects every few milliseconds of
 CPU in 512 KB however cheap each collection is, so it went to 2 MB too,
 a trigger of 2.5-2.6 MB against 2.0 before, and the page app's peak
