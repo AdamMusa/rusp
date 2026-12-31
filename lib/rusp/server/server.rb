@@ -2175,7 +2175,11 @@ module Rusp
       # alone, nor at a busy share: the master would only start workers a
       # load one loop carries leaves idle (each a process's footprint);
       # past Elastic::SPREAD_AT connections, though, as the controller.
-      starved = run >= Elastic::STARVED && @conns.size > 0
+      # (Starved only when what it ran plus what it waited a core for fills
+      # the tick, as ElasticControl counts it: a loop with little to do on
+      # a crowded machine also waits for a core at each wake-up, and more
+      # processes would not serve it more.)
+      starved = run >= Elastic::STARVED && load + run >= Elastic::SATURATED && @conns.size > 0
       @solo_sat = load >= Elastic::SATURATED || starved ? @solo_sat + 1 : 0
       if $rusp_solo_workers > 1 && (@solo_sat >= 2 || @conns.size >= Elastic::SPREAD_AT)
         Rusp.log("solo: #{@conns.size} connections, load #{load}, runnable #{run}; the master takes over") if @el_verbose
