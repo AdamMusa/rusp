@@ -59,10 +59,18 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    * in tests, `Devise::Test::IntegrationHelpers` becomes `SignInHelpers`
      (`sign_in user`, `sign_out`, in `test/test_helper.rb`), and the users
      fixtures' `encrypted_password` becomes `password_digest`;
-   * Devise's gem, initializer, locale file and views, and controllers
-     that subclass Devise's, are left out. What Rusp's authentication does
-     not do (`:lockable`, `:timeoutable`, `:omniauthable`, the options of
-     `devise_for`, customized Devise views) is listed in the report.
+   * the app's own Devise pages (`app/views/devise/sessions/new`,
+     `registrations/new`, `passwords/new`, and the shared partials they
+     render) replace Rusp's, with Devise's names mapped (`resource` →
+     `@user`, `session_path(resource_name)` → `user_session_path`,
+     `devise_mapping.registerable?` → what the model has,
+     `minimum_password_length` → the initializer's setting; an `if`
+     on a module that is gone is dropped); a page that still names what
+     has no counterpart (omniauth providers) keeps Rusp's;
+   * Devise's gem, initializer, locale file and its other views, and
+     controllers that subclass Devise's, are left out. What Rusp's
+     authentication does not do (`:lockable`, `:timeoutable`,
+     `:omniauthable`, the options of `devise_for`) is listed in the report.
 2. **The app's own code and data are copied:** `app/` (models,
    controllers, views, helpers, jobs, mailers, channels, assets,
    javascript, components), `config/routes.rb`, `config/locales`,

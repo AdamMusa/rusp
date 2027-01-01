@@ -25,6 +25,7 @@
 #   parameterize, in?, symbolize_keys, 2.megabytes, Rails.application.key_generator
 # - rate_limit only: :show (a Symbol); a teardown block before a private section
 # - an enum whose values are Strings (%w[gold silver].index_by(&:itself))
+# - a class body that reads a class of a file that sorts after it
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -275,6 +276,9 @@ write("app/views/sessions/new.html.erb", <<~ERB)
   <%= form_with url: "/page", method: :get do |f| %><%= submit_tag "Search", class: "s" %><% end %>
   <%= link_to "Forgot password?", new_session_path %>
 ERB
+# a class body that reads a class of a file loaded after it (alphabetically)
+write("app/services/generators/a_table.rb", "module Generators\n  class ATable\n    ALL = { b: BItem }.freeze\n  end\nend\n")
+write("app/services/generators/b_item.rb", "module Generators\n  class BItem\n    NAME = \"b\"\n  end\nend\n")
 routes = File.read(File.join(APP, "config/routes.rb"))
 File.write(File.join(APP, "config/routes.rb"), routes.sub(/^(Rusp\.routes do\n|Rails\.application\.routes\.draw do\n)/) { "#{$1}  resource :session, only: %i[new create]\n  get \"page\" => \"pages#show\"\n  post \"contact\" => \"pages#contact\"\n  mount_avo at: \"/backoffice\"\n" })
 write("test/models/contact_test.rb", <<~RUBY)
@@ -302,6 +306,10 @@ write("test/models/contact_test.rb", <<~RUBY)
       f = SearchForm.new("a b")
       assert f.valid?
       assert_equal %w[a b], f.terms
+    end
+
+    test "a class body reads a class defined in a later file" do
+      assert_equal "b", Generators::ATable::ALL[:b]::NAME
     end
 
     test "an enum of Strings: %w[...].index_by(&:itself)" do

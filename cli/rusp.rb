@@ -4820,10 +4820,27 @@ module RuspCLI
         (defs[n] ||= gen_strings) << f
         (defs[n.split("::").last.to_s] ||= gen_strings) << f
       end
+      in_def = -1 # (the indentation of the def being skipped)
       lines.each do |l|
         m = l.match(/\A\s*class\s+[A-Z][\w:]*\s*<\s*(?:::)?([A-Z][\w:]*)/)
         m = l.match(/\A\s*(?:include|extend|prepend)\s+(?:::)?([A-Z][\w:]*)\s*(?:#.*)?\z/) if m.nil? # (a concern it mixes in)
         (sups[f] ||= gen_strings) << m[1].to_s unless m.nil?
+        # constants the class body reads as it loads (GENERATORS = { ruby:
+        # RubyGenerator }), not those inside methods: their files first
+        code = gen_strip_comment(l.chomp)
+        ind = code.length - code.lstrip.length
+        if in_def >= 0
+          in_def = -1 if ind == in_def && code.strip.match?(/\Aend\b/)
+          next
+        end
+        if code.strip.match?(/\Adef\s/)
+          in_def = ind unless code.match?(/\bend\s*\z/) || code.include?(" = ")
+          next
+        end
+        next if code.strip.match?(/\A(class|module)\s/)
+        code.gsub(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/, "\"\"").scan(/(?<![\w:])([A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*)/) do |c|
+          (sups[f] ||= gen_strings) << c[0].to_s
+        end
       end
     end
     placed = gen_strings
@@ -4838,8 +4855,7 @@ module RuspCLI
       end
       rest -= placed
       next if progress
-      placed.concat(rest) # (a cycle: as they were)
-      rest = gen_strings
+      placed << rest.shift.to_s # (a cycle: the first of them, then the rest in order again)
     end
     placed
   end

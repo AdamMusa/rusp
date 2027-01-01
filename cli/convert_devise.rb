@@ -133,6 +133,7 @@ module RuspCLI
     convert_devise_auth_files(dest, mods, cfg)
     convert_devise_app_code(dest)
     convert_devise_tests(dest)
+    convert_devise_views(dest, mods, cfg)
     convert_devise_leave_out(src, dest)
     (mods - DEVISE_COVERED).each do |m|
       $cv_devise_notes << "Devise's :#{m} (app/models/user.rb) has no counterpart in Rusp's authentication: it was dropped; add what it did by hand"
@@ -264,7 +265,10 @@ module RuspCLI
       when "sessions_controller.rb"
         t = t.gsub(/params\[:(email|password|remember_me)\]/) { "(params[:#{$1}] || params.fetch(:user, {})[:#{$1}])" }
         t = t.sub("redirect_to after_authentication_url, notice: \"Signed in.\"", "redirect_to after_sign_in_path_for(user), notice: \"Signed in successfully.\", status: :#{redirect}")
-        t = t.sub("@error = \"Try another email address or password.\"", "@error = \"Invalid Email or password.\"")
+        # (Devise's pages: a form for a User, the failure in the flash the layout shows)
+        t = t.sub("@error = \"Try another email address or password.\"",
+                  "@error = \"Invalid Email or password.\"\n      flash.now[:alert] = @error\n      @user = User.new(email: (params[:email] || params.fetch(:user, {})[:email]).to_s)")
+        t = t.sub(/def new\n(\s*)end/) { "def new\n#{$1}  @user = User.new\n#{$1}end" }
         t = t.sub("render :new, status: :unprocessable_entity", "render :new, status: :#{error}")
         # (signed out: to the root, as Devise's after_sign_out_path_for)
         t = t.sub("redirect_to \"/users/sign_in\", notice: \"Signed out.\", status: :see_other",
@@ -280,6 +284,7 @@ module RuspCLI
         t = t[0, last].to_s + DEVISE_HOOKS.gsub(/^(?=.)/, "  ") + t[last..].to_s unless last.nil? || t.include?("def after_sign_in_path_for")
       when "passwords_controller.rb"
         t = t.gsub(/params\[:email\]/) { "(params[:email] || params.fetch(:user, {})[:email])" }
+        t = t.sub(/def new\n(\s*)end/) { "def new\n#{$1}  @user = User.new\n#{$1}end" }
       end
       next if t == s
       File.write(f, t)
@@ -413,12 +418,124 @@ module RuspCLI
     end
   end
 
+  # The app's own Devise pages that have Rusp counterparts, over Rusp's.
+  DEVISE_VIEWS = [["sessions/new", "sessions/new"], ["registrations/new", "registrations/new"], ["passwords/new", "passwords/new"]]
+
+  # Devise's scoped path helpers -> the routes Rusp's authentication draws.
+  DEVISE_VIEW_PATHS = [["new_session_path", "new_user_session_path"], ["session_path", "user_session_path"],
+                       ["destroy_session_path", "destroy_user_session_path"], ["new_registration_path", "new_user_registration_path"],
+                       ["registration_path", "user_registration_path"], ["new_password_path", "new_user_password_path"],
+                       ["password_path", "user_password_path"], ["new_confirmation_path", "new_confirmation_path"]]
+
+  # The app's customized Devise views (app/views/devise) carried over Rusp's
+  # sign-in, sign-up and forgot-password pages, with Devise's names mapped:
+  # resource -> @user, resource_name -> :user, session_path(resource_name)
+  # -> user_session_path, devise_mapping.x? -> what the model has,
+  # minimum_password_length -> Devise's setting; its shared partials come
+  # along. A page that still names what has no counterpart (omniauth,
+  # resource_class) keeps Rusp's. The rest of app/views/devise is left out.
+  #: (String, Array[String], Hash[String, String]) -> void
+  def self.convert_devise_views(dest, mods, cfg)
+    root = File.join(dest, "app/views/devise")
+    return unless Dir.exist?(root)
+    kept = [""].first(0)
+    Dir.glob(File.join(root, "shared/_*.erb")).sort.each do |f|
+      t = convert_devise_view_text(File.read(f), mods, cfg)
+      kept << "shared/" + File.basename(f) unless t.nil?
+    end
+    moved = [""].first(0)
+    DEVISE_VIEWS.each do |v|
+      f = Dir.glob(File.join(root, v[0] + ".html.erb")).first
+      next if f.nil?
+      t = convert_devise_view_text(File.read(f), mods, cfg)
+      if t.nil?
+        $cv_devise_notes << "app/views/devise/#{v[0]}.html.erb names what Rusp's authentication has no counterpart for (omniauth, resource_class): " \
+                            "Rusp's page is used; carry the changes over by hand"
+        next
+      end
+      File.write(File.join(dest, "app/views", v[1] + ".html.erb"), t)
+      moved << v[0]
+      $cv_rewritten << ["app/views/#{v[1]}.html.erb", "the app's Devise page (app/views/devise/#{v[0]}), Devise's names mapped"]
+    end
+    # the shared partials the carried pages render stay where they render them
+    keep = moved.empty? ? [""].first(0) : kept
+    tmp = File.join(dest, "app/views/.devise-shared")
+    mkdir_p(tmp) unless keep.empty?
+    keep.each do |k|
+      File.write(File.join(tmp, File.basename(k)), convert_devise_view_text(File.read(File.join(root, k)), mods, cfg).to_s)
+    end
+    rest = Dir.glob(File.join(root, "**/*.erb")).map { |f| f.delete_prefix(root + "/") }.sort - moved.map { |m| m + ".html.erb" } - keep
+    convert_rm_rf(root)
+    unless keep.empty?
+      mkdir_p(File.join(root, "shared"))
+      keep.each { |k| File.rename(File.join(tmp, File.basename(k)), File.join(root, k)) }
+      convert_rm_rf(tmp)
+    end
+    rest.each { |r| $cv_left << ["app/views/devise/#{r}", "a Devise page Rusp's authentication has none of (or its own mail): Rusp's is used"] }
+    unless rest.empty?
+      $cv_devise_notes << "#{rest.size} of the app's Devise views have no Rusp page to carry them to (#{rest.first(4).join(", ")}#{rest.size > 4 ? ", ..." : ""}): " \
+                          "Rusp's pages and mail are used"
+    end
+  end
+
+  # A Devise view's text with Devise's names mapped, or nil when it names
+  # what has no counterpart.
+  #: (String, Array[String], Hash[String, String]) -> String?
+  def self.convert_devise_view_text(src, mods, cfg)
+    t = src.dup
+    DEVISE_VIEW_PATHS.each { |p| t = t.gsub(/\b#{p[0]}\(\s*resource_name\s*\)/, p[1]) }
+    t = t.gsub(/\bconfirmation_path\(\s*resource_name\s*\)/, "\"/confirmations\"")
+    # pages Rusp's authentication has none of, behind a devise_mapping test
+    # that is false now (lockable): never shown
+    t = t.gsub(/\b(?:new_unlock|unlock)_path\(\s*resource_name\s*\)/, "\"#\"")
+    t = t.gsub(/\bdevise_mapping\.(\w+)\?/) do
+      m = $1.to_s
+      on = m == "registerable" || m == "recoverable" || m == "rememberable" || m == "confirmable"
+      (mods.include?(m) && on).to_s
+    end
+    t = t.gsub(/@?minimum_password_length\b/, cfg["password_min"].to_s)
+    t = t.gsub(/\bDevise\.password_length\.min\b/, cfg["password_min"].to_s).gsub(/\bDevise\.password_length\.max\b/, "128")
+    t = convert_devise_drop_false(t)
+    t = t.gsub(/(?<![\w@.:])resource_name\b/, ":user")
+    t = t.gsub(/(?<![\w@.:])resource(?![\w:?!])/, "@user")
+    return nil if t.match?(/\b(resource_class|omniauth\w*|Devise\b|devise_mapping|resource_name|\w+_path\(\s*:user\s*[,)])/)
+    t
+  end
+
+  # `<% if false %> ... <% end %>` (and `if false && ...`): what a
+  # devise_mapping test that is false now guards (omniauth links) goes.
+  #: (String) -> String
+  def self.convert_devise_drop_false(src)
+    tags = src.to_enum(:scan, /<%-?(.*?)-?%>/m).map { Regexp.last_match }
+    i = 0
+    while i < tags.size
+      m = tags[i]
+      if m[1].to_s.strip.match?(/\Aif\s+false(\s*&&.*)?\z/)
+        depth = 0
+        j = i + 1
+        while j < tags.size
+          c = tags[j][1].to_s.strip
+          if c == "end"
+            break if depth == 0
+            depth -= 1
+          elsif c.match?(/\A(if|unless|case|while|until)\b/) || c.match?(/\bdo(\s*\|[^|]*\|)?\z/)
+            depth += 1
+          end
+          j += 1
+        end
+        return src if j >= tags.size
+        return convert_devise_drop_false(src[0, m.begin(0)].to_s + src[tags[j].end(0)..].to_s)
+      end
+      i += 1
+    end
+    src
+  end
+
   # Devise's own files: its views, initializer, locale, and controllers
   # that subclass its controllers.
   #: (String, String) -> void
   def self.convert_devise_leave_out(src, dest)
     gone = [""].first(0)
-    gone << "app/views/devise" if Dir.exist?(File.join(dest, "app/views/devise"))
     gone << "config/initializers/devise.rb" if File.exist?(File.join(dest, "config/initializers/devise.rb"))
     Dir.glob(File.join(dest, "config/locales/devise*.yml")).each { |f| gone << f.delete_prefix(dest + "/") }
     Dir.glob(File.join(dest, "app/controllers/**/*_controller.rb")).each do |f|
@@ -427,10 +544,7 @@ module RuspCLI
     gone.each do |rel|
       convert_rm_rf(File.join(dest, rel))
       $cv_left << [rel, "Devise's: Rusp's authentication took its place"]
-      if rel.start_with?("app/views/devise") && Dir.exist?(File.join(src, rel))
-        $cv_devise_notes << "the app's own Devise views (app/views/devise) were left out: Rusp's sign-in, sign-up and password pages " \
-                            "(app/views/sessions, registrations, passwords) are used; carry the changes over by hand"
-      elsif rel.start_with?("app/controllers/")
+      if rel.start_with?("app/controllers/")
         $cv_devise_notes << "#{rel} subclassed a Devise controller and was left out: carry what it changed over to Rusp's " \
                             "sessions, registrations or passwords controller"
       end

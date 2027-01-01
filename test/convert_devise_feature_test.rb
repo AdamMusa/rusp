@@ -14,8 +14,9 @@
 # - Devise's statuses (config.responder) and messages; the app's own
 #   after_sign_in_path_for (with stored_location_for)
 # - Devise::Test::IntegrationHelpers (sign_in users(:one), sign_out)
-# - Devise's gem, initializer, locale and views left out; :lockable and the
-#   options of devise_for in CONVERSION.md
+# - the app's own Devise sign-in page (and its shared partial) on Rusp's,
+#   Devise's names mapped; its other Devise pages, gem, initializer and
+#   locale left out; :lockable and the options of devise_for in CONVERSION.md
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -124,10 +125,27 @@ src("app/views/layouts/application.html.erb", <<~ERB)
     <%= link_to "Sign in", new_user_session_path, id: "sign-in" %>
     <%= link_to "Sign up", new_user_registration_path %>
   <% end %>
+  <p id="alert"><%= flash[:alert] %></p>
   <%= yield %>
   </body></html>
 ERB
-src("app/views/devise/sessions/new.html.erb", "<h2>Log in</h2>\n")
+src("app/views/devise/sessions/new.html.erb", <<~ERB)
+  <h2>Log in</h2>
+  <%= form_for(resource, as: resource_name, url: session_path(resource_name)) do |f| %>
+    <%= f.email_field :email, autofocus: true %>
+    <%= f.password_field :password %>
+    <% if devise_mapping.rememberable? %><%= f.check_box :remember_me %><% end %>
+    <%= f.submit "Log in" %>
+  <% end %>
+  <%= render "devise/shared/links" %>
+ERB
+src("app/views/devise/shared/_links.html.erb", <<~ERB)
+  <%- if devise_mapping.registerable? && controller_name != "registrations" %>
+    <%= link_to "Sign up", new_registration_path(resource_name), id: "links-sign-up" %>
+  <% end %>
+  <%- if devise_mapping.lockable? %><%= link_to "Unlock", new_unlock_path(resource_name) %><% end %>
+ERB
+src("app/views/devise/registrations/edit.html.erb", "<h2>Edit <%= resource_name.to_s.humanize %></h2>\n")
 src("db/migrate/20260101000000_devise_create_users.rb", <<~RUBY)
   class DeviseCreateUsers < ActiveRecord::Migration[8.1]
     def change
@@ -189,9 +207,20 @@ src("test/integration/memos_test.rb", <<~'RUBY')
       assert_response :redirect
     end
 
+    test "the app's own Devise sign-in page, on Rusp's sign-in" do
+      get new_user_session_path
+      assert_response :success
+      assert_select "h2", "Log in"
+      assert_select "form[action=?] input[name=?]", "/users/sign_in", "user[email]"
+      assert_select "input[name=?]", "user[remember_me]"
+      assert_select "a#links-sign-up[href=?]", "/users/sign_up"
+    end
+
     test "a Devise digest signs in with its password; a wrong one does not" do
       post user_session_path, params: { user: { email: "one@example.com", password: "nope" } }
       assert_response :unprocessable_entity
+      assert_select "p#alert", "Invalid Email or password."
+      assert_select "h2", "Log in"
       post user_session_path, params: { user: { email: "ONE@example.com", password: "password" } }
       assert_redirected_to "/memos" # (the app's after_sign_in_path_for)
       assert_response :see_other
@@ -243,20 +272,22 @@ class ConvertDeviseTest < Minitest::Test
     assert_includes read("test/test_helper.rb"), "include SignInHelpers"
     refute File.exist?(File.join(DEST, "config/initializers/devise.rb"))
     refute File.exist?(File.join(DEST, "config/locales/devise.en.yml"))
-    refute Dir.exist?(File.join(DEST, "app/views/devise"))
+    assert_includes read("app/views/sessions/new.html.erb"), "form_for(@user, as: :user, url: user_session_path)"
+    assert File.exist?(File.join(DEST, "app/views/devise/shared/_links.html.erb"))
+    refute File.exist?(File.join(DEST, "app/views/devise/registrations/edit.html.erb"))
     refute File.exist?(File.join(DEST, "test/integration/authentication_test.rb")), "Rusp's own authentication test"
     report = read("CONVERSION.md")
     assert_includes report, "The app signed users in with Devise"
     assert_includes report, "Devise's :lockable"
     assert_includes report, "path_names:"
-    assert_includes report, "app/views/devise"
+    assert_includes report, "app/views/devise/registrations/edit.html.erb"
   end
 
   def test_the_apps_tests_pass
     assert STATUS.success?, OUT
     out, st = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "test", chdir: DEST)
     assert st.success?, out
-    assert_match "4 runs", out
+    assert_match "5 runs", out
     assert_match " 0 failures, 0 errors, 0 skips", out
   end
 end
