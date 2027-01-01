@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.0.alpha6 (unreleased)
+
+### Gems from RubyGems, unmodified
+
+- **`gem "bcrypt"` works with no C-extension build.** Rusp provides bcrypt-ruby 3.1's API (`BCrypt::Password.create` / `.new`, `==`, `is_password?`, `cost`, `salt`, `version`, `checksum`; `BCrypt::Engine.hash_secret`, `generate_salt`, `valid_salt?`, `cost`; `BCrypt::Errors`) over its own bcrypt, so a gem that depends on bcrypt builds without a C compiler. Hashes go both ways: bcrypt-ruby 3.1.22 reads every hash Rusp makes, and Rusp reads bcrypt-ruby's (2a and 2b, costs 4 to 12, secrets over 72 bytes, the empty secret). One difference: `BCrypt::Password` holds the hash instead of being a `String` subclass, so `is_a?(String)` is false (it answers `to_s`, `==` and the String methods gems call on it).
+- **inertia_rails from RubyGems:** a `path:` gem that points at an installed gem's folder reads its gemspec from the installation, so its dependencies are followed. Single-file apps (`rusp build app.rb`) load the Rack middleware their gems register, as full apps do.
+- **More of the Rails API gems are written against is lowered at build time**, so the gem's code compiles as written:
+  - `mattr_accessor` / `mattr_reader` / `mattr_writer` / `cattr_*` (with `default:`, `instance_reader: false`, `instance_writer: false`) and `thread_mattr_accessor`;
+  - a routing macro a gem adds (`devise_for :users`): its routes become literal route calls with route helpers, from the model's module list and the call's options;
+  - a gem that is a Rails engine adds its `app/` folder (controllers, helpers, mailers, views) to the app's;
+  - middleware registered with a block (`config.app_middleware.use Warden::Manager do |config| ... end`) gets the block;
+  - a bare `ActionController::Metal` controller runs as a Rack endpoint (`Klass.action(:name)`);
+  - `Mod.send(:autoload, ...)`, `send("_#{kind}")` where every caller passes a literal, a string `class_eval` of a method's parameter, `CONST.keys` of a Hash literal, a superclass named by a module setting (`class X < Mod.parent_controller.constantize`), `require "x" if defined?(Const)`, `instance_variable_get/set` by a computed name, `source_location`, and `compare_by_identity` on class or symbol keys;
+  - provided: `Rails.autoloaders`, `ActionController::Base.helpers`, `ERB::Util.json_escape`, a database-less `while_preventing_writes`, the Inflector's `pluralize` / `singularize`; each is loaded only when a gem uses it.
+- **Fixed:** an engine's `app/` files are required by their own path (they were joined onto the app's folder and failed to load); a gem's `require` of a provided feature whose name has a digit (`active_support/i18n`) finds Rusp's API; `form_for(resource, url: path(x)) do |f|` with nested calls in its parentheses compiles.
+
 ## 0.1.0.alpha5.1 (2026-12-29)
 
 A hotfix for 0.1.0.alpha5: one fix, nothing else. It is a separate release instead of part of the next alpha because it restores a protection that 0.1.0.alpha5 lost, and apps in production should not wait for the next feature release to get it back.

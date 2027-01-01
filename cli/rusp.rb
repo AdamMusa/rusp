@@ -4753,7 +4753,7 @@ module RuspCLI
     admin_requires(m, lib) if uses_db
     offline_requires(m, lib, root, uses_db) # Rusp.offline, app/views/pwa (cli/offline.rb)
     tools_requires(m, lib, tools, tools_auth) # the job monitor, the mail inbox, Rusp::Authorization (cli/modules.rb)
-    ruby_files("app/middleware").each { |f| m << "require_relative #{File.join(root, f).dump}\n" } # Rusp.use (before config/app)
+    ruby_files("app/middleware").each { |f| m << "require_relative #{File.expand_path(f, root).dump}\n" } # Rusp.use (before config/app)
     # config/cable.yml, cache.yml, queue.yml as Rusp calls; config/application.rb
     # (its settings moved to the prelude: compile_environments) or config/app.rb;
     # then config/initializers/*.rb (cli/environments.rb)
@@ -4808,7 +4808,7 @@ module RuspCLI
           f = dest
         end
       end
-      m << "require_relative #{File.join(root, f).dump}\n"
+      m << "require_relative #{File.expand_path(f, root).dump}\n"
     end
     services_app(m, root, uses_db)
     rtn = rt_generate((app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort)
@@ -4829,7 +4829,7 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/view/tool_live").dump}\n" if $rusp_cli_tool_live == true
     unless db
       # app/controllers/rusp_<tool>_controller.rb: after the tool's own controller
-      ruby_files("app/controllers").select { |f| tool_controller_file?(f) }.each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
+      ruby_files("app/controllers").select { |f| tool_controller_file?(f) }.each { |f| m << "require_relative #{File.expand_path(f, root).dump}\n" }
       compile_channels
       m << "require_relative #{File.join(root, "build/channels").dump}\n"
     end
@@ -4855,7 +4855,7 @@ module RuspCLI
     m << "require_relative #{File.join(root, "build/assets").dump}\n"
     m << "require_relative #{File.join(root, "build/importmap").dump}\n"
     m << "require_relative #{File.join(root, "build/vite").dump}\n" if vite_used?
-    migrations.each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
+    migrations.each { |f| m << "require_relative #{File.expand_path(f, root).dump}\n" }
     if uses_db
       $rusp_cli_named_dbs.each do |nd|
         gen_rewrite_named_migrations(nd[0], nd[1]).each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
@@ -5425,7 +5425,7 @@ module RuspCLI
       m << "require_relative #{File.join(lib, "rusp/" + service_path(s)).dump}\n"
     end
     return unless uses_db
-    ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{File.join(Dir.pwd, f).dump}\n" }
+    ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{File.expand_path(f, Dir.pwd).dump}\n" }
   end
 
   # Build hook, after the controllers: listeners, notifications, policies,
@@ -5433,7 +5433,7 @@ module RuspCLI
   def self.services_app(m, root, uses_db)
     return unless uses_db
     (ruby_files("app/listeners") + ruby_files("app/notifications") + ruby_files("app/policies", "application_policy.rb")).each do |f|
-      m << "require_relative #{File.join(root, f).dump}\n"
+      m << "require_relative #{File.expand_path(f, root).dump}\n"
     end
     compile_policies(m)
     m << "require_relative #{File.join(root, "build/services").dump}\n"

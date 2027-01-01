@@ -1604,7 +1604,7 @@ module RuspCLI
       files = g.paths.empty? ? g.require_paths.flat_map { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")) } : g.paths
       files.each do |f|
         next unless File.file?(f)
-        File.read(f).scan(/(?:\A|[\s;(])require\s*\(?\s*["']([a-z_\/]+)["']/).each do |m|
+        File.read(f).scan(/(?:\A|[\s;(])require\s*\(?\s*["']([a-z0-9_\/]+)["']/).each do |m|
           feat = m[0].to_s
           top = gems_provided_top(feat)
           next if top.empty? || File.exist?(File.join(have, feat + ".rb"))
