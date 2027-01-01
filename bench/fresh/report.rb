@@ -140,6 +140,10 @@ File.open(OUT, "w") do |f|
   f.puts
   f.puts "Rows Rusp loses: #{losses.size} of #{rows.count { |r| !r[1].compact.empty? }}."
   f.puts
+  f.puts "## The servers"
+  f.puts
+  f.puts File.read(File.join(FRESH, "SERVERS.md")).sub(/\A# .*\n+/, "") if File.exist?(File.join(FRESH, "SERVERS.md"))
+  f.puts
   f.puts "## Rows by Rusp/C, worst first"
   f.puts
   f.puts "Bar: every other runtime beaten on every row, and Rusp within about 1.2x of C (memory rows within about 1.5x)."

@@ -6153,6 +6153,9 @@ module RuspCLI
     # is parked after RUSP_PREEMPT_MS and its worker serves the others
     # meanwhile. RUSP_PREEMPT=0 builds without them.
     argv << "--poll-hook" if parts["COROUTINES"] && ENV["RUSP_PREEMPT"] != "0" && spinel_poll_hook?
+    # RUSP_PROFILE_BUILD=1: Spinel's profiling build (-O2 -g, frame pointers,
+    # unstripped, <out>.symbols.json), for sample/Instruments/perf.
+    argv << "--profile" if ENV["RUSP_PROFILE_BUILD"] == "1"
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's
