@@ -188,7 +188,7 @@ class DevLoopTest < Minitest::Test
     assert_match ".rusp-devloop-test", get(href, "text/css").body
   end
 
-  # A template edit: build/views.rb alone, loaded by the running app.
+  # A template edit: tmp/rusp/views.rb alone, loaded by the running app.
   def test_h_a_template_edit_needs_no_restart
     view = File.join(APP, "app/views/blogs/index.html.erb")
     good = File.read(view)
@@ -330,7 +330,7 @@ class DevLoopTest < Minitest::Test
   end
 
   # The dashboard names the app by its folder (the interpreter runs
-  # build/main.rb) and shows no binary size: there is no binary.
+  # tmp/rusp/main.rb) and shows no binary size: there is no binary.
   def test_l_the_dashboard_names_the_app
     sh(RUSP, "admin:create", "dash@example.com", "--password", "dash-horse-9") # (the dashboard asks for an admin)
     cookies = {}

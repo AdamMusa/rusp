@@ -399,8 +399,8 @@ module RuspCLI
     out.each_line do |raw|
       m = raw.chomp.match(/\Aspinel: ([^:\s][^:]*\.rb):(\d+)(?::\d+)?: warning: (.*)\z/)
       next if m.nil?
-      file = refusal_file(m[1].to_s) # (cli/check.rb: build/ copies -> app/, Rusp's lib -> rusp/lib/)
-      next if file.start_with?("rusp/lib/") || file.start_with?("/") || file.start_with?("build/")
+      file = refusal_file(m[1].to_s) # (cli/check.rb: tmp/rusp/ copies -> app/, Rusp's lib -> rusp/lib/)
+      next if file.start_with?("rusp/lib/") || file.start_with?("/") || file.start_with?("#{gen_dir}/")
       rows << "#{file}:#{m[2]}: #{m[3].to_s.sub(/\Ainline RBS: /, "type comment: ")}"
     end
     return if rows.empty?

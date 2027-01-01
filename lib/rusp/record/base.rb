@@ -15,7 +15,7 @@
 # Columns come from the table itself. `rusp build` reads the
 # migrations and the models and generates real methods for attributes,
 # associations, scopes and enums (Spinel cannot define methods at run
-# time), in build/attributes.rb.
+# time), in tmp/rusp/attributes.rb.
 #
 # The pieces live in:
 #   record.rb              connection, transactions, Errors, Record (persistence, dirty tracking)

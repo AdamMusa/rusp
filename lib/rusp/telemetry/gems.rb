@@ -1,7 +1,7 @@
 # Rusp::GemTelemetry -- time spent in each gem's code, for telemetry.
 #
 # Loaded only by an app with gems whose build instruments them (cli/gems.rb
-# writes build/gem_telemetry.rb: plain Ruby wrappers, prepended on the
+# writes tmp/rusp/gem_telemetry.rb: plain Ruby wrappers, prepended on the
 # gem's classes, that call enter/leave around the gem's own method). Off,
 # a wrapper costs one global read; an app without gems, or a build without
 # telemetry, has no wrappers at all.
@@ -35,7 +35,7 @@ module Rusp
         START << 0
         SPANS << -1
       end
-      # after build/telemetry.rb's own events and metrics (their ids are fixed at build time)
+      # after tmp/rusp/telemetry.rb's own events and metrics (their ids are fixed at build time)
       Telemetry.on_enable { GemTelemetry.define_metric }
       nil
     end

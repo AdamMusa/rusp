@@ -764,9 +764,9 @@ module RuspCLI
       elsif out.empty? && (a == "-w" || a == "--skip-executor")
         nil
       elsif out.empty? && a == "-"
-        mkdir_p("build")
-        File.write("build/runner_stdin.rb", $stdin.read.to_s)
-        out << "build/runner_stdin.rb"
+        mkdir_p(gen_dir)
+        File.write("#{gen_dir}/runner_stdin.rb", $stdin.read.to_s)
+        out << "#{gen_dir}/runner_stdin.rb"
       else
         out << a
       end

@@ -207,7 +207,7 @@ class AdminFeatureTest < Minitest::Test
   end
 
   def test_generated_code_is_plain_dispatch
-    code = File.read(File.join(APP, "build/admin.rb"), encoding: "UTF-8")
+    code = File.read(File.join(APP, "tmp/rusp/admin.rb"), encoding: "UTF-8")
     assigns = code.split("class Product\n", 2)[1].to_s[/def rusp_admin_assign.*?\n  end\n/m]
     refute_nil assigns
     %w[name sku description category_id price stock status featured released_on lock_version].each do |c|

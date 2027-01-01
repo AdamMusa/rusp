@@ -25,7 +25,7 @@ module RuspCLI
   $rusp_cli_dev_changes = 0
   $rusp_cli_dev_texts = { "" => "" } # the app's Ruby files as the running app loaded them
   $rusp_cli_dev_texts.delete("")
-  $rusp_cli_dev_patched = [""].first(0) # files whose methods build/dev_patch.rb redefines
+  $rusp_cli_dev_patched = [""].first(0) # files whose methods tmp/rusp/dev_patch.rb redefines
   $rusp_cli_dev_views_failed = false # build.txt holds the views' error (`rusp build --views`), not the sources'
 
   # Folders whose classes a method edit can patch in place.
@@ -44,7 +44,7 @@ module RuspCLI
     $rusp_cli_dev_texts.clear
     $rusp_cli_dev_patched.clear
     Dir.glob("app/**/*.rb").each { |f| $rusp_cli_dev_texts[f] = File.read(f) }
-    p = File.join("build", "dev_patch.rb")
+    p = File.join(gen_dir, "dev_patch.rb")
     File.delete(p) if File.exist?(p)
   end
 
@@ -110,7 +110,7 @@ module RuspCLI
     names = b[1..].to_a.map { |x| x[3].to_s }
     a[1..].to_a.all? { |x| names.include?(x[3].to_s) }
   end
-  # build/dev_patch.rb: every method of the patched files, each in its
+  # tmp/rusp/dev_patch.rb: every method of the patched files, each in its
   # class or module, as the running app loads it.
   #: () -> void
   def self.dev_write_patch
@@ -124,8 +124,8 @@ module RuspCLI
         code << ("end\n" * nest.size)
       end
     end
-    File.write(File.join("build", "dev_patch.rb.tmp"), code)
-    File.rename(File.join("build", "dev_patch.rb.tmp"), File.join("build", "dev_patch.rb"))
+    File.write(File.join(gen_dir, "dev_patch.rb.tmp"), code)
+    File.rename(File.join(gen_dir, "dev_patch.rb.tmp"), File.join(gen_dir, "dev_patch.rb"))
   end
 
   #: (String) -> String
@@ -297,7 +297,7 @@ module RuspCLI
         $stdout.reopen(log, "w")
         $stderr.reopen($stdout)
         compile_views
-        compile_live(dashboard_compiled?("app", true)) if File.exist?("build/live.rb")
+        compile_live(dashboard_compiled?("app", true)) if File.exist?("#{gen_dir}/live.rb")
         code = 0
       rescue SystemExit => e
         code = e.status

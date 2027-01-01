@@ -222,7 +222,7 @@ comment runs to the end instead of being searched for again.
 as in Rails. Differences:
 
 * `rusp build` flattens the YAML into one table compiled into the binary
-  (`build/locales.rb`); YAML is never parsed at run time.
+  (`tmp/rusp/locales.rb`); YAML is never parsed at run time.
 * Plural rules: English-like, French and Portuguese, and Japanese,
   Chinese and Korean forms. A plural key resolves in the first locale that
   has it.
@@ -1067,7 +1067,7 @@ script), and then:
    Accept-Encoding`, an ETag per encoding). Files under `/vite/assets/`
    (Vite's hashed names) are served `Cache-Control: public,
    max-age=31536000, immutable`; `index.html` with `no-cache`;
-3. turns Vite's manifest into tables (`build/vite.rb`) for the helpers
+3. turns Vite's manifest into tables (`tmp/rusp/vite.rb`) for the helpers
    below, and its digest into Inertia's asset version.
 
 **vite-plugin-ruby's layout.** An app with `config/vite.json` beside a
@@ -1286,7 +1286,7 @@ scp bin/spa server:                    # nothing else to copy
 ## Under Spinel
 
 * Templates are methods (`__v_posts_index`, `__p_posts_post(__o, post, locals)`,
-  `__l_application`); `build/views.rb` also defines `rusp_view`,
+  `__l_application`); `tmp/rusp/views.rb` also defines `rusp_view`,
   `rusp_partial` and `rusp_layout` as `case` statements over template
   names, which the renderer, mailers and Turbo use.
 * Inside templates the compiler rewrites `render` to `view_render`,
@@ -1296,8 +1296,8 @@ scp bin/spa server:                    # nothing else to copy
   `content_tag`, `tag.x`, `f.fields_for`) receive the output buffer and
   capture their block from it.
 * Locale tables, the live-class registry, event dispatch, mailer entry
-  points and the preview registry are generated code (`build/locales.rb`,
-  `build/live.rb`, `build/mailers.rb`). The channel registry
-  (`build/channels.rb`, a `case` over class names) lists
+  points and the preview registry are generated code (`tmp/rusp/locales.rb`,
+  `tmp/rusp/live.rb`, `tmp/rusp/mailers.rb`). The channel registry
+  (`tmp/rusp/channels.rb`, a `case` over class names) lists
   `Rusp::LiveChannel` and `Turbo::StreamsChannel` only for apps that have
   live classes / use `turbo_stream_from` or `broadcast_*_to`.

@@ -19,7 +19,7 @@
 #
 # Spinel has no runtime reflection: `rusp test` reads the `def test_`
 # lines of test/**/*_test.rb and generates the code that instantiates
-# each class and calls each test method by name (build/test_main.rb).
+# each class and calls each test method by name (tmp/rusp/test_main.rb).
 module Rusp
   class AssertionFailed < StandardError; end
   class TestSkipped < StandardError; end

@@ -85,7 +85,7 @@ and provided by Rusp: the gem itself is not compiled (minitest 6's core
 compiles with Spinel but for one line Spinel refuses; its spec and mock
 files use run-time code generation).
 
-`rusp test` writes `build/test_main.rb` (the app as `rusp build` loads it,
+`rusp test` writes `tmp/rusp/test_main.rb` (the app as `rusp build` loads it,
 minus `Rusp.run`, plus `lib/rusp/testing/test_case.rb`, `test/test_helper.rb`, the
 test files and a generated list of tests) and runs it on Spinel's
 interpreter, Fluxpinel: nothing is compiled, so a run starts in seconds
@@ -128,7 +128,7 @@ Expected response to be :redirect, but was 422.
   method by name. A test method must be defined (by `def test_x` with no
   arguments) in the class that runs it: test methods inherited from a
   parent test class are not run for the subclass.
-* **file:line.** The copies of your test files that run (`build/test/...`,
+* **file:line.** The copies of your test files that run (`tmp/rusp/test/...`,
   same line numbers) have `$rusp_at = "file:line";` prefixed to each
   assertion and request line (a compiled program's backtrace would name
   only the frame that raised).
@@ -320,8 +320,15 @@ conventional layout and what `rusp new` does with it.
   toolchain of `rusp.lock`, then the build check: gems, config, code) and
   `rusp test` on every push. `rusp build`
   writes the compiled app to `bin/<app>` (git-ignored); an app named
-  `rusp`, `dev` or `setup` compiles to `build/<app>` instead, so it never
+  `rusp`, `dev` or `setup` compiles to `tmp/rusp/<app>` instead, so it never
   replaces a script.
+* **No build/ folder.** What the commands generate on the way (the app's
+  Ruby as the build writes it: `tmp/rusp/main.rb`, `db_main.rb`,
+  `views.rb`, the rewritten models and migrations, the stamps, the
+  development binary `tmp/rusp/<app>-dev`) lives in `tmp/rusp/`,
+  git-ignored with `tmp/` as in Rails; `rusp build`'s one visible output
+  is `bin/<app>`. An app made by an older Rusp keeps its `build/` folder
+  until `rusp check --fix` removes it (every other command ignores it).
 * **config/application.rb** replaces `config/app.rb` (an app that has
   `config/app.rb` keeps it; both are read). Its `Application` class body
   holds settings shared by every environment; `rusp build` moves those
@@ -748,7 +755,7 @@ each problem, errors in red with a hint; colour only on a terminal
 | generator options | `--skip-routes`, `--skip-migration` (`--no-migration`), `--skip-test` (`--no-test-framework`), `--skip-fixture`, `--skip-template-engine`, `--parent=Class` (no migration), `-f`/`--force`; existing files are otherwise never overwritten; `--pretend` prints one line and generates nothing |
 | `rusp generate admin [Model]` / `rusp destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
 | `rusp destroy KIND NAME` | removes what the generator wrote, and its route line |
-| `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
+| `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `tmp/rusp/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
 | `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
 | `rusp export DIR [--base /PATH]` | builds the app and writes it out as a static site (pages, `public/` files, `404.html`) for GitHub Pages or any file server; fails on a broken internal link, see [deploy.md](deploy.md#static-export-github-pages) |
 | `rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P FILE]]` | runs the app on Fluxpinel, reloading on save (nothing compiled; `bin/<app>` comes only from `rusp build`); with a Vite frontend, also Vite's dev server ([views-and-frontend.md](views-and-frontend.md#development-rusp-server)) |
@@ -853,13 +860,13 @@ fragments into Fluxpinel's cache, once: 18 s for `db:migrate` there, and
 21 s more for the first `runner` or `test` (the mailer's and the job
 queue's C). (Both columns measured while the machine ran other builds.)
 
-The db: tasks run `build/db_main.rb`: the models, their migrations
+The db: tasks run `tmp/rusp/db_main.rb`: the models, their migrations
 (Rusp's own included, such as the admin's audit table), the seeds and
 what they reach (the mailers, the job queue), without the web side
 (controllers, routes, the dispatch), the tools' screens, the import map
 or the development loop. It is written again only when something it is
 written from changed (the app's files, the settings, Rusp itself:
-`build/db_main.stamp` holds a digest of them), so a db: task after
+`tmp/rusp/db_main.stamp` holds a digest of them), so a db: task after
 another starts the interpreter at once; and the app's assets are read
 from their files on the interpreter rather than embedded as C, so editing
 a stylesheet gives Fluxpinel nothing to compile again (that recompile
@@ -886,7 +893,7 @@ generates, the gems and Spinel's packages are shown with `--verbose`.
 
 Without Fluxpinel these commands stop and say how to install it (`rusp
 check --fix`); they never compile the app instead. `rusp build --dev`
-still writes a development binary on request (`build/<app>-dev`, with
+still writes a development binary on request (`tmp/rusp/<app>-dev`, with
 Spinel's `--incremental`: unchanged C units come from a cache kept per
 Spinel binary under the Rusp cache, or `SPINEL_CACHE_DIR`;
 `RUSP_INCREMENTAL=0` turns that off). The gem probes' cached verdicts are
@@ -960,14 +967,14 @@ change writes the sources again and reloads the app (above). Around that:
   controller, helper, model, job, mailer or live view (the file's other
   lines unchanged, no method removed: the usual fix, like `Blog.ne` to
   `Blog.new`) is checked with `ruby -c` and written to
-  build/dev_patch.rb, each method in its class; each worker loads it
+  tmp/rusp/dev_patch.rb, each method in its class; each worker loads it
   before its next request (a worker forked later too) and before its live
   views render again, and the page refreshes. Anything else in a Ruby file
   (a new callback, an association, a new file, config/, the routes)
   reloads the whole app, and that reload starts from the files as they
   are.
 * **No restart for templates, stylesheets and scripts.** A template edit
-  writes build/views.rb (and build/live.rb, the live views' templates)
+  writes tmp/rusp/views.rb (and tmp/rusp/live.rb, the live views' templates)
   alone, in a fork of `rusp server` (`rusp build --views`, about 50 ms),
   and the running workers load them before their next request. A
   stylesheet under app/assets and a script under app/javascript or
@@ -1023,7 +1030,7 @@ binary Spinel compiles cannot do. Three designs were weighed:
 Rusp takes the third. `rusp console` writes the app's sources as
 `rusp server` does (`rusp build --sources`: preprocessed models, views,
 routes, the generated dispatch, well under a second), and starts
-Fluxpinel on them with IRB (`fluxpinel -r build/console.rb --irb`).
+Fluxpinel on them with IRB (`fluxpinel -r tmp/rusp/console.rb --irb`).
 Rusp's native calls (the vendored SQLite, compiled once as a shared
 library, the crypto, the JSON escaper) run in the interpreter as their C,
 so the console reads and writes the app's database through the same code
@@ -1152,7 +1159,7 @@ The checks, in this order; each runs even when an earlier one failed:
    the C compiler and the linker (Spinel has no analysis-only mode; its
    `--emit-types` also generates the code). Each refusal is
    `file:line: construct (why)`, in the app's own file (a model's line
-   refers to its `build/` copy when the build rewrote it). A refused gem
+   refers to its `tmp/rusp/` copy when the build rewrote it). A refused gem
    is left out of this step, so the app's own code is still checked.
 
 Warnings do not fail the check: a public method of an app class (not a
@@ -1466,13 +1473,13 @@ only, as `rusp server` prints them); the example apps give none.
   a second for the first diagnostics.
 * **On save, in the background**: Spinel's analysis of the whole program,
   as `rusp build` would compile it. The server copies the app into
-  build/lsp/<app>/ (rsync; build/, tmp/, log/, storage/ and node_modules
+  tmp/rusp/lsp/<app>/ (rsync; tmp/, log/, storage/ and node_modules
   left out), runs `rusp build --sources` there and then
-  `spinel build/main.rb --emit-types` (the analysis and its diagnostics,
+  `spinel tmp/rusp/main.rb --emit-types` (the analysis and its diagnostics,
   no C compiler, no binary), and maps what Spinel reports back to the app's
   files (the build's copies of models and controllers keep their lines;
   an error in a compiled template is placed at the name it quotes in the
-  template). It never touches the build/ a running `rusp server` uses. The
+  template). It never touches the tmp/rusp/ a running `rusp server` uses. The
   analysis starts 400 ms after the last save (`RUSP_LSP_DEBOUNCE_MS`); a
   save while it runs cancels it and starts over. A syntax error comes back
   within a second or two (Spinel stops at the parse); a whole-program
@@ -1706,7 +1713,7 @@ lists it as `provided by Rusp`. The gem's requires then find
 `require "rails"`, `"rails/railtie"`, `"active_support"`,
 `"action_controller"`, ...; any other feature of those libraries the gem
 requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
-`build/provided/` that requires the library's own. What is there:
+`tmp/rusp/provided/` that requires the library's own. What is there:
 
 | API | Provided as |
 |---|---|
@@ -1727,7 +1734,7 @@ binary is unchanged.
 **Resolved at build time from the gem's source.** Two shapes Spinel
 cannot compile as written (the class graph is fixed when the program is
 compiled) are lowered by `rusp build` into a copy of the gem's require
-paths, `build/gems_lowered/NAME-VERSION/`, line for line (refusals and
+paths, `tmp/rusp/gems_lowered/NAME-VERSION/`, line for line (refusals and
 backtraces keep the gem's line numbers; the gem's files are not changed):
 
 * a load hook's mixin of a module into a framework class
@@ -1881,7 +1888,7 @@ manifest and its files, plus a gemspec. There is one mechanism, not two:
 (`lib/`) are passed to Spinel as `-I` feature roots (`docs/require.md`
 in Spinel), so a `require "rainbow"` in the app resolves at compile time
 and the gem's Ruby is compiled with the app, type-inferred like the app's
-own code. The generated manifest (`build/main.rb`) requires the
+own code. The generated manifest (`tmp/rusp/main.rb`) requires the
 Gemfile's gems (not their dependencies, not `require: false` ones, not
 Spinel's own libraries) right after Rusp. The interpreter `rusp server`
 runs gets `$LOAD_PATH` lines instead. Rusp's own `lib/` still requires
@@ -2016,7 +2023,7 @@ counts and costs one extra build.
 build, or `enabled`, `dashboard` or `prometheus true` in
 config/telemetry.rb; `gems true|false` there, or
 `RUSP_GEM_TELEMETRY=1|0`, decides explicitly), `rusp build` writes
-`build/gem_telemetry.rb`: for each class of a gem or of an integration
+`tmp/rusp/gem_telemetry.rb`: for each class of a gem or of an integration
 the manifest loads, a module of wrappers prepended on it, timing its
 public methods (bare `super`, the same parameters: plain Ruby, no
 run-time metaprogramming); an integration counts as `rusp_NAME` (its

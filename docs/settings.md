@@ -256,7 +256,7 @@ marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` o
 |---|---|
 | `NO_COLOR` | set (to anything but an empty value): no colour ([no-color.org](https://no-color.org)) |
 | `RUSP_NO_COLOR` | the same, for `rusp` alone |
-| `RUSP_TRACE` | `1` (or `--trace` on the command): an app error that stops a command (`rusp db:migrate`, `runner`, `routes`, `test`, `console`) shows Ruby's full backtrace, through the generated files in build/, instead of the message, the app file and line, the code around it and a hint |
+| `RUSP_TRACE` | `1` (or `--trace` on the command): an app error that stops a command (`rusp db:migrate`, `runner`, `routes`, `test`, `console`) shows Ruby's full backtrace, through the generated files in tmp/rusp/, instead of the message, the app file and line, the code around it and a hint |
 
 ## Installing and upgrading
 

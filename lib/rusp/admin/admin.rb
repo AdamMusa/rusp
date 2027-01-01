@@ -23,13 +23,13 @@
 #
 # No reflection at run time. The class-body calls above are no-ops when
 # the program runs: `rusp build` reads them (and the schema and models)
-# and writes build/admin.rb, which holds the resources as data, a `case`
+# and writes tmp/rusp/admin.rb, which holds the resources as data, a `case`
 # per model for reading and writing fields by name, the scope / action
 # dispatch per resource, the admin controller and its routes.
 require_relative "audit_migration"
 
 module Rusp
-  # Hooks `rusp build` overrides per model (build/admin.rb). The defaults
+  # Hooks `rusp build` overrides per model (tmp/rusp/admin.rb). The defaults
   # answer for models that have no admin resource.
   class Record
     # The value of a column (or enum label) as text.
@@ -184,7 +184,7 @@ module Rusp
       LISTS << block
     end
 
-    # ---- registry (build/admin.rb registers every resource) --------------------------
+    # ---- registry (tmp/rusp/admin.rb registers every resource) --------------------------
 
     def self.register(res)
       RESOURCES << res
@@ -697,7 +697,7 @@ module Rusp
         true
       end
 
-      # ---- generated per resource (build/admin.rb) ----
+      # ---- generated per resource (tmp/rusp/admin.rb) ----
       def rusp_relation
         raise Error, "#{self.class.name}: run rusp build"
       end

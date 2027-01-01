@@ -10,10 +10,10 @@
 # when a line mounts it (the mailbox only in development builds), so an
 # app that deletes a line builds the binary it would have had without the
 # tool. Each mount line becomes `X.rusp_mount(self, "/path")` in
-# build/routes.rb (the routes block's router is `self`); a tool left out
+# tmp/rusp/routes.rb (the routes block's router is `self`); a tool left out
 # of this build becomes `nil`, so the line numbers stay the same.
 #
-# build/modules.rb holds what knows the app: the mounted tools'
+# tmp/rusp/modules.rb holds what knows the app: the mounted tools'
 # controllers (RuspDashboardController, RuspJobsController,
 # RuspMailboxController, each a subclass of ApplicationController with
 # the default access rule: a signed-in admin), the parts of
@@ -21,7 +21,7 @@
 # An app file app/controllers/rusp_<tool>_controller.rb replaces the
 # generated controller.
 $rusp_auth_quiet = false        # gen_authentication and gen_admin without their closing notes (rusp new)
-$rusp_cli_admin_create = false  # build/modules.rb defines Rusp::Admin.dispatch_command
+$rusp_cli_admin_create = false  # tmp/rusp/modules.rb defines Rusp::Admin.dispatch_command
 
 module RuspCLI
   # [constant in config/routes.rb, tool]
@@ -88,7 +88,7 @@ module RuspCLI
       Dir.glob("app/views/**/*.erb").any? { |f| File.read(f).match?(/\bhas_permission\?|\ballowed_to\?/) }
   end
 
-  # build/routes.rb: config/routes.rb with each mount line compiled;
+  # tmp/rusp/routes.rb: config/routes.rb with each mount line compiled;
   # answers the file the manifest loads.
   #: (String, Array[String]) -> String
   def self.compile_routes(root, tools)
@@ -113,8 +113,8 @@ module RuspCLI
       end
       out << "\n" unless i == src.split("\n", -1).size - 1
     end
-    File.write("build/routes.rb", out)
-    File.join(root, "build/routes")
+    File.write("#{gen_dir}/routes.rb", out)
+    File.join(root, "#{gen_dir}/routes")
   end
 
   # The health check (GET /up) of an app that mounts its tools is the
@@ -288,11 +288,11 @@ module RuspCLI
     best.empty? ? "UserMailer.welcome(user).deliver_later   # after: rusp generate mailer User welcome" : best
   end
 
-  # build/modules.rb (written only when something in it is used; removed
-  # otherwise, so no trace of a removed tool stays in build/).
+  # tmp/rusp/modules.rb (written only when something in it is used; removed
+  # otherwise, so no trace of a removed tool stays in tmp/rusp/).
   #: (Array[String], bool, bool) -> bool
   def self.compile_modules(tools, auth, uses_db)
-    path = "build/modules.rb"
+    path = "#{gen_dir}/modules.rb"
     $rusp_cli_admin_create = false
     parent = File.exist?("app/controllers/application_controller.rb") ? "ApplicationController" : "Rusp::Controller"
     info = tools_auth_info
@@ -425,7 +425,7 @@ module RuspCLI
   end
 
   # The admin's routes come from the mount line (Rusp::Admin.rusp_mount),
-  # not from build/admin.rb.
+  # not from tmp/rusp/admin.rb.
   def self.admin_routes_from_mount?
     tool_mounted?("admin")
   end

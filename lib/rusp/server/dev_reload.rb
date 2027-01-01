@@ -2,13 +2,13 @@
 # the interpreter (Fluxpinel) only: `rusp build` loads this file into the
 # sources `rusp server` runs, never into a compiled build.
 #
-# * A template edit: `rusp server` writes build/views.rb alone (`rusp build
-#   --views`, and build/live.rb with the live views' templates); each
+# * A template edit: `rusp server` writes tmp/rusp/views.rb alone (`rusp build
+#   --views`, and tmp/rusp/live.rb with the live views' templates); each
 #   worker loads them again before its next request, or before its live
 #   views render again (the view methods are redefined in place).
 # * A method edit in a controller, helper, model, job or mailer (the file's
 #   shape unchanged, no method removed): `rusp server` writes the files'
-#   methods to build/dev_patch.rb, each in its class; each worker loads it
+#   methods to tmp/rusp/dev_patch.rb, each in its class; each worker loads it
 #   before its next request, and a worker forked later loads it too.
 # * A stylesheet edit: stylesheets under app/assets are served from the
 #   disk (any digest in the URL), so nothing is rebuilt; the page swaps them.
@@ -18,10 +18,10 @@
 #   again.
 module Rusp
   module DevReload
-    VIEWS = File.join(Dir.pwd, "build/views.rb")
+    VIEWS = File.join(Dir.pwd, "tmp/rusp/views.rb")
     $rusp_dev_views_mtime = File.exist?(VIEWS) ? File.mtime(VIEWS).to_f : 0.0
 
-    # Loads build/views.rb again when `rusp server` wrote it since.
+    # Loads tmp/rusp/views.rb again when `rusp server` wrote it since.
     #: () -> void
     def self.views
       return unless File.exist?(VIEWS)
@@ -35,10 +35,10 @@ module Rusp
       end
     end
 
-    LIVE = File.join(Dir.pwd, "build/live.rb")
+    LIVE = File.join(Dir.pwd, "tmp/rusp/live.rb")
     $rusp_dev_live_mtime = File.exist?(LIVE) ? File.mtime(LIVE).to_f : 0.0
 
-    # Loads build/live.rb (the live views' templates, statics and dispatch)
+    # Loads tmp/rusp/live.rb (the live views' templates, statics and dispatch)
     # again when `rusp server` wrote it since.
     #: () -> void
     def self.live
@@ -53,10 +53,10 @@ module Rusp
       end
     end
 
-    PATCH = File.join(Dir.pwd, "build/dev_patch.rb")
+    PATCH = File.join(Dir.pwd, "tmp/rusp/dev_patch.rb")
     $rusp_dev_patch_mtime = File.exist?(PATCH) ? File.mtime(PATCH).to_f : 0.0
 
-    # Loads build/dev_patch.rb (the methods edited since the app booted:
+    # Loads tmp/rusp/dev_patch.rb (the methods edited since the app booted:
     # `rusp server` writes it) when it changed; a method that doesn't load
     # leaves the previous ones and shows its error on the page.
     #: () -> void

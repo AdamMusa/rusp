@@ -44,7 +44,7 @@ and Bun's 504k/540k/1.08M; 625k to 10,000 subscribers against Bun's
 Nothing on the WebSocket path is looked up by name at run time.
 
 * **Channel registry.** `rusp build` reads `app/channels` and writes
-  `build/channels.rb`: one `Rusp.channels` call whose block is a `case`
+  `tmp/rusp/channels.rb`: one `Rusp.channels` call whose block is a `case`
   over the class names (`when "ChatChannel" then ChatChannel.new`).
   `Rusp::LiveChannel` and `Turbo::StreamsChannel` are listed only when
   the app has live components or uses Turbo streams. An unknown name

@@ -16,14 +16,14 @@ Spinel compiles the whole program ahead of time and has no `eval`,
 `define_method` or `instance_exec` of arbitrary blocks, so `rusp build`
 does the model DSL's metaprogramming at build time, as plain Ruby:
 
-* it copies `app/models` to `build/models`, replacing every block or
+* it copies `app/models` to `tmp/rusp/models`, replacing every block or
   lambda the model DSL would otherwise run with `instance_exec` (`before_save { ... }`,
   `if: -> { ... }`, `has_many :comments, -> { order(:id) }`,
   `default_scope { ... }`, `validates_each ... do`, `normalizes ..., with:`,
   `generates_token_for ... do`, `attribute ..., default: -> { ... }`,
   `reject_if:`, uniqueness `conditions:`) with a `Rusp::FnRef` naming a
   method it generates (line numbers stay the same);
-* it reads `db/migrate` and `app/models` and writes `build/attributes.rb`:
+* it reads `db/migrate` and `app/models` and writes `tmp/rusp/attributes.rb`:
   attribute readers/writers/predicates and dirty helpers
   (`title_changed?`, `title_was`, `saved_change_to_title?`,
   `title_before_type_cast`, ...), association readers, writers and
@@ -35,7 +35,7 @@ does the model DSL's metaprogramming at build time, as plain Ruby:
   `select("... AS alias")`, `case` dispatches for callbacks, conditions
   and virtual writers, and the model registry
   (`Rusp::MODEL_CLASSES["Post"] = Post`);
-* it rewrites `ActiveRecord::Migration` classes (a version tag such as `[8.0]` is accepted and ignored) into `build/migrate`
+* it rewrites `ActiveRecord::Migration` classes (a version tag such as `[8.0]` is accepted and ignored) into `tmp/rusp/migrate`
   (registered with the version from the file name) and compiles
   `db/schema.rb` in, for `db:schema:load`;
 * it refuses runtime metaprogramming in app code (`send` with a computed
@@ -96,7 +96,7 @@ DATABASE_URL=mysql2://user:pass@127.0.0.1:3306/myapp
 DATABASE_URL=mysql2://user:pass@localhost/myapp?socket=/tmp/mysql.sock
 ```
 
-`rusp build` compiles database.yml into the app (`build/database.rb`;
+`rusp build` compiles database.yml into the app (`tmp/rusp/database.rb`;
 the YAML is not read at run time). ERB is limited to
 `<%= ENV["X"] %>`, `<%= ENV.fetch("X", "default") %>` and
 `<%= ENV.fetch("X") { "default" } %>`, looked up when the app starts;
@@ -721,7 +721,7 @@ Compiled as tables of the program's names (in `app/`; `lib/` is required
 as written, where they stay refused):
 
 * **`constantize`, `safe_constantize`, `Object.const_get(string)`**: a
-  `case` over the app's classes and modules (build/runtime_names.rb); an
+  `case` over the app's classes and modules (tmp/rusp/runtime_names.rb); an
   unknown name raises NameError (`safe_constantize`: nil).
 * **`send`/`public_send`/`__send__` with a computed name**: each call
   site gets its own `case` over the methods its receiver's class has

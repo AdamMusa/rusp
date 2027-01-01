@@ -2,8 +2,8 @@
 # `rusp build` would compile), `rusp lint` over saved files and `rusp check`
 # for the Gemfile. Each step is a child process; a new save cancels the
 # running one and starts over after the debounce. Spinel runs on a copy of
-# the app (build/lsp/<app>/), so it never touches the build/ a running
-# `rusp server` uses.
+# the app (tmp/rusp/lsp/<app>/), so it never touches the tmp/rusp/ a
+# running `rusp server` uses.
 module RuspLsp
   class Analysis
     attr_reader :diags #: Hash[String, Array[Diag]]
@@ -20,7 +20,7 @@ module RuspLsp
       @cli = rusp_cli
       @spinel = spinel
       @rusp_home = rusp_home
-      @shadow = File.join(root, "build/lsp", File.basename(root))
+      @shadow = File.join(root, "tmp/rusp/lsp", File.basename(root))
       # the same folders by their real paths: Spinel names files as the
       # build's require_relative lines do, from the real working directory
       # (/private/var/... for /var/... on macOS)
@@ -196,7 +196,7 @@ module RuspLsp
 
     #: (String) -> bool
     def start(step)
-      Dir.mkdir(File.join(@root, "build")) unless Dir.exist?(File.join(@root, "build"))
+      ["tmp", "tmp/rusp"].each { |d| Dir.mkdir(File.join(@root, d)) unless Dir.exist?(File.join(@root, d)) }
       Dir.mkdir(File.dirname(@shadow)) unless Dir.exist?(File.dirname(@shadow))
       Dir.mkdir(@shadow) unless Dir.exist?(@shadow)
       @shadow_real = real(@shadow)
@@ -215,10 +215,10 @@ module RuspLsp
       when "build"
         @pid = Process.spawn({ "RUSP_ENV" => "development" }, @cli, "build", "--sources", chdir: @shadow, out: log, err: [:child, :out])
       when "spinel"
-        main = File.join(@shadow, "build/main.rb")
+        main = File.join(@shadow, "tmp/rusp/main.rb")
         return false unless File.exist?(main)
-        File.delete(File.join(@shadow, "build/main.types.json")) if File.exist?(File.join(@shadow, "build/main.types.json"))
-        argv = [@spinel, "build/main.rb", "--emit-types", "-o", "build/main.types.json"]
+        File.delete(File.join(@shadow, "tmp/rusp/main.types.json")) if File.exist?(File.join(@shadow, "tmp/rusp/main.types.json"))
+        argv = [@spinel, "tmp/rusp/main.rb", "--emit-types", "-o", "tmp/rusp/main.types.json"]
         argv << "-I" << "lib" if Dir.exist?(File.join(@shadow, "lib"))
         @pid = Process.spawn(*argv, chdir: @shadow, out: log, err: [:child, :out])
       when "lint"
@@ -304,20 +304,20 @@ module RuspLsp
         end
       end
       return "" if p.start_with?("/")
-      if p.start_with?("build/") && !p.start_with?("build/main.rb") && p != "build/views.rb"
-        orig = "app/" + p.delete_prefix("build/")
+      if p.start_with?("tmp/rusp/") && !p.start_with?("tmp/rusp/main.rb") && p != "tmp/rusp/views.rb"
+        orig = "app/" + p.delete_prefix("tmp/rusp/")
         return File.exist?(File.join(@root, orig)) ? orig : ""
       end
-      return p if p == "build/views.rb"
+      return p if p == "tmp/rusp/views.rb"
       File.exist?(File.join(@root, p)) ? p : ""
     end
 
-    # build/views.rb line -> [template file, method name], from the
+    # tmp/rusp/views.rb line -> [template file, method name], from the
     # compiled methods (def __v_posts_index...) and the app's templates.
     #: (Integer) -> Array[String]
     def view_at(line)
       out = Text.strs
-      vf = File.join(@shadow, "build/views.rb")
+      vf = File.join(@shadow, "tmp/rusp/views.rb")
       return out unless File.exist?(vf)
       lines = Text.lines(File.read(vf))
       i = line - 1
@@ -353,7 +353,7 @@ module RuspLsp
       c = col
       el = end_line - 1
       ec = end_col
-      if rel == "build/views.rb"
+      if rel == "tmp/rusp/views.rb"
         return if code == "spinel/widened" # the compiled method's own slots, not the template's code
         v = view_at(line)
         return if v.empty?
@@ -429,7 +429,7 @@ module RuspLsp
     # app file are parsed (the framework's positions are skipped unread).
     #: (AppIndex) -> void
     def apply_types(index)
-      path = File.join(@shadow, "build/main.types.json")
+      path = File.join(@shadow, "tmp/rusp/main.types.json")
       return unless File.exist?(path)
       section = ""
       File.foreach(path) do |raw|
@@ -462,7 +462,7 @@ module RuspLsp
           next
         end
         rel = app_file(file)
-        next if rel.empty? || rel == "build/views.rb"
+        next if rel.empty? || rel == "tmp/rusp/views.rb"
         te = TypeEntry.new(h["line"].to_i - 1, h["col"].to_i, h["end_line"].to_i - 1, h["end_col"].to_i)
         te.name = h["name"].to_s
         te.kind = h["kind"].to_s

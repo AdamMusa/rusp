@@ -13,7 +13,7 @@
 require_relative "escape"
 
 module Rusp
-  # The build's digest of app/ (build/views.rb sets it): in fragment keys.
+  # The build's digest of app/ (tmp/rusp/views.rb sets it): in fragment keys.
   $rusp_views_digest = ""
 
   # Fingerprinted asset names: "/app.css" -> "/app-1f2e3d4c5b6a7980.css".
@@ -315,7 +315,7 @@ module Rusp
 
   class Controller
     # Template dispatch: `rusp build` redefines these with a `case` over the
-    # app's templates (build/views.rb); these are the empty-app versions.
+    # app's templates (tmp/rusp/views.rb); these are the empty-app versions.
     #: (String, String) -> String
     def rusp_view(name, __o);                   raise Error, "missing template #{name}"; end
     #: (String, String, untyped, untyped) -> String

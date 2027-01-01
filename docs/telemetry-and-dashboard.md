@@ -116,7 +116,7 @@ end
 ```
 
 `rusp build` reads these lines (it does not run the file: Spinel has no
-`eval`) and writes `build/telemetry.rb`: the settings, the event and metric
+`eval`) and writes `tmp/rusp/telemetry.rb`: the settings, the event and metric
 tables, and one generated `case` per event that updates its metrics, for
 example
 
@@ -203,7 +203,7 @@ Integrations count too: time in an integration's own classes is
 reported as `gem="rusp_NAME"` (`rusp_s3`, `rusp_redis`, a first-party
 gem's name), its reopenings of core classes and of `Rusp` left out.
 
-How: `rusp build` generates `build/gem_telemetry.rb`. For every class
+How: `rusp build` generates `tmp/rusp/gem_telemetry.rb`. For every class
 of a gem or integration that the manifest loads, a module of wrappers is prepended on
 it, one per public method (instance methods of the gem's classes,
 singleton methods of its classes and modules), each with the method's own

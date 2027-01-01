@@ -4,7 +4,7 @@
 # answering `[status, headers, body]`.
 #
 # Compiled in only for an app or gem that registers one. `rusp build` reads
-# the registrations from the source and writes build/rack_stack.rb, which
+# the registrations from the source and writes tmp/rusp/rack_stack.rb, which
 # builds the chain once with literal constructor calls
 # (Rusp::RackStack.build), and loads this file, which puts the chain in
 # App#call and shares the session with it. Every other app has none of it.

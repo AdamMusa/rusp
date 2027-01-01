@@ -1,4 +1,4 @@
-# Live templates -> statics and dynamic slots (`rusp build`, build/live.rb).
+# Live templates -> statics and dynamic slots (`rusp build`, tmp/rusp/live.rb).
 #
 # A live view's template is compiled twice: to plain HTML (compile_erb,
 # the first render inside the page) and here into `rusp_diff_template`,

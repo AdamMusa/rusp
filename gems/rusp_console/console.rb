@@ -9,7 +9,7 @@
 # the JSON escaper -- run in it as their C, so a query in the console is
 # the query the app makes.
 #
-# This file is loaded only by the console (build/console.rb), never
+# This file is loaded only by the console (tmp/rusp/console.rb), never
 # compiled into an app.
 module Rusp
   module Console

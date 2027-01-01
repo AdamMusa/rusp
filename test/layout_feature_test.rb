@@ -126,7 +126,7 @@ class LayoutTest < Minitest::Test
     end
     warned = BUILD_OUTPUT.lines.grep(/settings Rusp does not use/).join
     %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage config.filter_parameters].each { |s| refute_match s, warned }
-    built = File.read(File.join(APP, "build/application.rb"))
+    built = File.read(File.join(APP, "tmp/rusp/application.rb"))
     assert_match "# (rusp build) require \"rails/all\"", built
     assert_equal File.read(File.join(APP, "config/application.rb")).lines.size, built.lines.size, "line for line"
   end

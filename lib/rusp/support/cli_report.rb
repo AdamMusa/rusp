@@ -1,8 +1,8 @@
 # An app error that stops a `rusp` command (db:migrate, runner, routes,
 # test, console...) with the message, the app's own file
-# and line (a generated file under build/ named by the app file it was
+# and line (a generated file under tmp/rusp/ named by the app file it was
 # written from), the code around it and a hint -- instead of the raw
-# backtrace through build/main.rb. `--trace` on the command, or
+# backtrace through tmp/rusp/main.rb. `--trace` on the command, or
 # RUSP_TRACE=1, keeps the raw backtrace.
 #
 # Loaded first by the sources `rusp` writes for Fluxpinel (never compiled
@@ -23,7 +23,7 @@ module Rusp
       end
     end
 
-    # [file, line] of the first frame in the app's own code (build/ paths
+    # [file, line] of the first frame in the app's own code (tmp/rusp/ paths
     # mapped back), else of the first frame at all; a SyntaxError's from
     # its message.
     def self.place(e, root)
@@ -32,14 +32,14 @@ module Rusp
         frames.unshift([m[1].to_s, m[2].to_i])
       end
       mapped = frames.map { |f, n| CliReport.app_source(f, n, root) }
-      mine = mapped.find { |f, _| f.start_with?(root + "/") && !f.start_with?(File.join(root, "build") + "/") }
+      mine = mapped.find { |f, _| f.start_with?(root + "/") && !f.start_with?(File.join(root, "tmp/rusp") + "/") }
       mine || mapped.first || ["", 0]
     end
 
-    # The app file a generated build/ file was written from (the same
+    # The app file a generated tmp/rusp/ file was written from (the same
     # line, or the nearest one with the same text), else the file as it is.
     def self.app_source(file, line, root)
-      build = File.join(root, "build") + "/"
+      build = File.join(root, "tmp/rusp") + "/"
       return [file, line] unless file.start_with?(build)
       rel = file.delete_prefix(build)
       cands = [File.join(root, "app", rel), File.join(root, rel)]

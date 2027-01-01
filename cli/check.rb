@@ -39,10 +39,10 @@
 # Output: each problem with its fix, then exit 0 (clean) or 1; --json prints
 # one JSON document instead, for editors and CI annotations.
 module RuspCLI
-  $rusp_cli_check = false # `rusp build --check`: spinel -c, problems to build/check_problems.tsv
+  $rusp_cli_check = false # `rusp build --check`: spinel -c, problems to tmp/rusp/check_problems.tsv
   $rusp_cli_check_out = +""
 
-  CHECK_FILE = "build/check_problems.tsv"
+  CHECK_FILE = "#{GEN_DIR}/check_problems.tsv"
 
   # ---- problems: [category, file, line, gem, message, fix] -------------------------
 
@@ -59,7 +59,7 @@ module RuspCLI
   # In `rusp build --check`: a problem for the parent `rusp check`.
   #: (String, String, String, String, String) -> void
   def self.check_record(cat, file, line, msg, fix)
-    mkdir_p("build")
+    mkdir_p(gen_dir)
     row = [cat, file, line, "", msg, fix].map { |x| check_clean(x) }.join("\t")
     old = File.exist?(CHECK_FILE) ? File.read(CHECK_FILE) : ""
     File.write(CHECK_FILE, old + row + "\n")
@@ -110,13 +110,13 @@ module RuspCLI
   end
 
   # An app file path for a refusal in the build's generated copies
-  # (build/models/x.rb is app/models/x.rb rewritten).
+  # (tmp/rusp/models/x.rb is app/models/x.rb rewritten).
   #: (String) -> String
   def self.refusal_file(file)
     root = Dir.pwd + "/"
     rel = file.start_with?(root) ? file.delete_prefix(root) : file
-    if rel.start_with?("build/") && !rel.start_with?("build/main.rb")
-      orig = "app/" + rel.delete_prefix("build/")
+    if rel.start_with?("#{gen_dir}/") && !rel.start_with?("#{gen_dir}/main.rb")
+      orig = "app/" + rel.delete_prefix("#{gen_dir}/")
       return orig if File.exist?(orig)
     end
     lib = File.join(RUSP_HOME, "lib") + "/"
@@ -220,10 +220,10 @@ module RuspCLI
       next if a == "--incremental" || a.start_with?("--cc=")
       args << a
     end
-    args << "-c" << "-o" << "build/rusp_check.c"
+    args << "-c" << "-o" << "#{gen_dir}/rusp_check.c"
     buf = IO.popen(args, err: [:child, :out]) { |io| io.read }.to_s
-    ok = File.exist?("build/rusp_check.c")
-    File.delete("build/rusp_check.c") if ok
+    ok = File.exist?("#{gen_dir}/rusp_check.c")
+    File.delete("#{gen_dir}/rusp_check.c") if ok
     $rusp_cli_check_out = buf
     refusal_rows(buf).each { |r| check_record("code", r[0], r[1], r[2], r[3]) }
     if !ok && refusal_rows(buf).empty?
@@ -637,6 +637,12 @@ module RuspCLI
     end
     return unless File.exist?("config/routes.rb")
     fix_tool_deprecations(done) # the tools' settings moved to the routes and the admin's controller (cli/modules.rb)
+    # An older Rusp's generated sources (build/main.rb...): they live in
+    # tmp/rusp/ now (gen_dir), and every other command ignores build/.
+    if File.exist?("build/main.rb") || File.exist?("build/db_main.rb")
+      FileUtils.rm_rf("build")
+      done << "build/: removed (an older Rusp's generated sources; they are in #{gen_dir}/ now)"
+    end
     cur = spinel_revision
     if lock_spinel(".").empty?
       if cur.empty?

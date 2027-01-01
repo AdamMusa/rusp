@@ -260,7 +260,7 @@ class InstallerTest < Minitest::Test
     refute_match(/\.rb:\d+:in /, out, "no backtrace")
     assert_empty Inst::REQUESTS, "db:create makes no request"
     refute File.exist?(Inst.spinels(h)), "db:create downloads no Spinel"
-    refute File.exist?(File.join(app, "build")), "no partial work"
+    refute File.exist?(File.join(app, "tmp/rusp")), "no partial work"
     # `rusp check --fix` installs everything the app needs
     Inst::RULES["sqlite-0123456789abcdef-#{Inst::PLAT}.tar.gz"] = [:partial, 1]
     out, = Inst.rusp(h, "check", "--fix", dir: app)

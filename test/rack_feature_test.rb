@@ -148,7 +148,7 @@ class RackTest < Minitest::Test
     out, st = rusp("build", dir: dir)
     assert st.success?, out
     assert_match(/rack: provided by Rusp/, rusp("gems:check", "--fast", dir: dir)[0])
-    stack = File.read(File.join(dir, "build/rack_stack.rb"))
+    stack = File.read(File.join(dir, "tmp/rusp/rack_stack.rb"))
     assert_match "app = StampMiddleware.new(app, \"x-stamp\")", stack
     assert_operator stack.index("StampMiddleware.new").to_i, :<, stack.index("OuterMiddleware.new").to_i # (the innermost built first)
     assert_match "app = EnvMiddleware.new(app) if Rusp.env.name == \"production\"", stack
@@ -188,8 +188,8 @@ class RackTest < Minitest::Test
     dir = new_app("plainapp")
     out, st = rusp("build", dir: dir)
     assert st.success?, out
-    refute File.exist?(File.join(dir, "build/rack_stack.rb"))
-    main = File.read(File.join(dir, "build/main.rb"))
+    refute File.exist?(File.join(dir, "tmp/rusp/rack_stack.rb"))
+    main = File.read(File.join(dir, "tmp/rusp/main.rb"))
     %w[rusp/server/rack rusp/record/prevent_writes rusp/record/sanitize rusp/support/compact_blank rusp/provided rusp_entry].each do |f|
       refute_match f, main
     end

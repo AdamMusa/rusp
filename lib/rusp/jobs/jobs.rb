@@ -124,7 +124,7 @@ module Rusp
 
     # The class and its ancestors, by name: inherited settings are looked
     # up along it. `rusp build` defines it for every job class
-    # (build/services.rb), so nothing walks classes at run time.
+    # (tmp/rusp/services.rb), so nothing walks classes at run time.
     RUSP_LINEAGE = ["Rusp::Job"]
 
     def self.rusp_lineage
@@ -245,7 +245,7 @@ module Rusp
   end
 
   # Job class name -> a new instance. `rusp build` writes the real table
-  # (build/services.rb) as a `case` over every job class of the app and
+  # (tmp/rusp/services.rb) as a `case` over every job class of the app and
   # the framework; this default knows none.
   def self.rusp_job_for(name)
     nil
