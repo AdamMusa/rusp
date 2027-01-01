@@ -330,6 +330,14 @@ class RecordFeatureTest < Minitest::Test
 
   # ---- transactions and locking ----------------------------------------------------------
 
+  def test_lone_writes_with_saved_parents
+    r = check("lone_writes")
+    assert_equal 0, r["with_saved_parents"], "a save holding its persisted parents is its INSERT's/UPDATE's own transaction"
+    assert_equal 1, r["with_a_new_parent"], "a new parent is saved with it, in one transaction"
+    assert r["new_parent_saved"]
+    assert_equal 2, r["rows"]
+  end
+
   def test_transactions
     r = check("transactions")
     assert_equal 0, r["after_raise"], "exception rolls back"
