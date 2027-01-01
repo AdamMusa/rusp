@@ -4930,7 +4930,8 @@ module RuspCLI
         out << f unless out.include?(f)
       end
     end
-    out
+    # (a class after the classes it inherits from, mixes in, or reads as it loads)
+    superclass_order(out)
   end
 
   # Every migration of the primary database: db/migrate, the db/migrate
