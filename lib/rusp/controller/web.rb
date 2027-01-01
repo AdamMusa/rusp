@@ -88,6 +88,7 @@ module Rusp
     def to_s;        @s; end
     def to_str;      @s; end
     def html_safe?;  true; end
+    def html_safe;   self; end
     def +(other);    SafeString.new(@s + Rusp.out(other)); end
     def empty?;      @s.empty?; end
     def inspect;     @s.inspect; end
@@ -95,6 +96,28 @@ module Rusp
 
   def self.raw(s)
     SafeString.new(s.to_s)
+  end
+
+  # The output buffer of the template being rendered, as far as a helper's
+  # capture needs it: a template sets it before it calls a helper with a
+  # block (rusp build writes that line).
+  $rusp_view_out = nil #: String?
+
+  # capture(&block) as ActionView's: what the block writes into the page
+  # (taken back out of the buffer) or, if it writes nothing, the String it
+  # answers, escaped unless it is safe.
+  #: (Proc, Array[untyped]) -> Rusp::SafeString
+  def self.capture(blk, args)
+    buf = $rusp_view_out
+    mark = buf.nil? ? 0 : buf.bytesize
+    r = blk.call(*args)
+    if buf && buf.bytesize > mark
+      written = buf.byteslice(mark, buf.bytesize - mark).to_s
+      buf.replace(buf.byteslice(0, mark).to_s)
+      return SafeString.new(written)
+    end
+    return r if r.is_a?(SafeString)
+    SafeString.new(r.nil? ? "" : Rusp.escape_html(r.to_s))
   end
 
   # HMAC-SHA256 (RFC 2104) as hex, in C (Digest.hmac), so the core does not
@@ -679,7 +702,19 @@ module Rusp
       d
     end
 
+    # A Hash or an Array kept in the session comes back as one (with String
+    # keys), as Rails' JSON session does: it is stored as JSON after this mark.
+    JSON_MARK = "\u0000json:"
+
     def [](k)
+      v = data[Params.key_s(k)]
+      return v if v.nil? || !v.start_with?(JSON_MARK)
+      JSON.parse(v.byteslice(JSON_MARK.bytesize, v.bytesize - JSON_MARK.bytesize).to_s)
+    end
+
+    # The stored text of a key, never decoded (the framework's own keys).
+    #: (untyped) -> String?
+    def raw(k)
       data[Params.key_s(k)]
     end
 
@@ -687,6 +722,8 @@ module Rusp
       @dirty = true
       if v.nil?
         data.delete(Params.key_s(k))
+      elsif v.is_a?(Hash) || v.is_a?(Array)
+        data[Params.key_s(k)] = JSON_MARK + JSON.generate(v)
       else
         data[Params.key_s(k)] = v.to_s
       end
@@ -730,7 +767,7 @@ module Rusp
       n = @now
       return n if n
       n = Params.table
-      raw = @session["_flash"]
+      raw = @session.raw("_flash")
       if raw
         begin
           JSON.parse(raw).each { |k, v| n[k.to_s] = v.to_s }

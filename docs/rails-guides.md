@@ -32,6 +32,10 @@ Three differences apply to every guide:
   `ActionDispatch::IntegrationTest`/`SystemTestCase` and `Rails.application`,
   `Rails.env`, `Rails.root` and `Rails.logger` name Rusp's classes, so an
   app's files read as written. Mailboxes inherit from `Rusp::Mailbox`.
+* **Form objects.** A plain class with `include ActiveModel::Model` (or
+  `API`, `Validations`, `Attributes`) is a model without a table: `rusp
+  build` gives it ApplicationRecord as its superclass, so validations,
+  errors, callbacks and attribute assignment work as Rails' do.
 * **Gems are compiled in.** The Gemfile lists only gems Spinel can compile
   (`rusp gems:check` says which); the database adapters are Rusp's own gems,
   `rusp_sqlite`, `rusp_pg` and `rusp_mysql`.

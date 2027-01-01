@@ -1029,7 +1029,7 @@ module Rusp
     end
 
     def form_authenticity_token
-      t = session["_csrf_token"]
+      t = session.raw("_csrf_token")
       if t.nil?
         t = SecureRandom.urlsafe_base64(32)
         session["_csrf_token"] = t
@@ -1083,7 +1083,12 @@ module Rusp
     # link_to "Edit", edit_post_path(@post), class: "button"
     # link_to "Delete", @post, data: { turbo_method: :delete, turbo_confirm: "Sure?" }
     # method: :delete is data-turbo-method="delete" (Turbo sends that request).
-    def link_to(text, url, class: nil, method: nil, **attrs)
+    # link_to(url, class: "x") { "Text" }: a helper's block (its capture) is the text.
+    def link_to(text = nil, url = nil, class: nil, method: nil, **attrs, &blk)
+      unless blk.nil?
+        url = text
+        text = Rusp.capture(blk, [])
+      end
       href = Rusp.safe_href(url.is_a?(Record) ? Rusp.path_for(url) : url.to_s)
       css = binding.local_variable_get(:class)
       extra = css ? " class=\"#{Rusp.escape_html(css.to_s)}\"" : ""
@@ -1146,10 +1151,28 @@ module Rusp
       Rusp.raw("<meta name=\"csp-nonce\" content=\"#{Rusp.escape_html(content_security_policy_nonce)}\">")
     end
 
-    def content_tag(tag, content, class: nil)
+    # content_tag(:p, "x", class: "note", data: { id: 1 }) / content_tag(:div, class: "box") { ... }
+    def content_tag(tag, content = nil, class: nil, **attrs, &blk)
       css = binding.local_variable_get(:class)
-      attr = css ? " class=\"#{Rusp.escape_html(css.to_s)}\"" : ""
-      Rusp.raw("<#{tag}#{attr}>#{Rusp.out(content)}</#{tag}>")
+      attrs[:class] = css unless css.nil?
+      content = Rusp.capture(blk, []) unless blk.nil?
+      Rusp.content_tag_html(tag, content, attrs)
+    end
+
+    # safe_join([a, tag.span("b")], ", "): each part escaped unless safe, the separator too.
+    def safe_join(parts, sep = "")
+      Rusp.raw(parts.flatten.map { |x| Rusp.out(x) }.join(Rusp.out(sep)))
+    end
+
+    # capture { ... } / capture(item, &block) in a helper: what the block writes, as a SafeString.
+    def capture(*args, &blk)
+      Rusp.capture(blk, args)
+    end
+
+    # <% x = capture do %> in a template (the buffer is the template's).
+    def capture_block(__o, *args, &blk)
+      $rusp_view_out = __o
+      Rusp.capture(blk, args)
     end
 
     def pluralize(count, singular, plural = nil)

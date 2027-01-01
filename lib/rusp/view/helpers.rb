@@ -223,62 +223,136 @@ module Rusp
 
   # tag.div("Hi", class: "box") / tag.br -- one real method per element.
   class TagBuilder
-    def build(name, content, attrs);  Rusp.content_tag_html(name, content, attrs); end
+    # tag.div(class: "box") { ... } in a helper: the block's capture is the content.
+    def build(name, content, attrs, blk = nil)
+      Rusp.content_tag_html(name, blk.nil? ? content : Rusp.capture(blk, []), attrs)
+    end
 
-    def div(content = nil, **a);      build("div", content, a); end
-    def span(content = nil, **a);     build("span", content, a); end
-    def p(content = nil, **a);        build("p", content, a); end
-    def a(content = nil, **a);        build("a", content, a); end
-    def b(content = nil, **a);        build("b", content, a); end
-    def i(content = nil, **a);        build("i", content, a); end
-    def em(content = nil, **a);       build("em", content, a); end
-    def strong(content = nil, **a);   build("strong", content, a); end
-    def small(content = nil, **a);    build("small", content, a); end
-    def code(content = nil, **a);     build("code", content, a); end
-    def pre(content = nil, **a);      build("pre", content, a); end
-    def mark(content = nil, **a);     build("mark", content, a); end
-    def h1(content = nil, **a);       build("h1", content, a); end
-    def h2(content = nil, **a);       build("h2", content, a); end
-    def h3(content = nil, **a);       build("h3", content, a); end
-    def h4(content = nil, **a);       build("h4", content, a); end
-    def h5(content = nil, **a);       build("h5", content, a); end
-    def h6(content = nil, **a);       build("h6", content, a); end
-    def ul(content = nil, **a);       build("ul", content, a); end
-    def ol(content = nil, **a);       build("ol", content, a); end
-    def li(content = nil, **a);       build("li", content, a); end
-    def dl(content = nil, **a);       build("dl", content, a); end
-    def dt(content = nil, **a);       build("dt", content, a); end
-    def dd(content = nil, **a);       build("dd", content, a); end
-    def table(content = nil, **a);    build("table", content, a); end
-    def thead(content = nil, **a);    build("thead", content, a); end
-    def tbody(content = nil, **a);    build("tbody", content, a); end
-    def tr(content = nil, **a);       build("tr", content, a); end
-    def td(content = nil, **a);       build("td", content, a); end
-    def th(content = nil, **a);       build("th", content, a); end
-    def section(content = nil, **a);  build("section", content, a); end
-    def article(content = nil, **a);  build("article", content, a); end
-    def aside(content = nil, **a);    build("aside", content, a); end
-    def header(content = nil, **a);   build("header", content, a); end
-    def footer(content = nil, **a);   build("footer", content, a); end
-    def nav(content = nil, **a);      build("nav", content, a); end
-    def main(content = nil, **a);     build("main", content, a); end
-    def figure(content = nil, **a);   build("figure", content, a); end
-    def label(content = nil, **a);    build("label", content, a); end
-    def button(content = nil, **a);   build("button", content, a); end
-    def form(content = nil, **a);     build("form", content, a); end
-    def select(content = nil, **a);   build("select", content, a); end
-    def option(content = nil, **a);   build("option", content, a); end
-    def textarea(content = nil, **a); build("textarea", content, a); end
-    def time(content = nil, **a);     build("time", content, a); end
-    def template(content = nil, **a); build("template", content, a); end
-    def summary(content = nil, **a);  build("summary", content, a); end
-    def details(content = nil, **a);  build("details", content, a); end
+    def div(content = nil, **a, &b);      build("div", content, a, b); end
+    def span(content = nil, **a, &b);     build("span", content, a, b); end
+    def p(content = nil, **a, &b);        build("p", content, a, b); end
+    def a(content = nil, **a, &b);        build("a", content, a, b); end
+    def b(content = nil, **a, &b);        build("b", content, a, b); end
+    def i(content = nil, **a, &b);        build("i", content, a, b); end
+    def em(content = nil, **a, &b);       build("em", content, a, b); end
+    def strong(content = nil, **a, &b);   build("strong", content, a, b); end
+    def small(content = nil, **a, &b);    build("small", content, a, b); end
+    def code(content = nil, **a, &b);     build("code", content, a, b); end
+    def pre(content = nil, **a, &b);      build("pre", content, a, b); end
+    def mark(content = nil, **a, &b);     build("mark", content, a, b); end
+    def h1(content = nil, **a, &b);       build("h1", content, a, b); end
+    def h2(content = nil, **a, &b);       build("h2", content, a, b); end
+    def h3(content = nil, **a, &b);       build("h3", content, a, b); end
+    def h4(content = nil, **a, &b);       build("h4", content, a, b); end
+    def h5(content = nil, **a, &b);       build("h5", content, a, b); end
+    def h6(content = nil, **a, &b);       build("h6", content, a, b); end
+    def ul(content = nil, **a, &b);       build("ul", content, a, b); end
+    def ol(content = nil, **a, &b);       build("ol", content, a, b); end
+    def li(content = nil, **a, &b);       build("li", content, a, b); end
+    def dl(content = nil, **a, &b);       build("dl", content, a, b); end
+    def dt(content = nil, **a, &b);       build("dt", content, a, b); end
+    def dd(content = nil, **a, &b);       build("dd", content, a, b); end
+    def table(content = nil, **a, &b);    build("table", content, a, b); end
+    def thead(content = nil, **a, &b);    build("thead", content, a, b); end
+    def tbody(content = nil, **a, &b);    build("tbody", content, a, b); end
+    def tr(content = nil, **a, &b);       build("tr", content, a, b); end
+    def td(content = nil, **a, &b);       build("td", content, a, b); end
+    def th(content = nil, **a, &b);       build("th", content, a, b); end
+    def section(content = nil, **a, &b);  build("section", content, a, b); end
+    def article(content = nil, **a, &b);  build("article", content, a, b); end
+    def aside(content = nil, **a, &b);    build("aside", content, a, b); end
+    def header(content = nil, **a, &b);   build("header", content, a, b); end
+    def footer(content = nil, **a, &b);   build("footer", content, a, b); end
+    def nav(content = nil, **a, &b);      build("nav", content, a, b); end
+    def main(content = nil, **a, &b);     build("main", content, a, b); end
+    def figure(content = nil, **a, &b);   build("figure", content, a, b); end
+    def label(content = nil, **a, &b);    build("label", content, a, b); end
+    def button(content = nil, **a, &b);   build("button", content, a, b); end
+    def form(content = nil, **a, &b);     build("form", content, a, b); end
+    def select(content = nil, **a, &b);   build("select", content, a, b); end
+    def option(content = nil, **a, &b);   build("option", content, a, b); end
+    def textarea(content = nil, **a, &b); build("textarea", content, a, b); end
+    def time(content = nil, **a, &b);     build("time", content, a, b); end
+    def template(content = nil, **a, &b); build("template", content, a, b); end
+    def summary(content = nil, **a, &b);  build("summary", content, a, b); end
+    def details(content = nil, **a, &b);  build("details", content, a, b); end
     def br(**a);                      build("br", nil, a); end
     def hr(**a);                      build("hr", nil, a); end
     def img(**a);                     build("img", nil, a); end
     def input(**a);                   build("input", nil, a); end
     def meta(**a);                    build("meta", nil, a); end
     def link(**a);                    build("link", nil, a); end
+    # the other HTML and SVG elements (Rails' tag builder takes any name)
+    def fieldset(content = nil, **a, &b); build("fieldset", content, a, b); end
+    def legend(content = nil, **a, &b); build("legend", content, a, b); end
+    def dialog(content = nil, **a, &b); build("dialog", content, a, b); end
+    def blockquote(content = nil, **a, &b); build("blockquote", content, a, b); end
+    def cite(content = nil, **a, &b); build("cite", content, a, b); end
+    def abbr(content = nil, **a, &b); build("abbr", content, a, b); end
+    def sup(content = nil, **a, &b); build("sup", content, a, b); end
+    def sub(content = nil, **a, &b); build("sub", content, a, b); end
+    def u(content = nil, **a, &b); build("u", content, a, b); end
+    def s(content = nil, **a, &b); build("s", content, a, b); end
+    def del(content = nil, **a, &b); build("del", content, a, b); end
+    def ins(content = nil, **a, &b); build("ins", content, a, b); end
+    def kbd(content = nil, **a, &b); build("kbd", content, a, b); end
+    def samp(content = nil, **a, &b); build("samp", content, a, b); end
+    def var(content = nil, **a, &b); build("var", content, a, b); end
+    def q(content = nil, **a, &b); build("q", content, a, b); end
+    def address(content = nil, **a, &b); build("address", content, a, b); end
+    def caption(content = nil, **a, &b); build("caption", content, a, b); end
+    def tfoot(content = nil, **a, &b); build("tfoot", content, a, b); end
+    def colgroup(content = nil, **a, &b); build("colgroup", content, a, b); end
+    def hgroup(content = nil, **a, &b); build("hgroup", content, a, b); end
+    def menu(content = nil, **a, &b); build("menu", content, a, b); end
+    def output(content = nil, **a, &b); build("output", content, a, b); end
+    def progress(content = nil, **a, &b); build("progress", content, a, b); end
+    def meter(content = nil, **a, &b); build("meter", content, a, b); end
+    def optgroup(content = nil, **a, &b); build("optgroup", content, a, b); end
+    def datalist(content = nil, **a, &b); build("datalist", content, a, b); end
+    def noscript(content = nil, **a, &b); build("noscript", content, a, b); end
+    def object(content = nil, **a, &b); build("object", content, a, b); end
+    def canvas(content = nil, **a, &b); build("canvas", content, a, b); end
+    def iframe(content = nil, **a, &b); build("iframe", content, a, b); end
+    def video(content = nil, **a, &b); build("video", content, a, b); end
+    def audio(content = nil, **a, &b); build("audio", content, a, b); end
+    def picture(content = nil, **a, &b); build("picture", content, a, b); end
+    def figcaption(content = nil, **a, &b); build("figcaption", content, a, b); end
+    def search(content = nil, **a, &b); build("search", content, a, b); end
+    def script(content = nil, **a, &b); build("script", content, a, b); end
+    def style(content = nil, **a, &b); build("style", content, a, b); end
+    def body(content = nil, **a, &b); build("body", content, a, b); end
+    def head(content = nil, **a, &b); build("head", content, a, b); end
+    def html(content = nil, **a, &b); build("html", content, a, b); end
+    def title(content = nil, **a, &b); build("title", content, a, b); end
+    def svg(content = nil, **a, &b); build("svg", content, a, b); end
+    def g(content = nil, **a, &b); build("g", content, a, b); end
+    def defs(content = nil, **a, &b); build("defs", content, a, b); end
+    def symbol(content = nil, **a, &b); build("symbol", content, a, b); end
+    def text(content = nil, **a, &b); build("text", content, a, b); end
+    def tspan(content = nil, **a, &b); build("tspan", content, a, b); end
+    def clip_path(content = nil, **a, &b); build("clipPath", content, a, b); end
+    def linear_gradient(content = nil, **a, &b); build("linearGradient", content, a, b); end
+    def radial_gradient(content = nil, **a, &b); build("radialGradient", content, a, b); end
+    def mask(content = nil, **a, &b); build("mask", content, a, b); end
+    def pattern(content = nil, **a, &b); build("pattern", content, a, b); end
+    def foreign_object(content = nil, **a, &b); build("foreignObject", content, a, b); end
+    def area(**a); build("area", nil, a); end
+    def base(**a); build("base", nil, a); end
+    def col(**a); build("col", nil, a); end
+    def embed(**a); build("embed", nil, a); end
+    def source(**a); build("source", nil, a); end
+    def track(**a); build("track", nil, a); end
+    def wbr(**a); build("wbr", nil, a); end
+    def path(**a); build("path", nil, a); end
+    def circle(**a); build("circle", nil, a); end
+    def ellipse(**a); build("ellipse", nil, a); end
+    def line(**a); build("line", nil, a); end
+    def polygon(**a); build("polygon", nil, a); end
+    def polyline(**a); build("polyline", nil, a); end
+    def rect(**a); build("rect", nil, a); end
+    def stop(**a); build("stop", nil, a); end
+    def use(**a); build("use", nil, a); end
   end
 
   TAG_BUILDER = TagBuilder.new
@@ -818,6 +892,23 @@ module Rusp
       Rusp.asset_path(name)
     end
 
+    # The rest of Rails' asset path helpers: image_path("logo.png") is the
+    # file's fingerprinted path, the _url forms the same on this request's
+    # host (a full URL is answered as it is).
+    def image_path(name);      Rusp.asset_path(name); end
+    def font_path(name);       Rusp.asset_path(name); end
+    def javascript_path(name); Rusp.asset_path(name, ".js"); end
+    def stylesheet_path(name); Rusp.asset_path(name, ".css"); end
+    def asset_url(name);       rusp_asset_url(Rusp.asset_path(name)); end
+    def image_url(name);       rusp_asset_url(Rusp.asset_path(name)); end
+    def font_url(name);        rusp_asset_url(Rusp.asset_path(name)); end
+
+    #: (String) -> String
+    def rusp_asset_url(path)
+      return path if path.include?("://")
+      request.base_url + path
+    end
+
     # The import map, a modulepreload link per preloaded pin, and the
     # entry point's import. With a
     # nonce-based CSP the three carry the response's nonce.
@@ -905,6 +996,34 @@ module Rusp
       yield FormBuilder.new(self, obj, sc)
       __o << "</form>"
       ""
+    end
+
+    # form_for(@post) / form_for(resource, as: :user, url: session_path(:user), html: { method: :post, class: "x" })
+    # / form_for(:search, url: "/search"): form_with's form, with the id and
+    # class Rails gives it (new_post / edit_post_1) unless html: names them.
+    def form_for(__o, record, as: nil, url: nil, method: nil, html: nil, multipart: false, **_opts, &blk)
+      attrs = {}
+      verb = method
+      unless html.nil?
+        html.each do |k, v|
+          if k.to_s == "method"
+            verb = v
+          elsif k.to_s == "multipart"
+            multipart = v ? true : false
+          else
+            attrs[k] = v
+          end
+        end
+      end
+      obj = record.is_a?(Symbol) || record.is_a?(String) ? nil : record
+      scope = as.nil? ? (obj.nil? ? record.to_s : nil) : as.to_s
+      unless obj.nil? || obj.is_a?(Array)
+        key = Record.underscore(obj.class.name.to_s.split("::").last.to_s)
+        base = obj.persisted? ? "edit_#{key}" : "new_#{key}"
+        attrs[:class] = base unless attrs.key?(:class)
+        attrs[:id] = obj.persisted? ? "#{base}_#{obj.id}" : base unless attrs.key?(:id)
+      end
+      form_with(__o, model: obj, url: url, method: verb, scope: scope, multipart: multipart, **attrs, &blk)
     end
 
     # ---- text -------------------------------------------------------------------------

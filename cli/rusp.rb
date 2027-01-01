@@ -190,7 +190,8 @@ module RuspCLI
   BLOCK_HELPERS = {
     "render" => "view_render_block", "content_for" => "content_for_block", "cache" => "cache_block",
     "turbo_frame_tag" => "turbo_frame_tag_block", "link_to" => "link_to_block",
-    "content_tag" => "content_tag_block", "slot" => "slot_block", "button_tag" => "button_tag_block"
+    "content_tag" => "content_tag_block", "slot" => "slot_block", "button_tag" => "button_tag_block",
+    "capture" => "capture_block"
   }
   # Per model, what a streamed template loop may read (compile_attributes
   # fills it, stream_views reads it): "Model|col:slot:bool;...|assoc:Target;...".
@@ -289,6 +290,7 @@ module RuspCLI
   # do not escape.
   def self.compile_erb(src, path, kind = "view", scope = "", text = false, idents = [])
     out = +""
+    opened = [""].first(0) # the blocks the tags opened: "wrap" (an app's block helper) or "block"
     pos = 0
     n = src.length
     lineno = 1
@@ -314,7 +316,8 @@ module RuspCLI
         code = tag[1..].to_s.strip
         block = compile_block_helper(code, kind, scope, idents, path, tag_line, false)
         if !block.empty?
-          out << block
+          opened << (block.start_with?(APP_BLOCK_HELPER) ? "wrap" : "block")
+          out << block.delete_prefix(APP_BLOCK_HELPER)
         elsif code == "yield" && kind == "layout"
           out << "    __o << __content\n"
         elsif text
@@ -327,7 +330,13 @@ module RuspCLI
       else
         code = (tag.start_with?("-") ? tag[1..].to_s : tag).strip
         block = compile_block_helper(code, kind, scope, idents, path, tag_line, true)
-        out << (block.empty? ? "    #{rewrite_code(code, kind, scope, idents)}\n" : block)
+        if code.match?(/\Aend\b/) && opened.pop == "wrap"
+          out << "    #{rewrite_code(code, kind, scope, idents).sub(/\Aend\b/, "end))")}\n" # (closes Rusp.out_into(__o, (helper(...) do)
+        else
+          opened << "block" if !block.empty? || erb_opens_block?(code)
+          out << "    $rusp_view_out = __o\n" if code.match?(/\bcapture\b/) # (x = capture do: the buffer it reads)
+          out << (block.empty? ? "    #{rewrite_code(code, kind, scope, idents)}\n" : block)
+        end
       end
       pos = close_at + 2
       pos += 1 if trim && src[pos] == "\n"
@@ -344,8 +353,8 @@ module RuspCLI
     recv = m[1].to_s
     name = m[2].to_s
     args = m[3].to_s.strip
-    if args.start_with?("(") && args.end_with?(")") && args.count("(") == 1
-      args = args[1, args.length - 2].to_s.strip
+    if args.start_with?("(") && args.end_with?(")") && outer_parens?(args)
+      args = args[1, args.length - 2].to_s.strip # form_for(resource, url: x_path(y)) do |f|
     end
     params = m[4].to_s
     if statement
@@ -357,11 +366,109 @@ module RuspCLI
       site = "#{path.delete_prefix("app/")}:#{line}"
       return "    cache_block(__o, #{site.dump}#{args.empty? ? "" : ", " + args}) do #{params}\n"
     end
+    if recv.empty? && !statement && !BLOCK_HELPERS.key?(name) && !buffer_helpers.include?(name)
+      # a helper of the app's own (Rails style: it captures the block and
+      # answers the HTML): its answer is written, the buffer is the one its
+      # capture reads; compile_erb closes the call at the block's `end`
+      return "#{APP_BLOCK_HELPER}    $rusp_view_out = __o\n    Rusp.out_into(__o, (#{name}(#{args}) do #{params}\n"
+    end
     call = if recv == "tag" then "tag_block(__o, :#{name}#{args.empty? ? "" : ", " + args})"
            elsif !recv.empty? then "#{recv}.#{name}(__o#{args.empty? ? "" : ", " + args})"
            else "#{BLOCK_HELPERS[name] || name}(__o#{args.empty? ? "" : ", " + args})"
            end
     "    #{call} do #{params}\n"
+  end
+
+  # Marks compile_block_helper's answer for a block helper of the app's own.
+  APP_BLOCK_HELPER = "\u0001app-block-helper\u0001"
+
+  # The helpers that take the output buffer first (`def form_with(__o, ...)`):
+  # Rusp's own, and any an app writes that way.
+  $rusp_cli_buffer_helpers = [""].first(0)
+  $rusp_cli_buffer_helpers_read = ""
+
+  #: () -> Array[String]
+  def self.buffer_helpers
+    here = Dir.pwd
+    return $rusp_cli_buffer_helpers if $rusp_cli_buffer_helpers_read == here
+    $rusp_cli_buffer_helpers_read = here
+    names = [""].first(0)
+    (Dir.glob(File.join(RUSP_HOME, "{lib,gems}/**/*.rb")) + app_glob("app/helpers/**/*.rb") + Dir.glob("lib/**/*.rb")).each do |f|
+      File.read(f).scan(/\bdef\s+(?:self\.)?([a-z_]\w*[?!]?)\s*\(\s*__o\b/).each { |x| names << x[0].to_s }
+    end
+    $rusp_cli_buffer_helpers = names.uniq
+  end
+
+  # Does a template's code tag open a block its own `end` closes
+  # (`items.each do |i|`, `if x`)? (compile_erb matches the `end`s of the
+  # app's block helpers.)
+  #: (String) -> bool
+  def self.erb_opens_block?(code)
+    return false if code.match?(/\bend\b/)
+    code.match?(/\bdo\s*(\|[^|]*\|)?\z/) || code.match?(/\A(if|unless|case|while|until|for|begin)\b/)
+  end
+
+  # Every module of app/helpers (ApplicationHelper, PostsHelper, ...), in
+  # the order Rails includes them (helper :all: by file name).
+  #: () -> Array[String]
+  def self.app_helper_modules
+    out = [""].first(0)
+    ruby_files("app/helpers").sort_by { |f| app_rel(f) }.each do |f|
+      lower_constants(File.read(f).lines).each do |c|
+        n = c[0].to_s
+        out << n if n.end_with?("Helper") && !out.include?(n) && File.read(f).match?(/^\s*module\s+(::)?#{Regexp.escape(n.split("::").last.to_s)}\b/)
+      end
+    end
+    out
+  end
+
+  # ApplicationController's class line with every app/helpers module
+  # included (`class ApplicationController < ActionController::Base; include
+  # ApplicationHelper; include PostsHelper`): as in Rails, every view can
+  # call every helper, and an app's helper wins over a built-in one of the
+  # same name. Line for line.
+  #: (String) -> String
+  def self.include_app_helpers(src)
+    mods = app_helper_modules
+    return src if mods.empty?
+    done = false
+    out = +""
+    src.each_line do |line|
+      if !done && line.match?(/\A\s*class\s+ApplicationController\s*<\s*[\w:]+\s*(#.*)?\n?\z/)
+        out << line.sub(/\s*(#.*)?\n?\z/, "") << "; " << mods.map { |m| "include #{m}" }.join("; ") << "\n"
+        done = true
+      else
+        out << line
+      end
+    end
+    out
+  end
+
+  # Is the first "(" of s closed by its last character (strings skipped)?
+  #: (String) -> bool
+  def self.outer_parens?(s)
+    depth = 0
+    quote = ""
+    i = 0
+    while i < s.length
+      c = s[i].to_s
+      if !quote.empty?
+        if c == "\\"
+          i += 1
+        elsif c == quote
+          quote = ""
+        end
+      elsif c == "\"" || c == "'"
+        quote = c
+      elsif c == "("
+        depth += 1
+      elsif c == ")"
+        depth -= 1
+        return i == s.length - 1 if depth == 0
+      end
+      i += 1
+    end
+    false
   end
 
   def self.method_suffix(name)
@@ -432,7 +539,7 @@ module RuspCLI
       prefix = format == "html" ? "" : format == "text" ? "t" : "s"
       src = File.read(f)
       text = format == "text"
-      if dir == "layouts"
+      if dir == "layouts" && !base.start_with?("_") # (layouts/_header is a partial: render "layouts/header")
         body = compile_erb(src, f, "layout", "layouts." + base, text)
         m = "__l#{prefix}_" + method_suffix(base)
         code << "  #: (String, String) -> String\n  def #{m}(__o, __content)\n    __s0 = Rusp.view_begin(__o, #{nslots})\n#{body}" \
@@ -2418,7 +2525,15 @@ module RuspCLI
     out.join
   end
 
-  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s|html_safe\??|to_json)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+
+  TIME_EXT_USE = /\b(Time|Date)\.(current|zone|yesterday|tomorrow)\b|\.(ago|from_now|beginning_of_\w+|end_of_\w+)\b|\b\d+\.(months?|years?)\b/
+
+  def self.gen_uses_time_ext?
+    (Dir.glob("{lib,config,db}/**/*.rb") + app_glob("app/**/*.rb") + app_glob("app/**/*.erb") + Dir.glob("test/**/*.rb")).any? do |f|
+      File.read(f).each_line.any? { |l| TIME_EXT_USE.match?(gen_strip_comment(l.chomp)) }
+    end
+  end
 
   def self.gen_uses_core_ext?
     (Dir.glob("{lib,config,db}/**/*.rb") + app_glob("app/**/*.rb") + app_glob("app/**/*.erb")).any? do |f|
@@ -2484,6 +2599,8 @@ module RuspCLI
       dest = File.join("build", app_rel(f))
       mkdir_p(File.dirname(dest))
       src = rt_rewrite(File.read(f), f) # run-time names as tables (cli/runtime_names.rb)
+      # a plain class with ActiveModel::Model: a model without a table (cli/lowering.rb)
+      src = lower_active_model(src, app_glob("app/models/application_record.rb").empty? ? "Rusp::Record" : "ApplicationRecord")
       # class Current < ActiveSupport::CurrentAttributes: its attributes and delegates as methods (cli/lowering.rb)
       src = lower_current_attributes(src, $rusp_cli_app_current) if src.include?("ActiveSupport::CurrentAttributes")
       File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
@@ -3380,22 +3497,22 @@ module RuspCLI
         calls1 << rm[1].to_s if rm && rm[1].to_s != "all_blank"
       end
       unless names0.empty?
-        out << "  def rusp_call(name)\n    case name\n"
+        out << "  def rusp_call(rusp_name)\n    case rusp_name\n" # (not `name`: a method of the model may be called name)
         names0.each { |c| out << "    when #{c.dump} then #{c}\n" }
         out << "    else super\n    end\n  end\n"
       end
       unless calls1.empty?
-        out << "  def rusp_call1(name, a)\n    case name\n"
+        out << "  def rusp_call1(rusp_name, a)\n    case rusp_name\n"
         calls1.uniq.each { |c| out << "    when #{c.dump} then #{c}(a)\n" }
         out << "    else super\n    end\n  end\n"
       end
       unless calls2.empty?
-        out << "  def rusp_call2(name, a, b)\n    case name\n"
+        out << "  def rusp_call2(rusp_name, a, b)\n    case rusp_name\n"
         calls2.each { |c| out << "    when #{c.dump} then #{c}(a, b)\n" }
         out << "    else super\n    end\n  end\n"
       end
       unless called[1].empty? && around_fns.empty?
-        out << "  def rusp_around(name, &blk)\n    case name\n"
+        out << "  def rusp_around(rusp_name, &blk)\n    case rusp_name\n"
         called[1].each { |c| out << "    when #{c.dump} then #{c} { blk.call }\n" }
         around_fns.each { |c| out << "    when #{c.dump} then #{c}(blk)\n" }
         out << "    else super\n    end\n  end\n"
@@ -4691,6 +4808,9 @@ module RuspCLI
     m << "$LOAD_PATH.unshift(#{File.join(root, "lib").dump})\n" if !compile && app_lib_root?
     # The core extensions (blank?/present?/presence/squish, 5.minutes), only
     # when the app uses them (reopening core classes widens every dynamic call).
+    # ActiveSupport's time conveniences (Time.current, 5.minutes.ago,
+    # beginning_of_month), only when the app uses them
+    m << "require_relative #{File.join(lib, "rusp/support/time_ext").dump}\n" if gen_uses_time_ext?
     if gen_uses_core_ext?
       m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
     end
@@ -4776,6 +4896,7 @@ module RuspCLI
         low = lower_controller_blocks(src, cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
         out = uses_db ? gen_class_sites(rt_rewrite(low, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(low, f)
         out = lower_request_headers(gen_render_json(out))
+        out = include_app_helpers(out) if app_rel(f) == "controllers/application_controller.rb"
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))
@@ -5519,7 +5640,7 @@ module RuspCLI
     order.each do |cls|
       list = cbs[cls]
       next if list.nil? || !jobs.include?(cls)
-      code << "class #{cls}\n  def rusp_callback(name)\n    case name\n"
+      code << "class #{cls}\n  def rusp_callback(rusp_name)\n    case rusp_name\n"
       list.each { |a| code << "    when #{a.dump} then #{a}\n" }
       code << "    else super\n    end\n  end\nend\n\n"
     end

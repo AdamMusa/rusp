@@ -97,7 +97,10 @@ each hit puts its own viewer's token back. Fragments live in `Rusp.cache`
 
 ## Helpers
 
-The view helpers Rusp has (each as in Rails unless noted):
+The view helpers Rusp has (each as in Rails unless noted). Every module
+of `app/helpers` is in every view too, as in Rails (`rusp build` mixes
+them into ApplicationController, so an app's helper wins over a built-in
+one of the same name).
 
 | Group | Helpers |
 |---|---|
@@ -107,7 +110,8 @@ The view helpers Rusp has (each as in Rails unless noted):
 | Text | `truncate`, `excerpt(text, phrase, radius:)`, `highlight(text, phrases, highlighter:)`, `simple_format`, `pluralize`, `cycle(...)`/`reset_cycle`, `strip_tags`, `sanitize(html, tags:, attributes:)` (allowlist; drops scripts, event handlers, `javascript:` URLs), `auto_link` |
 | Tags | `tag.div("x", class: ["a", {"b" => cond}], data: {turbo_frame: "_top"}, hidden: false)`, `<%= tag.section(id: "x") do %>...<% end %>`, `tag(:br)`, `content_tag` (also with a block), `class_names` / `token_list`, `button_tag` |
 | Assets | `stylesheet_link_tag "app"`, `javascript_include_tag "app", type: "module"`, `image_tag "logo.svg", alt:, size: "32x32"`, `asset_path`, `rusp_javascript_tag`, `turbo_include_tag` |
-| Forms | `form_with model:, url:, scope:, method:, multipart: true, class:, id:, data:`; `model: [@post, @comment]` posts to the nested path |
+| Forms | `form_with model:, url:, scope:, method:, multipart: true, class:, id:, data:`; `model: [@post, @comment]` posts to the nested path; `form_for(@post)`, `form_for(record, as:, url:, html: { method:, class: })`, `form_for(:search, url:)` |
+| Blocks | `capture { ... }`, `content_tag(:div, class: "x") { ... }`, `link_to(url, **opts) { ... }`, `tag.section(...) { ... }`, `safe_join(parts, sep)`; a helper of the app's own that takes a block (`def card(title, &block) ... capture(&block) ... end`) is called from a template as in Rails: `<%= card "Recent" do %>...<% end %>` |
 | Pagination | `paginate(collection, param: "page", window: 2)` for anything with `current_page` and `total_pages` (`Rusp::PageInfo.new(current_page:, total_pages:)` is one); other query parameters are kept; labels from `views.pagination.*` |
 
 ### Form builder

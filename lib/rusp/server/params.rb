@@ -1020,16 +1020,20 @@ module Rusp
       table[Params.key_s(key)] = value
     end
 
+    # params.fetch(:contact, {}) as Rails answers it: the nested params when
+    # the request has contact[...] (a value for a plain key), else the
+    # default, a Hash default as Params (so .permit works on it).
     def fetch(key, default = nil)
       k = Params.key_s(key)
       v = lookup(k)
-      if v
-        v == NULL ? nil : v
-      elsif default.nil?
-        raise ParameterMissing, "param is missing or the value is empty: #{k}"
-      else
-        default
+      return (v == NULL ? nil : v) if v
+      begin
+        return require_key(key)
+      rescue ParameterMissing
+        nil
       end
+      raise ParameterMissing, "param is missing or the value is empty: #{k}" if default.nil?
+      default.is_a?(Hash) ? Params.wrap(default) : default
     end
 
     #: (untyped) -> bool

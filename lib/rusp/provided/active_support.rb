@@ -476,8 +476,6 @@ class String
     stop = truncate_to - omission.length
     "#{self[0, stop < 0 ? 0 : stop]}#{omission}"
   end
-  def html_safe = self
-  def html_safe? = false
   def first(limit = 1) = self[0, limit].to_s
   def last(limit = 1) = limit >= length ? self : self[(length - limit)..].to_s
   def to_param = self

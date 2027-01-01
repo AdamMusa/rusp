@@ -26,7 +26,7 @@ module RuspCLI
     [/\bPathname\b/, "pathname"], [/\bBigDecimal\b|\.to_d\b/, "bigdecimal"], [/\bBenchmark\./, "benchmark"],
     [/\bForwardable\b|\bdef_delegators?\b/, "forwardable"], [/\bSingleton\b/, "singleton"],
     [/\b(Simple)?Delegator\b/, "delegate"], [/\bTempfile\b/, "tempfile"], [/\bFileUtils\b/, "fileutils"],
-    [/\bTimeout\./, "timeout"], [/\bIPAddr\b/, "ipaddr"], [/\bCSV\b/, "csv"], [/\bStringScanner\b/, "strscan"],
+    [/\bERB::(Util|Escape)\b/, "erb"], [/\bTimeout\./, "timeout"], [/\bIPAddr\b/, "ipaddr"], [/\bCSV\b/, "csv"], [/\bStringScanner\b/, "strscan"],
     # (Rusp's own, lib/rusp/stdlib: Digest's instances and Digest::SHA2 beyond the one-shot class methods)
     [/\bDigest::SHA2\b/, "digest/sha2"], [/\bDigest::\w+\.(new|file)\b|\bDigest::(Class|Base|Instance)\b|\bDigest\.hexencode\b/, "digest"]
   ]
@@ -40,7 +40,9 @@ module RuspCLI
     files = app_glob("app/**/*.rb") + Dir.glob("{config,lib}/**/*.rb") + app_glob("app/**/*.erb") + app_routes_files
     files += Dir.glob("test/**/*.rb") if tests
     files.sort.each do |f|
-      File.read(f).each_line do |l|
+      text = File.read(f)
+      text = text.scan(/<%=?(.*?)-?%>/m).map { |x| x[0].to_s }.join("\n") if f.end_with?(".erb") # (a template's Ruby, not its HTML's quotes)
+      text.each_line do |l|
         code = gen_strip_comment(l.chomp).gsub(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/, "\"\"")
         src << code << "\n" unless code.strip.empty?
       end

@@ -688,6 +688,44 @@ module RuspCLI
     Rusp::Digest::SHA256.hexdigest(file.sub(/\A#{Regexp.escape(Dir.pwd)}\//, ""))[0, 6]
   end
 
+  # ActiveModel's modules a plain class mixes in to act like a model
+  # (form objects, searches): Rusp::Record has what they give.
+  ACTIVE_MODEL_MIXINS = %w[Model API Validations Validations::Callbacks Attributes AttributeAssignment Conversion Naming
+                           Dirty Serializers::JSON Serialization Translation]
+
+  # A plain class of app/models that includes ActiveModel::Model (or API,
+  # Validations, Attributes) becomes a model without a table: `class Contact`
+  # is written `class Contact < ApplicationRecord`, so validations, errors,
+  # callbacks, attribute assignment, `attribute :x, :integer` and
+  # model_name work as Rails' do, and its mixin lines become blank. A class
+  # that defines its own `initialize` sets the model up first (Rails'
+  # initialize needs no super call). Line for line.
+  #: (String, String) -> String
+  def self.lower_active_model(src, base)
+    return src unless src.match?(/^\s*(include|extend)\s+(::)?ActiveModel::(Model|API|Validations|Attributes)\b/)
+    out = +""
+    depth_class = -1
+    src.each_line do |line|
+      code = gen_strip_comment(line.chomp)
+      ind = code.length - code.lstrip.length
+      if depth_class < 0 && (m = code.match(/\A(\s*)class\s+([A-Z][\w:]*)\s*\z/))
+        out << "#{m[1]}class #{m[2]} < #{base}\n"
+        depth_class = ind
+        next
+      end
+      if (m = code.match(/\A\s*(include|extend)\s+(::)?ActiveModel::([\w:]+)\s*\z/)) && ACTIVE_MODEL_MIXINS.include?(m[3].to_s)
+        out << "\n"
+        next
+      end
+      if depth_class >= 0 && ind == depth_class + 2 && code.match?(/\A\s*def\s+initialize\b/) && !code.match?(/;|\bend\s*\z/) && code.count("(") == code.count(")")
+        out << line.chomp << "; rusp_model_setup\n"
+        next
+      end
+      out << line
+    end
+    out
+  end
+
   # request.headers[NAME] in the app's code: Rails' headers answer a name
   # in any spelling ("Authorization", "authorization", "HTTP_AUTHORIZATION",
   # "CONTENT_TYPE"); Rusp's request keeps each header under its lower-case

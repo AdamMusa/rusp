@@ -431,9 +431,28 @@ module Rusp
     # (none): CSS selectors of tags, #id, .class and [attr] / [attr="v"],
     # with descendant (space) and child (>) combinators, on the last
     # response's HTML. Answers the matching elements' texts.
-    def assert_select(selector, equality = nil, msg = nil, count: nil, minimum: nil, maximum: nil, text: nil)
+    # With `?` in the selector, the next arguments are its values, as in
+    # Rails: assert_select "a[href=?]", post_path(@post), "Edit".
+    def assert_select(selector, equality = nil, msg = nil, *more, count: nil, minimum: nil, maximum: nil, text: nil)
+      sel = selector.to_s
+      if sel.include?("?")
+        vals = [equality, msg] + more
+        k = 0
+        out = +""
+        sel.each_char do |ch|
+          if ch == "?" && k < vals.size
+            out << "\"" << vals[k].to_s.gsub("\"", "\\\"") << "\""
+            k += 1
+          else
+            out << ch
+          end
+        end
+        sel = out
+        equality = vals[k]
+        msg = vals[k + 1]
+      end
       doc = HTMLDoc.new(response.body)
-      found = doc.select_css(selector.to_s)
+      found = doc.select_css(sel)
       texts = found.map { |t| doc.text(t) }
       want_text = text
       want_count = count
