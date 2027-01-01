@@ -1882,6 +1882,13 @@ module RuspCLI
     $rusp_cli_forced_set = true
     found.each { |g| $rusp_cli_forced_int << g.integration unless g.integration.empty? }
     gems_scan(found, gems_app_sources(root))
+    # (the same lowering a build makes: the gems' class settings first)
+    check_files = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      g.require_paths.each { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")).each { |f| check_files << f } }
+    end
+    lower_class_settings_read(check_files, Dir.glob(File.join(root, "config/initializers/*.rb")).sort)
     lower_gems(found)
     fast = args.include?("--fast")
     unless fast
@@ -1972,13 +1979,15 @@ module RuspCLI
     found.each { |g| gems_cext_build(g) } if cached.nil?
     $rusp_cli_cext_links = [""].first(0)
     found.each { |g| g.cext_links.each { |a| $rusp_cli_cext_links << a } }
+    # (the gems' library files: every command, the cached resolution too,
+    # reads them for the provided features they use)
+    gem_files = [""].first(0)
+    found.each do |g|
+      next if g.bundled || g.dir.empty?
+      g.require_paths.each { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")).each { |f| gem_files << f } }
+    end
     if cached.nil?
       gems_scan(found, gems_app_sources(root))
-      gem_files = [""].first(0)
-      found.each do |g|
-        next if g.bundled || g.dir.empty?
-        g.require_paths.each { |p| Dir.glob(File.join(g.dir, p, "**/*.rb")).each { |f| gem_files << f } }
-      end
       lower_class_settings_read(gem_files, Dir.glob(File.join(root, "config/initializers/*.rb")).sort)
       lower_gems(found) # hook mixins and Zeitwerk loaders resolved at build time (cli/lowering.rb)
     end
@@ -2068,7 +2077,7 @@ module RuspCLI
   # its key is this Rusp, the groups, the Gemfile and rusp.lock.
   #: (String, Array[String]) -> String
   def self.gems_resolution_key(root, groups)
-    text = [RUSP_VERSION, groups.join(","), ENV["RUSP_GEMS_FORCE"].to_s] +
+    text = ["resolution 2", RUSP_VERSION, groups.join(","), ENV["RUSP_GEMS_FORCE"].to_s] + # (2: the lowering's placements are kept with it)
            %w[Gemfile rusp.lock].map { |f| p = File.join(root, f); File.exist?(p) ? File.read(p) : "" }
     Rusp::Digest::SHA256.hexdigest(text.join("\n\u0001"))
   end
@@ -2098,7 +2107,14 @@ module RuspCLI
       (g.dir.empty? || Dir.exist?(g.dir)) && (g.spec.empty? || (File.file?(g.spec) && File.mtime(g.spec) <= at)) &&
         (g.lowered_dir.empty? || Dir.exist?(g.lowered_dir))
     end
-    fresh ? found : nil
+    return nil unless fresh
+    # what the lowering found when the gems were resolved: its placements
+    # and settings, which the generated program needs on every command
+    # (the lowering itself runs only on a new resolution)
+    $rusp_cli_hook_mixins = data["hook_mixins"].to_a.map { |x| x.to_s }
+    $rusp_cli_gem_current = data["gem_current"].to_a.map { |x| x.to_s }
+    $rusp_cli_class_settings = data["class_settings"].to_a.map { |x| [x[0].to_s, x[1].to_s] }
+    found
   rescue JSON::ParserError, SystemCallError, NoMethodError, TypeError
     nil
   end
@@ -2108,7 +2124,8 @@ module RuspCLI
     require "json"
     gems = found.map { |g| g.instance_variables.to_h { |iv| [iv.to_s.delete_prefix("@"), g.instance_variable_get(iv)] } }
     mkdir_p(File.join(root, "build"))
-    File.write(gems_resolution_file(root, groups), JSON.generate({ "key" => key, "gems" => gems }))
+    File.write(gems_resolution_file(root, groups), JSON.generate({ "key" => key, "gems" => gems, "hook_mixins" => $rusp_cli_hook_mixins,
+                                                                    "gem_current" => $rusp_cli_gem_current, "class_settings" => $rusp_cli_class_settings }))
   rescue SystemCallError
     nil
   end
