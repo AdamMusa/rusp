@@ -967,32 +967,94 @@ module Rusp
          cycle freed little): on a server whose live set is a few MB, up to
          that much again of garbage per process before the next cycle, all
          of it malloc'd blocks the allocator keeps resident afterwards.
-         Rusp's rule caps it at what survived plus pct% of it, and never
-         below kb KB of headroom: as often a collection as before for a
-         small heap, more often for a large one, which costs little (a
-         cycle is ~1-4 ms here) and lowers the high-water mark by the
-         garbage it does not let pile up. Installed per worker
-         (rusp_gc_policy); pct <= 0 leaves the runtime's rule. */
+         Rusp's rule is what survived plus pct% of it, and never less than
+         the room: as often a collection as before for a small heap, more
+         often for a large one, which costs little (a cycle is ~1-4 ms
+         here) and lowers the high-water mark by the garbage it does not
+         let pile up. Installed per worker (rusp_gc_policy); pct <= 0
+         leaves the runtime's rule.
+         The room is paced: kb KB (RUSP_GC_HEADROOM_KB), doubled up to
+         four times that while the collections' own CPU time is more than
+         share permille (RUSP_GC_SHARE, 15) of the thread's, halved again
+         once it is under a quarter of that. Every cycle walks all of the
+         program's globals and roots, ~0.1-0.3 ms whatever the garbage, so
+         a heap that allocates fast for little work (a pipelined hello)
+         collects too often in a small room; the pace gives it back the
+         room it had, while a page or a query keeps 512 KB. Timed around
+         the collector itself (sp_gc_collect_fn), on the thread's CPU
+         clock: a collection that waited for a core costs nothing. */
       #ifdef SP_RUNTIME_H
       extern void (*sp_gc_obj_retune_hook)(size_t before);
+      extern void (*sp_gc_collect_fn)(void);
       static void (*rusp_gc_prev_retune)(size_t before);
-      static size_t rusp_gc_head_bytes, rusp_gc_pct;
+      static void (*rusp_gc_prev_collect)(void);
+      static size_t rusp_gc_head_bytes, rusp_gc_pct, rusp_gc_room;
+      static int64_t rusp_gc_share, rusp_gc_end_ns;
+      static int rusp_gc_pinned;
+      static int64_t rusp_gc_cpu_ns(void) {
+        struct timespec ts;
+        if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return -1;
+        return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
+      }
+      static void rusp_gc_set_threshold(void) {
+        size_t live = rusp_gc_base;
+        size_t room = live / 100 * rusp_gc_pct;
+        if (room < rusp_gc_room) room = rusp_gc_room;
+        size_t cap = live + room;
+        /* never past what the 2 MB room's rule allowed: 2 MB of heap in all,
+           or what survived plus pct% */
+        size_t most = live + live / 100 * rusp_gc_pct;
+        if (most < rusp_gc_head_bytes * 4) most = rusp_gc_head_bytes * 4;
+        if (cap > most) cap = most;
+        if (cap < sp_gc_threshold_init) cap = sp_gc_threshold_init;
+        /* (the runtime's own rule may ask for less -- twice a small live
+           set, or its floor: the room is what is kept -- except where a
+           setting pins it: SPINEL_GC_STRESS, SPINEL_GC_OBJ_BUDGET) */
+        if (sp_gc_threshold > cap || !rusp_gc_pinned) sp_gc_threshold = cap;
+      }
       static void rusp_gc_retune(size_t before) {
         if (rusp_gc_prev_retune) rusp_gc_prev_retune(before);
-        size_t live = sp_gc_bytes;
-        rusp_gc_base = live;
-        size_t room = live / 100 * rusp_gc_pct;
-        if (room < rusp_gc_head_bytes) room = rusp_gc_head_bytes;
-        size_t cap = live + room;
-        if (cap < sp_gc_threshold_init) cap = sp_gc_threshold_init;
-        if (sp_gc_threshold > cap) sp_gc_threshold = cap;
+        rusp_gc_base = sp_gc_bytes;
+        if (rusp_gc_room == 0) rusp_gc_room = rusp_gc_head_bytes;
+        rusp_gc_set_threshold();
+      }
+      static void rusp_gc_collect(void) {
+        int64_t t0 = rusp_gc_share > 0 ? rusp_gc_cpu_ns() : -1;
+        rusp_gc_prev_collect();
+        if (t0 < 0) return;
+        int64_t t1 = rusp_gc_cpu_ns();
+        if (t1 < t0) return;
+        if (rusp_gc_end_ns > 0 && t0 > rusp_gc_end_ns) {
+          int64_t gc = t1 - t0, all = t1 - rusp_gc_end_ns;
+          size_t was = rusp_gc_room;
+          if (gc * 1000 > all * rusp_gc_share && rusp_gc_room < rusp_gc_head_bytes * 4) rusp_gc_room *= 2;
+          else if (gc * 4000 < all * rusp_gc_share && rusp_gc_room > rusp_gc_head_bytes) rusp_gc_room /= 2;
+          if (rusp_gc_room != was && sp_gc_threshold != 0) rusp_gc_set_threshold();
+        }
+        rusp_gc_end_ns = t1;
       }
       #endif
-      intptr_t rusp_gc_policy(intptr_t kb, intptr_t pct) {
+      /* The room the last collection left (bytes past what survived), for
+         tests and the dashboard. */
+      intptr_t rusp_gc_room_kb(void) {
+      #ifdef SP_RUNTIME_H
+        return (intptr_t)(rusp_gc_room / 1024);
+      #else
+        return 0;
+      #endif
+      }
+      intptr_t rusp_gc_policy(intptr_t kb, intptr_t pct, intptr_t share) {
       #ifdef SP_RUNTIME_H
         if (pct <= 0) return 0;
         rusp_gc_head_bytes = (size_t)(kb > 0 ? kb : 0) * 1024;
         rusp_gc_pct = (size_t)pct;
+        rusp_gc_share = share > 0 ? share : 0;
+        rusp_gc_room = 0;
+        rusp_gc_pinned = getenv("SPINEL_GC_STRESS") != NULL || getenv("SPINEL_GC_OBJ_BUDGET") != NULL;
+        if (sp_gc_collect_fn && sp_gc_collect_fn != rusp_gc_collect) {
+          rusp_gc_prev_collect = sp_gc_collect_fn;
+          sp_gc_collect_fn = rusp_gc_collect;
+        }
         if (sp_gc_obj_retune_hook != rusp_gc_retune) {
           rusp_gc_prev_retune = sp_gc_obj_retune_hook;
           sp_gc_obj_retune_hook = rusp_gc_retune;
@@ -1242,7 +1304,8 @@ module Rusp
     ffi_func :rusp_gc_due, [:long], :long
     ffi_func :rusp_gc_request, [], :long
     ffi_func :rusp_gc_floor_kb, [:long], :long
-    ffi_func :rusp_gc_policy, [:long, :long], :long
+    ffi_func :rusp_gc_policy, [:long, :long, :long], :long
+    ffi_func :rusp_gc_room_kb, [], :long
     ffi_func :rusp_text_open, [], :long
     ffi_func :rusp_text_release, [], :long
     ffi_func :rusp_now_ms, [], :long

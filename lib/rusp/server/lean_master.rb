@@ -141,7 +141,7 @@ module Rusp
       enum { LK_WORKERS, LK_MIN_WORKERS, LK_THREADS, LK_SHUT_GRACE, LK_STALL_MS, LK_PORT, LK_LFD, LK_WAKE_R, LK_WAKE_W,
              LK_HUB, LK_HUB_WORKERS, LK_EL, LK_EL_WORKERS, LK_EL_PINNED, LK_EL_STATIC, LK_SV, LK_ON_DEMAND, LK_EAGER,
              LK_EAGER_RETIRE, LK_LOG_LEVEL, LK_LOG_JSON, LK_VERBOSE, LK_WS_WORKERS, LK_WS_FULL, LK_HTTP_FULL, LK_SPREAD_AT,
-             LK_CRASH, LK_DBST, LK_RETIRE, LK_RECYCLE, LK_POISON, LK_MEMCAP, LK_SATURATED, LK_BUSY, LK_STUCK_MS, LK_PRESENCE,
+             LK_CRASH, LK_DBST, LK_RETIRE, LK_RECYCLE, LK_POISON, LK_MEMCAP, LK_FREE32, LK_FREE33, LK_STUCK_MS, LK_PRESENCE,
              LK_DB_SETUP, LK_DB_STEP, LK_CKPT, LK_CKPT_MS, LK_JOBS, LK_JOBS_AT_BOOT, LK_JOBS_LAZY, LK_JOBS_LISTENING, LK_DB_DONE,
              LK_JOBS_WAITING, LK_C0_GONE, LK_SUCCESSOR,
              LK_HUB_RFD = 64 };
@@ -155,7 +155,6 @@ module Rusp
              SV_Q_LOG = 1, SV_Q_LAUNCH, SV_Q_SPAWN, SV_Q_EMIT, SV_Q_DBFAIL, SV_Q_REMOVE };
       #define LM_MAX_WORKERS 64
       #define LM_LOADED 200
-      #define LM_GROW_CONNS 16
 
       intptr_t rusp_lm_role_v = -1, rusp_lm_idx_v = -1;
       static sigjmp_buf lm_jb;
@@ -360,8 +359,8 @@ module Rusp
 
       /* ---- the master's state ---- */
       static intptr_t lm_n_workers, lm_min_workers, lm_shut_grace, lm_port, lm_lfd = -1, lm_wake_r = -1, lm_hub, lm_hubw, lm_el, lm_elw, lm_el_pinned, lm_svb;
-      static intptr_t lm_on_demand, lm_eager, lm_verbose, lm_ws_workers_cfg, lm_ws_full, lm_http_full, lm_spread_at, lm_saturated, lm_busy_at, lm_stuck_ms;
-      static intptr_t lm_web = -1, lm_stopping, lm_shutdown_on, lm_sat_checks, lm_stuck_checks, lm_busy_checks, lm_grown_at, lm_od_quiet, lm_od_awake_until;
+      static intptr_t lm_on_demand, lm_eager, lm_verbose, lm_ws_workers_cfg, lm_ws_full, lm_http_full, lm_spread_at, lm_stuck_ms;
+      static intptr_t lm_web = -1, lm_stopping, lm_shutdown_on, lm_stuck_checks, lm_grown_at, lm_od_quiet, lm_od_awake_until;
       static intptr_t lm_eager_work0 = -1, lm_eager_boot, lm_status_failed, lm_presence;
       static intptr_t lm_db_setup, lm_db_failed, lm_ckpt, lm_ckpt_ms, lm_ckpt_next, lm_ckpt_quiet_at, lm_jobs, lm_jobs_lazy, lm_jobs_listening;
       static intptr_t lm_jobs_started, lm_jobs_waiting, lm_jobs_wait_status, lm_jobs_start_ms;
@@ -488,7 +487,7 @@ module Rusp
         if (want > n) want = n;
         intptr_t added = 0;
         for (intptr_t j = 0; j < n && live + added < want; j++) if (lm_slot_pid[j] == 0 && lm_slot_free(j)) { lm_spawn(j); added++; }
-        lm_sat_checks = lm_stuck_checks = lm_busy_checks = 0;
+        lm_stuck_checks = 0;
         lm_grown_at = rusp_now_ms();
         if (lm_verbose) {
           char m[256]; snprintf(m, sizeof m, "on-demand: %s; %" PRIdPTR " worker(s) forked (%" PRIdPTR " of %" PRIdPTR ")", why, added, live + added, n); lm_log(1, m);
@@ -549,14 +548,6 @@ module Rusp
         lm_grow(live, n, n, "traffic after a quiet spell");
         return 1;
       }
-      static int lm_od_burst(void) {
-        intptr_t live = 0, conns = 0, n = lm_n_workers;
-        for (intptr_t j = 0; j < n; j++) if (lm_slot_pid[j]) { live++; conns += rusp_el_http(lm_el, j); }
-        if (live >= n || conns < LM_GROW_CONNS || rusp_now_ms() < lm_grown_at + 300) return 0;
-        char why[48]; snprintf(why, sizeof why, "%" PRIdPTR " connections", conns);
-        lm_grow(live, n, n, why);
-        return 1;
-      }
       static void lm_od_tick(void) {
         intptr_t n = lm_n_workers, now = rusp_now_ms();
         /* Worker 0 has set the database up and serves: a later worker 0 does not repeat it. */
@@ -564,7 +555,6 @@ module Rusp
         lm_od_quiet = now >= lm_od_awake_until && lm_od_quiet_now();
         if (lm_eager && lm_eager_tick()) return;
         if (lm_od_quiet) return;
-        if (lm_od_burst()) return;
         intptr_t live = 0, avail = 0, blocked = 0;
         int inboxed = 0;
         for (intptr_t j = 0; j < n; j++) {
@@ -583,25 +573,18 @@ module Rusp
         if (inboxed) return;
         intptr_t acc[LM_MAX_WORKERS];
         intptr_t na = lm_acceptors(acc);
-        int sat = 0, busy = 0;
-        if (avail > 0) {
-          sat = 1;
-          for (intptr_t i = 0; i < na; i++) { intptr_t l = rusp_el_load(lm_el, acc[i]); if (l < lm_saturated) sat = 0; if (l >= lm_busy_at) busy = 1; }
-        }
-        int spare = avail > na;
-        lm_sat_checks = sat && !spare ? lm_sat_checks + 1 : 0;
-        lm_busy_checks = busy && !spare ? lm_busy_checks + 1 : 0;
         lm_stuck_checks = avail == 0 && blocked > 0 ? lm_stuck_checks + 1 : 0;
         if (live >= n || now < lm_grown_at + 300 || lm_web_failed()) return;
         intptr_t kw = lm_ws_workers();
         if (live < kw && lm_ws_open()) { lm_grow(live, n, kw, "websockets"); return; }
+        /* Load forks only what the elastic controller is about to activate
+           (its probe's target, ElasticControl#tick): a worker the probe
+           does not keep would sit idle at a process's footprint. */
         intptr_t want = rusp_el_want(lm_el);
         int loaded = 0;
         for (intptr_t i = 0; i < na; i++) if (rusp_el_load(lm_el, acc[i]) >= LM_LOADED) loaded = 1;
         if (want > live && loaded) lm_grow(live, n, want, "elastic target");
-        else if (lm_sat_checks >= 2) lm_grow(live, n, n, "saturated");
         else if (lm_stuck_checks >= 2) lm_grow(live, n, live + 1, "stuck");
-        else if (lm_busy_checks >= 4) lm_grow(live, n, live + 1, "busy");
       }
       /* How long the master may sleep while every worker is idle: until
          something happens, unless the tree has a restart due. */
@@ -1261,7 +1244,7 @@ module Rusp
         lm_el_pinned = rusp_lm_iv(LK_EL_PINNED); lm_svb = rusp_lm_iv(LK_SV); lm_on_demand = rusp_lm_iv(LK_ON_DEMAND); lm_eager = rusp_lm_iv(LK_EAGER);
         lm_log_level = rusp_lm_iv(LK_LOG_LEVEL); lm_log_json = rusp_lm_iv(LK_LOG_JSON); lm_verbose = rusp_lm_iv(LK_VERBOSE);
         lm_ws_workers_cfg = rusp_lm_iv(LK_WS_WORKERS); lm_ws_full = rusp_lm_iv(LK_WS_FULL); lm_http_full = rusp_lm_iv(LK_HTTP_FULL);
-        lm_spread_at = rusp_lm_iv(LK_SPREAD_AT); lm_saturated = rusp_lm_iv(LK_SATURATED); lm_busy_at = rusp_lm_iv(LK_BUSY); lm_stuck_ms = rusp_lm_iv(LK_STUCK_MS);
+        lm_spread_at = rusp_lm_iv(LK_SPREAD_AT); lm_stuck_ms = rusp_lm_iv(LK_STUCK_MS);
         lm_presence = rusp_lm_iv(LK_PRESENCE);
         lm_db_setup = rusp_lm_iv(LK_DB_SETUP); lm_ckpt = rusp_lm_iv(LK_CKPT); lm_ckpt_ms = rusp_lm_iv(LK_CKPT_MS);
         lm_jobs = rusp_lm_iv(LK_JOBS); lm_jobs_lazy = rusp_lm_iv(LK_JOBS_LAZY); lm_jobs_listening = rusp_lm_iv(LK_JOBS_LISTENING);
@@ -1613,8 +1596,7 @@ module Rusp
     K_RECYCLE = 29
     K_POISON = 30
     K_MEMCAP = 31
-    K_SATURATED = 32
-    K_BUSY = 33
+    # (32 and 33 are free)
     K_STUCK_MS = 34
     K_PRESENCE = 35
     K_DB_SETUP = 36
@@ -1820,8 +1802,6 @@ module Rusp
       LeanMaster.put(LeanMaster::K_RECYCLE, Memory::RECYCLE_STATUS)
       LeanMaster.put(LeanMaster::K_POISON, Memory::POISONED_STATUS)
       LeanMaster.put(LeanMaster::K_MEMCAP, Memory::MEMCAP_STATUS)
-      LeanMaster.put(LeanMaster::K_SATURATED, Elastic::SATURATED)
-      LeanMaster.put(LeanMaster::K_BUSY, Memory::BUSY)
       LeanMaster.put(LeanMaster::K_STUCK_MS, Elastic::STUCK_MS)
       LeanMaster.put(LeanMaster::K_PRESENCE, RUSP_WEBSOCKETS ? 1 : 0)
       LeanMaster.put(LeanMaster::K_DB_SETUP, $rusp_db_setup)
