@@ -255,7 +255,7 @@ module Rusp
   # it, as the trampoline calls Rusp.co_entry: a mismatch is a compile
   # error; the call at load keeps the method in every build)
   module ParkPreempt
-    ffi_source <<~C
+    ffi_source <<-C
       static void sp_Rusp_s_co_preempt(void);
       extern void (*rusp_co_preempt_fn)(void);
       intptr_t rusp_park_preempt_on(void) { rusp_co_preempt_fn = sp_Rusp_s_co_preempt; return 1; }
