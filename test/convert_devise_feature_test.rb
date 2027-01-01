@@ -21,7 +21,8 @@
 # Pagy, which Rusp's pagination replaces, is converted too: pagy(scope,
 # limit:) -> scope.page(params[:page]).per(n), pagy_nav -> paginate; and
 # ViewComponent's components (Rusp::Component, helpers., content); Avo's
-# generated controllers left out; a config/ data file the code reads kept.
+# generated controllers left out; a config/ data file the code reads kept;
+# the app's own settings (config.x) kept.
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -64,6 +65,7 @@ src("config/application.rb", <<~RUBY)
   module Memo
     class Application < Rails::Application
       config.load_defaults 8.1
+      config.x.memos.per_page = 2
     end
   end
 RUBY
@@ -267,6 +269,7 @@ src("test/integration/memos_test.rb", <<~'RUBY')
 
     test "a data file of config/ the app reads" do
       assert_equal 1, Memo.plans["free"]
+      assert_equal 2, Rails.configuration.x.memos.per_page
     end
 
     test "Pagy's calls as Rusp's pagination" do
@@ -323,6 +326,7 @@ class ConvertDeviseTest < Minitest::Test
     refute File.exist?(File.join(DEST, "app/controllers/avo/memos_controller.rb")), "Avo's generated controller"
     assert_includes read("config/routes.rb"), 'mount Rusp::Admin => "/backoffice"'
     assert_includes read("app/controllers/memos_controller.rb"), "@memos = (Memo.order(:id)).page(params[:page]).per(2)"
+    assert_includes read("config/application.rb"), "config.x.memos.per_page = 2"
     routes = read("config/routes.rb")
     refute_match(/^\s*devise_for/, routes)
     assert_includes routes, "as: \"new_user_session\""

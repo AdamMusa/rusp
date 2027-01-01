@@ -1015,7 +1015,8 @@ module RuspCLI
         # letter_opener's page: Rusp's dev mailbox (/mail) is that
         out << stmt.sub(/:letter_opener(_web)?\b/, ":inbox")
         $cv_notes << "delivery_method :letter_opener -> :inbox (Rusp's dev mailbox, /mail)"
-      elsif CONFIG_SETTINGS.include?(key)
+      elsif CONFIG_SETTINGS.include?(key) || custom_setting?(key)
+        # (config.x: the app's own settings, kept: lib/rusp/support/custom_settings.rb)
         out << config_durations(stmt)
       else
         full = line[/config\.([\w.]+)/, 1].to_s

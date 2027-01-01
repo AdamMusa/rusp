@@ -5024,8 +5024,14 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/environment").dump}\n"
     has_config = compile_environments
     # the settings object only for apps with config files (or the alias names, which reopen it)
-    m << "require_relative #{File.join(lib, "rusp/support/configuration").dump}\n" if has_config || compat_names_used?(".")
+    custom = custom_settings_code # config.x: the app's own settings (cli/environments.rb)
+    m << "require_relative #{File.join(lib, "rusp/support/configuration").dump}\n" if has_config || !custom.empty? || compat_names_used?(".")
     m << "require_relative #{File.join(lib, "rusp/support/tool_settings").dump}\n" if has_config && tool_settings_used? # config.admin... (cli/modules.rb)
+    unless custom.empty?
+      File.write("build/custom_settings.rb", custom)
+      m << "require_relative #{File.join(lib, "rusp/support/custom_settings").dump}\n"
+      m << "require_relative #{File.join(root, "build/custom_settings").dump}\n"
+    end
     m << "require_relative #{File.join(root, "build/environments").dump}\n" if has_config
     m << "require_relative #{File.join(lib, "rusp").dump}\n"
     m << "$LOAD_PATH.unshift(#{stdlib_root.dump})\n" unless compile # (spinel_compile: -I)

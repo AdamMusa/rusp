@@ -30,6 +30,8 @@
 #   literal constant (written out as defs)
 # - pin_all_from "app/components", under: "controllers", to: "" (Stimulus
 #   controllers beside view components)
+# - config.x.payments.currency = "EUR" in an initializer, read back
+#   through Rails.application.config.x and Rails.configuration.x
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -312,6 +314,13 @@ write("config/initializers/mail.rb", <<~RUBY)
   ActionMailer::Base.smtp_settings = { address: "smtp.shop.example", port: 587, domain: "shop.example.com",
                                        authentication: :plain, enable_starttls: true, open_timeout: 5 }
 RUBY
+# the app's own settings (config.x), set in an initializer both ways
+write("config/initializers/payments.rb", <<~RUBY)
+  Rails.application.config.x.payments.currency = "EUR"
+  Rails.application.configure do
+    config.x.signups_open = false
+  end
+RUBY
 # Stimulus controllers beside view components, pinned as Rails apps pin them
 write("app/components/badge/badge_controller.js", "export default class {}\n")
 File.write(File.join(APP, "config/importmap.rb"), File.read(File.join(APP, "config/importmap.rb")) + "pin_all_from \"app/components\", under: \"controllers\", to: \"\"\n")
@@ -511,6 +520,12 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_includes [302, 303, 401, 403], response.status # (the panel, closed to a visitor)
       get "/avo/posts"
       assert_response :missing
+    end
+
+    test "config.x settings set in an initializer" do
+      assert_equal "EUR", Rails.application.config.x.payments.currency
+      assert_equal false, Rails.configuration.x.signups_open
+      assert_nil Rails.application.config.x.payments.fee
     end
 
     test "a Hash in the session and params.fetch with a default" do
