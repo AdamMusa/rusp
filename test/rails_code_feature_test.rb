@@ -26,6 +26,8 @@
 # - rate_limit only: :show (a Symbol); a teardown block before a private section
 # - an enum whose values are Strings (%w[gold silver].index_by(&:itself))
 # - a class body that reads a class of a file that sorts after it
+# - pin_all_from "app/components", under: "controllers", to: "" (Stimulus
+#   controllers beside view components)
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -276,6 +278,9 @@ write("app/views/sessions/new.html.erb", <<~ERB)
   <%= form_with url: "/page", method: :get do |f| %><%= submit_tag "Search", class: "s" %><% end %>
   <%= link_to "Forgot password?", new_session_path %>
 ERB
+# Stimulus controllers beside view components, pinned as Rails apps pin them
+write("app/components/badge/badge_controller.js", "export default class {}\n")
+File.write(File.join(APP, "config/importmap.rb"), File.read(File.join(APP, "config/importmap.rb")) + "pin_all_from \"app/components\", under: \"controllers\", to: \"\"\n")
 # a class body that reads a class of a file loaded after it (alphabetically)
 write("app/services/generators/a_table.rb", "module Generators\n  class ATable\n    ALL = { b: BItem }.freeze\n  end\nend\n")
 write("app/services/generators/b_item.rb", "module Generators\n  class BItem\n    NAME = \"b\"\n  end\nend\n")
@@ -416,6 +421,14 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_select "a[href=?]", "/session/new"
       assert_select "form[action=?] input[type=submit][name=commit][value=?]", "/session", "Sign in"
       assert_select "input.s[type=submit][name=commit][value=Search]"
+    end
+
+    test "a controller beside a view component is pinned and served" do
+      get "/page"
+      assert_includes response.body, '"controllers/badge/badge_controller"'
+      get "/assets/badge/badge_controller.js"
+      assert_response :success
+      assert_includes response.body, "export default class"
     end
 
     test "Avo's resources are the admin panel's, at mount_avo's path" do

@@ -1787,13 +1787,27 @@ module RuspCLI
             out << [url, f] if File.file?(f) && !out.any? { |e| e[0] == url }
           end
         end
-        die("config/importmap.rb:#{ln + 1}: pin_all_from takes a directory under app/javascript or vendor/javascript (or another folder's app/javascript)") if root.nil?
+        prefix = ""
+        if root.nil?
+          # another folder of the app the asset paths include (Stimulus
+          # controllers beside view components: pin_all_from
+          # "app/components", under: "controllers", to: ""): its files are
+          # served under /assets/<to>/
+          die("config/importmap.rb:#{ln + 1}: pin_all_from takes a directory of the app") if dir.start_with?("/") || dir.split("/").include?("..")
+          root = dir
+          to = importmap_option(m[2].to_s, "to").delete_prefix("/").delete_suffix("/")
+          prefix = to.empty? ? "" : to + "/"
+          Dir.glob(File.join(dir, "**/*.{js,mjs}")).sort.each do |f|
+            url = "/assets/" + prefix + f.delete_prefix(dir + "/")
+            out << [url, f] if File.file?(f) && !out.any? { |e| e[0] == url }
+          end
+        end
         Dir.glob(File.join(dir, "**/*.{js,mjs}")).sort.each do |f|
           next unless File.file?(f)
           rel = f.delete_prefix(dir + "/").sub(/\.m?js\z/, "")
           name = rel.end_with?("index") && rel != "index" ? rel.delete_suffix("/index") : rel
           name = under.empty? ? name : (name == "index" ? under : under + "/" + name)
-          code << "Rusp.importmap_pin(#{name.dump}, #{("/assets/" + f.delete_prefix(root.to_s + "/")).dump}, #{preload})\n"
+          code << "Rusp.importmap_pin(#{name.dump}, #{("/assets/" + prefix + f.delete_prefix(root.to_s + "/")).dump}, #{preload})\n"
         end
       elsif (m = line.match(/\Apin\s+["']([^"']+)["'](.*)\z/))
         name = m[1].to_s
