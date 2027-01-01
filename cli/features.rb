@@ -19,7 +19,7 @@ module RuspCLI
 
   # Model macros expanded before the model rewrite, one line for one line
   # (so file:line messages stay right): `soft_deletes` -> a default scope;
-  # turbo-rails' broadcasts_to / broadcasts (model_broadcasts_line), and the
+  # the model broadcasts, broadcasts_to / broadcasts (model_broadcasts_line), and the
   # broadcast_*_to methods it gives every model (include Rusp::Broadcasts).
   #: (String) -> String
   def self.expand_model_macros(src)
@@ -33,7 +33,7 @@ module RuspCLI
       bc = turbo ? model_broadcasts_line(line.chomp, n) : ""
       n += 1 unless bc.empty?
       if turbo && line.match?(/\A\s*class\s+[A-Z][\w:]*\s*<\s*[\w:]+\s*(#.*)?\z/)
-        # turbo-rails gives every model the broadcast_*_to methods
+        # every model gets the broadcast_*_to methods
         out << line.chomp.sub(/\s*#.*\z/, "") << "; include Rusp::Broadcasts\n"
       elsif !bc.empty?
         out << bc << "\n"
@@ -51,7 +51,7 @@ module RuspCLI
     out
   end
 
-  # turbo-rails' model macros, on one line (callbacks and the stream's
+  # The model broadcast macros, on one line (callbacks and the stream's
   # method), or "" for any other line:
   #   broadcasts_to ->(product) { [product.store, "products"] }, inserts_by: :prepend, target: "list"
   #   broadcasts_to :room                 (a method of the record: its stream)
@@ -88,22 +88,25 @@ module RuspCLI
     action = "append" if action.empty?
     target = opts[/\btarget:\s*("[^"]*"|'[^']*'|:\w+)/, 1].to_s
     target = target.start_with?(":") ? target[1..].to_s.dump : target
-    m_stream = "rusp_broadcasts_stream_#{n}"
+    m = "rusp_broadcasts_#{n}"
     tgt = target.empty? ? "" : ", target: #{target}"
-    case kind
-    when "broadcasts_to"
-      "#{ind}def #{m_stream}; #{stream}; end; after_create_commit { broadcast_#{action}_to(#{m_stream}#{tgt}) }; " \
-        "after_update_commit { broadcast_replace_to(#{m_stream}) }; after_destroy_commit { broadcast_remove_to(#{m_stream}) }"
-    when "broadcasts"
-      stream = "self.class.table_name.to_s" if stream.empty?
-      "#{ind}def #{m_stream}; #{stream}; end; after_create_commit { broadcast_#{action}_to(#{m_stream}#{tgt}) }; " \
-        "after_update_commit { broadcast_replace_to(self) }; after_destroy_commit { broadcast_remove_to(self) }"
-    when "broadcasts_refreshes_to"
-      "#{ind}def #{m_stream}; #{stream}; end; after_commit { broadcast_refresh_to(#{m_stream}) }"
-    else
-      "#{ind}after_create_commit { broadcast_refresh_to(self.class.table_name.to_s) }; after_update_commit { broadcast_refresh_to(self) }; " \
-        "after_destroy_commit { broadcast_refresh_to(self) }"
-    end
+    # One method at the line's start (so the build's callback dispatch has
+    # it) run after each commit: created, changed or destroyed.
+    s = "begin; #{stream}; end"
+    body = case kind
+           when "broadcasts_to"
+             "s = #{s}; if destroyed? then broadcast_remove_to(s) elsif previously_new_record? then broadcast_#{action}_to(s#{tgt}) " \
+               "else broadcast_replace_to(s) end"
+           when "broadcasts"
+             s = "self.class.table_name.to_s" if stream.empty?
+             "if destroyed? then broadcast_remove_to(self) elsif previously_new_record? then broadcast_#{action}_to(#{s}#{tgt}) " \
+               "else broadcast_replace_to(self) end"
+           when "broadcasts_refreshes_to"
+             "broadcast_refresh_to(#{s})"
+           else
+             "previously_new_record? ? broadcast_refresh_to(self.class.table_name.to_s) : broadcast_refresh_to(self)"
+           end
+    "#{ind}def #{m}; #{body}; end; after_commit :#{m}"
   end
 
   # build/soft_deletes.rb for every model with `soft_deletes`, and the

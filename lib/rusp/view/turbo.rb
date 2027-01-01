@@ -210,7 +210,7 @@ module Rusp
       rusp_broadcast(streamables, "remove", target, nil, nil, nil)
     end
 
-    # (turbo-rails' _later_ forms render in a job; here at once, after the commit)
+    # (the _later_ forms render here at once, after the commit)
     def broadcast_append_later_to(*streamables, target: nil, partial: nil, locals: nil)
       rusp_broadcast(streamables, "append", target, partial, locals, nil)
     end
