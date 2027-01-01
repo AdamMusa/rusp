@@ -353,7 +353,7 @@ class ModulesAppTest < Minitest::Test
     %w[def\ sign_in_admin def\ sign_out_admin def\ authorize_admin start_new_session_for(user) terminate_session].each { |x| assert_includes ctrl, x }
     assert_match(/start_new_session_for\(user\)\n    user\n  end/, ctrl, "the sign-in answers the user on its last line, nil by explicit returns")
     admin_rb = File.read(File.join(APP, "config/initializers/admin.rb"))
-    # nothing in config/ that a Rails app would not have, but config/initializers/<tool>.rb
+    # nothing in config/ beyond the usual files and config/initializers/<tool>.rb
     extra = Dir.glob(File.join(APP, "config/**/*")).select { |f| File.file?(f) }.map { |f| f.delete_prefix(APP + "/") } -
             %w[config/application.rb config/routes.rb config/importmap.rb config/credentials.yml.enc config/master.key config/database.yml]
     assert_empty extra.reject { |f| f.start_with?("config/environments/") || f.match?(%r{\Aconfig/initializers/(admin|auth|telemetry)\.rb\z}) }, "rusp new's config/"

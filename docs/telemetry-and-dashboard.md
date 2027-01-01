@@ -13,7 +13,7 @@ the dashboard reads and merges all of them.
 
 - [Turning it on](#turning-it-on)
 - [Events and handlers](#events-and-handlers)
-- [Metrics (`config/initializers/telemetry.rb`)](#metrics-configtelemetryrb)
+- [Metrics (`config/initializers/telemetry.rb`)](#metrics-configinitializerstelemetryrb)
 - [Tracing](#tracing)
 - [Time per gem](#time-per-gem)
 - [The dashboard](#the-dashboard)
