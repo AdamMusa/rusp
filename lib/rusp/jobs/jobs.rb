@@ -40,6 +40,10 @@ module Rusp
   # Procs the job runner calls on every pass of its loop (each throttles
   # itself): the scheduler, the presence sweeper, cache expiry.
   RUNNER_HOOKS = []
+  # Procs it also calls but that are no reason to run it: the runner's own
+  # telemetry (an app with no jobs and nothing else for the runner to do
+  # has no runner process to report on).
+  RUNNER_RIDERS = []
 
   # A queue other than the database's (an integration's, e.g. Redis):
   # subclass this and register an instance by name at load time; config/app.rb
@@ -607,6 +611,13 @@ module Rusp
     def self.run_hooks
       $rusp_tm_quiet = true # framework bookkeeping, not app SQL (telemetry)
       RUNNER_HOOKS.each do |h|
+        begin
+          h.call
+        rescue => e
+          Rusp.log_error(e, "job runner hook")
+        end
+      end
+      RUNNER_RIDERS.each do |h|
         begin
           h.call
         rescue => e
