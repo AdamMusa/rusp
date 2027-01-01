@@ -144,7 +144,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["normalized"], "normalizes on assignment"
     assert r["normalized_find"], "normalizes in find_by"
     assert_equal [25, 5, 15], r["in_order_of"]
-    assert_equal 'SELECT * FROM "posts" WHERE "posts"."views" = 3 ORDER BY "posts"."id" ASC LIMIT 2', r["to_sql"]
+    assert_equal 'SELECT "posts".* FROM "posts" WHERE "posts"."views" = 3 ORDER BY "posts"."id" ASC LIMIT 2', r["to_sql"]
     assert r["annotate"]
     assert_equal [[5, 15], [15, 25]], r["limit_string"], "limit/offset take a String as an Integer"
     # sanitize_sql_like: the escape character, % and _ escaped (a backslash unless given)
@@ -188,7 +188,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal 2, r["count_distinct"]
     assert_equal 50, r["calculate_sum"]
     assert_equal 20, r["calculate_max"]
-    assert_in_delta 16.67, r["average"], 0.01
+    assert_equal "16.67", r["average"], "a BigDecimal in JSON: its digits as a String, as Rails writes it"
     assert_equal({ "live" => 2, "review" => 1 }, r["group_count"], "group(:enum).count -> labels")
     assert_equal({ "10" => 10, "20" => 40 }, r["group_sum"])
     assert_equal({ "20" => 2 }, r["having"])
