@@ -38,6 +38,7 @@
   <% if @rm %><div id="rm" rusp-remove="<%= Rusp::JS.transition(["rm-run", "rm-start", "rm-end"], time: 400) %>">leaving</div><% end %>
   <button id="drop-rm" rusp-click="drop_rm">drop</button>
   <div id="hook" rusp-hook="Pinger"></div>
+  <ul id="items"><% @items.each do |it| %><li id="it-<%= it.id %>"><%= it.label %>: <%= it.n %></li><% end %></ul>
   <ul id="enc">
     <li data-js="<%= Rusp::JS.show(to: "#x", transition: ["a", "b", "c"], time: 100, display: "flex") %>"></li>
     <li data-js="<%= Rusp::JS.hide(inner: ".y", transition: "fade", blocking: false) %>"></li>

@@ -902,7 +902,7 @@ module RuspCLI
         tid = live_tid(item[1, item.size - 1].to_a)
         body = +"    __d.open_comp(#{k}, #{tid}, #{ns})\n"
         body << "    #{rewrite_code(nd.code, "live", scope, [""].first(0))}\n"
-        body << "    __d.item_begin\n" << item[0].to_s << "    __d.item_end\n    end\n    __d.close_comp\n"
+        body << "    __d.item_begin\n" << item[0].to_s << "    end\n    __d.close_comp\n"
         ncode = LiveTrack.erb_code(nd.src, path)
         code << live_gated(live_gate(ncode, tlocals), body)
         live_track_after(ncode, tlocals, @live_track&.reads(ncode, tlocals))
@@ -1010,23 +1010,40 @@ module RuspCLI
     nil
   end
 
-  # A loop's body: branches and inner loops are one slot each.
+  # A loop's body: branches and inner loops are one slot each. A body of
+  # `<%= %>` slots and `<% %>` statements alone evaluates its slots'
+  # values first and hands them to the writer (LiveWriter#memo): an item
+  # whose values are those of its last render is kept without rendering
+  # (LiveWriter#item_kept?); otherwise the values are rendered as before.
   #: (Array[RuspCLI::LiveTNode], String, String, Array[String]) -> Integer
   def self.live_gen_item(nodes, path, scope, out)
     statics = [""]
     code = +""
     k = 0
+    memo = nodes.any? { |nd| nd.kind == "out" } && nodes.all? { |nd| %w[text code out].include?(nd.kind) }
+    @live_memo_n = @live_memo_n.to_i + 1
+    vals = +""
+    slots = +""
     nodes.each do |nd|
       if nd.kind == "text"
         statics[statics.size - 1] = statics.last.to_s + nd.code
       elsif nd.kind == "code"
-        code << "    #{rewrite_code(nd.code, "live", scope, [""].first(0))}\n"
+        (memo ? vals : code) << "    #{rewrite_code(nd.code, "live", scope, [""].first(0))}\n"
+      elsif memo
+        v = "__m#{@live_memo_n}_#{k}"
+        vals << "    #{v} = (#{rewrite_code(nd.code, "live", scope, [""].first(0))})\n    __d.memo(#{v})\n"
+        slots << "    __s = __o.bytesize\n"
+        slots << (nd.raw ? "    __o << #{v}.to_s\n" : "    Rusp.out_into(__o, #{v})\n")
+        slots << "    __d.slot(#{k}, __s)\n"
+        statics << ""
+        k += 1
       else
         code << live_slot_code(nd, k, path, scope)
         statics << ""
         k += 1
       end
     end
+    code << (memo ? "#{vals}    unless __d.item_kept?\n#{slots}    __d.item_end\n    end\n" : "    __d.item_end\n")
     out << code
     statics.each { |s| out << s }
     k

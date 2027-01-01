@@ -523,6 +523,15 @@ def inc; @count += 1; end            # marks @count: the loop over 1,000 rows is
 def bump(params); @rows[params[:i].to_i].n += 1; end   # marks @rows: the loop runs, one row is sent
 ```
 
+Inside a loop that does run, a body of `<%= %>` slots and `<% %>`
+statements alone (no `if`, inner loop or block helper) keeps each row's
+values from the last render when they are Integers, Strings (a copy, so a
+String changed in place counts as changed) or nil: a row whose values are
+the same as the row at its index last time is not rendered at all, so
+`bump` above renders the one row it changed, not all 1,000. A row holding
+any other value (a Float, a Symbol, an object, `raw` HTML) renders and is
+compared by its hash, as before.
+
 `bench/live_run.rb`'s dashboard view is that page: an `inc` there costs
 what a counter's does (below), against 2.41 million instructions when
 every slot ran. A live component tracks its own variables: an event aimed

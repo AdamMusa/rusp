@@ -12,6 +12,18 @@ class LiveProbe
   end
 end
 
+# A row of ParityLive's list (loop items kept by their values).
+class ParityItem
+  attr_reader :id, :label
+  attr_accessor :n
+
+  def initialize(id)
+    @id = id
+    @label = +"item #{id}"
+    @n = 0
+  end
+end
+
 # A live page of every JS command and the client bindings
 # (test/browser/live_js.mjs drives it; test/views_feature_test.rb reads its
 # encodings and its change tracking over the socket).
@@ -23,6 +35,22 @@ class ParityLive < Rusp::Live
     @report = -1
     @rm = true
     @probe = LiveProbe.new
+    @items = (1..5).map { |i| ParityItem.new(i) }
+  end
+
+  def bump_item(params)
+    it = @items[params[:i].to_i]
+    it.n += 1 if it
+  end
+
+  # (in place: the same String, changed)
+  def rename_item(params)
+    it = @items[params[:i].to_i]
+    it.label << "!" if it
+  end
+
+  def drop_first
+    @items.shift
   end
 
   def touch_a

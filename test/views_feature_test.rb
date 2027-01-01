@@ -1074,6 +1074,33 @@ class LiveParityTest < Minitest::Test
     ws.close
   end
 
+  # A loop whose items are slots alone keeps each item's values: an event
+  # that changes one item sends that item, and an item changed in place
+  # (the same String), dropped or moved still comes out right.
+  def test_loop_items_kept_by_their_values
+    ws = WSClient.new
+    id, doc = join(ws)
+    assert_includes doc.html, '<li id="it-3">item 3: 0</li>'
+    loop_diff = lambda do |m|
+      m.values.find { |v| v.is_a?(Hash) && v.key?("k") }
+    end
+    m = ws.live(id, action: "e", e: "bump_item", v: { i: "2" })
+    assert_equal ["2"], loop_diff.call(m)["k"].keys, "only the changed item: #{m.inspect}"
+    assert_includes doc.apply(m).html, '<li id="it-3">item 3: 1</li>'
+    assert_includes doc.html, '<li id="it-2">item 2: 0</li>'
+    m = ws.live(id, action: "e", e: "rename_item", v: { i: "1" })
+    assert_equal ["1"], loop_diff.call(m)["k"].keys, "the String changed in place: #{m.inspect}"
+    assert_includes doc.apply(m).html, '<li id="it-2">item 2!: 0</li>'
+    m = ws.live(id, action: "e", e: "drop_first")
+    html = doc.apply(m).html
+    refute_includes html, 'id="it-1"'
+    assert_includes html, '<li id="it-2">item 2!: 0</li><li id="it-3">item 3: 1</li><li id="it-4">item 4: 0</li><li id="it-5">item 5: 0</li></ul>'
+    m = ws.live(id, action: "e", e: "bump_item", v: { i: "3" })
+    assert_equal ["3"], loop_diff.call(m)["k"].keys, m.inspect
+    assert_includes doc.apply(m).html, '<li id="it-5">item 5: 1</li>'
+    ws.close
+  end
+
   def test_exec_js_push_event_and_reply
     ws = WSClient.new
     id, = join(ws)

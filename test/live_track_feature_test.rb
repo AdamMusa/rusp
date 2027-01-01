@@ -151,4 +151,15 @@ class LiveTrackTest < Minitest::Test
     assert_match(/__d\.slot\(2, __s\)\n    __d\.close_root/, code, "the partial's slot is always evaluated")
     assert_includes code, "@rusp_dirty = 0"
   end
+
+  # A loop of slots alone evaluates its values first and keeps an item
+  # whose values are unchanged; one with a branch inside renders as before.
+  def test_loop_items_kept_by_their_values
+    code = RuspCLI.compile_live_diff("<% @rows.each do |r| %><i id=\"<%= r.id %>\"><%= r.n %></i><% end %>", "v.html.erb", "live.v", nil)
+    assert_match(/__d\.item_begin\n    (__m\d+_0) = \(r\.id\)\n    __d\.memo\(\1\)\n    (__m\d+_1) = \(r\.n\)\n    __d\.memo\(\2\)\n    unless __d\.item_kept\?\n/, code)
+    assert_match(/Rusp\.out_into\(__o, __m\d+_1\)\n    __d\.slot\(1, __s\)\n    __d\.item_end\n    end\n    end\n    __d\.close_comp/, code)
+    code = RuspCLI.compile_live_diff("<% @rows.each do |r| %><i><%= r.n %><% if r.on %>on<% end %></i><% end %>", "v.html.erb", "live.v", nil)
+    refute_includes code, "__d.memo("
+    assert_match(/__d\.slot\(1, __s\)\n    __d\.item_end\n    end\n    __d\.close_comp/, code)
+  end
 end
