@@ -361,28 +361,32 @@ module Rusp
       @rusp_response = nil
     end
 
-    def get(path, params: nil, headers: nil)
-      rusp_request("GET", path, params, nil, headers, false)
+    # `as: :json` encodes the request as Rails' integration tests do: the
+    # path gets the .json format, Accept is application/json, and the
+    # params of a POST, PATCH, PUT or DELETE go as a JSON body.
+    # `xhr: true` sends X-Requested-With: XMLHttpRequest.
+    def get(path, params: nil, headers: nil, as: nil, xhr: false)
+      rusp_request("GET", path, params, nil, headers, false, as.to_s, xhr)
     end
 
-    def head(path, params: nil, headers: nil)
-      rusp_request("HEAD", path, params, nil, headers, false)
+    def head(path, params: nil, headers: nil, as: nil, xhr: false)
+      rusp_request("HEAD", path, params, nil, headers, false, as.to_s, xhr)
     end
 
-    def post(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("POST", path, params, json, headers, csrf)
+    def post(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("POST", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
-    def patch(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("PATCH", path, params, json, headers, csrf)
+    def patch(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("PATCH", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
-    def put(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("PUT", path, params, json, headers, csrf)
+    def put(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("PUT", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
-    def delete(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("DELETE", path, params, json, headers, csrf)
+    def delete(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("DELETE", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
     def follow_redirect!
@@ -501,10 +505,16 @@ module Rusp
 
     # ---- the in-process client -------------------------------------------------
 
-    def rusp_request(verb, path, params, json, extra, csrf)
+    def rusp_request(verb, path, params, json, extra, csrf, as = "", xhr = false)
       target = Testing.path_of(path.to_s) # (a URL helper's full URL: its path)
       body = ""
       ctype = ""
+      accept = ""
+      if as == "json"
+        target = Testing.with_format(target, "json")
+        accept = "application/json"
+        json = params if json.nil? && !params.nil? && verb != "GET" && verb != "HEAD"
+      end
       if !json.nil?
         body = json.is_a?(String) ? json : JSON.generate(json)
         ctype = "application/json"
@@ -537,6 +547,10 @@ module Rusp
       head << "Content-Type: #{ctype}\r\n" unless ctype.empty?
       head << "Content-Length: #{body.bytesize}\r\n" unless body.empty?
       head << "X-CSRF-Token: #{extra_csrf}\r\n" unless extra_csrf.empty?
+      own_accept = false
+      extra.each { |k, _v| own_accept = true if k.to_s.downcase == "accept" } if extra
+      head << "Accept: #{accept}\r\n" unless accept.empty? || own_accept
+      head << "X-Requested-With: XMLHttpRequest\r\n" if xhr
       unless jar.empty?
         head << "Cookie: " << jar.map { |k, v| "#{k}=#{v}" }.join("; ") << "\r\n"
       end
@@ -561,6 +575,18 @@ module Rusp
   end
 
   module Testing
+    # The path with a format (/articles -> /articles.json), as Rails'
+    # request encoder adds it: not when the last segment has an extension.
+    #: (String, String) -> String
+    def self.with_format(target, fmt)
+      q = target.index("?")
+      path = q.nil? ? target : target[0, q].to_s
+      rest = q.nil? ? "" : target[q..].to_s
+      last = path.split("/").last.to_s
+      return target if last.include?(".")
+      path + "." + fmt + rest
+    end
+
     #: () -> Hash[String, String]
     def self.string_table
       Params.table

@@ -5,6 +5,9 @@
 ### Converting Rails apps
 
 - **Tailwind CSS is built in, as tailwindcss-rails lays it out.** `rusp build` runs the Tailwind CLI into `app/assets/builds/tailwind.css` (from `app/assets/tailwind/application.css`, or Tailwind 3's `app/assets/stylesheets/application.tailwind.css` with `config/tailwind.config.js`) when the source or a view, helper, script or component changed, and embeds it where `stylesheet_link_tag "tailwind"` looks; `rusp server` runs the CLI's watcher beside the app. The CLI comes from `TAILWINDCSS_INSTALL_DIR`, the app's `node_modules`, an installed `tailwindcss-ruby` gem of the same major version, or the PATH; without one, a stylesheet built before is served. 16 of the 30 Rails apps of the conversion corpus use Tailwind: their pages were unstyled after `rusp convert`.
+- **`request.headers["Authorization"]` answers, in any spelling.** Rusp keeps a request's headers under their lower-case names, so the Rails spelling (`"Authorization"`, `"Stripe-Signature"`, `"HTTP_X_API_KEY"`, `"CONTENT_TYPE"`) read nil: API tokens, webhook signatures and `Accept` checks failed in converted apps (35 such reads in the corpus). `rusp build` writes a literal name as Rusp's key and passes any other through `Rusp::Request.header_key`.
+- **Integration tests take `as: :json` and `xhr: true`**, as the scaffolds of `rails new --api` write them (`get articles_url, as: :json`): the path gets `.json`, `Accept` is `application/json` and a POST/PATCH/PUT/DELETE sends its params as a JSON body; `xhr: true` sends `X-Requested-With: XMLHttpRequest`. They were unknown keywords.
+- **`ActiveModel::Type::Boolean.new.cast`** (and `ActiveRecord::Type::Boolean`) casts as Rails does: `"0"`, `"f"`, `"false"`, `"off"` in either case, `false` and `0` are false, `""` and `nil` nil, the rest true (67 calls in the corpus, most on params).
 
 ## 0.1.0.alpha5.1 (2026-12-29)
 

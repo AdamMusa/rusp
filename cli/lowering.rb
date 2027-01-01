@@ -687,4 +687,51 @@ module RuspCLI
   def self.cb_key(file)
     Rusp::Digest::SHA256.hexdigest(file.sub(/\A#{Regexp.escape(Dir.pwd)}\//, ""))[0, 6]
   end
+
+  # request.headers[NAME] in the app's code: Rails' headers answer a name
+  # in any spelling ("Authorization", "authorization", "HTTP_AUTHORIZATION",
+  # "CONTENT_TYPE"); Rusp's request keeps each header under its lower-case
+  # name. A literal name is written as that key; any other expression goes
+  # through Rusp::Request.header_key at run time.
+  #: (String) -> String
+  def self.lower_request_headers(src)
+    return src unless src.include?("headers[")
+    out = +""
+    src.each_line do |line|
+      code = gen_strip_comment(line.chomp)
+      unless code.include?("request.headers[")
+        out << line
+        next
+      end
+      l = line.gsub(/\b(request\.headers\s*\[\s*)(["'])([A-Za-z0-9_-]+)\2(\s*\])/) { "#{$1}#{$2}#{lower_header_key($3.to_s)}#{$2}#{$4}" }
+      res = +""
+      pos = 0
+      while (i = l.index(/\brequest\.headers\s*\[(?!\s*["'][A-Za-z0-9_-]*["']\s*\])/, pos))
+        open = l.index("[", i).to_i
+        depth = 0
+        j = open
+        while j < l.length
+          c = l[j].to_s
+          depth += 1 if c == "[" || c == "("
+          depth -= 1 if c == "]" || c == ")"
+          break if depth == 0
+          j += 1
+        end
+        break if j >= l.length # (an expression across lines: left as it is)
+        res << l[pos...open].to_s << "[Rusp::Request.header_key(" << l[(open + 1)...j].to_s << ")]"
+        pos = j + 1
+      end
+      res << l[pos..].to_s
+      out << res
+    end
+    out
+  end
+
+  # A header name as Rusp::Request keys it (Rusp::Request.header_key at build time).
+  #: (String) -> String
+  def self.lower_header_key(n)
+    return n.delete_prefix("HTTP_").downcase.tr("_", "-") if n.start_with?("HTTP_")
+    return n.downcase.tr("_", "-") if n == "CONTENT_TYPE" || n == "CONTENT_LENGTH"
+    n.downcase
+  end
 end

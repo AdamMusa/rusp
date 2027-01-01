@@ -4758,7 +4758,7 @@ module RuspCLI
         # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
         # (a controller's below, with its blocks lowered)
         src = File.read(f)
-        out = rt_rewrite(src, f)
+        out = lower_request_headers(rt_rewrite(src, f)) # request.headers["Accept"] (cli/lowering.rb)
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))
@@ -4772,7 +4772,7 @@ module RuspCLI
         src = File.read(f)
         low = lower_controller_blocks(src, cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
         out = uses_db ? gen_class_sites(rt_rewrite(low, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(low, f)
-        out = gen_render_json(out)
+        out = lower_request_headers(gen_render_json(out))
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))

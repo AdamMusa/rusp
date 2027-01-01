@@ -71,8 +71,29 @@ module ActiveModel
   ValidationError = Rusp::RecordInvalid
   Name = Rusp::ModelName
 
+  # ActiveModel::Type::Boolean.new.cast(params[:draft]), as Rails casts:
+  # "0", "f", "false", "off" (upper or lower case), false and 0 are false;
+  # "" and nil are nil; anything else is true.
   module Type
     Value = Rusp::Type::Value
+
+    class Boolean < Rusp::Type::Value
+      FALSE_VALUES = ["0", "f", "F", "false", "FALSE", "off", "OFF"]
+
+      def type; :boolean; end
+
+      def cast(value)
+        return nil if value.nil? || value == ""
+        return false if value == false || value == 0
+        !FALSE_VALUES.include?(value.to_s)
+      end
+    end
+  end
+end
+
+module ActiveRecord
+  module Type
+    Boolean = ActiveModel::Type::Boolean
   end
 end
 

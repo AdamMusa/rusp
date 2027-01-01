@@ -446,6 +446,17 @@ module Rusp
       header(name.to_s.downcase)
     end
 
+    # A header's name as `headers` keys it, from any spelling Rails'
+    # request.headers takes: "Content-Type", "CONTENT_TYPE", "HTTP_X_API_KEY"
+    # (rusp build writes request.headers[expr] in the app's code this way).
+    #: (untyped) -> String
+    def self.header_key(name)
+      n = name.to_s
+      return n.delete_prefix("HTTP_").downcase.tr("_", "-") if n.start_with?("HTTP_")
+      return n.downcase.tr("_", "-") if n == "CONTENT_TYPE" || n == "CONTENT_LENGTH"
+      n.downcase
+    end
+
     # One header by its lower-case name, without building the Hash of all
     # of them: a native scan of the raw block finds the line and only its
     # value is copied (the same value `headers[name]` gives).

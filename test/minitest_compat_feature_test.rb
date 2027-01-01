@@ -5,7 +5,9 @@
 # assert_changes, assert_operator / assert_predicate / assert_respond_to
 # with Symbols, assert_enqueued_jobs, assert_raises), the generated
 # controller test of an existing app's scaffold (URL helpers, posts(:one))
-# and integration tests with assert_select. Also: path:line, -n, --seed
+# and integration tests with assert_select, `as: :json` and `xhr: true`
+# requests read by request.headers["Accept"], ActiveModel::Type::Boolean.
+# Also: path:line, -n, --seed
 # (the same order for the same seed), and gem "minitest" in the Gemfile's
 # test group, provided by Rusp. One compile of the test binary.
 #
@@ -123,6 +125,49 @@ if File.executable?(RUSP)
         assert_no_enqueued_jobs { Post.count }
         assert_raises(ActiveRecord::RecordNotFound) { Post.find(0) }
       end
+
+      test "boolean casts as ActiveModel's" do
+        b = ActiveModel::Type::Boolean.new
+        assert_equal false, b.cast("0")
+        assert_equal false, b.cast("OFF")
+        assert_equal false, b.cast(0)
+        assert_equal true, b.cast("1")
+        assert_equal true, b.cast("yes")
+        assert_nil b.cast("")
+        assert_nil ActiveRecord::Type::Boolean.new.cast(nil)
+      end
+    end
+  RUBY
+  write("app/controllers/echo_controller.rb", <<~RUBY)
+    class EchoController < ApplicationController
+      def show
+        render json: { "path" => request.path, "accept" => request.headers["Accept"].to_s,
+                       "xhr" => request.headers["X-Requested-With"].to_s, "title" => params[:title].to_s }
+      end
+    end
+  RUBY
+  routes = File.read(File.join(APP, "config/routes.rb"))
+  File.write(File.join(APP, "config/routes.rb"), routes.sub(/\A(.*?routes\.draw do\n|.*?Rusp\.routes do\n)/m) { "#{$1}  get \"echo\" => \"echo#show\"\n  post \"echo\" => \"echo#show\"\n" })
+  write("test/integration/api_test.rb", <<~RUBY)
+    require "test_helper"
+
+    class ApiTest < ActionDispatch::IntegrationTest
+      test "as: :json adds the format and Accept, and sends the params as JSON" do
+        post "/echo", params: { title: "Hi" }, as: :json
+        assert_response :success
+        got = JSON.parse(response.body)
+        assert_equal "/echo.json", got["path"]
+        assert_equal "application/json", got["accept"]
+        assert_equal "Hi", got["title"]
+        get "/echo?title=Q", as: :json
+        assert_equal "/echo.json", JSON.parse(response.body)["path"]
+        assert_equal "Q", JSON.parse(response.body)["title"]
+      end
+
+      test "xhr: true marks the request" do
+        get "/echo", xhr: true
+        assert_equal "XMLHttpRequest", JSON.parse(response.body)["xhr"]
+      end
     end
   RUBY
   write("test/controllers/posts_controller_test.rb", <<~RUBY)
@@ -208,7 +253,7 @@ class MinitestCompatTest < Minitest::Test
     out, st = rusp("test")
     assert st.success?, out
     assert_match(/Run options: --seed \d+/, out)
-    assert_match "13 runs, ", out # (its own: it replaces test/, the authentication tests rusp new writes included)
+    assert_match "16 runs, ", out # (its own: it replaces test/, the authentication tests rusp new writes included)
     assert_match " 0 failures, 0 errors, 0 skips", out
   end
 
