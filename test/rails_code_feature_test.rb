@@ -23,6 +23,7 @@
 # - delegate and try in a plain class, to_sentence, index_by, humanize,
 #   parameterize, in?, symbolize_keys, 2.megabytes, Rails.application.key_generator
 # - rate_limit only: :show (a Symbol); a teardown block before a private section
+# - an enum whose values are Strings (%w[gold silver].index_by(&:itself))
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -204,6 +205,11 @@ write("app/controllers/concerns/tracking/counter.rb", <<~RUBY)
     end
   end
 RUBY
+out, st = rusp("generate", "model", "Badge", "kind:string")
+raise "rusp generate model failed:\n#{out}" unless st.success?
+write("app/models/badge.rb", "class Badge < ApplicationRecord\n  enum :kind, %w[gold silver].index_by(&:itself), default: :silver\nend\n")
+FileUtils.rm_f(File.join(APP, "test/models/badge_test.rb"))
+FileUtils.rm_f(File.join(APP, "test/fixtures/badges.yml"))
 write("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\nend\n")
 write("app/jobs/stamp_job.rb", <<~RUBY)
   class StampJob < ApplicationJob
@@ -276,6 +282,13 @@ write("test/models/contact_test.rb", <<~RUBY)
       f = SearchForm.new("a b")
       assert f.valid?
       assert_equal %w[a b], f.terms
+    end
+
+    test "an enum of Strings: %w[...].index_by(&:itself)" do
+      b = Badge.create!(kind: "gold")
+      assert b.gold?
+      assert_equal "silver", Badge.new.kind
+      assert_equal "gold", Rusp::DB.execute("SELECT kind FROM badges WHERE id = ?", [b.id]).first["kind"]
     end
 
     test "an association extension" do

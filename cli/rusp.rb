@@ -2165,7 +2165,12 @@ module RuspCLI
     else
       names = inner.scan(/\w+/).map { |x| x.to_s }
       names = inner.split(/[\s,]+/).map { |x| x.delete(":").delete("\"").delete("'") }.reject(&:empty?) if names.empty?
-      names.each_with_index { |n, idx| pairs << n + ":" + idx.to_s }
+      if opts.match?(/\A\s*\.(?:index_by|index_with)\s*\(\s*&:itself\s*\)|\A\s*\.to_h\s*\{\s*\|\s*(\w+)\s*\|\s*\[\s*\1\s*,\s*\1\s*\]\s*\}/)
+        # %w[draft ready].index_by(&:itself): each value is its own name, as a String
+        names.each { |n| pairs << n + ":" + n.dump }
+      else
+        names.each_with_index { |n, idx| pairs << n + ":" + idx.to_s }
+      end
     end
     prefix = ""
     suffix = ""
