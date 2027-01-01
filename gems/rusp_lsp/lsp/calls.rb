@@ -123,6 +123,7 @@ module RuspLsp
               n = md[1].to_s
               next if Checks::KEYWORDS.include?(n) || KERNEL_CALLS.include?(n) || OBJECT_BASICS.include?(n)
               next if api.key?(n) || inst.key?(n) || sing.key?(n) || n.start_with?("rusp_") || index.gem_method?(n)
+              next if index.helper_defs.key?(n) || index.view_helpers.include?(n) # (a helper: quiet, wherever the app mixes it in)
               next if m.singleton && CLASS_BASICS.include?(n)
               next if !m.params.empty? && m.params.match?(/(?<![\w])&?\*{0,2}#{Regexp.escape(n)}\b/) # (a block or proc parameter)
               next if !model.nil? && (index.derived_record_method?(c.name, n) || model.enum_words.any? { |w| n.include?(w) })

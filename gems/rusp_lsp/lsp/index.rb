@@ -1212,8 +1212,8 @@ module RuspLsp
               out[x[0].to_s + "="] = true
             end
           end
-          if mc.name == "ffi_func" || mc.name == "attach_function" # (a C function: a method of the module)
-            fn = mc.args[/\A\s*:(\w+[?!]?)/, 1].to_s
+          if %w[ffi_func attach_function alias_method define_method].include?(mc.name) # (a C function, an alias, a method made at load)
+            fn = mc.args[/\A\s*\(?\s*:(\w+[?!=]?)/, 1].to_s
             out[fn] = true unless fn.empty?
           end
           if mc.name == "include" || mc.name == "extend" || mc.name == "prepend"
