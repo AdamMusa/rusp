@@ -285,6 +285,13 @@ write("app/views/sessions/new.html.erb", <<~ERB)
   <%= form_with url: "/page", method: :get do |f| %><%= submit_tag "Search", class: "s" %><% end %>
   <%= link_to "Forgot password?", new_session_path %>
 ERB
+# Action Mailer set up in an initializer, with Rails' SMTP keys
+write("config/initializers/mail.rb", <<~RUBY)
+  ActionMailer::Base.logger = nil
+  ActionMailer::Base.delivery_method = Rails.env.test? ? :test : :smtp
+  ActionMailer::Base.smtp_settings = { address: "smtp.shop.example", port: 587, domain: "shop.example.com",
+                                       authentication: :plain, enable_starttls: true, open_timeout: 5 }
+RUBY
 # Stimulus controllers beside view components, pinned as Rails apps pin them
 write("app/components/badge/badge_controller.js", "export default class {}\n")
 File.write(File.join(APP, "config/importmap.rb"), File.read(File.join(APP, "config/importmap.rb")) + "pin_all_from \"app/components\", under: \"controllers\", to: \"\"\n")
@@ -322,6 +329,11 @@ write("test/models/contact_test.rb", <<~RUBY)
 
     test "a class body reads a class defined in a later file" do
       assert_equal "b", Generators::ATable::ALL[:b]::NAME
+    end
+
+    test "ActionMailer::Base's settings in an initializer" do
+      assert_equal "shop.example.com", ENV["SMTP_DOMAIN"]
+      assert_equal "starttls", ENV["SMTP_TLS"]
     end
 
     test "config.root is the app's directory" do

@@ -290,6 +290,35 @@ module Rusp
       nil
     end
 
+    # ActionMailer::Base.delivery_method = :smtp / .smtp_settings = { ... }
+    # in an initializer: the settings config.action_mailer takes (an
+    # environment variable set outside the app still wins).
+    def self.delivery_method=(v)
+      Mailer.rusp_setting("RUSP_MAIL_DELIVERY", v.to_s)
+    end
+
+    def self.smtp_settings=(h)
+      h.each do |k, v|
+        case k.to_s
+        when "address", "host" then Mailer.rusp_setting("SMTP_HOST", v.to_s)
+        when "port" then Mailer.rusp_setting("SMTP_PORT", v.to_s)
+        when "user_name", "user" then Mailer.rusp_setting("SMTP_USER", v.to_s)
+        when "password" then Mailer.rusp_setting("SMTP_PASSWORD", v.to_s)
+        when "domain" then Mailer.rusp_setting("SMTP_DOMAIN", v.to_s)
+        when "tls", "ssl" then Mailer.rusp_setting("SMTP_TLS", "tls") if v == true
+        when "enable_starttls" then Mailer.rusp_setting("SMTP_TLS", "starttls") if v == true
+        when "enable_starttls_auto" then Mailer.rusp_setting("SMTP_TLS", "off") if v == false && ENV["SMTP_TLS"].to_s.empty?
+        when "authentication", "openssl_verify_mode", "open_timeout", "read_timeout" then nil
+        else raise ArgumentError, "unknown smtp setting #{k} (address, port, user_name, password, domain, tls)"
+        end
+      end
+    end
+
+    #: (String, String) -> void
+    def self.rusp_setting(var, value)
+      ENV[var] = value if ENV[var].to_s.empty? && !value.empty?
+    end
+
     attr_accessor :rusp_mailer_action
 
     def self.default(from: nil, reply_to: nil)
