@@ -9,7 +9,9 @@
 #     request pipelined behind it on its connection is answered after it,
 #     in order;
 #   * a write that waits longer than the busy timeout (5 s) fails as
-#     before (500), and the worker keeps serving.
+#     before (500), and the worker keeps serving;
+#   * a lock held for a moment is waited for in the busy handler
+#     (RUSP_PARK_WRITE_WAIT_MS), the request not run twice.
 # And the read snapshot an event loop's pass shares (Rusp::DB.pass_scoped?):
 # with two workers, a write answered on one is seen by reads pipelined on
 # every connection afterwards, while other connections keep both workers'
@@ -185,6 +187,48 @@ class ParkTest < Minitest::Test
     if pid
       Process.kill("-TERM", pid) rescue nil
       Process.wait(pid) rescue nil
+    end
+  end
+
+  # A write that meets a lock held for a moment (another worker's write)
+  # waits for it in SQLite's busy handler, up to RUSP_PARK_WRITE_WAIT_MS
+  # (100 ms), instead of unwinding its request and running it again later:
+  # the create's author lookup runs once. With the wait at 0 (the old
+  # first attempt) the request is set aside and runs again.
+  def test_a_write_waits_briefly_for_a_lock_before_its_request_is_set_aside
+    [["", 1], ["0", 2]].each do |wait, runs|
+      port = PORT + 2
+      log = File.join(DIR, "server-wait#{wait}.log")
+      env = { "PORT" => port.to_s, "CRUD_DB" => DB_PATH, "RUSP_WORKERS" => "1", "SECRET_KEY_BASE" => "p" * 64, "RUSP_LOG_SQL" => "1" }
+      env["RUSP_PARK_WRITE_WAIT_MS"] = wait unless wait.empty?
+      pid = Process.spawn(env, [BIN, BIN], out: log, err: log, pgroup: true)
+      begin
+        Timeout.timeout(20) do
+          begin
+            TCPSocket.new("127.0.0.1", port).close
+          rescue Errno::ECONNREFUSED
+            sleep 0.05
+            retry
+          end
+        end
+        w = TCPSocket.new("127.0.0.1", port)
+        release = hold_lock(0.05)
+        w.write(request("POST", "/articles", create_body("waited #{wait}")))
+        st, body = response(w)
+        assert_equal 201, st, body
+        release.join
+        w.close
+        sleep 0.2 # (the log line of the last statement)
+        lookups = File.read(log).scan('FROM "authors" WHERE').size
+        if runs == 1
+          assert_equal 1, lookups, "the write did not wait for the lock: its request ran #{lookups} times"
+        else
+          assert_operator lookups, :>=, 2, "with RUSP_PARK_WRITE_WAIT_MS=0 the write's request was not set aside"
+        end
+      ensure
+        Process.kill("-TERM", pid) rescue nil
+        Process.wait(pid) rescue nil
+      end
     end
   end
 
