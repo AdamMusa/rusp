@@ -26,6 +26,8 @@
 # - rate_limit only: :show (a Symbol); a teardown block before a private section
 # - an enum whose values are Strings (%w[gold silver].index_by(&:itself))
 # - a class body that reads a class of a file that sorts after it
+# - STATUSES.each { |s| define_method(:"#{s}?") { status == s } } over a
+#   literal constant (written out as defs)
 # - pin_all_from "app/components", under: "controllers", to: "" (Stimulus
 #   controllers beside view components)
 #
@@ -193,6 +195,11 @@ File.write(File.join(APP, "app/models/post.rb"), post_rb.sub(/^(class Post\b.*\n
 
       def names = pluck(:name).sort
     end
+    MOODS = %w[hot cold].freeze
+    MOODS.each { |m| define_method(:"\#{m}?") { title == m } }
+    MOODS.each do |m|
+      define_method("\#{m}_label") { "\#{m.upcase}: \#{title}" }
+    end
   EXT
 write("app/controllers/concerns/tracking.rb", <<~RUBY)
   module Tracking
@@ -328,6 +335,13 @@ write("test/models/contact_test.rb", <<~RUBY)
       assert b.gold?
       assert_equal "silver", Badge.new.kind
       assert_equal "gold", Rusp::DB.execute("SELECT kind FROM badges WHERE id = ?", [b.id]).first["kind"]
+    end
+
+    test "define_method over a literal constant" do
+      post = Post.new(title: "hot", body: "B")
+      assert post.hot?
+      assert_not post.cold?
+      assert_equal "COLD: hot", post.cold_label
     end
 
     test "an association extension" do

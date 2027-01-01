@@ -837,3 +837,160 @@ module RuspCLI
     n.downcase
   end
 end
+
+module RuspCLI
+  # `STATUSES.each { |s| define_method(:"#{s}?") { status == s } }` (and the
+  # do ... end form, a Hash's each with two names) over a literal constant
+  # of the same file (%w[...], %i[...], ["a", :b], { a: :b }): one def per
+  # element, with the element written in, which Spinel compiles. A loop of
+  # another shape is left as it is (the metaprogramming check lists it).
+  #: (String) -> String
+  def self.lower_define_method_loops(src)
+    return src unless src.include?("define_method") && src.include?(".each")
+    consts = { "" => [["", ""]] }
+    consts.delete("")
+    src.each_line do |l|
+      m = gen_strip_comment(l.chomp).match(/\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(%[wi]\[[^\]]*\]|\[[^\]]*\]|\{[^}]*\})(?:\.freeze)?\s*\z/)
+      next if m.nil?
+      vals = dm_literal_elements(m[2].to_s)
+      consts[m[1].to_s] = vals unless vals.nil?
+    end
+    return src if consts.empty?
+    lines = src.lines
+    out = [""].first(0)
+    i = 0
+    while i < lines.size
+      line = lines[i]
+      code = gen_strip_comment(line.chomp)
+      hm = code.match(/\A(\s*)([A-Z][A-Z0-9_]*)\.each(?:_pair)?\s*(\{|do)\s*\|\s*(\w+)\s*(?:,\s*(\w+)\s*)?\|\s*(.*)\z/)
+      vals = hm.nil? ? nil : consts[hm[2].to_s]
+      if vals.nil?
+        out << line
+        i += 1
+        next
+      end
+      ind = hm[1].to_s
+      a = hm[4].to_s
+      b = hm[5].to_s
+      if hm[3].to_s == "{"
+        dm = hm[6].to_s.match(/\Adefine_method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\}\s*\z/)
+        defs = dm.nil? ? nil : dm_defs(vals, a, b, dm[1].to_s, dm[2].to_s, [dm[3].to_s])
+        if defs.nil?
+          out << line
+        else
+          out << ind + defs.map { |d| d.join("; ") }.join("; ") + "\n"
+        end
+        i += 1
+        next
+      end
+      # CONST.each do |x| / define_method(NAME) do |params| (or { ... }) / ... / end / end
+      j = i + 1
+      j += 1 while j < lines.size && lines[j].strip.empty?
+      inner = j < lines.size ? gen_strip_comment(lines[j].chomp) : ""
+      one = inner.match(/\A(\s*)define_method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\z/)
+      blk = inner.match(/\A(\s*)define_method\(\s*(.+?)\s*\)\s*do\s*(?:\|([^|]*)\|)?\s*\z/)
+      body = [""].first(0)
+      k = -1
+      if one
+        k = j + 1
+        body << one[4].to_s
+        name_expr = one[2].to_s
+        params = one[3].to_s
+      elsif blk
+        dind = blk[1].to_s
+        k = j + 1
+        while k < lines.size && !(lines[k].chomp.start_with?(dind + "end") && lines[k].strip.match?(/\Aend\b/) && lines[k].length - lines[k].lstrip.length == dind.length)
+          body << lines[k].chomp.delete_prefix(dind + "  ")
+          k += 1
+        end
+        k += 1
+        name_expr = blk[2].to_s
+        params = blk[3].to_s
+      end
+      k += 1 while k >= 0 && k < lines.size && lines[k].strip.empty?
+      closes = k >= 0 && k < lines.size && lines[k].strip == "end" && lines[k].length - lines[k].lstrip.length == ind.length
+      defs = closes ? dm_defs(vals, a, b, name_expr.to_s, params.to_s, body) : nil
+      if defs.nil?
+        out << line
+        i += 1
+        next
+      end
+      defs.each do |d|
+        out << ind + d[0] + "\n"
+        d[1..-2].to_a.each { |bl| out << (bl.strip.empty? ? "\n" : ind + "  " + bl.strip + "\n") }
+        out << ind + "end\n"
+      end
+      i = k + 1
+    end
+    out.join
+  end
+
+  # The elements of a literal: [[text, kind]] ("s" a String, "y" a
+  # Symbol; a Hash: [[key, kind, value, kind]]), or nil for anything else.
+  #: (String) -> Array[Array[String]]?
+  def self.dm_literal_elements(lit)
+    if (m = lit.match(/\A%([wi])\[(.*)\]\z/))
+      return m[2].to_s.split.map { |w| [w, m[1].to_s == "w" ? "s" : "y"] }
+    end
+    inner = lit[1..-2].to_s.strip
+    return [] if inner.empty?
+    items = inner.split(",").map(&:strip)
+    if lit.start_with?("[")
+      out = [["", ""]].first(0)
+      items.each do |it|
+        e = dm_scalar(it)
+        return nil if e.nil?
+        out << e
+      end
+      return out
+    end
+    out = [["", ""]].first(0)
+    items.each do |it|
+      km = it.match(/\A(?::?(\w+):|:(\w+)\s*=>)\s*(.+)\z/)
+      return nil if km.nil?
+      v = dm_scalar(km[3].to_s)
+      return nil if v.nil?
+      out << [(km[1] || km[2]).to_s, "y", v[0].to_s, v[1].to_s]
+    end
+    out
+  end
+
+  #: (String) -> Array[String]?
+  def self.dm_scalar(t)
+    return [t[1..].to_s, "y"] if t.match?(/\A:\w+[?!]?\z/)
+    return [t[1..-2].to_s, "s"] if t.match?(/\A"[^"\\#]*"\z/) || t.match?(/\A'[^'\\]*'\z/)
+    nil
+  end
+
+  # One def per element: [["def name(params)", body lines..., "end"]], or
+  # nil when the name is not a literal's or the body is not plain.
+  #: (Array[Array[String]], String, String, String, String, Array[String]) -> Array[Array[String]]?
+  def self.dm_defs(vals, a, b, name_expr, params, body)
+    out = [[""]].first(0)
+    vals.each do |v|
+      subs = [[a, v[0].to_s, v[1].to_s]]
+      subs << [b, v[2].to_s, v[3].to_s] unless b.empty?
+      name = ""
+      if subs.any? { |s| name_expr == s[0] }
+        name = subs.find { |s| name_expr == s[0] }.to_a[1].to_s
+      elsif (nm = name_expr.match(/\A:?"(.*)"\z/))
+        name = nm[1].to_s
+        subs.each { |s| name = name.gsub("\#{#{s[0]}}", s[1].to_s) }
+      end
+      return nil unless name.match?(/\A[a-z_]\w*[?!=]?\z/)
+      lines = body.map do |l|
+        t = l
+        subs.each do |s|
+          next if s[0].empty?
+          t = t.gsub("\#{#{s[0]}}", s[1].to_s)
+          lit = s[2] == "y" ? ":" + s[1].to_s : s[1].to_s.dump
+          t = t.gsub(/(?<![\w@$.:])#{s[0]}(?![\w?!:])/, lit)
+        end
+        t
+      end
+      head = params.strip.empty? ? "def #{name}" : "def #{name}(#{params.strip})"
+      out << [head] + lines + ["end"]
+    end
+    out
+  end
+end
