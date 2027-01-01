@@ -683,6 +683,26 @@ class ModulesAppTest < Minitest::Test
     end
   end
 
+  # Navigating inside each tool is a live patch: the next page comes over
+  # the tool's socket (no page load), the URL changes in the browser.
+  def test_g3_navigation_inside_each_tool_is_live
+    serve(BIN_A, 4) do |port, _log|
+      b = Browser.new(port)
+      b.admin_login("boss@example.com", "correct-horse-9")
+      # (the page heading, as the diff JSON writes it: <h1> or \u003ch1\u003e)
+      [["/admin/posts", "/admin/cable", "/admin/users", /(?:<|\\u003c)h1(?:>|\\u003e)[^"]*Users/],
+       ["/jobs", "/jobs/cable", "/jobs/recurring", /Recurring jobs/],
+       ["/dashboard/requests", "/dashboard/cable", "/dashboard/database", /(?:<|\\u003c)h1(?:>|\\u003e)Database/]].each do |from, cable, to, want|
+        ws, = b.live(from, cable)
+        ws.send_text(JSON.generate([1, { "action" => "p", "u" => "http://127.0.0.1:#{port}#{to}" }]))
+        got = ws.until_text(Regexp.union(want, /"redirect"/))
+        refute_includes got, "\"redirect\"", "#{from} -> #{to}: no page load"
+        assert_match want, got, "#{from} -> #{to}"
+        ws.close
+      end
+    end
+  end
+
   def test_h_settings_move_and_open_with_a_production_warning
     serve(BIN_A, 5, "RUSP_ADMIN_PATH" => "/backoffice", "RUSP_JOBS_PUBLIC" => "1", "RUSP_DASHBOARD" => "0") do |port, log|
       anon = Browser.new(port)
@@ -744,6 +764,12 @@ class ModulesAppTest < Minitest::Test
       assert_includes r.body, "Notifier hello"
       id = r.body[%r{href="/mail/(\d+-[0-9a-f]+)"}, 1]
       refute_nil id
+      # the inbox to the message: a live patch over the inbox's socket, no page load
+      ws, = b.live("/mail", "/mail/cable")
+      ws.send_text(JSON.generate([1, { "action" => "p", "u" => "http://127.0.0.1:#{port}/mail/#{id}" }]))
+      got = ws.until_text(%r{/mail/#{id}/html|"redirect"})
+      refute_includes got, "\"redirect\"", "/mail -> /mail/#{id}: no page load"
+      ws.close
       assert_equal 1, JSON.parse(b.get("/mail/poll").body)["count"].to_i
       r = b.get("/mail/#{id}/html")
       assert_includes r.body, "NotifierMailer#hello"

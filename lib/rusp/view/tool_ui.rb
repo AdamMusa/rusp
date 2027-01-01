@@ -118,8 +118,15 @@ module Rusp
     # resources): nav is [label, icon, href, "1" when current] per item.
     #: (String, String, String, String, Array[Array[String]], String, String, String, String, String) -> String
     def self.layout(title, tool, icon, base, nav, top, body, notice, extra, root)
-      o = ToolShell.head(title + " · " + tool, extra, "", root)
-      o << "<input type=\"checkbox\" id=\"adm-nav\" class=\"nav-toggle\" aria-hidden=\"true\" tabindex=\"-1\"><div class=\"shell\">"
+      ToolShell.head(title + " · " + tool, extra, "", root) + ToolShell.shell(tool, icon, base, nav, top, body, notice)
+    end
+
+    # The page's body without the head: the sidebar (nav), the top bar, the
+    # main part and the notice (a live view that renders the whole shell
+    # uses it: the dashboard's tabs follow a live navigation).
+    #: (String, String, String, Array[Array[String]], String, String, String) -> String
+    def self.shell(tool, icon, base, nav, top, body, notice)
+      o = +"<input type=\"checkbox\" id=\"adm-nav\" class=\"nav-toggle\" aria-hidden=\"true\" tabindex=\"-1\"><div class=\"shell\">"
       o << "<aside class=\"side\" aria-label=\"" << h(tool) << " navigation\">" << ToolShell.brand(base, tool, icon) << "<nav><ul>"
       nav.each { |n| o << item(n[0].to_s, n[1].to_s, n[2].to_s, n[3] == "1") }
       o << ToolShell.tools_group(tool) << "</ul></nav></aside><div class=\"main\"><header class=\"top\">"

@@ -46,6 +46,11 @@
   authentication; a tool with its own login, a model macro, an engine's app
   files and a provider of current_user plug in through hooks the core
   offers, not by name.
+- The dashboard navigates live like the other tools: its tabs and links
+  are live patches over its socket (the address bar and the back button
+  follow, the current tab too), with plain links without JavaScript. A
+  feature test walks from one page to another of each tool (admin, jobs,
+  dashboard, mail) over the socket, with no page load.
 - Settings sit where a Rails app keeps them: the admin's in
   `config/initializers/admin.rb` (was config/admin.rb), telemetry and the
   dashboard's in `config/initializers/telemetry.rb` (was config/telemetry.rb),

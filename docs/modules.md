@@ -640,10 +640,16 @@ the tool's own cable endpoint (`<path>/cable`).
 * **Mail**: a message delivered by any process (a worker, the job runner)
   appears in the open inbox; the message, its HTML/text/source tabs and
   deletes change in place.
-* **Dashboard**: pushed by the server (above), no client tick.
+* **Dashboard**: pushed by the server (above), no client tick; its tabs
+  and links are live patches too (the tabs are part of the live view, so
+  the current one follows), the back button included. Its job actions
+  (retry, discard, pause) still load the page; the job monitor runs the
+  same actions in place.
 
 How: a tool's page is rendered by its own controller, guard and all,
-inside a live root (`Rusp::ToolLive`, `lib/rusp/view/tool_live.rb`). Once
+inside a live root (`Rusp::ToolLive`, `lib/rusp/view/tool_live.rb`; the
+dashboard is its own live view, `Rusp::DashboardLive`, which reads the
+telemetry directly and maps a patched URL to its page). Once
 `rusp.js` has joined, the view in the worker that holds the socket renders
 the tool's pages by running them through the app in process, with the
 socket's cookies: the same routes, constraints, `before_action`s, CSRF

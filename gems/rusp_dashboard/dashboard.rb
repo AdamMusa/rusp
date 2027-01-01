@@ -1077,18 +1077,51 @@ module Rusp
               "supervision" => "shield", "os" => "table" }
 
     #: (String, String, String, String) -> String
+    # The page: the head, then the live view (DashboardLive), which renders
+    # the whole shell (the tabs too: they follow a live navigation).
     def self.layout(page, body, csrf, notice)
+      extra = "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">" \
+              "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
+      ToolShell.head(Dashboard.title(page) + " · Dashboard", extra, "", "") + body + "</body></html>"
+    end
+
+    #: (String) -> String
+    def self.title(page)
+      PAGES.find { |p| p[0] == page }.to_a[1].to_s
+    end
+
+    # The shell around a page's HTML: the tabs (the page's current), the
+    # top bar and the notice, its links to the dashboard's own pages live
+    # patches (rusp.js sends the URL over the socket; without JavaScript
+    # they are plain links).
+    #: (String, String, String) -> String
+    def self.shell(page, inner, notice)
       nav = [["", "", "", ""]]
       nav.clear
       PAGES.each do |p|
         href = p[0] == "home" ? Dashboard.base : "#{Dashboard.base}/#{p[0]}"
         nav << [p[1].to_s, ICONS[p[0].to_s].to_s, href, p[0] == page ? "1" : ""]
       end
-      extra = "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">" \
-              "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
       top = "<span class=\"who\">#{ToolIcons.svg("activity")} #{h(app_name)}</span>"
-      title = PAGES.find { |p| p[0] == page }.to_a[1].to_s
-      ToolShell.layout(title, "Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + body + "</div>", notice, extra, "") + "</body></html>"
+      html = ToolShell.shell("Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + inner + "</div>", notice)
+      b = Dashboard.base
+      html.gsub("<a href=\"" + b + "\"", "<a rusp-patch href=\"" + b + "\"").gsub("<a href=\"" + b + "/", "<a rusp-patch href=\"" + b + "/")
+          .gsub("<a class=\"brand\" href=\"" + b + "\"", "<a class=\"brand\" rusp-patch href=\"" + b + "\"")
+    end
+
+    # A URL's page of the dashboard: [page, option key, its value] (["", "", ""]
+    # for another URL: a data page, an action, elsewhere).
+    #: (String) -> Array[String]
+    def self.page_of(path)
+      b = Dashboard.base
+      return ["home", "", ""] if path == b || path == b + "/"
+      return ["", "", ""] unless path.start_with?(b + "/")
+      rest = path[(b.length + 1)..].to_s
+      parts = rest.split("/")
+      return ["traces", "trace", parts[1].to_s] if parts.size == 2 && parts[0] == "traces"
+      return ["jobs", "job", parts[1].to_s] if parts.size == 2 && parts[0] == "jobs" && !parts[1].to_s.empty?
+      return [rest, "", ""] if parts.size == 1 && PAGES.any? { |p| p[0] == rest }
+      ["", "", ""]
     end
 
     OPTION_KEYS = %w[window sort q status min_ms kind level state queue trace job]
@@ -1111,6 +1144,7 @@ module Rusp
       o["csrf"] = "#{params[:csrf]}"
       @dash_opts = o
       @dash_ts = "#{params[:ts]}".to_i
+      @dash_notice = "#{params[:notice]}"
       subscribe("rusp_dashboard") if connected? # (DashboardLive.tick, once a second)
     end
 
@@ -1127,6 +1161,39 @@ module Rusp
       nil # (a client of the polling page sent "tick": render again)
     end
 
+    def rusp_handles_params?
+      true
+    end
+
+    # A live navigation (a link of the dashboard, the back button): the URL's
+    # page renders in place and the address bar follows; a URL that is not
+    # a page of the dashboard loads.
+    def handle_params(params, uri)
+      url = uri.to_s
+      i = url.index("://")
+      path = i.nil? ? url : url[(url.index("/", i + 3) || url.length)..].to_s
+      q = path.index("?")
+      query = q.nil? ? "" : path[(q + 1)..].to_s
+      path = path[0, q] unless q.nil?
+      pg = Dashboard.page_of(path)
+      if pg[0].empty?
+        redirect(to: path + (query.empty? ? "" : "?" + query))
+        return nil
+      end
+      o = Params.table
+      query.split("&").each do |pair|
+        kv = pair.split("=", 2)
+        k = Params.unescape(kv[0].to_s)
+        o[k] = Params.unescape(kv[1].to_s) if Dashboard::OPTION_KEYS.include?(k) && !kv[1].to_s.empty?
+      end
+      o[pg[1]] = pg[2] unless pg[1].empty?
+      o["csrf"] = "#{@dash_opts["csrf"]}"
+      @dash_opts = o
+      @dash_page = pg[0]
+      @dash_notice = ""
+      nil
+    end
+
     # The tick: render again (handle_info's render pushes only the diff).
     def handle_info(message)
       nil
@@ -1141,7 +1208,7 @@ module Rusp
       # A token minted more than 12 hours ago stops updating.
       return "<p class=\"muted\">This dashboard page is stale: reload it.</p>" if Time.now.to_i - @dash_ts.to_i > 43_200
       $rusp_tm_quiet = true
-      html = Dashboard.render_page(@dash_page.to_s, @dash_opts)
+      html = Dashboard.shell(@dash_page.to_s, Dashboard.render_page(@dash_page.to_s, @dash_opts), @dash_notice.to_s)
       $rusp_tm_quiet = false
       html
     end
@@ -1252,10 +1319,10 @@ module Rusp
           render html: html
           return
         end
-        lp = { "page" => name, "csrf" => csrf, "ts" => Time.now.to_i.to_s }
+        notice = "#{flash.notice}"
+        lp = { "page" => name, "csrf" => csrf, "ts" => Time.now.to_i.to_s, "notice" => notice }
         o.each { |k, v| lp[k] = v unless k == "csrf" }
         live = live_render(DashboardLive, id: "rusp-dash", params: lp)
-        notice = "#{flash.notice}"
         $rusp_tm_quiet = false
         render html: Dashboard.layout(name, live.to_s, csrf, notice)
       end
