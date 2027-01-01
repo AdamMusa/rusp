@@ -446,8 +446,10 @@ outermost). The env is read from the request Rusp already parsed:
 only keys a middleware writes are stored. The innermost app answers
 Rusp's response as the triple without a copy (its status, its headers
 table, a body that writes its bytes); a middleware's own triple becomes a
-new response. A registration with a block, or of a class named by an
-expression, is reported and left out.
+new response. A registration with a block (`config.app_middleware.use
+Warden::Manager do |config| ... end`) passes the block to the
+middleware's constructor; one of a class named by an expression is
+reported and left out.
 
 `env["rack.session"]` is the request's session, the controller's own:
 opened when first used, read from the cookie when a key is read
