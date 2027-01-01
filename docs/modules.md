@@ -212,6 +212,25 @@ its files (`app/admin`, `config/initializers/admin.rb`, `app/controllers/admin/a
 `--skip-mailbox` (or `--skip-tools` for all four) write neither line nor
 gem; `--skip-auth` writes no authentication and no rusp_auth.
 
+**Swap** a tool for the gem a Rails app would use: remove Rusp's (its
+gem and its mount line) and mount the other one at the same path. The
+path is free once Rusp's line is gone, and nothing of Rusp's tool stays
+in the build (the check: `test/modules_feature_test.rb`'s
+`test_a_mount_line_needs_its_gem`, `test_k_override_replace_remove` and
+`test_customize_auth_one_file_at_a_time`). A gem can take the place only
+if Spinel compiles it (`rusp gems:check` says which do); one that does
+not is left out, and Rusp's own tool does the job with no gem at all.
+
+| Rusp's | Instead, in a Rails app | What to change |
+|---|---|---|
+| `rusp_jobs`, `mount Rusp::Jobs => "/jobs"` | mission_control-jobs | `mount MissionControl::Jobs::Engine, at: "/jobs"`; the job API (`ActiveJob::Base`) stays Rusp's |
+| `rusp_admin`, `mount Rusp::Admin => "/admin"` | avo, activeadmin, administrate | their mount line or routes at `/admin`; delete `app/admin`, `config/initializers/admin.rb` and `app/controllers/admin/application_controller.rb` |
+| `rusp_auth`, `mount Rusp::Auth => "/"` | devise, rodauth | their routes (`devise_for :users`, the Rodauth plugin); delete the model's `auth` line and give `ApplicationController` the library's `current_user` |
+
+No Rusp tool uses another's code, so swapping one leaves the others as
+they are (the admin's permissions are core: they work with any
+authentication).
+
 Hooks a removed tool's code defined (`Rusp::Jobs.authenticate_with` in an
 initializer, say) go with it: the build no longer has the method.
 `rusp new --api` mounts none of the tools; add the lines yourself.
