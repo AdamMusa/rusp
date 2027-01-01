@@ -25,6 +25,7 @@ module LibraryChecks
     when "qc_leak_read" then qc_leak_read
     when "qc_leak_write" then qc_leak_write
     when "inverse" then inverse
+    when "lone_writes" then lone_writes
     else { "error" => "unknown check #{name}" }
     end
   end
@@ -549,6 +550,29 @@ module LibraryChecks
       "after_commit_waits" => inside,
       "after_commit_ran" => Book::COMMITS.size - commits_before,
       "depth" => Rusp::DB.transaction_depth
+    }
+  end
+
+  # A save that writes one row runs as its statement's own transaction
+  # (Record#rusp_lone_write?), also when it holds its persisted parents;
+  # a new parent is saved with it, in one transaction.
+  def self.lone_writes
+    b = book(author, "Lone " + uid)
+    t = Tag.create!(name: "lone " + uid)
+    n0 = Rusp::DB.transaction_count
+    tg = Tagging.new(book: b, tag: t)
+    tg.save!
+    tg.update!(tag: t)
+    held = Rusp::DB.transaction_count - n0
+    fresh = Tag.new(name: "lone new " + uid)
+    n1 = Rusp::DB.transaction_count
+    tg2 = Tagging.new(book: b, tag: fresh)
+    tg2.save!
+    {
+      "with_saved_parents" => held,
+      "with_a_new_parent" => Rusp::DB.transaction_count - n1,
+      "new_parent_saved" => fresh.persisted?,
+      "rows" => Tagging.where(book_id: b.id).count
     }
   end
 

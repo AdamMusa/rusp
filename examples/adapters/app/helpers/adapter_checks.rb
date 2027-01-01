@@ -22,6 +22,7 @@ module AdapterChecks
     when "search" then search
     when "slow" then slow(ms.to_i)
     when "ping" then { "pong" => true }
+    when "big" then { "authors" => Author.count, "pad" => "x" * 20_000 } # (a query, then an answer of 20 KB)
     when "index_in_transaction" then index_in_transaction
     when "turn" then turn
     else { "error" => "unknown check #{name}" }

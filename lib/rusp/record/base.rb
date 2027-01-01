@@ -52,6 +52,7 @@ module Rusp
     @@pid = 0
     @@path = ""
     @@queries = 0
+    @@txns = 0 # top-level transactions begun (DB.transaction_count)
     @@depth = 0
     @@commit_records = []
     @@commit_kinds = []
@@ -657,6 +658,12 @@ module Rusp
       @@queries
     end
 
+    # Top-level transactions this process has begun (BEGIN ... COMMIT or
+    # ROLLBACK; a lone write is its statement's own and not counted).
+    def self.transaction_count
+      @@txns
+    end
+
     # The database's version (SQLite), read now: it changes
     # when any connection -- another worker, another program -- commits, and
     # when this one changes a row. Read after a query, it tells whether what
@@ -954,6 +961,7 @@ module Rusp
     # slot: the database the transaction began on (several databases);
     # park: the wait a parkable write allows (DB.park_wait), -1 for none.
     def self.transaction_body(c, depth, block, callbacks, slot, park)
+        @@txns += 1 if depth == 0
         if depth == 0 && park != -1
           c.busy_wait_ms(park < 0 ? 0 : park)
           begin
@@ -3743,9 +3751,26 @@ module Rusp
     # lock is held for the statement alone instead of across the Ruby code
     # between BEGIN and COMMIT (the re-read of an inserted row runs after
     # it, under a read lock), so concurrent writers from other workers wait
-    # less.
+    # less. A parent it holds (belongs_to, loaded by the presence
+    # validation or assigned) is saved with it only when it is new: a
+    # persisted one leaves it a lone write. (Every CRUD create and update
+    # of an article with its author had run in a transaction: BEGIN
+    # IMMEDIATE and COMMIT around the INSERT, the lock held across the
+    # read-back and the Ruby between.)
     def rusp_lone_write?
-      DB.transaction_depth == 0 && @assoc1_name.nil? && pending_names_or_nil.nil? && Record.lone_writes?(self.class)
+      DB.transaction_depth == 0 && pending_names_or_nil.nil? && Record.lone_writes?(self.class) && (@assoc1_name.nil? || rusp_parents_saved?)
+    end
+
+    # Every belongs_to parent this record holds is already saved (on a
+    # model of lone writes, which has no autosave, nothing else of them is
+    # written with it).
+    def rusp_parents_saved?
+      Record.associations_of(self.class).each do |a|
+        next unless a.kind == "belongs_to" && association_cached?(a.name)
+        p = Record.as_record(assoc_cached_value(a.name))
+        return false if !p.nil? && p.new_record?
+      end
+      true
     end
 
     LONE_WRITES = { "" => true }
