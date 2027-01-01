@@ -4,7 +4,7 @@
 # Plain reopened core classes, loaded only for an app (or a gem) whose
 # code calls one of them (cli/rusp.rb), so a program that calls none
 # compiles without them.
-require_relative "core_ext"
+require_relative "../support/core_ext"
 
 class Hash
   def symbolize_keys

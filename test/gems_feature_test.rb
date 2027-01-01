@@ -376,11 +376,11 @@ class GemsTest < Minitest::Test
     assert_match "class BaseController < ::ApplicationController", base
   end
 
-  # ActiveSupport's Hash and Array extensions (lib/rusp/support/hash_ext.rb),
+  # ActiveSupport's Hash and Array extensions (lib/rusp/provided/hash_ext.rb),
   # as gems call them.
   def test_hash_extensions
     code = <<~RUBY
-      require #{File.join(ROOT, "lib/rusp/support/hash_ext").dump}
+      require #{File.join(ROOT, "lib/rusp/provided/hash_ext").dump}
       require #{File.join(ROOT, "lib/rusp/support/compact_blank").dump}
       h = { "a" => 1, b: { "c" => [{ "d" => 2 }] } }
       p h.symbolize_keys.keys, h.deep_symbolize_keys, h.deep_stringify_keys

@@ -339,11 +339,11 @@ module RuspCLI
         blocks = lower_mattr(blocks) if blocks.match?(/^\s*(thread_)?(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_hash_keys(blocks) if blocks.include?(".keys")
         blocks = lower_try(blocks) if blocks.include?(".try(")
-        # (`cookies["k"] = v` in a gem: a Rails cookie, readable by the page's
-        # scripts unless the gem says otherwise; an app's own stay HttpOnly)
+        # (`cookies["k"] = v` in a gem: a cookie the page's scripts can read,
+        # as the gem expects, unless it says otherwise; an app's own stay HttpOnly)
         blocks = blocks.gsub(/^(\s*)cookies\[([^\]\n]+)\]\s*=(?!=)\s*(?!\{)(.+?)(\s+(?:if|unless)\s.*)?$/) { "#{$1}cookies.set(#{$2}, #{$3}, httponly: false)#{$4}" } if blocks.include?("cookies[")
-        # (a gem's session values: Rails keeps any JSON value there, Rusp's
-        # session Strings, so a gem's reads and writes go through JSON)
+        # (a gem's session values may be any JSON value, Rusp's session keeps
+        # Strings: a gem's reads and writes go through JSON)
         if blocks.include?("session[")
           blocks = blocks.gsub(/^(\s*)((?:[\w.]+\.)?session)\[([^\]\n]+)\]\s*\|\|=\s*(.+?)(\s+(?:if|unless)\s.*)?$/) do
             "#{$1}#{$2}.rusp_set_value(#{$3}, #{$2}.rusp_value(#{$3}) || (#{$4}))#{$5}"
@@ -360,7 +360,7 @@ module RuspCLI
         # the controller as its context, so the module is the controller's)
         blocks = blocks.gsub(/^(\s*)helper(\s+|\s*\(\s*)((?:::)?[A-Z][\w:]*)\s*\)?[ \t]*$/) { "#{$1}include #{$3}" } if blocks.match?(/^\s*helper\b/)
         # (a request's header by name, case aside: Rusp::Request#[] and
-        # ActionDispatch::Request#[] read it; its headers Hash has lower-case names)
+        # the middleware's request's #[] read it; its headers Hash has lower-case names)
         blocks = blocks.gsub(/(\brequest|@request)\.headers\[([^\]\n]+)\](?!\s*=[^=])/) { "#{$1}[#{$2}]" } if blocks.include?("request.headers[")
         # (a compiled program has no source locations)
         blocks = blocks.gsub(/\.instance_method\(([^()]*)\)\.source_location\b/, " && nil") if blocks.include?(".source_location")
@@ -610,7 +610,7 @@ module RuspCLI
     lines.join
   end
 
-  # ActiveSupport's Object#try of a literal name, `x.try(:name)` or
+  # A gem's try of a literal name, `x.try(:name)` or
   # `x&.try(:name)`: the call when the receiver answers it, else nil (nil
   # answers nothing). Spelled out on its line as
   # `x.then { |t| t.nil? || !t.respond_to?(:name) ? nil : t.name }`, a
@@ -952,13 +952,12 @@ module RuspCLI
     real = LOWER_CLASS_NAMES[on.delete_prefix("::")]
     line = real.nil? ? l : real + l[on.length..].to_s
     out = on == "ActionController::Base" ? "#{line}\n" : "#{line} if defined?(#{on})\n"
-    # (a controller's request is a Rusp::Request; ActionDispatch::Request is
-    # the one a middleware makes from the env: a gem's request mixin is both's)
+    # (a controller's request is a Rusp::Request; a middleware makes the
+    # provided request class from the env: a gem's request mixin is both's)
     out << "Rusp::Request#{l[on.length..]}\n" if on.delete_prefix("::") == "ActionDispatch::Request"
     # (a controller module that redefines one of Rusp::Controller's own
-    # methods -- redirect_to, render, default_render -- is prepended too: in
-    # Rails those live in modules the gem's comes after, so its version,
-    # calling super, is the one that runs)
+    # methods -- redirect_to, render, default_render -- is prepended too:
+    # the gem expects its version, calling super, to be the one that runs)
     if real == "Rusp::Controller" && (m = l.match(/\.include\(((?:::)?[A-Z][\w:]*)\)\z/)) && lower_overrides_controller?(m[1].to_s)
       out << "Rusp::Controller.prepend(#{m[1]})\n"
     end

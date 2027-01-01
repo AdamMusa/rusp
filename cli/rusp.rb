@@ -4784,9 +4784,9 @@ module RuspCLI
     end
     # Array/Hash#compact_blank, only for code that calls it
     m << "require_relative #{File.join(lib, "rusp/support/compact_blank").dump}\n" if (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb") + dispatch_gem_files).any? { |f| File.read(f).include?(".compact_blank") }
-    # ActiveSupport's Hash/Array extensions (symbolize_keys, deep_merge, ...), only for code that calls one
+    # the Hash/Array extensions gems call (symbolize_keys, deep_merge, ...), only for code that calls one
     hash_ext = /\.(?:(?:deep_)?(?:symbolize|stringify)_keys!?|deep_merge!?|with_defaults!?|reverse_merge!?|extract!|extract_options!)(?![\w?])/
-    m << "require_relative #{File.join(lib, "rusp/support/hash_ext").dump}\n" if (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb") + dispatch_gem_files).any? { |f| File.read(f).match?(hash_ext) }
+    m << "require_relative #{File.join(lib, "rusp/provided/hash_ext").dump}\n" if (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb") + dispatch_gem_files).any? { |f| File.read(f).match?(hash_ext) }
     m << "require_relative #{File.join(lib, "rusp/record/base").dump}\n" if uses_db
     m << "require_relative #{File.join(lib, "rusp/record/prevent_writes").dump}\n" if uses_db && $rusp_cli_prevent_writes
     # Model.sanitize_sql_* only for code that calls one
