@@ -38,7 +38,8 @@ module Rusp
     attr_accessor :chain_ids #: Array[Integer]
     attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
-    attr_accessor :missing_controller #: String (a route to a controller the app does not have: its name)
+    # A route to a controller the app does not have: that controller's name ("" otherwise).
+    attr_accessor :missing_controller #: String
     attr_reader :param_keys #: Array[String]
     # "posts/index": the template an implicit render looks for (made once,
     # not concatenated per request).
