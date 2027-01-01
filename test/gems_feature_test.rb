@@ -347,6 +347,12 @@ class GemsTest < Minitest::Test
     assert_match "prop.then { |rusp_try| rusp_try.nil? || !rusp_try.respond_to?(:deferred?) ? nil : rusp_try.deferred? }", ctrl
     assert_match "prop&.then { |rusp_try| rusp_try.nil? || !rusp_try.respond_to?(:once?) ? nil : rusp_try.once? }", ctrl
     refute_match ".try(", ctrl
+    assert_match "x.to_json.then { |rusp_s| Rusp.raw(rusp_s) }", ctrl
+    assert_match 'session.rusp_set_value(:railapi, { "v" => v }) if v', ctrl
+    assert_match 'cookies.set("RAILAPI", v.to_s, httponly: false)', ctrl
+    assert_match "(request.format == :html) && session.rusp_value(:railapi).present?", ctrl
+    # (a callback block inside a method closes over its arguments: left for the provided API, a Proc)
+    assert_match(/^        before_action do\n          @railapi = data\n/, ctrl)
     assert_equal File.read(File.join(dir, "vendor/gems/railapi-0.1.0/lib/railapi/controller.rb")).lines.size, ctrl.lines.size
     base = File.read(File.join(dir, "build/gems_lowered/railapi-0.1.0/lib/railapi/base.rb"))
     assert_match "class BaseController < ::ApplicationController", base

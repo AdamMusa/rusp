@@ -339,6 +339,20 @@ module RuspCLI
         blocks = lower_mattr(blocks) if blocks.match?(/^\s*(thread_)?(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_hash_keys(blocks) if blocks.include?(".keys")
         blocks = lower_try(blocks) if blocks.include?(".try(")
+        # (`cookies["k"] = v` in a gem: a Rails cookie, readable by the page's
+        # scripts unless the gem says otherwise; an app's own stay HttpOnly)
+        blocks = blocks.gsub(/^(\s*)cookies\[([^\]\n]+)\]\s*=(?!=)\s*(?!\{)(.+?)(\s+(?:if|unless)\s.*)?$/) { "#{$1}cookies.set(#{$2}, #{$3}, httponly: false)#{$4}" } if blocks.include?("cookies[")
+        # (a gem's session values: Rails keeps any JSON value there, Rusp's
+        # session Strings, so a gem's reads and writes go through JSON)
+        if blocks.include?("session[")
+          blocks = blocks.gsub(/^(\s*)((?:[\w.]+\.)?session)\[([^\]\n]+)\]\s*=(?!=)\s*(.+?)(\s+(?:if|unless)\s.*)?$/) { "#{$1}#{$2}.rusp_set_value(#{$3}, #{$4})#{$5}" }
+          blocks = blocks.gsub(/\bsession\[([^\]\n]+)\]/) { "session.rusp_value(#{$1})" }
+        end
+        # (`request.format.html?`: Rusp's request format is a Symbol)
+        blocks = blocks.gsub(/(\brequest\.format)\.(\w+)\?/) { "(#{$1} == :#{$2})" } if blocks.include?("request.format.")
+        # (`x.html_safe` in a gem: Rusp's safe HTML, which views emit
+        # unescaped; Rusp's String#html_safe answers the String itself)
+        blocks = blocks.gsub(/(&?\.)html_safe\b(?![?!])/) { "#{$1}then { |rusp_s| Rusp.raw(rusp_s) }" } if blocks.include?(".html_safe")
         # (`helper MyGem::Helper` in a controller body: a view renders with
         # the controller as its context, so the module is the controller's)
         blocks = blocks.gsub(/^(\s*)helper(\s+|\s*\(\s*)((?:::)?[A-Z][\w:]*)\s*\)?[ \t]*$/) { "#{$1}include #{$3}" } if blocks.match?(/^\s*helper\b/)
@@ -938,7 +952,35 @@ module RuspCLI
     # (a controller's request is a Rusp::Request; ActionDispatch::Request is
     # the one a middleware makes from the env: a gem's request mixin is both's)
     out << "Rusp::Request#{l[on.length..]}\n" if on.delete_prefix("::") == "ActionDispatch::Request"
+    # (a controller module that redefines one of Rusp::Controller's own
+    # methods -- redirect_to, render, default_render -- is prepended too: in
+    # Rails those live in modules the gem's comes after, so its version,
+    # calling super, is the one that runs)
+    if real == "Rusp::Controller" && (m = l.match(/\.include\(((?:::)?[A-Z][\w:]*)\)\z/)) && lower_overrides_controller?(m[1].to_s)
+      out << "Rusp::Controller.prepend(#{m[1]})\n"
+    end
     out
+  end
+
+  # Rusp::Controller's own instance methods, by name (read from its sources once).
+  $rusp_cli_ctrl_methods = [""].first(0)
+
+  # Does the gem module `mod` (its file: the one that opens `module Last`
+  # under its namespace) define a method Rusp::Controller defines itself?
+  #: (String) -> bool
+  def self.lower_overrides_controller?(mod)
+    if $rusp_cli_ctrl_methods.empty?
+      Dir.glob(File.join(RUSP_HOME, "lib/rusp/controller/*.rb")).sort.each do |f|
+        File.read(f).scan(/^    def ([a-z_]\w*[?!]?)/).each { |x| $rusp_cli_ctrl_methods << x[0].to_s }
+      end
+    end
+    last = mod.split("::").last.to_s
+    dispatch_gem_files.each do |f|
+      src = File.read(f)
+      next unless src.match?(Regexp.new("^\\s*module\\s+" + Regexp.escape(last) + "\\b"))
+      return true if src.scan(/^\s*def ([a-z_]\w*[?!]?)/).any? { |x| $rusp_cli_ctrl_methods.include?(x[0].to_s) }
+    end
+    false
   end
 end
 
@@ -1012,6 +1054,7 @@ module RuspCLI
     out = +""
     body_of = -1     # inside a lowered do-block's body: the block's indentation
     body_indent = -1 # ...and its statements' (a `next` there leaves the method: `return`)
+    def_at = [0].first(0) # the indentations of the multi-line defs being read
     src.each_line do |raw|
       line = raw
       code = gen_strip_comment(raw.chomp)
@@ -1023,6 +1066,17 @@ module RuspCLI
           body_indent = ind.length if body_indent < 0
           line = raw.sub(/\bnext\b/, "return") if ind.length == body_indent && code.match?(/\A\s*next\b/)
         end
+        out << line
+        next
+      end
+      if code.match?(/\A\s*def\s/) && !code.match?(/\A\s*def\s+[\w.?!]+(\([^)]*\))?\s*=(?!=)/) && !code.match?(/\bend\s*\z/)
+        def_at << ind.length
+      elsif !def_at.empty? && ind.length == def_at.last && code.strip.match?(/\Aend\b/)
+        def_at.pop
+      end
+      # (a callback block inside a method -- a gem's macro -- closes over the
+      # method's locals: left as written, the provided API keeps it as a Proc)
+      unless def_at.empty?
         out << line
         next
       end

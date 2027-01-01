@@ -11,6 +11,68 @@ module Rusp
 
     alias_method :rusp_render_own, :render
 
+    # before_action / after_action with a block inside a gem's method
+    # (`def inertia_share(**props, &blk) before_action { ...props... } end`):
+    # the block closes over that call's arguments, so the build cannot turn
+    # it into a named method as it does a class body's. It is kept here and
+    # run on the controller (instance_exec) under the name rusp_proc_N.
+    PROC_CALLBACKS = [] #: Array[Proc]
+
+    class << self
+      alias_method :rusp_before_action_own, :before_action
+      alias_method :rusp_after_action_own, :after_action
+    end
+
+    def self.before_action(*names, only: nil, except: nil, **conds, &block)
+      rusp_before_action_own(*names, only: only, except: except) unless names.empty?
+      rusp_proc_callback("before", block, only, except, conds) unless block.nil?
+      nil
+    end
+
+    def self.after_action(*names, only: nil, except: nil, **conds, &block)
+      rusp_after_action_own(*names, only: only, except: except) unless names.empty?
+      rusp_proc_callback("after", block, only, except, conds) unless block.nil?
+      nil
+    end
+
+    # (if:/unless: given as a Proc guard the block, as Rails does; a Symbol
+    # would be a method called by a computed name, which Rusp never does)
+    def self.rusp_proc_callback(kind, block, only, except, conds)
+      cond_if = conds[:if]
+      cond_unless = conds[:unless]
+      run = block
+      unless cond_if.nil? && cond_unless.nil?
+        run = proc do
+          ok = cond_if.nil? || Controller.rusp_cond_true(self, cond_if)
+          ok &&= cond_unless.nil? || !Controller.rusp_cond_true(self, cond_unless)
+          instance_exec(&block) if ok
+        end
+      end
+      PROC_CALLBACKS << run
+      CALLBACKS << Callback.new(self.name, kind, "rusp_proc_#{PROC_CALLBACKS.size - 1}", Controller.names(only), Controller.names(except))
+      nil
+    end
+
+    def self.rusp_cond_true(ctrl, cond)
+      raise ArgumentError, "a block callback's if:/unless: is a Proc here (#{cond.inspect})" unless cond.is_a?(Proc)
+      ctrl.instance_exec(&cond)
+    end
+
+    def self.rusp_proc_callback_id(name)
+      return -1 unless name.start_with?("rusp_proc_")
+      i = name[10..].to_i
+      i < PROC_CALLBACKS.size ? 2_000_000 + i : -1
+    end
+
+    alias_method :rusp_no_callback_own, :rusp_no_callback
+
+    def rusp_no_callback(id)
+      pr = id >= 2_000_000 ? PROC_CALLBACKS[id - 2_000_000] : nil
+      return rusp_no_callback_own(id) if pr.nil?
+      instance_exec(&pr)
+      nil
+    end
+
     # render name: obj, through the renderer registered under `name`: the
     # block runs on the controller with the object and the other options.
     # Anything else renders as Rusp does (lib/rusp/controller/controller.rb).
@@ -27,7 +89,11 @@ module Rusp
       if template.nil? && opts.key?(:template)
         t = opts[:template]
         name = t.to_s
-        return rusp_render_own(name.include?("/") ? name : "/" + name, **opts.reject { |k, _v| k == :template || k == :formats })
+        # (its locals: read by the template's prologue, cli/rusp.rb compile_views)
+        @rusp_view_locals = opts[:locals]
+        # (layout: true is the default layout)
+        return rusp_render_own(name.include?("/") ? name : "/" + name,
+                               **opts.reject { |k, v| k == :template || k == :formats || k == :locals || (k == :layout && v == true) })
       end
       rusp_render_own(template, **opts.reject { |k, _v| k == :formats })
     end
@@ -41,6 +107,48 @@ module Rusp
 
     def self.helper(*mods)
       nil
+    end
+
+    # Rails' redirect_to(options, response_options): the second a Hash of
+    # status:, notice:, alert:, allow_other_host: (and options of a gem's
+    # own, which its redirect_to read before calling this one).
+    def redirect_to(url, response_options = nil, status: :found, notice: nil, alert: nil, allow_other_host: false, **rest)
+      ro = response_options
+      if ro.is_a?(Hash)
+        status = ro[:status] || status
+        notice = ro[:notice] || notice
+        alert = ro[:alert] || alert
+        allow_other_host = ro[:allow_other_host] || allow_other_host
+      end
+      rusp_redirect(url, status, notice, alert, allow_other_host)
+    end
+
+    # A helper's `controller`: a view renders on the controller itself.
+    def controller
+      self
+    end
+
+    # Is this controller's class (or an ancestor) protected from forgery
+    # (protect_from_forgery, on by default for the app's controllers)?
+    def protect_against_forgery?
+      c = self.class
+      until c.nil?
+        v = CSRF_PROTECTED[c.name.to_s]
+        return v unless v.nil?
+        c = c.superclass
+      end
+      false
+    end
+
+    # ActionView's safe_join: the items escaped unless already safe,
+    # joined by the escaped separator, as safe HTML.
+    def safe_join(items, sep = "")
+      out = +""
+      items.each_with_index do |x, i|
+        out << Rusp.out(sep) if i > 0
+        out << Rusp.out(x)
+      end
+      Rusp.raw(out)
     end
 
     # Klass.action(:respond): a Rack endpoint that runs the action on a new
@@ -183,6 +291,8 @@ module ActionDispatch
     end
 
     def session = @env["rack.session"]
+    # (the session's flash: what a middleware can keep for the next request)
+    def flash = Rusp::Flash.new(@env["rack.session"])
     def headers = Headers.new(@env)
     def [](name) = Headers.new(@env)[name]
     def key?(k) = @env.key?(k)
@@ -194,7 +304,9 @@ module ActionDispatch
     def query_string = @env["QUERY_STRING"].to_s
     def fullpath = query_string.empty? ? path : "#{path}?#{query_string}"
     def original_fullpath = fullpath
-    def url = "#{@env["rack.url_scheme"]}://#{@env["SERVER_NAME"]}#{fullpath}"
+    # (scheme, the Host header -- with its port -- else the server's name, and the path)
+    def url = "#{@env["rack.url_scheme"] || "http"}://#{@env["HTTP_HOST"] || @env["SERVER_NAME"]}#{fullpath}"
+    def original_url = url
     def host = @env["SERVER_NAME"].to_s
     def get? = request_method == "GET"
     def post? = request_method == "POST"
@@ -247,6 +359,23 @@ module Rusp
     end
   end
 
+  # A gem's session value of any JSON type (Rails' session keeps them;
+  # Rusp's keeps Strings): stored as its JSON text behind a marker. The
+  # build lowers a gem's session[k] and session[k] = v to these.
+  class Session
+    JSON_MARK = "\u0001json:"
+
+    def rusp_value(k)
+      v = self[k]
+      return v if v.nil? || !v.start_with?(JSON_MARK)
+      JSON.parse(v[JSON_MARK.length..].to_s)
+    end
+
+    def rusp_set_value(k, v)
+      self[k] = v.nil? || v.is_a?(String) ? v : JSON_MARK + JSON.generate(v)
+    end
+  end
+
   # ActionDispatch::Flash::FlashHash's to_hash and key?: this request's
   # messages by name (Rusp's flash holds Strings).
   class Flash
@@ -260,5 +389,37 @@ module Rusp
     def key?(k)
       !self[k].nil?
     end
+
+    # flash.keep: this request's messages survive to the next one too.
+    def keep
+      n = now_table
+      @session["_flash"] = JSON.generate(n) unless n.empty?
+      nil
+    end
+  end
+end
+
+module Rusp
+  # Rack's header accessors on a controller's response.
+  class Response
+    def set_header(name, value)
+      headers[name.to_s] = value.to_s
+    end
+
+    def get_header(name)
+      headers[name.to_s]
+    end
+  end
+end
+
+# Mime[:json]: the content type for a format, as Rails' Mime::Type would
+# give it to render's content_type: (a String here; nil for one it does
+# not know).
+module Mime
+  TYPES = { json: "application/json", html: "text/html", text: "text/plain", js: "text/javascript", xml: "application/xml",
+            css: "text/css", csv: "text/csv", md: "text/markdown", turbo_stream: "text/vnd.turbo-stream.html" }.freeze
+
+  def self.[](format)
+    TYPES[format.to_sym]
   end
 end

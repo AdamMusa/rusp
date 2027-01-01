@@ -339,6 +339,13 @@ module Rusp
       -1
     end
 
+    # Callbacks given as a block where no name can be generated for them
+    # (inside a gem's method: lib/rusp/provided/action_controller.rb keeps
+    # them and redefines this): their numbers, from 2_000_000.
+    def self.rusp_proc_callback_id(name)
+      -1
+    end
+
     # around_action methods, numbered apart from before/after callbacks:
     # they are called with a block (the rest of the chain).
     def self.rusp_around_id(name)

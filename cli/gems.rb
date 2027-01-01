@@ -2041,6 +2041,8 @@ module RuspCLI
     # (the framework the provided API stands for loads erb: a gem written for
     # it uses ERB::Util without requiring it)
     lines << "require \"erb\"\n" if gems_rails_provided?(found) && gem_files.any? { |f| File.read(f).match?(/\bERB(?:::|\.)/) }
+    # (and Rack's API: a gem written for it builds Rack::Response in its middleware without requiring rack)
+    lines << "require \"rack\"\n" if gems_rails_provided?(found) && found.none? { |g| g.name == "rack" } && gem_files.any? { |f| File.read(f).match?(/\bRack::(?:Response|Request|Utils)\b/) }
     lines << "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/erb_util").dump}\n" if gems_rails_provided?(found) && gem_files.any? { |f| File.read(f).include?("ERB::Util.json_escape") }
     # (a single-file app has no database: a gem's while_preventing_writes just runs its block)
     if gems_rails_provided?(found) && !File.exist?(File.join(root, "config/routes.rb")) && gem_files.any? { |f| File.read(f).include?("while_preventing_writes") }

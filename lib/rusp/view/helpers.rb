@@ -273,6 +273,8 @@ module Rusp
     def template(content = nil, **a); build("template", content, a); end
     def summary(content = nil, **a);  build("summary", content, a); end
     def details(content = nil, **a);  build("details", content, a); end
+    def script(content = nil, **a);   build("script", content, a); end
+    def style(content = nil, **a);    build("style", content, a); end
     def br(**a);                      build("br", nil, a); end
     def hr(**a);                      build("hr", nil, a); end
     def img(**a);                     build("img", nil, a); end

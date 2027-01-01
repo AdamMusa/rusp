@@ -19,5 +19,23 @@ module Railapi
     def railapi_flag(prop)
       prop.try(:deferred?) || prop&.try(:once?)
     end
+
+    def railapi_json(x)
+      x.to_json.html_safe
+    end
+
+    def railapi_remember(v)
+      session[:railapi] = { "v" => v } if v
+      cookies["RAILAPI"] = v.to_s
+      request.format.html? && session[:railapi].present?
+    end
+
+    module ClassMethods
+      def railapi_share(data)
+        before_action do
+          @railapi = data
+        end
+      end
+    end
   end
 end

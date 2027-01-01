@@ -176,6 +176,7 @@ module Rusp
           end
           next unless kind == "before" || kind == "after"
           id = klass.rusp_callback_id(cb.name)
+          id = Controller.rusp_proc_callback_id(cb.name) if id < 0
           raise BootError, "#{cname}: #{kind}_action :#{cb.name} names no method of the controller" if id < 0
           if kind == "before"
             route.before << id
