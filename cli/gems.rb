@@ -2410,7 +2410,7 @@ module RuspCLI
   #: (String, bool) -> bool
   def self.gems_telemetry_wanted?(mode, dev)
     e = ENV["RUSP_GEM_TELEMETRY"].to_s
-    cfg = File.exist?("config/telemetry.rb") ? telemetry_config[0] : { "gems" => "" }
+    cfg = File.exist?(telemetry_config_file) ? telemetry_config[0] : { "gems" => "" }
     return cfg["gems"] == "true" if cfg["gems"].to_s != ""
     return e == "1" unless e.empty?
     return false if mode != "app"

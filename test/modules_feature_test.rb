@@ -344,15 +344,19 @@ class ModulesAppTest < Minitest::Test
     assert_includes NEW_ROUTES, "#   authenticate :user, ->(u) { u.admin? } do", "how to open the tools in production"
     assert_includes File.read(File.join(APP, "Dockerfile")), "http://127.0.0.1:3000/up", "the Dockerfile's HEALTHCHECK asks the same path"
     %w[app/models/user.rb app/models/session.rb app/controllers/sessions_controller.rb app/controllers/passwords_controller.rb
-       app/controllers/concerns/authentication.rb config/admin.rb app/admin/user_admin.rb
+       app/controllers/concerns/authentication.rb config/initializers/admin.rb app/admin/user_admin.rb
        app/controllers/admin/application_controller.rb].each { |f| assert File.exist?(File.join(APP, f)), f }
-    # the admin's access is a controller of the app; config/admin.rb keeps the panel's settings
+    # the admin's access is a controller of the app; config/initializers/admin.rb keeps the panel's settings
     ctrl = File.read(File.join(APP, "app/controllers/admin/application_controller.rb"))
     assert_includes ctrl, "class Admin::ApplicationController < Rusp::Admin::Controller"
     assert_includes ctrl, "before_action :authenticate_admin"
     %w[def\ sign_in_admin def\ sign_out_admin def\ authorize_admin start_new_session_for(user) terminate_session].each { |x| assert_includes ctrl, x }
     assert_match(/start_new_session_for\(user\)\n    user\n  end/, ctrl, "the sign-in answers the user on its last line, nil by explicit returns")
-    admin_rb = File.read(File.join(APP, "config/admin.rb"))
+    admin_rb = File.read(File.join(APP, "config/initializers/admin.rb"))
+    # nothing in config/ that a Rails app would not have, but config/initializers/<tool>.rb
+    extra = Dir.glob(File.join(APP, "config/**/*")).select { |f| File.file?(f) }.map { |f| f.delete_prefix(APP + "/") } -
+            %w[config/application.rb config/routes.rb config/importmap.rb config/credentials.yml.enc config/master.key config/database.yml]
+    assert_empty extra.reject { |f| f.start_with?("config/environments/") || f.match?(%r{\Aconfig/initializers/(admin|auth|telemetry)\.rb\z}) }, "rusp new's config/"
     assert_includes admin_rb, "Rusp::Admin.brand"
     refute_match(/Rusp::Admin\.(sign_in_with|sign_out_with|authorize)/, admin_rb)
     # config/application.rb: the module and its class, settings commented
@@ -863,12 +867,13 @@ class ModulesNewOptionsTest < Minitest::Test
 
     app = new_app("noauth", "--skip-auth")
     refute File.exist?(File.join(app, "app/models/user.rb"))
-    assert_match(/http_basic/, File.read(File.join(app, "config/admin.rb")), "without users the admin is behind HTTP Basic")
+    assert_match(/http_basic/, File.read(File.join(app, "config/initializers/admin.rb")), "without users the admin is behind HTTP Basic")
     refute_includes File.read(File.join(app, "config/routes.rb")), "/sign_in"
 
     app = new_app("bare", "--skip-tools")
     routes = File.read(File.join(app, "config/routes.rb"))
     refute_match(/mount /, routes)
+    refute File.exist?(File.join(app, "config/initializers/admin.rb"))
     refute File.exist?(File.join(app, "config/admin.rb"))
     assert File.exist?(File.join(app, "app/models/user.rb")), "authentication stays"
 
@@ -1040,6 +1045,8 @@ class ModulesNewOptionsTest < Minitest::Test
     FileUtils.mkdir_p(File.join(app, "config/initializers"))
     File.write(File.join(app, "config/initializers/tools.rb"), "Rusp::Dashboard.authenticate :admin\nRusp::Jobs.authenticate :admin\n")
     FileUtils.rm_f(File.join(app, "app/controllers/admin/application_controller.rb"))
+    # (the admin's settings at their older place, config/admin.rb: still read, with a warning)
+    FileUtils.rm_f(File.join(app, "config/initializers/admin.rb"))
     File.write(File.join(app, "config/admin.rb"), <<~RUBY)
       Rusp::Admin.brand "Olden admin"
 
@@ -1057,6 +1064,7 @@ class ModulesNewOptionsTest < Minitest::Test
     out, = rusp("check", dir: app)
     %w[Rusp.health_check Rusp.health_probe Rusp::Dashboard.authenticate Rusp::Jobs.authenticate Rusp::Admin.sign_in_with
        Rusp::Admin.sign_out_with Rusp::Admin.authorize].each { |x| assert_match(/#{Regexp.escape(x)}.*deprecated; still works/, out, x) }
+    assert_includes out, "config/admin.rb is deprecated: move it to config/initializers/admin.rb", "the older place, named once"
     assert_match(/sign_in_with block ends in an `if` with no `else`/, out, "the security problem")
     out, = rusp("check", "--fix", dir: app)
     routes = File.read(File.join(app, "config/routes.rb"))
@@ -1067,7 +1075,8 @@ class ModulesNewOptionsTest < Minitest::Test
     ctrl = File.read(File.join(app, "app/controllers/admin/application_controller.rb"))
     assert_includes ctrl, "def sign_in_admin(email, password)"
     assert_includes ctrl, "Rusp::Authorization.staff?(user)"
-    assert_equal "Rusp::Admin.brand \"Olden admin\"\n", File.read(File.join(app, "config/admin.rb")).lines.reject { |l| l.strip.empty? || l.start_with?("#") }.join
+    assert_equal "Rusp::Admin.brand \"Olden admin\"\n", File.read(File.join(app, "config/initializers/admin.rb")).lines.reject { |l| l.strip.empty? || l.start_with?("#") }.join
+    refute File.exist?(File.join(app, "config/admin.rb")), "moved to config/initializers/admin.rb"
     out, = rusp("check", dir: app)
     refute_match(/deprecated|security/, out, "nothing left in the older places")
   end

@@ -25,6 +25,14 @@
   Gemfile is not asked. **Upgrading an app made before alpha6:** run
   `rusp gems:check --fix` (or add the gem lines of the tools your routes
   mount).
+- Settings sit where a Rails app keeps them: the admin's in
+  `config/initializers/admin.rb` (was config/admin.rb), telemetry and the
+  dashboard's in `config/initializers/telemetry.rb` (was config/telemetry.rb),
+  the OAuth providers `rusp generate oauth` adds in
+  `config/initializers/auth.rb` (was config/application.rb). The older files,
+  and config/app.rb (config/application.rb is the name), are still read in
+  this release, each with one warning naming where it goes. `rusp new` writes
+  nothing in config/ that a Rails app would not have, but those initializers.
 - The rusp gem carries the tools' gems, and script/release_gem.rb and the
   release workflow build and push them with every release.
 

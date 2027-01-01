@@ -712,7 +712,7 @@ Adds an `identities` table (`user`, `provider`, `uid`, `email`; unique on
 provider + uid) and `Identity` model, `has_many :identities` on `User`,
 `OauthController` with `GET /auth/:provider` and
 `GET /auth/:provider/callback`, "Sign in with ..." buttons on the sign-in
-page, and one line per provider in `config/application.rb`:
+page, and one line per provider in `config/initializers/auth.rb`:
 
 ```ruby
 Rusp::OAuth.provider :github, client_id: ENV["GITHUB_CLIENT_ID"].to_s, client_secret: ENV["GITHUB_CLIENT_SECRET"].to_s

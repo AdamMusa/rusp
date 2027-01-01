@@ -697,11 +697,11 @@ module RuspCLI
     end
     if !skipped.include?("admin")
       if auth
-        write("config/admin.rb", NEW_ADMIN_CONFIG.sub("APP_BRAND", camelize(name.tr("-", "_")) + " admin"))
+        write(ADMIN_CONFIG, NEW_ADMIN_CONFIG.sub("APP_BRAND", camelize(name.tr("-", "_")) + " admin"))
         write("app/controllers/admin/application_controller.rb", admin_controller_source(admin_sign_in_code(true), ADMIN_RULE_STAFF, "/sign_in"))
         write("app/admin/user_admin.rb", NEW_USER_ADMIN)
       else
-        write("config/admin.rb", "# The admin panel (docs/admin.md in Rusp). Without users it is behind HTTP Basic;\n" \
+        write(ADMIN_CONFIG, "# The admin panel (docs/admin.md in Rusp). Without users it is behind HTTP Basic;\n" \
                                  "# without RUSP_ADMIN_PASSWORD it stays locked.\n" \
                                  "Rusp::Admin.http_basic ENV[\"RUSP_ADMIN_USER\"] || \"admin\", ENV[\"RUSP_ADMIN_PASSWORD\"].to_s\n")
       end
@@ -834,7 +834,7 @@ module RuspCLI
   # The config files the old calls sat in.
   #: () -> Array[String]
   def self.tool_config_files
-    (["config/application.rb", "config/app.rb", "config/admin.rb"] + Dir.glob("config/initializers/*.rb").sort +
+    (["config/application.rb", "config/app.rb", "config/admin.rb"] + Dir.glob("config/initializers/*.rb").sort.reject { |f| f == "config/initializers/telemetry.rb" } +
      Dir.glob("config/environments/*.rb").sort).select { |f| File.file?(f) }
   end
 
@@ -885,8 +885,8 @@ module RuspCLI
       how = movable.include?(d[0] + ":" + d[1]) ? "rusp check --fix (moves it), or by hand: #{d[3]}" : "move it by hand: #{d[3]}"
       check_add(warns, "deprecated", d[0], d[1], "", "#{d[2]} (deprecated; still works)", how)
     end
-    if File.exist?("config/admin.rb") && sign_in_hook_ends_in_bare_if?(File.read("config/admin.rb"))
-      check_add(warns, "security", "config/admin.rb", "", "", "the Rusp::Admin.sign_in_with block ends in an `if` with no `else`: compiled, it can answer a non-nil value for a wrong password",
+    if File.exist?(admin_config_file) && sign_in_hook_ends_in_bare_if?(File.read(admin_config_file))
+      check_add(warns, "security", admin_config_file, "", "", "the Rusp::Admin.sign_in_with block ends in an `if` with no `else`: compiled, it can answer a non-nil value for a wrong password",
                 "rusp check --fix (moves the login into app/controllers/admin/application_controller.rb), or end the block with `ok ? user : nil`")
     end
   end
@@ -930,7 +930,7 @@ module RuspCLI
   #: () -> Array[Array[String]]
   def self.admin_hooks_plan
     out = [[""]].first(0)
-    f = "config/admin.rb"
+    f = admin_config_file
     return out if !File.exist?(f) || File.exist?(ADMIN_APP_CONTROLLER)
     concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
     return out unless concern.include?("def start_new_session_for") && concern.include?("def terminate_session")
@@ -1019,19 +1019,19 @@ module RuspCLI
       rule = admin[0][3] == "staff" ? ADMIN_RULE_STAFF : "  # Who may use the panel: users whose admin column is true.\n  def authorize_admin(user)\n    user.admin?\n  end\n"
       write(ADMIN_APP_CONTROLLER, admin_controller_source(admin_sign_in_code(admin[0][4] == "1"), rule, "/sign_in"))
       # the hooks' whole blocks, not only their first lines
-      src = File.read("config/admin.rb")
+      src = File.read(admin_config_file)
       src = src.sub(/^Rusp::Admin\.sign_in_with\s+do\b.*?^end[ \t]*\n?/m, "")
       src = src.lines.reject { |l| l.strip.match?(/\ARusp::Admin\.(sign_out_with|authorize)\b/) }.join
       src = src.gsub(/^# The login form: answer the user, or nil\.\n/, "")
       src = src.gsub(/^# Who may use the panel: superusers.*?\n(?:#[^\n]*\n)*/, "") # (the comment rusp new wrote above authorize)
       write_or_drop_admin_config(src)
-      done << "admin: its login and access in #{ADMIN_APP_CONTROLLER} (the hooks of config/admin.rb moved there)"
+      done << "admin: its login and access in #{ADMIN_APP_CONTROLLER} (the hooks of #{admin_config_file} moved there)"
     end
     removed.each do |f, nums|
       next unless File.exist?(f)
       lines = File.read(f).lines
       nums.sort.reverse_each { |n| lines.delete_at(n - 1) }
-      if f == "config/admin.rb"
+      if f == admin_config_file
         write_or_drop_admin_config(lines.join)
       elsif f.start_with?("config/initializers/") && lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
         File.delete(f) # (an initializer that held only the moved calls)
@@ -1041,13 +1041,14 @@ module RuspCLI
     end
   end
 
-  # config/admin.rb keeps the panel's settings; with none left it goes.
+  # The admin's settings file keeps the panel's settings; with none left it
+  # goes. (An older config/admin.rb moves to config/initializers/admin.rb.)
   #: (String) -> void
   def self.write_or_drop_admin_config(src)
-    if src.lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
-      File.delete("config/admin.rb") if File.exist?("config/admin.rb")
-    else
-      File.write("config/admin.rb", src.gsub(/\n{3,}/, "\n\n"))
-    end
+    old = admin_config_file
+    File.delete(old) if File.exist?(old)
+    return if src.lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
+    mkdir_p(File.dirname(ADMIN_CONFIG))
+    File.write(ADMIN_CONFIG, src.gsub(/\n{3,}/, "\n\n"))
   end
 end

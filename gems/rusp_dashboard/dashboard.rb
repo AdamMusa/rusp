@@ -19,7 +19,7 @@
 # password/token/secret-like parameters.
 #
 # `rusp build` compiles this in for development builds, or when
-# config/telemetry.rb says `dashboard true`.
+# config/initializers/telemetry.rb says `dashboard true`.
 # (gem rusp_dashboard: Rusp's core libraries are required by name, from rusp's lib/, which
 # `rusp build` puts on the load path when it compiles a tool gem in)
 require "rusp/telemetry/report"
@@ -666,7 +666,7 @@ module Rusp
     def self.app_metrics_table
       return "" if Telemetry::METRICS.empty?
       rows = TelemetryReport.metrics
-      out = +"<h2>App metrics <span class=\"muted\">(config/telemetry.rb)</span></h2><table><tr><th>Metric</th><th>Kind</th><th>Tags</th>" \
+      out = +"<h2>App metrics <span class=\"muted\">(config/initializers/telemetry.rb)</span></h2><table><tr><th>Metric</th><th>Kind</th><th>Tags</th>" \
              "<th class=\"n\">Count</th><th class=\"n\">Value</th><th class=\"n\">p50</th><th class=\"n\">p95</th><th class=\"n\">p99</th><th class=\"n\">Min</th><th class=\"n\">Max</th></tr>"
       Telemetry::METRICS.each do |m|
         mine = rows.select { |r| TelemetryReport.int(r, 0) == m.id }

@@ -5,7 +5,7 @@
 # rusp new writes it): sign_in_admin, sign_out_admin, authorize_admin
 # (controller.rb).
 #
-# Older apps connect it with hooks in config/admin.rb, which still work
+# Older apps connect it with hooks in config/initializers/admin.rb, which still work
 # (deprecated; `rusp check --fix` moves them into that controller):
 #
 #   Rusp::Admin.sign_in_with { |controller, email, password| ... }   # the user, or nil

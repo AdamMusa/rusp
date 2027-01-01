@@ -207,7 +207,7 @@ end
 **Remove** it: delete its mount line and its gem. `rusp build` compiles a tool in only
 when a line mounts it, so the binary is the one you would have had
 without it (byte for byte: `test/modules_feature_test.rb` checks), and
-its files (`app/admin`, `config/admin.rb`, `app/controllers/admin/application_controller.rb`) are left out of the build.
+its files (`app/admin`, `config/initializers/admin.rb`, `app/controllers/admin/application_controller.rb`) are left out of the build.
 `rusp new --skip-admin`, `--skip-dashboard`, `--skip-jobs`,
 `--skip-mailbox` (or `--skip-tools` for all four) write neither line nor
 gem; `--skip-auth` writes no authentication and no rusp_auth.
@@ -354,10 +354,10 @@ class Admin::ApplicationController < Rusp::Admin::Controller
 end
 ```
 
-`config/admin.rb` keeps the panel's settings (the brand, the dashboard's
+`config/initializers/admin.rb` keeps the panel's settings (the brand, the dashboard's
 widgets). Another authentication: change `authenticate_admin` to ask its
 `current_user` (and drop `sign_in_admin`: signed-out visitors go to your
-sign-in page). The hooks older apps have in `config/admin.rb`
+sign-in page). The hooks older apps have in `config/initializers/admin.rb`
 (`Rusp::Admin.sign_in_with`, `sign_out_with`, `authorize`,
 `authenticate_with`, `http_basic`) still work
 ([below](#settings-in-their-older-places)).
@@ -511,11 +511,27 @@ it can move without guessing:
 | `Rusp.health_check "/up", database: true` (config/application.rb) | `get "up" => "rusp/health#show", as: :rusp_health_check` and `health_probe :database` in config/routes.rb | yes (`false` deletes the route line) |
 | `Rusp.health_probe(:x) { ... }` (one line) | `health_probe(:x) { ... }` next to the route | yes |
 | `Rusp::Dashboard.authenticate :admin` (and `Jobs`, `Mailbox`) | the mount line inside `authenticate :user, ->(u) { u.admin? } do ... end` | yes |
-| `Rusp::Admin.sign_in_with`, `sign_out_with`, `authorize` (config/admin.rb) | `sign_in_admin`, `sign_out_admin`, `authorize_admin` in app/controllers/admin/application_controller.rb | when they are the hooks rusp new wrote (over its authentication) |
+| `Rusp::Admin.sign_in_with`, `sign_out_with`, `authorize` (config/initializers/admin.rb) | `sign_in_admin`, `sign_out_admin`, `authorize_admin` in app/controllers/admin/application_controller.rb | when they are the hooks rusp new wrote (over its authentication) |
 | `Rusp.dashboard authorize: ...` / `username:` (config/app.rb) | `mount Rusp::Dashboard` inside `authenticate` | no: say who may see it in the routes |
 
-`--fix` deletes a `config/admin.rb` or an initializer it left with nothing
-but comments. A `sign_in_with` block that ends in an `if` with no `else`
+`--fix` deletes a `config/initializers/admin.rb` or an initializer it left with nothing
+but comments.
+
+Settings files sit where a Rails app keeps them: `config/application.rb`
+and `config/initializers/<tool>.rb`. The older files are still read in this
+release, each with one warning naming where it goes:
+
+| Older file | Now |
+|---|---|
+| `config/admin.rb` (the admin's settings) | `config/initializers/admin.rb` (`rusp check --fix` moves it when it moves the hooks) |
+| `config/telemetry.rb` (telemetry and the dashboard) | `config/initializers/telemetry.rb` |
+| OAuth providers in `config/application.rb` (`rusp generate oauth`) | `config/initializers/auth.rb` |
+| `config/app.rb` | `config/application.rb` |
+
+`config/initializers/admin.rb` and `config/initializers/telemetry.rb` are
+read by the build itself: the admin's is loaded with the admin (after
+`app/admin`) and left out of a build without it; the telemetry block is the
+build's telemetry settings. A `sign_in_with` block that ends in an `if` with no `else`
 is also reported as a security problem: compiled, such a block could
 answer another value than nil for a wrong password; end it with
 `ok ? user : nil` or let `--fix` move it.

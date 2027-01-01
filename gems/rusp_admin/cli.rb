@@ -1,6 +1,6 @@
 # The admin panel's build-time half (gem rusp_admin; the library is admin.rb here, docs/admin.md):
 #
-#   rusp generate admin [Model]   app/admin/<model>_admin.rb (+ config/admin.rb)
+#   rusp generate admin [Model]   app/admin/<model>_admin.rb (+ config/initializers/admin.rb)
 #   rusp destroy admin Model
 #   rusp build                    app/admin/*.rb -> build/admin.rb
 #
@@ -846,7 +846,7 @@ module RuspCLI
       code << "  include Rusp::Admin::Views\n  include Rusp::Admin::Actions\n  protect_from_forgery\n"
       code << "  before_action :rusp_admin_guard\n\n"
       # (a sign_in_with hook that starts the app's session: a login that started none is refused)
-      hooks_src = File.exist?("config/admin.rb") ? File.read("config/admin.rb") : ""
+      hooks_src = File.exist?(admin_config_file) ? File.read(admin_config_file) : ""
       code << "  def rusp_admin_session_check?\n    true\n  end\n\n" if has_user && hooks_src.include?("start_new_session_for")
     end
     if has_user
@@ -898,17 +898,29 @@ module RuspCLI
   # `class Admin::ApplicationController < Rusp::Admin::Controller`.
   ADMIN_APP_CONTROLLER = "app/controllers/admin/application_controller.rb"
 
+  # The panel's settings (brand, widgets, HTTP Basic): config/initializers/admin.rb,
+  # loaded with the admin (after app/admin) and left out of a build without it;
+  # the older config/admin.rb is still read, with a warning.
+  ADMIN_CONFIG = "config/initializers/admin.rb"
+  ($rusp_cli_claimed_initializers ||= [""].first(0)) << ADMIN_CONFIG
+
+  #: () -> String
+  def self.admin_config_file
+    return ADMIN_CONFIG if File.exist?(ADMIN_CONFIG) || !File.exist?("config/admin.rb")
+    deprecated_path("config/admin.rb", ADMIN_CONFIG)
+  end
+
   def self.admin_app_controller?
     File.exist?(ADMIN_APP_CONTROLLER) && admin_used?
   end
 
-  # The app's files that belong to the admin (app/admin, config/admin.rb,
+  # The app's files that belong to the admin (app/admin, config/initializers/admin.rb or config/admin.rb,
   # its controller): left out of every part of a build that does not
   # compile the admin in, so deleting the mount line (and the gem) builds
   # the program of an app that never had them.
   #: (String) -> bool
   def self.admin_file?(f)
-    f.start_with?("app/admin/") || f == "config/admin.rb" || f == ADMIN_APP_CONTROLLER
+    f.start_with?("app/admin/") || f == "config/admin.rb" || f == ADMIN_CONFIG || f == ADMIN_APP_CONTROLLER
   end
 
   # files without the admin's when the admin is not compiled in.
@@ -942,13 +954,13 @@ module RuspCLI
     m << tool_gem_require("rusp_admin", db ? "audit_migration" : "admin")
   end
 
-  # ... and, after the models and controllers, app/admin, config/admin.rb
+  # ... and, after the models and controllers, app/admin, config/initializers/admin.rb
   # and the generated build/admin.rb.
   def self.admin_app(m, lib, root)
     File.delete("build/admin.rb") if !admin_used? && File.exist?("build/admin.rb") # (no trace of a removed admin)
     return unless admin_used?
     ruby_files("app/admin").each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
-    m << "require_relative #{File.join(root, "config/admin").dump}\n" if File.exist?("config/admin.rb")
+    m << "require_relative #{File.join(root, admin_config_file.delete_suffix(".rb")).dump}\n" if File.exist?(admin_config_file)
     compile_admin(lib, root)
     m << "require_relative #{File.join(root, "build/admin").dump}\n"
   end
@@ -1012,7 +1024,7 @@ module RuspCLI
       body << "end\n"
       write(file, body)
     end
-    unless File.exist?("config/admin.rb")
+    unless File.exist?(admin_config_file)
       example = picked.empty? ? models[0] : picked[0]
       users = admin_find_model(models, "User")
       auth = File.exist?("app/controllers/concerns/authentication.rb") ||
@@ -1039,7 +1051,7 @@ module RuspCLI
                  "# Without RUSP_ADMIN_PASSWORD the panel stays locked.\n" \
                  "Rusp::Admin.http_basic ENV[\"RUSP_ADMIN_USER\"] || \"admin\", ENV[\"RUSP_ADMIN_PASSWORD\"].to_s\n"
       end
-      write("config/admin.rb", "# The admin panel's settings (docs/admin.md in Rusp).\n#{access}" \
+      write(ADMIN_CONFIG, "# The admin panel's settings (docs/admin.md in Rusp).\n#{access}" \
                                "Rusp::Admin.brand #{(camelize(app_name.tr("-", "_")) + " admin").dump}\n\n" \
                                "# Dashboard widgets:\n# Rusp::Admin.metric(\"#{admin_label(example.table)} today\") { #{example.cls}.where(\"created_at >= ?\", Time.now.utc.strftime(\"%Y-%m-%d\")).count }\n" \
                                "# Rusp::Admin.list(\"Newest\") { #{example.cls}.order(id: :desc).limit(5).map { |r| [r.id.to_s, \"/admin/#{example.table}/\#{r.id}\"] } }\n")
@@ -1059,7 +1071,7 @@ module RuspCLI
     files = Dir.glob("app/admin/**/*.rb")
     names = files.map { |f| File.basename(f, ".rb") }
     check(true, "admin", "#{files.size} resource file(s): #{names.join(", ")[0, 120]}")
-    conf = File.exist?("config/admin.rb") ? File.read("config/admin.rb") : ""
+    conf = File.exist?(admin_config_file) ? File.read(admin_config_file) : ""
     conf += File.exist?(app_config_file) ? File.read(app_config_file) : ""
     active = conf.lines.reject { |l| l.strip.start_with?("#") }.join
     if File.exist?(ADMIN_APP_CONTROLLER)
@@ -1067,7 +1079,7 @@ module RuspCLI
     elsif active.match?(/Rusp::Admin\.(authorize|http_basic|authenticate_with)\b/)
       check(true, "admin access", "Rusp::Admin.authorize/http_basic configured")
     else
-      warn_line("admin access", "no #{ADMIN_APP_CONTROLLER} (and no Rusp::Admin.http_basic in config/admin.rb): the panel refuses everyone")
+      warn_line("admin access", "no #{ADMIN_APP_CONTROLLER} (and no Rusp::Admin.http_basic in #{ADMIN_CONFIG}): the panel refuses everyone")
     end
     models = admin_models.map { |x| x.cls }
     files.each do |f|

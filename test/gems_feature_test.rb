@@ -739,7 +739,8 @@ class GemsTest < Minitest::Test
     FileUtils.mkdir_p(File.join(dir, "vendor/gems"))
     %w[shouty-1.2.0 tinydep-0.3.0].each { |f| FileUtils.cp_r(File.join(FIXTURES, f), File.join(dir, "vendor/gems")) }
     File.write(File.join(dir, "Gemfile"), "gem \"shouty\"\ngem \"rusp_hello\"\n")
-    File.write(File.join(dir, "config/telemetry.rb"), "Rusp.telemetry do\n  enabled true\n  prometheus true\nend\n")
+    FileUtils.mkdir_p(File.join(dir, "config/initializers"))
+    File.write(File.join(dir, "config/initializers/telemetry.rb"), "Rusp.telemetry do\n  enabled true\n  prometheus true\nend\n")
     File.write(File.join(dir, "app/controllers/gems_controller.rb"),
                "class GemsController < ApplicationController\n  def index\n" \
                "    render plain: Shouty.shout(\"hi\") + \" \" + Rusp::Hello::Greeter.new(\"!\").greet(\"Ada\")\n  end\nend\n")

@@ -1,6 +1,6 @@
 # The framework's telemetry events, by id (the index). Shared by the
 # runtime (rusp/telemetry) and the CLI (`rusp build` compiles
-# config/telemetry.rb against it). App events get ids from
+# config/initializers/telemetry.rb against it). App events get ids from
 # FIRST_APP_EVENT on, in declaration order.
 module Rusp
   module TelemetryEvents

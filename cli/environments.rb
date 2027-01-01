@@ -384,7 +384,7 @@ module RuspCLI
   # commented out with a warning. Answers the manifest lines.
   #: (String) -> String
   def self.compile_initializers(root)
-    files = Dir.glob("config/initializers/*.rb").sort
+    files = Dir.glob("config/initializers/*.rb").sort - $rusp_cli_claimed_initializers
     return "" if files.empty?
     mkdir_p("build/initializers")
     m = +""
@@ -592,11 +592,33 @@ module RuspCLI
   end
 
   # The file of settings code that runs once Rusp has loaded: config/application.rb
-  # (as build/application.rb) or the older config/app.rb.
+  # (as build/application.rb), or the older config/app.rb (deprecated: still
+  # read, with a warning naming config/application.rb).
   #: () -> String
   def self.app_config_file
-    File.exist?("config/application.rb") ? "config/application.rb" : "config/app.rb"
+    return "config/application.rb" if File.exist?("config/application.rb") || !File.exist?("config/app.rb")
+    deprecated_path("config/app.rb", "config/application.rb")
   end
+
+  $rusp_cli_deprecated_paths = [""].first(0) # the older paths this command warned about (deprecated_path)
+
+  # A settings file at its older place: still read for this release, with one
+  # warning per command naming where it goes. Answers old.
+  #: (String, String) -> String
+  def self.deprecated_path(old, new)
+    unless $rusp_cli_deprecated_paths.include?(old)
+      $rusp_cli_deprecated_paths << old
+      status("warning", "#{old} is deprecated: move it to #{new} (still read in this release)")
+    end
+    old
+  end
+
+  # Initializers the build reads itself instead of compiling them with the
+  # others (compile_initializers): config/initializers/telemetry.rb, read as
+  # the telemetry settings, and those a tool gem's build-time half adds
+  # (the admin's config/initializers/admin.rb, loaded with the admin and left
+  # out of a build without it).
+  $rusp_cli_claimed_initializers = ($rusp_cli_claimed_initializers || [""].first(0)) | ["config/initializers/telemetry.rb"]
 
   ENV_DEVELOPMENT = <<~'RUBY'
     # Settings for `rusp server`, `rusp runner` and the db tasks

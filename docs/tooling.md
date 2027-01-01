@@ -292,7 +292,7 @@ generate mailer`), `app/channels/application_cable/*` (`rusp generate
 channel`), `lib/tasks/NAME.rake` (`rusp generate task NAME`), `db/migrate`
 and `db/schema.rb` (`rusp generate model`, `rusp db:migrate`). Read when
 the app writes them: `config/environments/<env>.rb`,
-`config/initializers/*.rb`, `config/locales/*.yml`, `config/telemetry.rb`,
+`config/initializers/*.rb`, `config/locales/*.yml`, `config/initializers/telemetry.rb`,
 `config/schedule.rb`, `config/database.yml`, `storage.yml`, `cable.yml`,
 `cache.yml`, `queue.yml`, `db/seeds.rb`, `test/test_helper.rb`,
 `test/application_system_test_case.rb`, `.env`.
@@ -722,7 +722,7 @@ each problem, errors in red with a hint; colour only on a terminal
 | `rusp generate scaffold_controller Post title:string` / `application_record` | scaffold without the model and the route; app/models/application_record.rb |
 | fields | `name:type[:index\|:uniq]`, `name:index`; `references`/`belongs_to` (`{polymorphic}`), `digest` (`has_secure_password`), `token` (`has_secure_token`, unique index), `rich_text`, `attachment`/`attachments`; `{limit}`-style column options are left to the migration |
 | generator options | `--skip-routes`, `--skip-migration` (`--no-migration`), `--skip-test` (`--no-test-framework`), `--skip-fixture`, `--skip-template-engine`, `--parent=Class` (no migration), `-f`/`--force`; existing files are otherwise never overwritten; `--pretend` prints one line and generates nothing |
-| `rusp generate admin [Model]` / `rusp destroy admin Model` | admin panel resources in `app/admin` and `config/admin.rb` ([admin.md](admin.md)) |
+| `rusp generate admin [Model]` / `rusp destroy admin Model` | admin panel resources in `app/admin` and `config/initializers/admin.rb` ([admin.md](admin.md)) |
 | `rusp destroy KIND NAME` | removes what the generator wrote, and its route line |
 | `rusp build` | release build: whole program, `bin/<app>` (generates the controllers' dispatch into `build/dispatch.rb`); a JavaScript frontend is built once and embedded ([views-and-frontend.md](views-and-frontend.md#javascript-frameworks)) |
 | `rusp build APP.rb [-o OUT]` | a single-file app (`examples/hello`, `examples/blog`): its controllers' dispatch is generated beside OUT and loaded before its `Rusp.run` |
@@ -1984,7 +1984,7 @@ counts and costs one extra build.
 
 **Time per gem in telemetry.** With telemetry compiled in (a development
 build, or `enabled`, `dashboard` or `prometheus true` in
-config/telemetry.rb; `gems true|false` there, or
+config/initializers/telemetry.rb; `gems true|false` there, or
 `RUSP_GEM_TELEMETRY=1|0`, decides explicitly), `rusp build` writes
 `build/gem_telemetry.rb`: for each class of a gem or of an integration
 the manifest loads, a module of wrappers prepended on it, timing its

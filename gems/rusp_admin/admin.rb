@@ -18,7 +18,7 @@
 #     end
 #   end
 #
-#   # config/admin.rb
+#   # config/initializers/admin.rb
 #   Rusp::Admin.authorize { |request, user| !user.nil? && user.admin? }
 #
 # No reflection at run time. The class-body calls above are no-ops when
@@ -116,7 +116,7 @@ module Rusp
     LISTS = []
     RESOURCES = []
 
-    # ---- configuration (config/admin.rb) -------------------------------------------
+    # ---- configuration (config/initializers/admin.rb) -------------------------------------------
 
     def self.config
       CONFIG

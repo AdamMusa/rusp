@@ -15,7 +15,7 @@ black-box suite is `test/admin_feature_test.rb`.
 
 ```
 $ rusp generate authentication            # optional: users and sign-in
-$ rusp generate admin                     # app/admin/<model>_admin.rb for every model, config/admin.rb,
+$ rusp generate admin                     # app/admin/<model>_admin.rb for every model, config/initializers/admin.rb,
                                           # app/controllers/admin/application_controller.rb
 $ rusp build && bin/app                   # then open http://localhost:3000/admin
 ```
@@ -23,7 +23,7 @@ $ rusp build && bin/app                   # then open http://localhost:3000/admi
 An app made by `rusp new` already has it: authentication, `mount
 Rusp::Admin => "/admin"` in `config/routes.rb`,
 `app/controllers/admin/application_controller.rb` (who may use the panel
-and how its login signs in), `config/admin.rb` (the panel's settings) and
+and how its login signs in), `config/initializers/admin.rb` (the panel's settings) and
 `app/admin/user_admin.rb`. Make the first admin with
 `bin/rusp admin:create you@example.com`, then log in at `/admin/login`.
 Mounted, the admin has its own login page, a Groups page (roles and their
@@ -174,7 +174,7 @@ replaces the cell (without JavaScript the same form redirects back).
 ### Dashboard widgets
 
 ```ruby
-# config/admin.rb
+# config/initializers/admin.rb
 Rusp::Admin.metric("Published products") { Product.published.count }
 Rusp::Admin.list("Low stock") do
   Product.where("stock < ?", 5).order(:stock).limit(5).map { |p| ["#{p.name} (#{p.stock})", "/admin/products/#{p.id}"] }
@@ -250,14 +250,14 @@ end
 * `rusp generate admin` fits `authorize_admin` to the app: `user.admin?`
   when `users` has an `admin` column, a list of emails in
   `RUSP_ADMIN_EMAILS` when it has `email`. Without users it writes
-  `Rusp::Admin.http_basic` in `config/admin.rb` (HTTP Basic with
+  `Rusp::Admin.http_basic` in `config/initializers/admin.rb` (HTTP Basic with
   `RUSP_ADMIN_PASSWORD`; without a password the panel stays locked).
 
-`config/admin.rb` holds the panel's settings only (the brand, the
+`config/initializers/admin.rb` holds the panel's settings only (the brand, the
 dashboard's widgets, `Rusp::Admin.http_basic`); an app with none needs no
 file (`rusp check --fix` deletes one it emptied).
 
-**Older apps.** Hooks in `config/admin.rb` still work, deprecated:
+**Older apps.** Hooks in `config/initializers/admin.rb` still work, deprecated:
 
 ```ruby
 Rusp::Admin.sign_in_with { |controller, email, password| ... }   # the user, or nil
@@ -315,7 +315,7 @@ what the action's last `save` changed (`previous_changes`).
 
 | | |
 |---|---|
-| `rusp generate admin [Model]` | resources for every model except `Session` (or one model), and, if missing, `config/admin.rb` and `app/controllers/admin/application_controller.rb` (with users); existing files are left alone |
+| `rusp generate admin [Model]` | resources for every model except `Session` (or one model), and, if missing, `config/initializers/admin.rb` and `app/controllers/admin/application_controller.rb` (with users); existing files are left alone |
 | `rusp destroy admin Model` | removes `app/admin/<model>_admin.rb` |
 | `rusp build` | compiles `app/admin` (see below); unknown declarations and fields fail here |
 | `rusp routes` | includes the admin's routes |

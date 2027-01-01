@@ -31,6 +31,9 @@ module RuspCLI
                 "  get \"/magic_links/:token\", to: \"magic_links#show\", as: \"magic_link\"\n" \
                 "  post \"/magic_links/:token\", to: \"magic_links#consume\"\n"
 
+  # The authentication settings (gem rusp_auth): a plain initializer.
+  AUTH_CONFIG = "config/initializers/auth.rb"
+
   def self.gen_authentication
     need_app!
     if File.exist?("app/models/user.rb")
@@ -847,10 +850,13 @@ module RuspCLI
         status("update", "#{view} (sign-in buttons)")
       end
     end
-    cfg = File.exist?(app_config_file) ? File.read(app_config_file) : ""
+    # the providers go in config/initializers/auth.rb (those an older app keeps in config/application.rb still count)
+    init = AUTH_CONFIG
+    cfg = File.exist?(init) ? File.read(init) : "# Authentication settings (docs/modules.md#authentication in Rusp).\n"
+    older = File.exist?(app_config_file) ? File.read(app_config_file) : ""
     providers.each do |pr|
       name = underscore(pr)
-      next if cfg.include?("Rusp::OAuth.provider :#{name},")
+      next if cfg.include?("Rusp::OAuth.provider :#{name},") || older.include?("Rusp::OAuth.provider :#{name},")
       up = name.upcase
       cfg << "\n# Sign in with #{camelize(name)} (rusp generate oauth): register the app at the provider with the\n" \
              "# callback URL https://YOUR-HOST/auth/#{name}/callback, then set #{up}_CLIENT_ID / #{up}_CLIENT_SECRET.\n" \
@@ -858,9 +864,10 @@ module RuspCLI
       cfg << (%w[github google gitlab microsoft].include?(name) ? "\n" :
               ",\n  authorize_url: \"https://#{name}.example/oauth/authorize\", token_url: \"https://#{name}.example/oauth/token\",\n" \
               "  userinfo_url: \"https://#{name}.example/oauth/userinfo\"\n")
-      status("update", "#{app_config_file} (Rusp::OAuth.provider :#{name})")
+      status(File.exist?(init) ? "update" : "create", "#{init} (Rusp::OAuth.provider :#{name})")
     end
-    File.write(app_config_file, cfg)
+    mkdir_p(File.dirname(init))
+    File.write(init, cfg)
     say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `rusp build`."
   end
 
