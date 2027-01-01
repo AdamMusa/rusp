@@ -31,10 +31,11 @@ module RuspCLI
   # Folders whose classes a method edit can patch in place.
   DEV_PATCHABLE = %w[app/controllers/ app/helpers/ app/models/ app/jobs/ app/mailers/ app/channels/ app/components/ app/live/].freeze
 
-  # Templates a running app loads again (`rusp build --views`): the views,
-  # and the live views' and components' beside their classes.
+  # Templates a running app loads again (`rusp build --views`): the views
+  # (Jbuilder's too), and the live views' and components' beside their classes.
   #: (String) -> bool
   def self.dev_template?(f)
+    return true if f.end_with?(".json.jbuilder") && f.start_with?("app/views/")
     f.end_with?(".erb") && (f.start_with?("app/views/") || f.start_with?("app/live/") || f.start_with?("app/components/"))
   end
 

@@ -144,7 +144,7 @@ module RuspCLI
     "ransack" => "filters and search are built in (scopes, searchable)",
     "discard" => "soft deletes are built in (soft_deletes)",
     "paranoia" => "soft deletes are built in (soft_deletes)",
-    "jbuilder" => "JSON serializers are built in (Rusp::Resource, rusp generate serializer)",
+    "jbuilder" => "Jbuilder templates are built in: rusp build compiles app/views/**/*.json.jbuilder (or render json:, Rusp::Resource)",
     "active_model_serializers" => "JSON serializers are built in (Rusp::Resource)",
     "blueprinter" => "JSON serializers are built in (Rusp::Resource)",
     "rack-cors" => "CORS is built in (Rusp.cors)",

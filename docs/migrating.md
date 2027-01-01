@@ -44,7 +44,9 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    its documentation (`README.md`, `docs/`). The app's version of a file
    replaces the one `rusp new` wrote, except for `Dockerfile`,
    `.dockerignore`, `.gitignore` and a stock `bin/setup` / `bin/dev`.
-   No empty folder and no `.keep` is copied.
+   No empty folder and no `.keep` is copied. Jbuilder templates
+   (`*.json.jbuilder`, the JSON views of a scaffold) are copied as they
+   are: `rusp build` compiles them, and the `jbuilder` gem line goes.
 3. **Left out, each with its reason in the report:** what only the old
    stack reads (`config.ru`, `config/boot.rb`, `config/environment.rb`,
    `config/puma.rb`, bootsnap and spring files, `Rakefile`, `bin/rails`,
@@ -88,7 +90,7 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    Rusp does under its own API are commented out with a `# rusp:` note
    naming it: `devise` (`rusp generate authentication`), `sidekiq` and
    `resque` (Rusp jobs), `kaminari` and `pagy` (pagination), `pundit`
-   (policies), `jbuilder` (`Rusp::Resource`), `redis`, `image_processing`,
+   (policies), `redis`, `image_processing`,
    ... Every other gem goes through `rusp gems:check`'s resolver, scan and
    Spinel probe: kept when Spinel compiles it, commented out with the
    reason otherwise (not installed, a C extension, a plugin that depends
@@ -109,8 +111,7 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    old app), every path left out with its reason, the files where Rusp's
    own version was kept, the copied files by folder, and the next steps.
    "To check" lists what works differently or was not carried over,
-   though nothing stops the app from running: Jbuilder templates left out
-   (those JSON responses), `storage/` not copied, attachments in Rusp's
+   though nothing stops the app from running: `storage/` not copied, attachments in Rusp's
    own tables, the admin panel behind HTTP Basic when the app has its own
    sign-in, the settings removed and the gems commented out.
    The terminal gets one line per step, with its time (a spinner while
@@ -142,8 +143,8 @@ Converted ~/src/blog to ~/src/blog-rusp in 6m 15s: it builds.
 
 What `rusp convert` does not do: port code that calls a gem it commented
 out, turn the Content-Security-Policy or CORS DSL into `Rusp.content_security_policy`
-or `Rusp.cors`, move credentials, or rewrite `.haml` / `.slim` / Jbuilder
-templates. Those are the "Needs a human" lines. `test/convert_feature_test.rb`
+or `Rusp.cors`, move credentials, or rewrite `.haml` / `.slim`
+templates (Jbuilder templates are copied: `rusp build` compiles them). Those are the "Needs a human" lines. `test/convert_feature_test.rb`
 converts `test/fixtures/rails_app` and builds and serves the result.
 
 What does not move is what an ahead-of-time compiled program cannot do:

@@ -484,12 +484,23 @@ module Rusp
       default_render
     end
 
+    # Does this request want JSON (a format.json branch, a .json path, an
+    # Accept of application/json first)? Then a template name with a
+    # Jbuilder template renders that one.
+    def rusp_json_wanted?
+      f = @rusp_format
+      return f == :json unless f.nil?
+      req = @request
+      !req.nil? && req.format == :json
+    end
+
     # The implicit render, when the action rendered nothing: posts#index
-    # renders posts/index, else 204. A controller (or a concern it
-    # includes) may define its own default_render; `super` renders as here.
+    # renders posts/index (or its .json.jbuilder), else 204. A controller
+    # (or a concern it includes) may define its own default_render; `super`
+    # renders as here.
     def default_render
       vn = @route.view_name
-      if rusp_view?(vn)
+      if rusp_view?(vn) || rusp_jbuilder?(vn)
         render(vn)
       else
         head(:no_content)
@@ -668,6 +679,14 @@ module Rusp
         name = (template || @action_name).to_s
         name = @controller_path + "/" + name unless name.include?("/")
         sc = @request.nil? ? nil : @request.rusp_scratch
+        if rusp_jbuilder?(name) && (rusp_json_wanted? || !rusp_view?(name))
+          # the JSON template (app/views/<name>.json.jbuilder)
+          r.body = rusp_jbuilder_render(name)
+          r.content_type = content_type.nil? ? "application/json; charset=utf-8" : content_type.to_s
+          r.headers["Location"] = url_for(location) unless location.nil? # (a record: its path)
+          @performed = true
+          return r
+        end
         if sc
           # Served by the event loop: the page is written into its scratch
           # buffer (copied into the output right after, then reused), not a
@@ -683,7 +702,7 @@ module Rusp
         r.content_type = "text/html; charset=utf-8"
       end
       r.content_type = content_type.to_s unless content_type.nil?
-      r.headers["Location"] = location.to_s unless location.nil?
+      r.headers["Location"] = url_for(location) unless location.nil? # (a record: its path)
       @performed = true
       r
     end
@@ -814,6 +833,8 @@ module Rusp
         blk.call
       elsif fmt == :html || (fmt == :any && rusp_view?(@controller_path + "/" + @action_name))
         render(@action_name) if rusp_view?(@controller_path + "/" + @action_name)
+      elsif fmt == :json && rusp_jbuilder?(@controller_path + "/" + @action_name)
+        render(@action_name) # format.json with no block: the action's .json.jbuilder
       elsif RUSP_TURBO && fmt == :turbo_stream
         # format.turbo_stream with no block: the action's .turbo_stream.erb
         render_turbo_stream if rusp_view?(@controller_path + "/" + @action_name + ".turbo_stream")

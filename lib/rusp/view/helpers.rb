@@ -325,6 +325,11 @@ module Rusp
     def rusp_view?(name);    false; end
     def rusp_partial?(name); false; end
     def rusp_layout?(name);  false; end
+    # The app's Jbuilder templates (app/views/**/*.json.jbuilder; build/views.rb,
+    # cli/jbuilder.rb): is there one of this name, and its JSON text.
+    def rusp_jbuilder?(name); false; end
+    #: (String) -> String
+    def rusp_jbuilder_render(name); raise Error, "missing template #{name} (app/views/#{name}.json.jbuilder)"; end
     # A local's name as the Symbol partials read it (`locals[:note]`).
     # `rusp build` generates the table from every partial and render call;
     # no String#to_sym at run time (it would put Spinel into its "any string

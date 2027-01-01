@@ -164,7 +164,7 @@ module RuspCLI
     "solid_cache" => "", "solid_queue" => "", "solid_cable" => "", "mission_control-jobs" => "",
     "bootsnap" => "", "spring" => "", "spring-watcher-listen" => "not needed: the app is compiled", "listen" => "",
     "tzinfo-data" => "time zone data for platforms without a zoneinfo database: not needed", "tzinfo" => "",
-    "json" => "", "multi_json" => "", "oj" => "", "ostruct" => "OpenStruct is built into Spinel (no require needed)",
+    "json" => "", "multi_json" => "", "oj" => "", "jbuilder" => "Jbuilder templates are built in: rusp build compiles app/views/**/*.json.jbuilder", "ostruct" => "OpenStruct is built into Spinel (no require needed)",
     "debug" => "a debugger for the interpreter: the binary has none (`rusp console` is a REPL on the app's models)",
     "byebug" => "a debugger for the interpreter: `rusp console` is a REPL on the app's models",
     "pry" => "a REPL for the interpreter: `rusp console`", "pry-rails" => "a REPL for the interpreter: `rusp console`",
@@ -544,9 +544,6 @@ module RuspCLI
     end
     if rel.start_with?("config/environments/") && !rel.end_with?(".rb")
       return "Rusp does not read it"
-    end
-    if rel.start_with?("app/views/") && rel.end_with?(".jbuilder")
-      return "a Jbuilder template: Rusp renders JSON with `render json:` and Rusp::Resource (rusp generate serializer)"
     end
     if rel.match?(%r{(\A|/)db/migrate/\d+_\w+\.active_storage\.rb\z})
       return "an Active Storage migration (active_storage_* tables): Rusp keeps attachments in its own tables, storage_blobs " \
@@ -1878,10 +1875,6 @@ module RuspCLI
   #: () -> Array[String]
   def self.convert_to_check
     out = [""].first(0)
-    jb = $cv_left.count { |l| l[0].to_s.end_with?(".jbuilder") }
-    if jb > 0
-      out << "#{jb} Jbuilder template#{jb == 1 ? " was" : "s were"} left out: the actions' JSON responses need `render json:` (or Rusp::Resource) before a client asks for them"
-    end
     st = File.join($cv_src, "storage")
     if Dir.exist?(st) && !Dir.glob(File.join(st, "**/*")).reject { |f| File.directory?(f) || File.basename(f) == ".keep" }.empty?
       out << "storage/ (the SQLite databases and uploads) is not copied: copy it into the new app to keep the data"
