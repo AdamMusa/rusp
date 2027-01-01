@@ -82,7 +82,7 @@ ENV["RUSP_STARTED_AT"] = (Time.now.to_f - (Process.clock_gettime(Process::CLOCK_
 autoload :YAML, "yaml" # config/*.yml at build time, loaded by the commands that read one
 module RuspCLI
   # Where the rusp command writes an app's generated sources, stamps and
-  # development binary: tmp/rusp/ (git-ignored with tmp/, as in Rails). An
+  # development binary: tmp/rusp/ (git-ignored with the rest of tmp/). An
   # app has no build/ folder: `rusp build`'s one visible output is bin/<app>.
   GEN_DIR = "tmp/rusp"
 

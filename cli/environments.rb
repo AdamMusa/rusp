@@ -653,9 +653,9 @@ end
 
 # ---- rusp new: the app's layout ----------------------------------------------------
 module RuspCLI
-  # bin/ holds the app's scripts (rusp, dev; setup in an app converted from
-  # Rails) and the compiled binary, bin/<app>; an app named like one of the
-  # scripts compiles to tmp/rusp/<app> instead.
+  # bin/ holds the app's scripts (rusp, dev; setup in a converted app) and
+  # the compiled binary, bin/<app>; an app named like one of the scripts
+  # compiles to tmp/rusp/<app> instead.
   BIN_SCRIPTS = %w[rusp dev setup]
 
   #: () -> String
