@@ -1358,7 +1358,12 @@ module Rusp
   end
 
   # "/posts/:post_id/comments/:id" + [post, comment] -> "/posts/1/comments/7"
+  # A last Hash: a segment by name (`post_path(id: 5)`),
+  # format: (`note_url(note, format: :json)` -> "/notes/1.json"), anchor:,
+  # and the other keys as the query (`posts_path(page: 2)` -> "/posts?page=2").
   def self.fill_route(pattern, args)
+    last = args.empty? ? nil : args[args.size - 1]
+    return Rusp.fill_route_opts(pattern, args, last) if last.is_a?(Hash)
     i = 0
     segs = pattern.split("/").map do |seg|
       if seg.start_with?(":") || seg.start_with?("*")
@@ -1371,6 +1376,48 @@ module Rusp
     end
     p = segs.join("/")
     p.empty? ? "/" : p
+  end
+
+  #: (String, Array[untyped], Hash[untyped, untyped]) -> String
+  def self.fill_route_opts(pattern, args, opts)
+    npos = args.size - 1
+    i = 0
+    used = ["format", "anchor"]
+    segs = pattern.split("/").map do |seg|
+      if seg.start_with?(":") || seg.start_with?("*")
+        name = seg[1..].to_s
+        v = nil
+        if i < npos
+          v = args[i]
+          i += 1
+        else
+          opts.each { |k, x| v = x if k.to_s == name }
+          used << name
+        end
+        v.is_a?(Record) ? v.to_param : Params.escape(v.to_s)
+      else
+        seg
+      end
+    end
+    p = segs.join("/")
+    p = "/" if p.empty?
+    query = [""].first(0)
+    fmt = ""
+    anchor = ""
+    opts.each do |k, x|
+      key = k.to_s
+      if key == "format"
+        fmt = x.to_s
+      elsif key == "anchor"
+        anchor = x.to_s
+      elsif !used.include?(key) && !x.nil?
+        query << Params.escape(key) + "=" + Params.escape(x.to_s)
+      end
+    end
+    p = p + "." + fmt unless fmt.empty?
+    p = p + "?" + query.join("&") unless query.empty?
+    p = p + "#" + anchor unless anchor.empty?
+    p
   end
 
   # A record's canonical path: Post 5 -> /posts/5
