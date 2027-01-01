@@ -588,6 +588,8 @@ module RuspLauncher
     ENV["RUSP_LAUNCHER"] = File.expand_path($PROGRAM_NAME)
     ENV["RUSP_GEM_PATH"] ||= Gem.path.join(File::PATH_SEPARATOR) # where an installed rusp_pg, rusp_lsp... is
     ARGV.replace(argv)
+    require File.join(ROOT, "cli/iseq_cache") # (the CLI's Ruby compiled once, kept in the cache)
+    RuspIseqCache.install(ROOT, cache)
     load File.join(ROOT, "cli/rusp.rb")
   end
 end
