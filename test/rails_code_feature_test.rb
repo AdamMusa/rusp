@@ -18,6 +18,11 @@
 # - a partial whose name is not a Ruby name (_404.html.erb)
 # - an association extension (has_many :tags do def tag_with(*names) ... end end)
 # - a concern that includes another, defined compactly (module Tracking::Counter)
+# - jobs with ActiveJob's arguments (a record, a String, a keyword),
+#   assert_enqueued_with, perform_enqueued_jobs, perform_now; travel_to/travel
+# - delegate and try in a plain class, to_sentence, index_by, humanize,
+#   parameterize, in?, symbolize_keys, 2.megabytes, Rails.application.key_generator
+# - rate_limit only: :show (a Symbol); a teardown block before a private section
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -115,6 +120,7 @@ write("app/views/layouts/_banner.html.erb", "<div id=\"banner\"><%= site_name %>
 write("app/controllers/pages_controller.rb", <<~RUBY)
   class PagesController < ApplicationController
     include Tracking
+    rate_limit to: 1000, within: 60, only: :show
 
     def show
       @contact = Contact.new(session[:contact] || {})
@@ -198,6 +204,36 @@ write("app/controllers/concerns/tracking/counter.rb", <<~RUBY)
     end
   end
 RUBY
+write("app/jobs/application_job.rb", "class ApplicationJob < ActiveJob::Base\nend\n")
+write("app/jobs/stamp_job.rb", <<~RUBY)
+  class StampJob < ApplicationJob
+    def perform(post, suffix, upcase: false)
+      t = "\#{post.title}-\#{suffix}"
+      post.update!(title: upcase ? t.upcase : t)
+    end
+  end
+RUBY
+write("app/models/summary.rb", <<~RUBY)
+  class Summary
+    LIMIT = 2.megabytes
+    attr_reader :post
+
+    delegate :title, :body, to: :post
+    delegate :name, to: :author, prefix: true, allow_nil: true
+
+    def initialize(post)
+      @post = post
+    end
+
+    def author = nil
+
+    def line
+      [title, body.try(:upcase), author.try(:name)].compact.to_sentence
+    end
+
+    def words = %w[b a].index_by(&:itself).keys.sort.map(&:humanize)
+  end
+RUBY
 write("app/avo/resources/post.rb", <<~RUBY)
   class Avo::Resources::Post < Avo::BaseResource
     self.title = :title
@@ -219,6 +255,12 @@ write("test/models/contact_test.rb", <<~RUBY)
   require "test_helper"
 
   class ContactTest < ActiveSupport::TestCase
+    include ActiveJob::TestHelper
+
+    teardown do
+      @torn = true
+    end
+
     test "a form object with an attribute called name validates" do
       c = Contact.new(name: "A", email: "x")
       assert_not c.valid?
@@ -243,13 +285,51 @@ write("test/models/contact_test.rb", <<~RUBY)
       assert_equal 2, Tag.where(post_id: post.id).count
     end
 
+    test "ActiveJob arguments: a record, a string and a keyword" do
+      post = Post.create!(title: "a", body: "b")
+      assert_enqueued_with(job: StampJob, args: [post, "x", { upcase: true }]) do
+        StampJob.perform_later(post, "x", upcase: true)
+      end
+      perform_enqueued_jobs
+      assert_equal "A-X", post.reload.title
+      StampJob.perform_now(post, "y")
+      assert_equal "A-X-y", post.reload.title
+    end
+
+    test "travel_to, travel, and back after the test" do
+      travel_to Time.new(2030, 5, 6, 7, 8, 9) do
+        assert_equal 2030, Time.now.year
+        assert_equal 2030, Time.current.year
+      end
+      assert Time.now.year < 2030
+      travel 3.days
+      assert Time.now > Time.rusp_real_now + 2 * 86_400
+    end
+
+    test "delegate, try and ActiveSupport's conveniences in a plain class" do
+      s = Summary.new(Post.new(title: "T", body: "b"))
+      assert_equal "T and B", s.line
+      assert_nil s.author_name
+      assert_equal %w[A B], s.words
+      assert_equal 2_097_152, Summary::LIMIT
+      assert_equal 32, Rails.application.key_generator.generate_key("salt", 32).bytesize
+      assert_equal "a, b, and c", %w[a b c].to_sentence
+      assert_equal "hello-world", "Hello World!".parameterize
+      assert "x".in?(%w[x y])
+      assert_equal({ a: 1 }, { "a" => 1 }.symbolize_keys)
+    end
+
     test "time and booleans as ActiveSupport has them" do
       assert 2.days.ago < Time.current
       assert 1.hour.from_now > Time.current
       assert_equal 1, Time.current.beginning_of_month.day
       assert_equal Date.today, Date.current
-      assert_equal false, ActiveModel::Type::Boolean.new.cast("off")
+      assert_equal false, ActiveModel::Type::Boolean.new.cast(off_word)
     end
+
+    private
+
+    def off_word = "off"
   end
 RUBY
 write("test/integration/page_test.rb", <<~RUBY)

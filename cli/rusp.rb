@@ -548,7 +548,7 @@ module RuspCLI
       base = File.basename(rel)
       suffix = format == "html" ? "" : "." + format
       prefix = format == "html" ? "" : format == "text" ? "t" : "s"
-      src = File.read(f)
+      src = lower_try(File.read(f)) # user.try(:name) (cli/lowering.rb)
       text = format == "text"
       if dir == "layouts" && !base.start_with?("_") # (layouts/_header is a partial: render "layouts/header")
         body = compile_erb(src, f, "layout", "layouts." + base, text)
@@ -2602,9 +2602,17 @@ module RuspCLI
     code << "end\n"
   end
 
-  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s|html_safe\??|to_json)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s|html_safe\??|to_json)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?|(kilo|mega|giga|tera)?bytes?)\b/
 
   TIME_EXT_USE = /\b(Time|Date)\.(current|zone|yesterday|tomorrow)\b|\.(ago|from_now|beginning_of_\w+|end_of_\w+)\b|\b\d+\.(months?|years?)\b/
+
+  AS_EXT_USE = /\.(to_sentence|index_by|index_with|many\?|excluding|without|including|second|third|exclude\?|in_groups_of|extract_options!|symbolize_keys|stringify_keys|deep_symbolize_keys|deep_stringify_keys|deep_merge|deep_dup|with_indifferent_access|to_query|humanize|titleize|parameterize|pluralize|singularize|underscore|camelize|dasherize|demodulize|classify|tableize|starts_with\?|ends_with\?|truncate_words|in\?|presence_in)(?![\w?!])/
+
+  def self.gen_uses_as_ext?
+    (Dir.glob("{lib,config,db}/**/*.rb") + app_glob("app/**/*.rb") + app_glob("app/**/*.erb") + Dir.glob("test/**/*.rb")).any? do |f|
+      File.read(f).each_line.any? { |l| AS_EXT_USE.match?(gen_strip_comment(l.chomp)) }
+    end
+  end
 
   def self.gen_uses_time_ext?
     (Dir.glob("{lib,config,db}/**/*.rb") + app_glob("app/**/*.rb") + app_glob("app/**/*.erb") + Dir.glob("test/**/*.rb")).any? do |f|
@@ -2647,7 +2655,7 @@ module RuspCLI
     rest = files - first - support
     defined_in = gen_typed_table
     rest.each { |f| (sups[f] || gen_strings).each { |e| (defined_in[e.split("\t")[1].to_s] ||= gen_strings) << f } }
-    placed = first + support
+    placed = first + superclass_order(support) # (plain classes too: GithubClient < ProviderClient)
     while placed.size < files.size
       progress = false
       rest.each do |f|
@@ -2679,6 +2687,7 @@ module RuspCLI
       src = rt_rewrite(File.read(f), f) # run-time names as tables (cli/runtime_names.rb)
       # a plain class with ActiveModel::Model: a model without a table (cli/lowering.rb)
       src = lower_active_model(src, app_glob("app/models/application_record.rb").empty? ? "Rusp::Record" : "ApplicationRecord")
+      src = lower_try(lower_delegate(src)) # delegate :x, to: :y as methods, x.try(:name) (cli/lowering.rb)
       # class Current < ActiveSupport::CurrentAttributes: its attributes and delegates as methods (cli/lowering.rb)
       src = lower_current_attributes(src, $rusp_cli_app_current) if src.include?("ActiveSupport::CurrentAttributes")
       File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
@@ -5003,6 +5012,8 @@ module RuspCLI
     # ActiveSupport's time conveniences (Time.current, 5.minutes.ago,
     # beginning_of_month), only when the app uses them
     m << "require_relative #{File.join(lib, "rusp/support/time_ext").dump}\n" if gen_uses_time_ext?
+    # ActiveSupport's collection and string conveniences (to_sentence, index_by, humanize), when used
+    m << "require_relative #{File.join(lib, "rusp/support/active_support_ext").dump}\n" if gen_uses_as_ext?
     if gen_uses_core_ext?
       m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
     end
@@ -5080,7 +5091,7 @@ module RuspCLI
         # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
         # (a controller's below, with its blocks lowered)
         src = File.read(f)
-        out = lower_request_headers(rt_rewrite(src, f)) # request.headers["Accept"] (cli/lowering.rb)
+        out = lower_try(lower_delegate(lower_request_headers(rt_rewrite(src, f)))) # request.headers["Accept"], delegate, try (cli/lowering.rb)
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))
@@ -5094,7 +5105,7 @@ module RuspCLI
         src = File.read(f)
         low = lower_controller_blocks(src, cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
         out = uses_db ? gen_class_sites(rt_rewrite(low, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(low, f)
-        out = lower_request_headers(gen_render_json(out))
+        out = lower_try(lower_delegate(lower_request_headers(gen_render_json(out))))
         out = include_app_helpers(out) if app_rel(f) == "controllers/application_controller.rb"
         if out != src
           dest = File.join("build", app_rel(f))
@@ -5816,6 +5827,8 @@ module RuspCLI
     # Symbol callbacks and policy queries, per class, from the class bodies.
     cbs = {}
     queries = {}
+    perform_kws = { "" => [""] } # job class -> the keyword parameters of its perform
+    perform_kws.delete("")
     order = []
     app_files.each do |f|
       cls = ""
@@ -5833,6 +5846,9 @@ module RuspCLI
         elsif !cls.empty? && !priv && (mm = line.match(/^\s*def\s+([a-z_]\w*\?)/))
           list = (queries[cls] ||= [])
           list << mm[1].to_s unless list.include?(mm[1].to_s)
+        elsif !cls.empty? && (mm = line.match(/^\s*def\s+perform\s*\((.*)\)/))
+          kws = mm[1].to_s.scan(/(?:\A|,)\s*([a-z_]\w*):/).map { |x| x[0].to_s }
+          perform_kws[cls] = kws unless kws.empty?
         end
       end
     end
@@ -5842,6 +5858,15 @@ module RuspCLI
       code << "class #{cls}\n  def rusp_callback(rusp_name)\n    case rusp_name\n"
       list.each { |a| code << "    when #{a.dump} then #{a}\n" }
       code << "    else super\n    end\n  end\nend\n\n"
+    end
+    # perform(post, note, notify: true): ActiveJob's keyword arguments, by
+    # their literal names (no Symbol made at run time: Jobs.aj_deserialize)
+    order.each do |cls|
+      kws = perform_kws[cls]
+      next if kws.nil? || !jobs.include?(cls)
+      code << "class #{cls}\n  def rusp_perform_aj(a, k)\n    kw = {}\n"
+      kws.each { |n| code << "    kw[:#{n}] = k[#{n.dump}] if k.key?(#{n.dump})\n" }
+      code << "    perform(*a, **kw)\n  end\nend\n\n"
     end
     if used.include?("events")
       listeners = classes.select { |c| descends_from?(supers, c[0], "Rusp::Listener") && !c[0].start_with?("Rusp::") }.map { |c| c[0] }.uniq

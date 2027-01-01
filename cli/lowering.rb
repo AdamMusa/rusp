@@ -688,6 +688,69 @@ module RuspCLI
     Rusp::Digest::SHA256.hexdigest(file.sub(/\A#{Regexp.escape(Dir.pwd)}\//, ""))[0, 6]
   end
 
+  # x.try(:name) / x.try(:name, arg) / x.try!(:name) (ActiveSupport's
+  # Object#try, a send of the name) with a literal name: x&.name(arg).
+  # (A receiver without the method raises instead of answering nil.)
+  #: (String) -> String
+  def self.lower_try(src)
+    return src unless src.include?(".try")
+    src.gsub(/\.try!?\(\s*:(\w+[?!]?)\s*\)/) { "&.#{$1}" }
+       .gsub(/\.try!?\(\s*:(\w+[?!]?)\s*,\s*/) { "&.#{$1}(" }
+       .gsub(/\.try!?\s+:(\w+[?!]?)\b/) { "&.#{$1}" }
+  end
+
+  # `delegate :name, :email, to: :author, prefix: true, allow_nil: true`
+  # (ActiveSupport's Module#delegate) in any class: the methods written out,
+  # on the same line (a call over several lines: its other lines blank).
+  #: (String) -> String
+  def self.lower_delegate(src)
+    return src unless src.match?(/^\s*delegate\s+:/)
+    lines = src.lines
+    out = lines.map { |l| l }
+    i = 0
+    while i < lines.size
+      code = gen_strip_comment(lines[i].chomp)
+      m = code.match(/\A(\s*)delegate\s+(.*)\z/)
+      if m.nil? || !m[2].to_s.start_with?(":")
+        i += 1
+        next
+      end
+      stmt = m[2].to_s
+      j = i
+      while stmt.rstrip.end_with?(",") && j + 1 < lines.size
+        j += 1
+        stmt = stmt + " " + gen_strip_comment(lines[j].chomp).strip
+      end
+      to = stmt[/\bto:\s*:?(@?@?\w+[?!]?)/, 1].to_s
+      if to.empty?
+        i = j + 1
+        next
+      end
+      pm = stmt.match(/\bprefix:\s*(true|false|:(\w+)|"(\w+)")/)
+      pre = ""
+      unless pm.nil? || pm[1].to_s == "false"
+        pre = (pm[1].to_s == "true" ? to.delete_prefix("@").delete_prefix("@") : (pm[2] || pm[3]).to_s) + "_"
+      end
+      nil_ok = stmt.match?(/\ballow_nil:\s*true/)
+      priv = stmt.match?(/\bprivate:\s*true/)
+      names = stmt.sub(/,\s*\w+:.*\z/, "").scan(/:(\w+[?!=]?)/).map { |x| x[0].to_s }
+      defs = names.map do |n|
+        target = nil_ok ? "(t = #{to}; t.nil? ? nil : t.#{n}(*rusp_a, **rusp_k, &rusp_b))" : "#{to}.#{n}(*rusp_a, **rusp_k, &rusp_b)"
+        if n.end_with?("=")
+          "def #{pre}#{n}(v); #{nil_ok ? "t = #{to}; t.nil? ? nil : t.#{n.delete_suffix("=")} = v" : "#{to}.#{n.delete_suffix("=")} = v"}; end"
+        else
+          "def #{pre}#{n}(*rusp_a, **rusp_k, &rusp_b); #{target}; end"
+        end
+      end
+      line = m[1].to_s + defs.join("; ")
+      line += "; private " + names.map { |n| ":#{pre}#{n}" }.join(", ") if priv && !names.empty?
+      out[i] = line + "\n"
+      ((i + 1)..j).each { |x| out[x] = "\n" }
+      i = j + 1
+    end
+    out.join
+  end
+
   # ActiveModel's modules a plain class mixes in to act like a model
   # (form objects, searches): Rusp::Record has what they give.
   ACTIVE_MODEL_MIXINS = %w[Model API Validations Validations::Callbacks Attributes AttributeAssignment Conversion Naming

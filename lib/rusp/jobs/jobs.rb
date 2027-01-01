@@ -207,14 +207,17 @@ module Rusp
     # ---- enqueueing ----------------------------------------------------------------
 
     # Answers the job id (0 when a unique job was already queued).
-    def self.perform_later(args = {})
-      Jobs.push(name.to_s, args, Time.now.to_i, queue_name, priority, unique_seconds)
+    # perform_later("user_id" => 1) hands perform that Hash; ActiveJob's
+    # forms, perform_later(user, "note"), hand perform the same arguments
+    # (a record found again by its class and id: Jobs.active_job_args).
+    def self.perform_later(*args, **kw)
+      Jobs.push(name.to_s, Jobs.active_job_args(args, kw), Time.now.to_i, queue_name, priority, unique_seconds)
     end
 
     # Runs it here and now, with callbacks (no queue, no retries).
-    def self.perform_now(args = {})
+    def self.perform_now(*args, **kw)
       job = new
-      Jobs.execute(job, JSON.parse(JSON.generate(args)), 0, queue_name, 1)
+      Jobs.execute(job, JSON.parse(JSON.generate(Jobs.active_job_args(args, kw))), 0, queue_name, 1)
     end
 
     def self.set(wait: 0, wait_until: nil, queue: nil, priority: nil)
@@ -225,6 +228,12 @@ module Rusp
 
     def perform(args)
       nil
+    end
+
+    # ActiveJob's arguments: the positional ones, and the keywords (by
+    # name; rusp build writes this for a perform that takes some).
+    def rusp_perform_aj(a, k)
+      perform(*a)
     end
 
     # Symbol callbacks (`before_perform :log_start`) are called through
@@ -256,8 +265,8 @@ module Rusp
       @unique = unique
     end
 
-    def perform_later(args = {})
-      Jobs.push(@class_name, args, @run_at, @queue, @priority, @unique)
+    def perform_later(*args, **kw)
+      Jobs.push(@class_name, Jobs.active_job_args(args, kw), @run_at, @queue, @priority, @unique)
     end
   end
 
@@ -411,9 +420,68 @@ module Rusp
       job.executions = executions
       chain = job.rusp_lineage
       JOB_CALLBACKS.each { |cb| run_callback(job, cb) if cb.kind == "before" && chain.include?(cb.owner) }
-      result = job.perform(args)
+      result = if args.is_a?(Hash) && args.key?("_aj_args")
+                 kwh = args["_aj_kw"]
+                 job.rusp_perform_aj(Jobs.aj_deserialize_list(args["_aj_args"]), kwh.is_a?(Hash) ? Jobs.aj_deserialize(kwh) : {})
+               else
+                 job.perform(args)
+               end
       JOB_CALLBACKS.each { |cb| run_callback(job, cb) if cb.kind == "after" && chain.include?(cb.owner) }
       result
+    end
+
+    # What perform_later stores: a Hash given alone (or as keywords) as it
+    # is, as Rusp's jobs take it; any other arguments as ActiveJob's list,
+    # {"_aj_args" => [...]}, a record as {"_aj_globalid" => "gid://rusp/User/1"}
+    # (Symbols and Symbol keys come back as Strings).
+    def self.active_job_args(args, kw)
+      return kw if args.empty?
+      return args[0] if args.size == 1 && kw.empty? && args[0].is_a?(Hash) && Jobs.aj_plain?(args[0])
+      out = { "_aj_args" => args.map { |a| Jobs.aj_serialize(a) } }
+      out["_aj_kw"] = Jobs.aj_serialize(kw) unless kw.empty?
+      out
+    end
+
+    # A Hash of JSON values with no record in it.
+    def self.aj_plain?(h)
+      h.each_value do |v|
+        return false if v.is_a?(Record)
+        return false if v.is_a?(Hash) && !Jobs.aj_plain?(v)
+        return false if v.is_a?(Array) && v.any? { |x| x.is_a?(Record) }
+      end
+      true
+    end
+
+    def self.aj_serialize(v)
+      return { "_aj_globalid" => "gid://rusp/#{v.class.name}/#{v.id}" } if v.is_a?(Record)
+      return v.to_s if v.is_a?(Symbol)
+      return v.map { |x| Jobs.aj_serialize(x) } if v.is_a?(Array)
+      if v.is_a?(Hash)
+        out = {}
+        v.each { |k, x| out[k.to_s] = Jobs.aj_serialize(x) }
+        return out
+      end
+      return v.utc.strftime("%Y-%m-%dT%H:%M:%S.%6NZ") if v.is_a?(Time)
+      v
+    end
+
+    def self.aj_deserialize_list(list)
+      list.is_a?(Array) ? list.map { |x| Jobs.aj_deserialize(x) } : [Jobs.aj_deserialize(list)]
+    end
+
+    def self.aj_deserialize(v)
+      if v.is_a?(Hash)
+        gid = v["_aj_globalid"]
+        unless gid.nil?
+          parts = gid.to_s.delete_prefix("gid://").split("/")
+          return Record.model_class(parts[1].to_s).find(parts[2].to_s)
+        end
+        out = {}
+        v.each { |k, x| out[k] = Jobs.aj_deserialize(x) }
+        return out
+      end
+      return v.map { |x| Jobs.aj_deserialize(x) } if v.is_a?(Array)
+      v
     end
 
     def self.run_callback(job, cb)

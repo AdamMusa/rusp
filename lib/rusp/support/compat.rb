@@ -28,12 +28,35 @@ module Rusp
       Rusp.credentials
     end
 
+    # Rails.application.key_generator.generate_key("salt", 32): a key derived
+    # from secret_key_base as Rails derives it (PBKDF2-HMAC-SHA256, 1000
+    # iterations), so it is the same key for the same secret.
+    def self.key_generator
+      KeyGenerator.new(Rusp.secret)
+    end
+
+    def self.secret_key_base
+      Rusp.secret
+    end
+
     def self.env
       Rusp.env
     end
 
     def self.root
       AppRoot.new
+    end
+  end
+
+  # Rails.application.key_generator (ActiveSupport::KeyGenerator).
+  class KeyGenerator
+    #: (String) -> void
+    def initialize(secret)
+      @secret = secret
+    end
+
+    def generate_key(salt, length = 64)
+      RailsCompat.pbkdf2_sha256(@secret, salt.to_s, 1000, length.to_i)
     end
   end
 

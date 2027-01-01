@@ -377,8 +377,11 @@ module Rusp
       raise Error, "#{self.class.name}: callback #{id} has no method (is the app built with `rusp build`?)"
     end
 
+    # only: :show / only: [:show, :edit] / only: %w[show] -> ["show", ...]
     def self.names(list)
-      list.nil? ? [] : list.map(&:to_s)
+      return [] if list.nil?
+      return [list.to_s] if list.is_a?(Symbol) || list.is_a?(String)
+      list.map(&:to_s)
     end
 
     # ---- per-request entry point (called by the server) --------------------

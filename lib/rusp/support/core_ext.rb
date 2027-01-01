@@ -21,6 +21,17 @@ class Integer
   def day; self * 86_400; end
   def weeks; self * 604_800; end
   def week; self * 604_800; end
+  # 2.megabytes, 512.kilobytes: sizes in bytes
+  def bytes; self; end
+  def byte; self; end
+  def kilobytes; self * 1024; end
+  def kilobyte; self * 1024; end
+  def megabytes; self * 1_048_576; end
+  def megabyte; self * 1_048_576; end
+  def gigabytes; self * 1_073_741_824; end
+  def gigabyte; self * 1_073_741_824; end
+  def terabytes; self * 1_099_511_627_776; end
+  def terabyte; self * 1_099_511_627_776; end
   def blank?; false; end
   def present?; true; end
   def presence; self; end

@@ -151,6 +151,24 @@ module Rusp
         [r["class_name"].to_s, r["args"].to_s]
       end
     end
+
+    # Do a job's stored arguments (JSON) match what a test names: the same
+    # value, or a list of it (args: [user] for perform_later(user); a record
+    # matches by its id)?
+    def self.job_args_match?(stored, want)
+      got = JSON.parse(stored)
+      w = JSON.parse(JSON.generate(want))
+      return true if got == w
+      list = got.is_a?(Hash) && got.key?("_aj_args") ? got["_aj_args"] + (got["_aj_kw"].is_a?(Hash) ? [got["_aj_kw"]] : []) : (got.is_a?(Array) ? got : [got])
+      wl = w.is_a?(Array) ? w : [w]
+      return false unless list.size == wl.size
+      list.each_with_index.all? do |g, i|
+        x = wl[i]
+        g == x || (g.is_a?(Hash) && x.is_a?(Hash) && !g["_aj_globalid"].nil? && g["_aj_globalid"].to_s.end_with?("/" + x["id"].to_s))
+      end
+    rescue JSON::ParserError
+      false
+    end
   end
 
   class TestCase
@@ -198,6 +216,34 @@ module Rusp
     # [[class_name, args_json], ...]
     def enqueued_jobs
       TestDB.enqueued
+    end
+
+    # assert_enqueued_with(job: NotifyJob, args: [user], queue: "mail") { ... }:
+    # a job of that class (with those arguments) waiting now, or enqueued by the block.
+    def assert_enqueued_with(job: nil, args: nil, queue: nil, at: nil, priority: nil)
+      before = block_given? ? TestDB.enqueued.size : 0
+      r = block_given? ? yield : nil
+      list = TestDB.enqueued
+      list = list[before, list.size - before] || [] if before > 0
+      name = job.nil? ? "" : (job.is_a?(String) ? job : job.name.to_s)
+      found = list.any? { |j| (name.empty? || j[0] == name) && (args.nil? || Rusp::TestDB.job_args_match?(j[1], args)) }
+      what = name.empty? ? "a job" : name
+      assert(found, "No enqueued job found with #{what}#{args.nil? ? "" : " and arguments #{JSON.generate(args)}"}; enqueued: #{list.map { |j| j[0] + " " + j[1] }.inspect}")
+      r
+    end
+
+    # assert_performed_with(job: X, args: [...]) { ... }: the block's jobs are
+    # performed, and one of them was of that class (with those arguments).
+    def assert_performed_with(job: nil, args: nil, queue: nil, at: nil, &blk)
+      before = TestDB.enqueued.size
+      blk&.call
+      list = TestDB.enqueued
+      list = list[before, list.size - before] || []
+      name = job.nil? ? "" : (job.is_a?(String) ? job : job.name.to_s)
+      found = list.any? { |j| (name.empty? || j[0] == name) && (args.nil? || Rusp::TestDB.job_args_match?(j[1], args)) }
+      perform_enqueued_jobs
+      assert(found, "No performed job found with #{name.empty? ? "a job" : name}")
+      nil
     end
 
     # Runs every waiting job now (scheduled ones too), until the queue is

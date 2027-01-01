@@ -209,9 +209,16 @@ Three differences apply to every guide:
 
 [Rails guide: Active Job Basics](https://guides.rubyonrails.org/active_job_basics.html). **Same, with differences.**
 
-* Jobs inherit from `ActiveJob::Base` (`Rusp::Job`), and `perform` takes one
-  Hash of arguments with String keys (they go through JSON):
-  `perform_later("user_id" => 1)`, then `args["user_id"]`.
+* Jobs inherit from `ActiveJob::Base` (`Rusp::Job`). `perform_later(user,
+  "note", notify: true)` hands `perform(user, note, notify: false)` the same
+  arguments, a record found again by its class and id, as Active Job does;
+  Symbols and Symbol keys inside them come back as Strings (they go through
+  JSON). A Hash given alone, `perform_later("user_id" => 1)`, reaches
+  `perform(args)` as that Hash (Rusp's own form).
+* Tests: `assert_enqueued_with(job:, args:)`, `assert_enqueued_jobs`,
+  `perform_enqueued_jobs`, `assert_performed_with`, and `travel_to`,
+  `travel`, `freeze_time` (Time.now is frozen there until `travel_back` or
+  the end of the test).
 * The queue is Rusp's own, in the app's database (or Redis with
   `Rusp.job_queue :redis`); there are no other queue adapters.
 * The job runner is a process the binary supervises; there is no separate worker to run.

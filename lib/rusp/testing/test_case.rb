@@ -35,6 +35,36 @@ module Rusp
     def setup; end
     def teardown; end
 
+    # ---- time (ActiveSupport::Testing::TimeHelpers) ----------------------------
+
+    # travel_to(Time.new(2026, 1, 1)) { ... } / travel_to(date): Time.now is
+    # that time (to the second, as Rails rounds it) until travel_back.
+    def travel_to(time, with_usec: false)
+      t = time.is_a?(Time) ? time : (time.respond_to?(:to_time) ? time.to_time : Time.at(time.to_i))
+      $rusp_time_frozen = with_usec ? t : Time.at(t.to_i)
+      return nil unless block_given?
+      begin
+        yield
+      ensure
+        $rusp_time_frozen = nil
+      end
+    end
+
+    # travel(2.days) { ... }: that far ahead of now, frozen there.
+    def travel(duration, with_usec: false, &blk)
+      travel_to(Time.now + duration, with_usec: with_usec, &blk)
+    end
+
+    def freeze_time(with_usec: false, &blk)
+      travel_to(Time.now, with_usec: with_usec, &blk)
+    end
+
+    def travel_back
+      $rusp_time_frozen = nil
+      nil
+    end
+    alias unfreeze_time travel_back
+
     # ---- assertions ---------------------------------------------------------
 
     def assert(cond, msg = nil)
@@ -858,10 +888,11 @@ module Rusp
       outcome = "."
       begin
         begin
-          t.setup
+          t.send(:setup) # (private too, as Minitest calls them: a `teardown do` block after `private`)
           yield
         ensure
-          t.teardown
+          t.send(:teardown)
+          $rusp_time_frozen = nil # (a travel_to ends with its test)
         end
       rescue AssertionFailed => e
         outcome = "F"
@@ -961,6 +992,48 @@ end
 
 module Minitest
   Test = Rusp::TestCase
+end
+
+# Rails' test helper modules an app's tests include: Rusp's test case has
+# their assertions already (assert_enqueued_jobs, assert_emails...).
+module ActiveJob
+  module TestHelper
+    module TestQueueAdapter
+    end
+  end
+end
+
+module ActionMailer
+  module TestHelper
+  end
+end
+
+module ActionCable
+  module TestHelper
+  end
+end
+
+module ActiveSupport
+  module Testing
+    module TimeHelpers
+    end
+  end
+end
+
+# travel_to / travel / freeze_time (ActiveSupport::Testing::TimeHelpers):
+# Time.now (and Time.current, Date.today) answer the traveled-to time, not
+# moving, until travel_back or the end of the test.
+$rusp_time_frozen = nil #: Time?
+
+class Time
+  class << self
+    alias_method :rusp_real_now, :now
+
+    def now
+      f = $rusp_time_frozen
+      f.nil? ? rusp_real_now : f
+    end
+  end
 end
 
 # The other base classes Rails generates tests on (a mailer's, a job's, a

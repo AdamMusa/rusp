@@ -365,9 +365,9 @@ read `ENV["ARG"]` instead. The words after the task name are its `ARGV`.
   `lib/restricted_http/private_network_guard.rb`. Only `app/` is loaded
   by itself, so a lib file is compiled in when something requires it;
   constants that were autoloaded from `lib/` need that `require`.
-* **Job arguments.** A job's `perform` receives one Hash with String keys
-  (the arguments went through JSON): `perform_later("id" => 1)`, then
-  `args["id"]`.
+* **Job arguments.** `perform_later(user, "x", notify: true)` reaches
+  `perform` as the same arguments (a record found again by its id); Symbols
+  and Symbol keys inside them come back as Strings (they went through JSON).
 
 ## The Spinel lock
 
