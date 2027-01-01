@@ -153,6 +153,7 @@ write("app/controllers/pages_controller.rb", <<~RUBY)
 RUBY
 write("app/views/pages/show.html.erb", <<~ERB)
   <%= render "layouts/banner" %>
+  <p id="stream"><%= turbo_stream.go_to("/next") %></p>
   <p id="heredoc"><%= [<<~TXT, "b"].join.strip.tr("\\n", "-")
     a
   TXT
@@ -295,6 +296,16 @@ RUBY
 # Stimulus controllers beside view components, pinned as Rails apps pin them
 write("app/components/badge/badge_controller.js", "export default class {}\n")
 File.write(File.join(APP, "config/importmap.rb"), File.read(File.join(APP, "config/importmap.rb")) + "pin_all_from \"app/components\", under: \"controllers\", to: \"\"\n")
+# a custom Turbo stream action, added as turbo-rails apps add them
+write("app/helpers/stream_actions_helper.rb", <<~RUBY)
+  module StreamActionsHelper
+    def go_to(url)
+      turbo_stream_action_tag(:go_to, url: url)
+    end
+  end
+
+  Turbo::Streams::TagBuilder.prepend(StreamActionsHelper)
+RUBY
 # a plain class under a model's name, in the model's folder
 write("app/models/post/headline.rb", "class Post::Headline\n  def self.of(post) = post.title.to_s.upcase\nend\n")
 # a class body that reads a class of a file loaded after it (alphabetically)
@@ -426,6 +437,7 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_select "#banner", "Shop!"
       assert_select "p#sh", /HI Shop!/
       assert_select "p#heredoc", "a-b" # (a heredoc in an output tag)
+      assert_select "p#stream turbo-stream[action=go_to][url=?] template", "/next"
       assert_select "p#sh span.badge", "new"
       assert_select "section.card[data-kind=note] h2", "Recent"
       assert_select "section.card div.body i", 2

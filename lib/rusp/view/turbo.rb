@@ -65,6 +65,18 @@ module Rusp
     def action(name, target, content, partial, locals, html)
       Rusp.raw(Turbo.stream_html(name, Turbo.target_of(@view, target), Turbo.content_html(@view, content, partial, locals, html)))
     end
+
+    # A stream of a custom action, as turbo-rails writes it
+    # (turbo_stream_action_tag(:redirect, url: "/x")): the actions a module
+    # included in Turbo::Streams::TagBuilder adds are made of it.
+    def turbo_stream_action_tag(action, target: nil, targets: nil, template: nil, **attributes)
+      t = +"<turbo-stream action=\"#{Rusp.escape_html(action.to_s)}\""
+      t << " target=\"#{Rusp.escape_html(Turbo.target_of(@view, target))}\"" unless target.nil?
+      t << " targets=\"#{Rusp.escape_html(targets.to_s)}\"" unless targets.nil?
+      t << Rusp.tag_attributes(attributes) unless attributes.empty?
+      t << "><template>" << (template.nil? ? "" : Rusp.out(template).to_s) << "</template></turbo-stream>"
+      Rusp.raw(t)
+    end
   end
 
   module Turbo
@@ -270,6 +282,11 @@ module Rusp
       t
     end
 
+    # turbo_stream_action_tag in a view or helper, as turbo-rails has it
+    def turbo_stream_action_tag(action, target: nil, targets: nil, template: nil, **attributes)
+      turbo_stream.turbo_stream_action_tag(action, target: target, targets: targets, template: template, **attributes)
+    end
+
     # Did the browser (Turbo) ask for a stream response?
     def turbo_stream_request?
       req = @request
@@ -337,8 +354,13 @@ module Rusp
 end
 
 # Turbo::StreamsChannel, the channel <turbo-cable-stream-source>
-# elements subscribe with a signed stream name.
+# elements subscribe with a signed stream name; Turbo::Streams::TagBuilder,
+# what turbo_stream answers (custom actions are included in it).
 module Turbo
+  module Streams
+    TagBuilder = Rusp::TurboStreams
+  end
+
   class StreamsChannel < Rusp::Channel
     #: () -> bool
     def rusp_stateless?

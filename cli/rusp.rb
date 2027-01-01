@@ -5147,7 +5147,7 @@ module RuspCLI
         # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
         # (a controller's below, with its blocks lowered)
         src = File.read(f)
-        out = lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(rt_rewrite(src, f))))) # request.headers["Accept"], define_method loops, delegate, try (cli/lowering.rb)
+        out = lower_turbo_tag_builder(lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(rt_rewrite(src, f)))))) # request.headers["Accept"], define_method loops, delegate, try, stream actions (cli/lowering.rb)
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))

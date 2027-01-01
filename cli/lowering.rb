@@ -994,3 +994,17 @@ module RuspCLI
     out
   end
 end
+
+module RuspCLI
+  # `Turbo::Streams::TagBuilder.prepend(CustomActions)` (or include, or
+  # send(:include, ...)), as turbo-rails apps add stream actions: the
+  # module's methods join Rusp's stream builder (new actions, so include
+  # does what prepend does).
+  #: (String) -> String
+  def self.lower_turbo_tag_builder(src)
+    return src unless src.include?("TagBuilder")
+    src.gsub(/^(\s*)(?:::)?Turbo::Streams::TagBuilder\.(?:prepend|include|send\(\s*:include\s*,)\s*\(?\s*([A-Z][\w:]*)\s*\)?\s*$/) do
+      "#{$1}class Rusp::TurboStreams; include #{$2}; end"
+    end
+  end
+end
