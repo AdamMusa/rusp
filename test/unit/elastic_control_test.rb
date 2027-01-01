@@ -30,14 +30,20 @@ class ElasticControlTest < Rusp::TestCase
   # (load 1000 permille, runnable without one for 400), the others idle;
   # the active ones together did `rate` units of work a second.
   def tick(ctl, base, now, rate)
+    tick_at(ctl, base, now, rate, 1000, 400)
+  end
+
+  # The same with the active workers' load and runnable-without-a-core
+  # share (permille) given.
+  def tick_at(ctl, base, now, rate, load, run)
     k = Rusp::ElasticNative.rusp_el_active(base)
     j = 0
     while j < WORKERS
       on = j < k
       @work[j] += on ? rate / 10 / k : 0
-      Rusp::ElasticNative.rusp_el_publish(base, j, on ? 1000 : 0, 0, 0, @work[j])
-      Rusp::ElasticNative.rusp_el_set_cpu(base, j, on ? 600 : 0)
-      Rusp::ElasticNative.rusp_el_set_run(base, j, on ? 400 : 0)
+      Rusp::ElasticNative.rusp_el_publish(base, j, on ? load : 0, 0, 0, @work[j])
+      Rusp::ElasticNative.rusp_el_set_cpu(base, j, on ? (load > 600 ? 600 : load) : 0)
+      Rusp::ElasticNative.rusp_el_set_run(base, j, on ? run : 0)
       j += 1
     end
     ctl.tick(now)
@@ -61,6 +67,27 @@ class ElasticControlTest < Rusp::TestCase
     end
     assert_equal 1, k, "a probe that lowered the rate is undone"
     now
+  end
+
+  # A crowded machine: the worker waits for a core after every wake-up
+  # (runnable 500 permille) though it is busy 5% of the time at 1,000
+  # requests a second. More workers would wait the same: none is added.
+  # Busy 40% as well, it would be saturated with a core of its own: it is.
+  def test_a_light_load_on_a_crowded_machine_adds_no_worker
+    base = board
+    ctl = Rusp::ElasticControl.new(WORKERS)
+    now = 10_000
+    while now < 13_000
+      now += 100
+      assert_equal 1, tick_at(ctl, base, now, 1000, 50, 500), "a light, starved loop stays alone (#{now - 10_000} ms)"
+    end
+    k = 1
+    while k == 1 && now < 15_000
+      now += 100
+      k = tick_at(ctl, base, now, 30_000, 400, 500)
+    end
+    assert_equal WORKERS, k, "a starved loop with work for most of the wall clock is joined by every worker"
+    done
   end
 
   def test_a_probe_is_judged_after_the_connections_it_moved_settle

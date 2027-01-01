@@ -1112,7 +1112,8 @@ module Rusp
     # Permille of the wall clock a loop waited for a core while it had
     # work: the machine's other processes are taking the cores, and one
     # loop is one share of them (a runtime with a thread per core takes
-    # one share per core). More workers then, whatever the loop's load.
+    # one share per core). More workers then, when its load and that wait
+    # together reach SATURATED (ElasticControl#tick).
     STARVED = 300
     # WebSockets per worker before the next one accepts (RUSP_WORKER_SOCKETS).
     WS_FULL = (ENV["RUSP_WORKER_SOCKETS"] || "16384").to_i
@@ -1374,8 +1375,14 @@ module Rusp
       # Starved: the active loops, with work to do, spent a good part of the
       # wall clock waiting for a core. Their load (time outside the wait for
       # events) does not show it -- a loop woken with work ready and no core
-      # to run on is still inside the wait -- so it counts as saturated.
-      starving = !acc.empty? && rate > 0 && run >= Elastic::STARVED * acc.size
+      # to run on is still inside the wait -- so it counts as saturated, when
+      # the two together fill the wall clock: what the loops did and what
+      # they waited a core for. A light load on a crowded machine waits for
+      # a core after every wake-up as well (1,000 req/s over 64 connections
+      # at load 90-200: loop load 14-112 permille, runnable 330-540), and
+      # more workers would only wait the same: it stepped to every worker,
+      # 6-8 processes and 22-26 MB for 1,000 requests a second.
+      starving = !acc.empty? && rate > 0 && run >= Elastic::STARVED * acc.size && sum + run >= Elastic::SATURATED * acc.size
       sat = true if starving
       if @probing
         return if now < @probe_until
