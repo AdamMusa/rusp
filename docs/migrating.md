@@ -33,6 +33,33 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    what `rusp new --skip-auth` writes, so there is no second users table,
    no second set of sign-in controllers and views, and the admin panel
    (when the routes mount it) is behind HTTP Basic (`config/admin.rb`).
+   An app whose users sign in with Devise (`devise :database_authenticatable`
+   in `app/models/user.rb`, `devise_for :users`) gets Rusp's own
+   authentication in Devise's place, at Devise's paths and route names:
+   * the `devise` call becomes Rusp's User model (`Rusp::SecurePassword`,
+     its sessions; the password length from Devise's initializer), and a
+     migration renames `encrypted_password` to `password_digest` (both are
+     bcrypt, so existing passwords still sign in; a `config.pepper` does
+     not carry over);
+   * `devise_for :users` becomes Rusp's sign-in, sign-up and password
+     routes at `/users/sign_in`, `/users/sign_up` and `/users/password`,
+     under Rusp's names and Devise's (`new_user_session_path`,
+     `user_session_path`, `destroy_user_session_path`,
+     `new_user_registration_path`, `user_registration_path`,
+     `new_user_password_path`, `user_password_path`); the sign-in form
+     takes Devise's `user[email]` fields too;
+   * `authenticate_user!` becomes `require_authentication`,
+     `user_signed_in?` `authenticated?` (`current_user` is the same);
+     `devise_parameter_sanitizer`'s sign-up keys are permitted by the
+     registrations controller; Devise's messages and the statuses of its
+     `config.responder` are kept; a signed-out user goes to the root;
+   * in tests, `Devise::Test::IntegrationHelpers` becomes `SignInHelpers`
+     (`sign_in user`, `sign_out`, in `test/test_helper.rb`), and the users
+     fixtures' `encrypted_password` becomes `password_digest`;
+   * Devise's gem, initializer, locale file and views, and controllers
+     that subclass Devise's, are left out. What Rusp's authentication does
+     not do (`:lockable`, `:timeoutable`, `:omniauthable`, the options of
+     `devise_for`, `after_sign_in_path_for`) is listed in the report.
 2. **The app's own code and data are copied:** `app/` (models,
    controllers, views, helpers, jobs, mailers, channels, assets,
    javascript, components), `config/routes.rb`, `config/locales`,
@@ -84,35 +111,46 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    and its parts, `puma`, `bcrypt`, `propshaft`, `sprockets`, `importmap-rails`,
    `turbo-rails`, `stimulus-rails`, `solid_*`, `bootsnap`, `tzinfo-data`,
    and the development tools (`debug`, `web-console`, RuboCop, Brakeman,
-   `capybara`, `selenium-webdriver`, `kamal`, `thruster`). Gems whose job
-   Rusp does under its own API are commented out with a `# rusp:` note
-   naming it: `devise` (`rusp generate authentication`), `sidekiq` and
-   `resque` (Rusp jobs), `kaminari` and `pagy` (pagination), `pundit`
-   (policies), `jbuilder` (`Rusp::Resource`), `redis`, `image_processing`,
-   ... Every other gem goes through `rusp gems:check`'s resolver, scan and
-   Spinel probe: kept when Spinel compiles it, commented out with the
-   reason otherwise (not installed, a C extension, a plugin that depends
-   on a part of Rails, a `git:` source, a Spinel refusal). Group blocks
+   `capybara`, `selenium-webdriver`, `kamal`, `thruster`). Rusp is
+   batteries-included, so no gem stands in for one it cannot compile: a
+   gem whose job a Rusp tool does is dropped for that tool, and the report
+   names it: `devise` (Rusp's authentication, as above, or `rusp generate
+   authentication`), `sidekiq`, `good_job` and `resque` (Rusp jobs),
+   `mission_control-jobs` (the job monitor), `avo`, `activeadmin`,
+   `administrate` and `rails_admin` (the admin panel), `letter_opener`
+   (the dev mailbox at `/mail`), `tailwindcss-rails` (Tailwind is built
+   in), `kaminari` and `pagy` (pagination), `pundit` (policies),
+   `jbuilder` (`Rusp::Resource`), `redis`, `image_processing`, ... A route
+   that mounted such a gem's engine (`mount MissionControl::Jobs::Engine`,
+   `mount Sidekiq::Web`, `mount_avo`, `mount Avo::Engine`,
+   `ActiveAdmin.routes(self)`, `mount LetterOpenerWeb::Engine`) mounts
+   Rusp's tool at the same path, and `delivery_method = :letter_opener`
+   becomes `:inbox`. Every other gem goes through `rusp gems:check`'s
+   resolver, scan and Spinel probe: kept when Spinel compiles it, dropped
+   otherwise, with the reason (not installed, a C extension, a plugin that
+   depends on a part of Rails, a `git:` source, a Spinel refusal) and the
+   places the app used it, as a manual step. Group blocks
    left empty go, and so do `ruby` and `git_source` lines. Rusp's
    development gems (`rusp_linter`, `rusp_console`, `rusp_lsp`: `rusp lint`,
    `rusp console`, `rusp lsp`) go in the `group :development` block, which
    is added when none is left, as `rusp new` writes it.
 6. **The check.** `rusp build` runs on the result (`--no-check` skips it).
    Its problems, and what the conversion found in the code (calls into the
-   gems that were commented out, `.haml` / `.slim` templates, scripts that
+   gems that were dropped, `.haml` / `.slim` templates, scripts that
    load `config/environment`, `lib/` files nothing requires),
    are listed as file:line with the construct and a suggested fix.
 7. **The report.** `NEW_APP/CONVERSION.md` has a summary table, "Needs a
    human" (the build's problems grouped by kind, then the conversion's
    findings), every rewritten file with what changed, the Gemfile's
-   kept / removed / commented gems, the settings removed (file:line of the
+   kept / removed / dropped gems (with where the app used each dropped
+   one), the settings removed (file:line of the
    old app), every path left out with its reason, the files where Rusp's
    own version was kept, the copied files by folder, and the next steps.
    "To check" lists what works differently or was not carried over,
    though nothing stops the app from running: Jbuilder templates left out
    (those JSON responses), `storage/` not copied, attachments in Rusp's
    own tables, the admin panel behind HTTP Basic when the app has its own
-   sign-in, the settings removed and the gems commented out.
+   sign-in, the settings removed and the gems with no Rusp equivalent.
    The terminal gets one line per step, with its time (a spinner while
    it runs), then what needs a human (file:line and the fix, the first
    12), what to check, and what to run. `--verbose` (`-v`) prints every file each step
@@ -123,7 +161,7 @@ $ rusp convert ~/src/blog ~/src/blog-rusp
 Converting ~/src/blog to a Rusp app in ~/src/blog-rusp (~/src/blog is only read)
 
          new  ~/src/blog-rusp, as `rusp new blog-rusp` writes it  0.9s
-     gemfile  0 kept, 20 removed (built in), 2 commented out  0.4s
+     gemfile  0 kept, 20 removed (built in), 1 dropped for Rusp's built-in tools, 1 dropped (no Rusp equivalent)  0.4s
         copy  49 files (38 as they were, 11 rewritten), 32 left out, 33 settings Rusp does not use removed, gem "sqlite3" -> "rusp_sqlite"  0.2s
         scan  nothing for a human  0.8s
        build  builds  6m 12s

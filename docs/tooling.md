@@ -117,6 +117,8 @@ Expected response to be :redirect, but was 422.
 * **Cookies carry across requests** of one test (a jar of
   `Set-Cookie`s), so the signed session and the flash work across
   `post` / `follow_redirect!`. `reset!` forgets them (a new visitor).
+  `set_signed_cookie(name, value)` puts in the jar a cookie the app reads
+  with `cookies.signed` (a session token, to sign a user in without the form).
 * **CSRF is checked, not disabled.** Non-GET requests send the session's
   token in `X-CSRF-Token` (minting one into the session cookie if needed),
   so `protect_from_forgery` runs as in production. Pass `csrf: false` to

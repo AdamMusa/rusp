@@ -385,6 +385,12 @@ module Rusp
       @rusp_cookies ||= Testing.string_table
     end
 
+    # A cookie the app reads with cookies.signed[name] (a session token a
+    # test signs a user in with, without the sign-in form).
+    def set_signed_cookie(name, value)
+      cookies[name] = Cookies.escape(Cookies.signed_value(name, value.to_s, 0))
+    end
+
     # Forget cookies (and so the session): a new visitor.
     def reset!
       @rusp_cookies = Testing.string_table
