@@ -815,6 +815,58 @@ class DatabaseAdaptersTest < Minitest::Test
     run_parking(:mysql, BASE + 5)
   end
 
+  # Connections that always have a request parked on the database (16
+  # pipelined) never look idle to the elastic balancer; those over their
+  # worker's share are handed on between two requests with the ones they
+  # pipelined (EventLoop#el_pass_busy), and every answer still comes
+  # whole, in order, on its connection.
+  def test_postgresql_busy_connections_spread
+    need(:pg)
+    port = BASE + 15
+    fresh_db(:pg)
+    app_cmd(:pg, "db:migrate")
+    s = AppServer.new(:pg, port, workers: 4, env: { "RUSP_DB_PARK" => "1", "RUSP_ELASTIC_LOG" => "1" })
+    begin
+      s.check("crud")
+      socks = Array.new(32) { TCPSocket.new("127.0.0.1", port) }
+      bad = Queue.new
+      answered = Queue.new
+      stop_at = Time.now + 6
+      threads = socks.each_with_index.map do |sock, k|
+        Thread.new do
+          until Time.now > stop_at
+            batch = Array.new(16) { |i| i.even? ? "slow?ms=5" : "ping" }
+            sock.write(batch.map { |q| "GET /checks/#{q} HTTP/1.1\r\nHost: x\r\n\r\n" }.join)
+            batch.each do |q|
+              head = +""
+              head << sock.readpartial(1) until head.end_with?("\r\n\r\n")
+              len = head[/content-length: (\d+)/i, 1].to_i
+              body = +""
+              body << sock.readpartial(len - body.bytesize) while body.bytesize < len
+              r = JSON.parse(body)
+              ok = head.start_with?("HTTP/1.1 200") && (q == "ping" ? r["pong"] == true : r.key?("slept_ms"))
+              bad << "connection #{k}, #{q}: #{head.lines.first.to_s.strip} #{body[0, 120]}" unless ok
+              answered << 1
+            end
+          end
+        rescue StandardError => e
+          bad << "connection #{k}: #{e.class}: #{e.message}"
+        end
+      end
+      threads.each(&:join)
+      socks.each(&:close)
+      problems = []
+      problems << bad.pop until bad.empty?
+      assert_empty problems.first(5), "#{problems.size} bad answers"
+      assert_operator answered.size, :>, 32 * 16, "requests answered"
+      log = s.log
+      passed = log.scan("passed a busy connection").size
+      assert_operator passed, :>, 0, "no busy connection was handed on:\n#{log.lines.grep(/elastic/).last(20).join}"
+    ensure
+      s.stop
+    end
+  end
+
   # Reads taking the worker's connections in turn (a database on this
   # machine, queries blocking) against what lives in one session.
   def run_turn(kind, port)

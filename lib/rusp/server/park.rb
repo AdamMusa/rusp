@@ -711,7 +711,9 @@ module Rusp
       pending = c.inbuf
       if c.closing || pending.empty? || c.paused
         flush(c)
-      else
+      elsif @el_shed > 0 && el_pass_busy(c, pending)
+        # (handed on with its pipelined requests: over this worker's share)
+      elsif live?(c) # (el_pass_busy's flush may have closed it)
         # A large body written apart from its head (write_response) joins
         # the output first: process begins with none pending, and the
         # answers pipelined behind it go after it.
