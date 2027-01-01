@@ -648,14 +648,16 @@ module Rusp
       acts.each do |a|
         case a
         when :index   then add("GET",    base,                       ctrl + "#index",   hname, constraints)
-        when :create  then add("POST",   base,                       ctrl + "#create",  nil, constraints)
+        when :create  then add("POST",   base,                       ctrl + "#create",  acts.include?(:index) ? nil : hname, constraints)
         when :new     then add("GET",    base + "/new",              ctrl + "#new",     "new_" + hsing, constraints)
         when :show    then add("GET",    member_base + "/:" + key,   ctrl + "#show",    hsing, constraints, member_base != base)
         when :edit    then add("GET",    member_base + "/:" + key + "/edit", ctrl + "#edit", "edit_" + hsing, constraints, member_base != base)
         when :update
-          add("PATCH", member_base + "/:" + key, ctrl + "#update", nil, constraints)
+          add("PATCH", member_base + "/:" + key, ctrl + "#update", acts.include?(:show) ? nil : hsing, constraints, member_base != base)
           add("PUT",   member_base + "/:" + key, ctrl + "#update", nil, constraints)
-        when :destroy then add("DELETE", member_base + "/:" + key,   ctrl + "#destroy", nil, constraints)
+        when :destroy
+          add("DELETE", member_base + "/:" + key, ctrl + "#destroy", acts.include?(:show) || acts.include?(:update) ? nil : hsing,
+              constraints, member_base != base)
         end
       end
       if block || !concerns.nil?
@@ -692,16 +694,20 @@ module Rusp
         @path_scope.pop
         @resource_stack.pop
       end
-      pick(SINGULAR_ACTIONS, only, except).each do |a|
+      acts = pick(SINGULAR_ACTIONS, only, except)
+      # the path's name goes on its first route, as Rails names it
+      # (resource :session, only: [:new, :create]: session_path is the POST's)
+      acts.each do |a|
         case a
         when :show    then add("GET",    base,           ctrl + "#show",    singular)
-        when :create  then add("POST",   base,           ctrl + "#create",  nil)
+        when :create  then add("POST",   base,           ctrl + "#create",  acts.include?(:show) ? nil : singular)
         when :new     then add("GET",    base + "/new",  ctrl + "#new",     "new_" + singular)
         when :edit    then add("GET",    base + "/edit", ctrl + "#edit",    "edit_" + singular)
         when :update
-          add("PATCH", base, ctrl + "#update", nil)
+          add("PATCH", base, ctrl + "#update", acts.include?(:show) || acts.include?(:create) ? nil : singular)
           add("PUT",   base, ctrl + "#update", nil)
-        when :destroy then add("DELETE", base,           ctrl + "#destroy", nil)
+        when :destroy
+          add("DELETE", base, ctrl + "#destroy", acts.include?(:show) || acts.include?(:create) || acts.include?(:update) ? nil : singular)
         end
       end
     end

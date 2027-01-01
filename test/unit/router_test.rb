@@ -253,6 +253,22 @@ class RouterTest < Rusp::TestCase
     assert_equal "teams#show", find(r, "GET", "/teams/1")[0]
   end
 
+  # Rails names a path by its first route: a resource without index or show
+  # still has its path helper (session_path for resource :session, only: [:new, :create]).
+  def test_a_path_is_named_by_its_first_route
+    r = Rusp::Router.new
+    r.draw do
+      resource :login, only: [:new, :create]
+      resources :votes, only: [:create]
+      resources :pings, only: [:update, :destroy]
+    end
+    assert_equal "logins#create", find(r, "POST", "/login")[0]
+    assert_equal "/login", Rusp::NAMED_ROUTES["login"]
+    assert_equal "/login/new", Rusp::NAMED_ROUTES["new_login"]
+    assert_equal "/votes", Rusp::NAMED_ROUTES["votes"]
+    assert_equal "/pings/:id", Rusp::NAMED_ROUTES["ping"]
+  end
+
   def test_scope_options_and_helper_names
     r = router2
     assert_equal "v2/things#index", find(r, "GET", "/v2/gadgets")[0]
