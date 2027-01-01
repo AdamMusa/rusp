@@ -150,6 +150,22 @@ module Rusp
   class Controller
     attr_reader :request, :response, :action_name
 
+    # helper_method :current_user / helper PostsHelper / add_flash_types :success:
+    # a view renders with the controller as its context, so the
+    # controller's methods are already the view's, and every module of
+    # app/helpers is in every view (nothing to declare).
+    def self.helper_method(*names)
+      nil
+    end
+
+    def self.helper(*mods)
+      nil
+    end
+
+    def self.add_flash_types(*types)
+      nil
+    end
+
     # "admin/posts" and "posts" for Admin::PostsController, as Rails answers them.
     def controller_path; @controller_path.to_s; end
     def controller_name; @controller_path.to_s.split("/").last.to_s; end

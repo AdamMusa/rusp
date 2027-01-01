@@ -147,7 +147,9 @@ Three differences apply to every guide:
   there are no Jbuilder, Builder, Haml or Slim templates.
 * Templates are compiled into the binary by `rusp build`.
 * View helpers shared by templates go on `Rusp::Controller` (a file in
-  `app/helpers` reopening it); `helper_method` is not supported.
+  `app/helpers` reopening it). `helper_method`, `helper` and
+  `add_flash_types` are accepted and do nothing: a view renders with its
+  controller as its context, and every module of `app/helpers` is in every view.
 * Rusp adds view components and live components: [views-and-frontend.md](views-and-frontend.md).
 
 ## Action View Form Helpers
