@@ -781,9 +781,14 @@ module RuspCLI
       end
       g = convert_gone_require(line)
       unless g.empty?
-        # (a gem that left the Gemfile: its calls are listed for a human)
-        out << line.sub(/\A(\s*)/) { "#{$1}# rusp: the #{g} gem left the Gemfile (CONVERSION.md)  " }
+        # (a gem that left the Gemfile, or one the old bundle brought along
+        # that Rusp does not compile: its calls are listed for a human)
+        out << line.sub(/\A(\s*)/) { "#{$1}# rusp: the #{g} gem is not in the Rusp app (CONVERSION.md)  " }
         gone << g unless gone.include?(g)
+        unless $cv_gone_gems.include?(g)
+          convert_human("#{rel}:#{src.lines.index(line).to_i + 1}", line.strip, "requires #{g}, which came with the old bundle: #{convert_gem_fix(g)}")
+          ($cv_gem_uses[g] ||= [""].first(0)) << "#{rel}:#{src.lines.index(line).to_i + 1}"
+        end
         next
       end
       out << line
@@ -801,10 +806,36 @@ module RuspCLI
     return "" if m.nil?
     feature = m[1].to_s
     top = feature.split("/").first.to_s
-    $cv_gone_gems.each do |g|
+    ($cv_gone_gems + convert_bundle_only_gems).each do |g|
       return g if feature == g || top == g || feature == g.tr("-", "/") || feature.start_with?(g.tr("-", "/") + "/") || top == g.tr("-", "_")
     end
     ""
+  end
+
+  $cv_bundle_only = [""].first(0)
+  $cv_bundle_only_read = false
+
+  # Gems of the old Gemfile.lock the Rusp app does not have and Rusp knows
+  # it does not compile (a C extension, or one Rusp has a tool in place
+  # of): nokogiri, which came with Rails, when the app requires it itself.
+  #: () -> Array[String]
+  def self.convert_bundle_only_gems
+    return $cv_bundle_only if $cv_bundle_only_read
+    $cv_bundle_only_read = true
+    lock = File.join($cv_src, "Gemfile.lock")
+    return $cv_bundle_only unless File.exist?(lock)
+    kept = $cv_gem_kept.map { |k| k[0].to_s }
+    File.read(lock).each_line do |l|
+      m = l.match(/\A    ([A-Za-z0-9_.-]+) \(/)
+      next if m.nil?
+      n = m[1].to_s
+      next if kept.include?(n) || $cv_bundle_only.include?(n) || CONVERT_GEMS_REMOVED.key?(n) || gems_spinel_provided?(n)
+      # (only gems Rusp knows it does not compile: a standard library gem
+      # in the lockfile, uri or logger, is still required as it is)
+      next unless GEM_ALTERNATIVES.key?(n) || CONVERT_GEMS_PORTED.key?(n) || GEMS_KNOWN_CEXT.include?(n)
+      $cv_bundle_only << n
+    end
+    $cv_bundle_only
   end
 
   #: (String) -> bool

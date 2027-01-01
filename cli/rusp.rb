@@ -311,7 +311,7 @@ module RuspCLI
       if tag.start_with?("#")
         # comment
       elsif tag.start_with?("==")
-        out << "    __o << (#{rewrite_code(tag[2..].to_s.strip, kind, scope, idents)}).to_s\n"
+        out << "    __o << (#{view_expr(rewrite_code(tag[2..].to_s.strip, kind, scope, idents))}).to_s\n"
       elsif tag.start_with?("=")
         code = tag[1..].to_s.strip
         block = compile_block_helper(code, kind, scope, idents, path, tag_line, false)
@@ -321,11 +321,11 @@ module RuspCLI
         elsif code == "yield" && kind == "layout"
           out << "    __o << __content\n"
         elsif text
-          out << "    __o << (#{rewrite_code(code, kind, scope, idents)}).to_s\n"
+          out << "    __o << (#{view_expr(rewrite_code(code, kind, scope, idents))}).to_s\n"
         else
           # (parenthesized: `f.label :name` is a command call, which Ruby
           # takes only as a call's sole argument)
-          out << "    Rusp.out_into(__o, (#{rewrite_code(code, kind, scope, idents)}))\n"
+          out << "    Rusp.out_into(__o, (#{view_expr(rewrite_code(code, kind, scope, idents))}))\n"
         end
       else
         code = (tag.start_with?("-") ? tag[1..].to_s : tag).strip
@@ -343,6 +343,14 @@ module RuspCLI
       pos += 2 if trim && src[pos, 2] == "\r\n"
     end
     out
+  end
+
+  # An output tag's expression for the wrapper around it: one that spans
+  # lines ends on a line of its own (a heredoc's terminator must stand
+  # alone: <%= markdown(<<~MD) %> ... MD).
+  #: (String) -> String
+  def self.view_expr(rc)
+    rc.include?("\n") ? rc + "\n    " : rc
   end
 
   # `helper args do |x|` / `recv.helper(args) do |x|` -> a call that gets the

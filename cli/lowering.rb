@@ -694,9 +694,10 @@ module RuspCLI
   #: (String) -> String
   def self.lower_try(src)
     return src unless src.include?(".try")
-    src.gsub(/\.try!?\(\s*:(\w+[?!]?)\s*\)/) { "&.#{$1}" }
-       .gsub(/\.try!?\(\s*:(\w+[?!]?)\s*,\s*/) { "&.#{$1}(" }
-       .gsub(/\.try!?\s+:(\w+[?!]?)\b/) { "&.#{$1}" }
+    # (x&.try(:name) too: one safe navigation, not `&&.`)
+    src.gsub(/&?\.try!?\(\s*:(\w+[?!]?)\s*\)/) { "&.#{$1}" }
+       .gsub(/&?\.try!?\(\s*:(\w+[?!]?)\s*,\s*/) { "&.#{$1}(" }
+       .gsub(/&?\.try!?\s+:(\w+[?!]?)\b/) { "&.#{$1}" }
   end
 
   # `delegate :name, :email, to: :author, prefix: true, allow_nil: true`

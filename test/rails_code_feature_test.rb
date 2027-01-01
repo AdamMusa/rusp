@@ -15,7 +15,8 @@
 # - a partial under app/views/layouts (render "layouts/header")
 # - assert_select with ? values and [attr*=v]
 # - Avo: app/avo/resources are the admin panel's resources, mount_avo its path
-# - a partial whose name is not a Ruby name (_404.html.erb)
+# - a partial whose name is not a Ruby name (_404.html.erb); a heredoc in
+#   an output tag (<%= helper(<<~MD) %> ... MD)
 # - an association extension (has_many :tags do def tag_with(*names) ... end end)
 # - a concern that includes another, defined compactly (module Tracking::Counter)
 # - jobs with ActiveJob's arguments (a record, a String, a keyword),
@@ -147,6 +148,10 @@ write("app/controllers/pages_controller.rb", <<~RUBY)
 RUBY
 write("app/views/pages/show.html.erb", <<~ERB)
   <%= render "layouts/banner" %>
+  <p id="heredoc"><%= [<<~TXT, "b"].join.strip.tr("\\n", "-")
+    a
+  TXT
+  %></p>
   <p id="sh"><%= shout("hi") %> <%= site_name %> <%= PostsHelper::BADGE %></p>
   <%= card "Recent" do %>
     <% %w[a b].each do |x| %>
@@ -234,7 +239,7 @@ write("app/models/summary.rb", <<~RUBY)
     def author = nil
 
     def line
-      [title, body.try(:upcase), author.try(:name)].compact.to_sentence
+      [title, body.try(:upcase), author.try(:name), author&.try(:email)].compact.to_sentence
     end
 
     def words = %w[b a].index_by(&:itself).keys.sort.map(&:humanize)
@@ -369,6 +374,7 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_response :success
       assert_select "#banner", "Shop!"
       assert_select "p#sh", /HI Shop!/
+      assert_select "p#heredoc", "a-b" # (a heredoc in an output tag)
       assert_select "p#sh span.badge", "new"
       assert_select "section.card[data-kind=note] h2", "Recent"
       assert_select "section.card div.body i", 2
