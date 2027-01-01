@@ -56,8 +56,7 @@ module RuspLsp
     index.load_all
     t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     c1 = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
-    files = index.ruby_files + index.view_files
-    files << index.routes_file unless files.include?(index.routes_file)
+    files = index.check_files
     errors = 0
     count = 0
     slowest = 0.0

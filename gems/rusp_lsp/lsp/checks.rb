@@ -211,13 +211,15 @@ module RuspLsp
         Calls.run(index, rel, spans, [ClassInfo.new("", "", true, "", 0, 0)].first(0), out)
         return out
       end
-      return out unless rel.end_with?(".rb")
+      jbuilder = rel.end_with?(".jbuilder") && rel.start_with?("app/views/")
+      return out unless rel.end_with?(".rb") || jbuilder
       routes_checks(index, out) if rel == index.routes_file
-      app = rel.start_with?("app/") || rel == "app.rb"
-      # lib/, the initializers, the routes and the seeds: the calls they make
-      # (Post.ne, an unknown constant, a removed API), not the model or
-      # controller checks
-      return out unless app || rel.start_with?("lib/") || rel.start_with?("config/initializers/") || rel == "db/seeds.rb" || rel == index.routes_file
+      app = (rel.start_with?("app/") && !jbuilder) || rel == "app.rb"
+      # lib/, config/ (the routes, the application, environments,
+      # initializers, the import map), the migrations, the seeds, the tests
+      # and jbuilder views: the calls they make (Post.ne, an unknown
+      # constant, a removed API), not the model or controller checks
+      return out unless app || jbuilder || rel.start_with?("lib/") || rel.start_with?("config/") || rel.start_with?("db/") || rel.start_with?("test/")
       spans = Spans.ruby(lines)
       classes = Outline.scan(rel, lines)
       unless app

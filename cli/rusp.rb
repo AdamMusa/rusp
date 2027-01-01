@@ -7537,6 +7537,7 @@ module RuspCLI
     port = ENV["PORT"].to_s.empty? ? 3000 : ENV["PORT"].to_i
     ready = false
     checked = false # (the checks start once the app serves: until then they would take its CPU)
+    tests = dev_test_stamp # (test/: checked when saved, nothing reloaded)
     while true
       if ready || pid.zero?
         sleep 0.05
@@ -7562,6 +7563,11 @@ module RuspCLI
           dev_server_stopped(interp, $?)
           pid = 0
         end
+      end
+      now_tests = dev_test_stamp
+      if now_tests != tests
+        tests = now_tests
+        dev_check_start
       end
       now = dev_stamp
       next if now == stamp
@@ -7907,6 +7913,15 @@ module RuspCLI
       end
     end
     embed_entries.each { |e| s << e[1].to_s << " " << File.mtime(e[1].to_s).to_f.to_s << "\n" } # Rusp.embed_files
+    s
+  end
+
+  # The tests' files and times: a save there is checked (the checks cover
+  # test/) but reloads nothing, as the app does not run them.
+  #: () -> String
+  def self.dev_test_stamp
+    s = +""
+    Dir.glob("test/**/*.rb").sort.each { |f| s << f << " " << File.mtime(f).to_f.to_s << "\n" }
     s
   end
 

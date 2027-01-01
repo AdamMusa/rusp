@@ -244,6 +244,23 @@ module RuspLsp
       @ruby_list.dup
     end
 
+    # Every file the checks look at: the app's Ruby and templates, and the
+    # Ruby the app runs or tests beside them that the index does not read
+    # for classes (config/**/*.rb, the migrations, test/, jbuilder views).
+    #: () -> Array[String]
+    def check_files
+      out = ruby_files
+      view_files.each { |f| out << f }
+      out << routes_file unless out.include?(routes_file)
+      %w[config/**/*.rb db/migrate/**/*.rb db/*_migrate/**/*.rb test/**/*.rb app/views/**/*.jbuilder].each do |pat|
+        Dir.glob(File.join(@root, pat)).sort.each do |f|
+          r = rel(f)
+          out << r unless out.include?(r)
+        end
+      end
+      out
+    end
+
     # Looks at the disk again for the app's files: at startup, when a file
     # the lists don't know changes (created) or one they know is gone, and
     # on each save.

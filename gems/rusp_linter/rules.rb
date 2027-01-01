@@ -295,9 +295,7 @@ module RuspLint
     home = File.expand_path("../..", dir)
     index = RuspLsp::AppIndex.new(File.expand_path(root), home)
     index.load_all
-    files = index.ruby_files + index.view_files
-    files << index.routes_file unless files.include?(index.routes_file)
-    files.each do |f|
+    index.check_files.each do |f| # (the files `rusp lsp --check` and `rusp server`'s checks look at: one list)
       next unless paths.empty? || paths.any? { |p| f == p || f.start_with?(p.chomp("/") + "/") }
       RuspLsp::Checks.run(index, f, index.text(f)).each do |d|
         next if d.severity > RuspLsp::Diag::WARNING
