@@ -31,10 +31,14 @@ module ActiveRecord
     # The SQLSTATE of a PostgreSQL error ("23505"), the SQL state of a
     # MySQL one, "" for SQLite.
     attr_accessor :sql_state
+    # where in the statement SQLite found the error (a statement that does
+    # not prepare; -1: unknown)
+    attr_accessor :sql_offset
     def initialize(msg = "SQLite error", code = 1)
       super(msg)
       @code = code
       @sql_state = ""
+      @sql_offset = -1
     end
   end
 end
@@ -113,6 +117,7 @@ module Rusp
       extern int sqlite3_errcode(sqlite3 *);
       extern int sqlite3_extended_errcode(sqlite3 *);
       extern const char *sqlite3_errmsg(sqlite3 *);
+      extern int sqlite3_error_offset(sqlite3 *);
       extern int sqlite3_get_autocommit(sqlite3 *);
       extern const char *sqlite3_libversion(void);
       extern int sqlite3_threadsafe(void);
@@ -154,6 +159,8 @@ module Rusp
       intptr_t rusp_sq_exec(intptr_t db, const char *sql) { return sqlite3_exec(RUSP_SQ_DB(db), sql, NULL, NULL, NULL); }
       intptr_t rusp_sq_errcode(intptr_t db) { return sqlite3_extended_errcode(RUSP_SQ_DB(db)); }
       const char *rusp_sq_errmsg(intptr_t db) { return sqlite3_errmsg(RUSP_SQ_DB(db)); }
+      /* where in the statement the last error is (-1: unknown) */
+      intptr_t rusp_sq_error_offset(intptr_t db) { return sqlite3_error_offset(RUSP_SQ_DB(db)); }
       intptr_t rusp_sq_changes(intptr_t db) { return sqlite3_changes(RUSP_SQ_DB(db)); }
       /* The writers' queue (DB.transaction, RUSP_WRITE_QUEUE=1): a FIFO
          ticket lock in a small shared file beside the database (PATH,
@@ -985,6 +992,7 @@ module Rusp
     ffi_func :rusp_sq_exec, [:long, :str], :long
     ffi_func :rusp_sq_errcode, [:long], :long
     ffi_func :rusp_sq_errmsg, [:long], :str
+    ffi_func :rusp_sq_error_offset, [:long], :long
     ffi_func :rusp_sq_changes, [:long], :long
     ffi_func :rusp_sq_wlock, [:str, :long], :long
     ffi_func :rusp_sq_wticket, [:str], :long
@@ -1725,7 +1733,11 @@ module Rusp
       def prepare_handle(sql)
         raise SQLiteError.new("database is closed", 21) if @handle == 0
         h = SQLite.rusp_sq_prepare(@handle, sql, sql.bytesize)
-        raise error(SQLite.rusp_sq_errcode(@handle)) if h == 0
+        if h == 0
+          e = error(SQLite.rusp_sq_errcode(@handle))
+          e.sql_offset = SQLite.rusp_sq_error_offset(@handle)
+          raise e
+        end
         h
       end
 

@@ -90,6 +90,23 @@ module Rusp
       @mask = mask
     end
 
+    # The column map when the segment's columns are the table's, in its
+    # order, under other names (eager_load's t0_r0, t0_r1, ...).
+    def prepare_in_order
+      info = @info
+      @full = info.fast_fill
+      mask = 0
+      @map.clear
+      i = 0
+      while i < @width
+        sl = info.slot(info.columns[i])
+        mask |= info.bit(sl) if sl >= 0
+        @map << sl
+        i += 1
+      end
+      @mask = mask
+    end
+
     # Ready for the next query on the same statement (a new found list:
     # the last query's caller may still hold the old one).
     def reset
@@ -512,22 +529,50 @@ module Rusp
 
     # includes(:author, :tags) / includes(comments: :author) / includes(comments: [:author, :likes])
     # One query per association, whatever the number of records.
+    # includes(:author, comments: :author): loaded with the records, in
+    # separate queries (preload) unless a where or references() names an
+    # included table, then in the records' own query (eager_load).
     def includes(*names, **nested)
       r = spawn
-      names.each do |n|
-        if n.is_a?(Hash)
-          n.each { |k, v| Relation.flatten_includes(k.to_s, v).each { |p| r.add_include(p) } }
-        elsif n.is_a?(Array)
-          n.each { |x| r.add_include(x.to_s) }
-        else
-          r.add_include(n.to_s)
-        end
-      end
-      nested.each { |k, v| Relation.flatten_includes(k.to_s, v).each { |p| r.add_include(p) } }
+      Relation.include_paths(names, nested).each { |p| r.add_include(p) }
       r
     end
-    alias preload includes
-    alias eager_load includes
+
+    # Always separate queries, one per association and level.
+    def preload(*names, **nested)
+      r = spawn
+      Relation.include_paths(names, nested).each do |p|
+        r.add_include(p)
+        r.add_preload(p)
+      end
+      r
+    end
+
+    # Always the records' own query: a LEFT OUTER JOIN per association.
+    def eager_load(*names, **nested)
+      r = spawn
+      Relation.include_paths(names, nested).each do |p|
+        r.add_include(p)
+        r.add_eager(p)
+      end
+      r
+    end
+
+    def self.include_paths(names, nested)
+      out = [""]
+      out.clear
+      names.each do |n|
+        if n.is_a?(Hash)
+          n.each { |k, v| Relation.flatten_includes(k.to_s, v).each { |p| out << p } }
+        elsif n.is_a?(Array)
+          n.each { |x| out << x.to_s }
+        else
+          out << n.to_s
+        end
+      end
+      nested.each { |k, v| Relation.flatten_includes(k.to_s, v).each { |p| out << p } }
+      out
+    end
 
     def self.flatten_includes(prefix, v)
       out = [prefix]
@@ -1653,11 +1698,10 @@ module Rusp
       when "belongs_to"
         a.polymorphic ? preload_polymorphic(recs, a) : preload_belongs_to(recs, a)
       when "has_many", "has_one"
-        owner_ids = recs.map { |r| r.owner_key(a) }
+        owner_ids = recs.map { |r| r.owner_key(a) }.uniq
         rel = Record.scoped_relation(a.target).where(a.foreign_key => owner_ids)
         rel = rel.where(a.type_column => recs[0].class.base_class.name.to_s) unless a.as.empty?
         rel = rel.rusp_rcall(a.scope_fn, nil) unless a.scope_fn.empty?
-        rel = rel.order(id: :asc) if rel.order_sql.empty?
         children = rel.to_a
         assign_preloaded(recs, a, children, children.map { |c| c.read_attribute(a.foreign_key) })
       else
@@ -1674,10 +1718,11 @@ module Rusp
         v = s >= 0 ? r.read_slot(s) : r.read_attribute(a.foreign_key)
         fks << v unless v.nil?
       end
-      found = if a.pk_id && a.scope_fn.empty? && a.target.table_info.default_scope_fn.empty?
-                Record.find_all_by_ids(a.target, fks.uniq)
+      ids = fks.uniq
+      found = if a.pk_id && a.scope_fn.empty? && a.target.table_info.default_scope_fn.empty? && ids.size > 1000
+                Record.find_all_by_ids(a.target, ids)
               else
-                rel = Record.scoped_relation(a.target).where(a.primary_key => fks.uniq)
+                rel = Record.scoped_relation(a.target).where(a.primary_key => ids)
                 rel = rel.rusp_rcall(a.scope_fn, nil) unless a.scope_fn.empty?
                 rel.to_a
               end
@@ -1722,6 +1767,142 @@ module Rusp
       end
       a.joinable = ok ? 1 : 0
       ok
+    end
+
+    # eager_load: the records and the named associations (belongs_to,
+    # has_one, has_many) in one LEFT OUTER JOIN query, each column named as
+    # Rails names it ("posts"."id" AS t0_r0, "comments"."id" AS t1_r0); a
+    # has_many's rows come back once per child and fold into one record per
+    # id. The paths below a joined association are preloaded after.
+    #: (Rusp::Relation, Array[Rusp::Association]) -> Array[Rusp::Record]
+    def self.load_eager(rel, heads)
+      klass = rel.klass
+      info = klass.table_info
+      q = klass.quoted_table
+      sel = +""
+      cols = info.quoted_columns
+      j = 0
+      while j < cols.size
+        sel << ", " unless sel.empty?
+        sel << q << "." << cols[j] << " AS t0_r" << j.to_s
+        j += 1
+      end
+      joins = +""
+      hi = 0
+      while hi < heads.size
+        a = heads[hi]
+        t = a.target
+        tq = t.quoted_table
+        tc = Record.info_of(t).quoted_columns
+        j = 0
+        while j < tc.size
+          sel << ", " << tq << "." << tc[j] << " AS t" << (hi + 1).to_s << "_r" << j.to_s
+          j += 1
+        end
+        joins << " LEFT OUTER JOIN " << tq << " ON "
+        if a.kind == "belongs_to"
+          joins << tq << "." << DB.quote_name(a.primary_key) << " = " << q << "." << DB.quote_name(a.foreign_key)
+        else
+          joins << tq << "." << DB.quote_name(a.foreign_key) << " = " << q << "." << DB.quote_name(a.primary_key)
+          joins << " AND " << tq << "." << DB.quote_name(a.type_column) << " = '" << klass.base_class.name.to_s << "'" unless a.as.empty?
+        end
+        hi += 1
+      end
+      base = JoinSeg.new(nil, info, 0, klass)
+      segs = [base]
+      segs.clear
+      o = info.columns.size
+      heads.each do |a|
+        ti = Record.info_of(a.target)
+        segs << JoinSeg.new(a, ti, o, a.target)
+        o += ti.columns.size
+      end
+      # per association, the children of each parent (by the parent's position)
+      kids = [[Record.record_list]]
+      kids.clear
+      heads.each { kids << [Record.record_list].first(0) }
+      at = {} #: Hash[untyped, Integer]
+      sql = rel.build_sql(sel, true, true, -1, true, joins)
+      binds = rel.query_binds
+      win = rel.rusp_window
+      if (win[0] > 0 || win[1] >= 0) && heads.any? { |a| a.kind == "has_many" }
+        # a LIMIT counts records, not joined rows: the ids of the records in
+        # the window first (in order, once each), then the rows of those
+        ids = [nil]
+        ids.clear
+        seen = {} #: Hash[untyped, bool]
+        DB.value_rows(rel.build_sql(q + ".\"id\"", true, false, -1, true, joins), binds).each do |row|
+          next if seen[row[0]]
+          seen[row[0]] = true
+          ids << row[0]
+        end
+        ids = win[1] >= 0 ? ids[win[0], win[1]].to_a : ids[win[0]..].to_a
+        return Record.record_list if ids.empty?
+        inw = rel.rusp_where_in(q + ".\"id\"", ids)
+        sql = inw.build_sql(sel, true, false, -1, true, joins)
+        binds = inw.query_binds
+      end
+      DB.query(sql, binds) do |st|
+        base.prepare_in_order
+        segs.each { |g| g.prepare_in_order }
+        while st.step
+          parent = base.read(st)
+          next if parent.nil?
+          pi = at[parent.id]
+          if pi.nil?
+            pi = base.found.size - 1
+            at[parent.id] = pi
+            kids.each { |l| l << Record.record_list }
+          end
+          i = 0
+          while i < segs.size
+            c = segs[i].read(st)
+            l = kids[i][pi]
+            l << c if !c.nil? && !l.any? { |x| x.equal?(c) }
+            i += 1
+          end
+        end
+      end
+      out = base.found
+      out.each { |r| r.rusp_after_load } if info.load_hooks(klass)
+      hi = 0
+      while hi < heads.size
+        a = heads[hi]
+        g = segs[hi]
+        g.after_load(g.found)
+        inv = Record.inverse_name(a)
+        pi = 0
+        while pi < out.size
+          r = out[pi]
+          list = kids[hi][pi]
+          if a.kind == "belongs_to" || a.kind == "has_one"
+            r.set_assoc_cache(a.name, list.first)
+          else
+            list.each { |c| c.set_assoc_cache(inv, r) } unless inv.empty?
+            cr = r.collection_relation(a)
+            cr.set_loaded(list)
+            r.set_assoc_cache(a.name, cr)
+          end
+          pi += 1
+        end
+        sub = [""]
+        sub.clear
+        rel.includes_list.each do |p|
+          d = p.index(".")
+          sub << p[(d + 1)..].to_s if d && p[0, d].to_s == a.name
+        end
+        rusp_preload(g.found, sub) unless sub.empty? || g.found.empty?
+        hi += 1
+      end
+      rest = [""]
+      rest.clear
+      rel.includes_list.each do |p|
+        d = p.index(".")
+        h = d ? p[0, d].to_s : p
+        rest << p unless heads.any? { |a| a.name == h }
+      end
+      rusp_preload(out, rest) unless rest.empty? || out.empty?
+      out
     end
 
     # rel.to_a when some of its includes are joined (Relation#join_includes):
@@ -2013,7 +2194,7 @@ module Rusp
       cols << a.touch_column unless a.touch_column.empty?
       return if cols.empty?
       now = Record.now(t.table_info.usec_stamps?)
-      DB.execute("UPDATE " + t.quoted_table + " SET " + cols.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE id = ?",
+      DB.execute("UPDATE " + t.quoted_table + " SET " + cols.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE " + t.quoted_table + ".\"id\" = ?",
                  cols.map { now } + [fk])
       if Record.callbacks?(t, "after_touch") || Record.associations_of(t).any? { |x| x.kind == "belongs_to" && x.touch }
         p = Relation.new(t).where(id: fk).take_record
@@ -2037,7 +2218,7 @@ module Rusp
         col = back.nil? ? n.to_s + "_count" : back.counter_cache
         rel = t.unscoped.where(a.foreign_key => id)
         rel = rel.where(a.type_column => name.to_s) unless a.as.empty?
-        DB.execute("UPDATE " + quoted_table + " SET " + DB.quote_name(col) + " = ? WHERE id = ?", [rel.count, id])
+        DB.execute("UPDATE " + quoted_table + " SET " + DB.quote_name(col) + " = ? WHERE " + quoted_table + ".\"id\" = ?", [rel.count, id])
       end
       nil
     end

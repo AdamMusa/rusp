@@ -4677,6 +4677,10 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/compact_blank").dump}\n" if (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb") + dispatch_gem_files).any? { |f| File.read(f).include?(".compact_blank") }
     m << "require_relative #{File.join(lib, "rusp/record/base").dump}\n" if uses_db
     m << "require_relative #{File.join(lib, "rusp/record/prevent_writes").dump}\n" if uses_db && $rusp_cli_prevent_writes
+    # ActiveSupport::Notifications for code that names it (a gem's comes with lib/rusp/provided)
+    m << "require_relative #{File.join(lib, "rusp/support/as_notifications").dump}\n" if app_source_match?(/\bActiveSupport::Notifications\b/)
+    # average as a BigDecimal: only for code that calls it (Spinel's bigdecimal comes with it)
+    m << "require_relative #{File.join(lib, "rusp/record/average").dump}\n" if uses_db && (mode != "app" || app_source_match?(/\.average\b|calculate\(\s*:average\b/))
     # posts[0], posts.join...: only for code that calls one on a relation (relation_records_used?)
     m << "require_relative #{File.join(lib, "rusp/record/relation_records").dump}\n" if uses_db && (mode != "app" || relation_records_used?)
     # Model.sanitize_sql_* only for code that calls one
@@ -7566,6 +7570,7 @@ module RuspCLI
     end
     # a relation's Array methods (posts[0]), whatever the app's code calls
     m << "require_relative #{File.join(RUSP_HOME, "lib/rusp/record/relation_records").dump}\n" if m.include?("rusp/record/base\"")
+    m << "require_relative #{File.join(RUSP_HOME, "lib/rusp/record/average").dump}\n" if m.include?("rusp/record/base\"")
     m << "require_relative #{File.join(gem_dir, "console").dump}\n"
     m << "Rusp::Console.start(#{sandbox})\n"
     path = File.join(Dir.pwd, "build/console.rb")
