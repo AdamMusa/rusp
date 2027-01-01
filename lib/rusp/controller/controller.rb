@@ -666,7 +666,11 @@ module Rusp
         raise Error, "templates are not in this build: rusp build found none in the app (render plain:, json: or html:)"
       else
         name = (template || @action_name).to_s
-        name = @controller_path + "/" + name unless name.include?("/")
+        if name.start_with?("/")
+          name = name[1..].to_s # (a template named from app/views itself: render template: "x")
+        elsif !name.include?("/")
+          name = @controller_path + "/" + name
+        end
         sc = @request.nil? ? nil : @request.rusp_scratch
         if sc
           # Served by the event loop: the page is written into its scratch

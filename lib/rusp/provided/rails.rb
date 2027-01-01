@@ -273,6 +273,7 @@ module Rails
   # the boot lines, moved after, each where it was declared.
   def self.rusp_callbacks_mark
     $rusp_rails_cb_mark = Rusp::CALLBACKS.size
+    $rusp_rails_rescue_mark = Rusp::RESCUE_RULES.size
     nil
   end
 
@@ -292,6 +293,19 @@ module Rails
     end
     list.clear
     out.each { |cb| list << cb }
+    # (the same for their rescue_from rules: the handler is a method of the
+    # gem's module, which the app's controllers have)
+    rules = Rusp::RESCUE_RULES
+    kept = rules.first(0)
+    rules.each_with_index do |r, i|
+      if i < $rusp_rails_rescue_mark || r.owner != "Rusp::Controller"
+        kept << r
+        next
+      end
+      roots.each { |root| kept << Rusp::RescueRule.new(root, r.klass, r.handler) }
+    end
+    rules.clear
+    kept.each { |r| rules << r }
     nil
   end
 
@@ -316,5 +330,6 @@ module Rails
 end
 
 $rusp_rails_cb_mark = 0
+$rusp_rails_rescue_mark = 0
 
 require_relative "action_controller"

@@ -338,6 +338,13 @@ module RuspCLI
         blocks = lower_current_attributes(blocks, $rusp_cli_gem_current) if blocks.include?("CurrentAttributes")
         blocks = lower_mattr(blocks) if blocks.match?(/^\s*(thread_)?(mattr|cattr)_(accessor|reader|writer)\b/)
         blocks = lower_hash_keys(blocks) if blocks.include?(".keys")
+        blocks = lower_try(blocks) if blocks.include?(".try(")
+        # (`helper MyGem::Helper` in a controller body: a view renders with
+        # the controller as its context, so the module is the controller's)
+        blocks = blocks.gsub(/^(\s*)helper(\s+|\s*\(\s*)((?:::)?[A-Z][\w:]*)\s*\)?[ \t]*$/) { "#{$1}include #{$3}" } if blocks.match?(/^\s*helper\b/)
+        # (a request's header by name, case aside: Rusp::Request#[] and
+        # ActionDispatch::Request#[] read it; its headers Hash has lower-case names)
+        blocks = blocks.gsub(/(\brequest|@request)\.headers\[/) { "#{$1}[" } if blocks.include?("request.headers[")
         # (a compiled program has no source locations)
         blocks = blocks.gsub(/\.instance_method\(([^()]*)\)\.source_location\b/, " && nil") if blocks.include?(".source_location")
         blocks = lower_identity_hashes(blocks) if blocks.include?(".compare_by_identity")
@@ -497,6 +504,7 @@ module RuspCLI
     gem_files.each do |f|
       next unless File.file?(f)
       mod = ""
+      conf = File.read(f).match?(/^\s*class\s+Configuration\b/)
       File.read(f).each_line do |l|
         code = gen_strip_comment(l.chomp)
         if (m = code.match(/\A(module|class)\s+([A-Z]\w*)\b/))
@@ -505,6 +513,12 @@ module RuspCLI
         next if mod.empty?
         v = code.match(/\A\s*@@(\w+)\s*=\s*["']([A-Z][\w:]*)["']\s*\z/) || code.match(/\A\s*mattr_\w+\s+:(\w+),\s*default:\s*["']([A-Z][\w:]*)["']/)
         out << ["#{mod}.#{v[1]}", v[2].to_s] unless v.nil?
+        # (a configuration object's default in its Hash literal, one a line:
+        # `parent_controller: "::ApplicationController",`, read as
+        # Mod.configuration.parent_controller)
+        next unless conf
+        c = code.match(/\A\s*(\w+):\s*["']((?:::)?[A-Z][\w:]*)["'],?\s*\z/)
+        out << ["#{mod}.configuration.#{c[1]}", c[2].to_s] unless c.nil?
       end
     end
     app_files.each do |f|
@@ -577,6 +591,20 @@ module RuspCLI
       lines[i] = l.sub(".compare_by_identity", "")
     end
     lines.join
+  end
+
+  # ActiveSupport's Object#try of a literal name, `x.try(:name)` or
+  # `x&.try(:name)`: the call when the receiver answers it, else nil (nil
+  # answers nothing). Spelled out on its line as
+  # `x.then { |t| t.nil? || !t.respond_to?(:name) ? nil : t.name }`, a
+  # method Spinel knows by name at build time; Object#try itself would be
+  # a send of a computed name in a method of every object.
+  #: (String) -> String
+  def self.lower_try(src)
+    src.gsub(/(&?\.)try\(\s*:(\w+[?!]?)\s*\)/) do
+      n = $2.to_s
+      "#{$1}then { |rusp_try| rusp_try.nil? || !rusp_try.respond_to?(:#{n}) ? nil : rusp_try.#{n} }"
+    end
   end
 
   # `NAMES = DEFAULTS.keys.freeze` / `attr_accessor(*DEFAULTS.keys)`, where
@@ -763,7 +791,7 @@ module RuspCLI
   def self.lower_class_settings(src)
     return src if $rusp_cli_class_settings.empty? || !src.include?("constantize")
     src.lines.map do |l|
-      m = l.match(/\A(\s*class\s+[\w:]+\s*<\s*)([A-Z][\w:]*\.\w+)\.(?:rusp_)?constantize\b(.*)\z/m)
+      m = l.match(/\A(\s*class\s+[\w:]+\s*<\s*)([A-Z][\w:]*(?:\.\w+)+?)\.(?:rusp_)?constantize\b(.*)\z/m)
       next l if m.nil?
       e = $rusp_cli_class_settings.find { |x| x[0] == m[2].to_s }
       e.nil? ? l : "#{m[1]}#{e[1]}#{m[3]}"
@@ -906,7 +934,11 @@ module RuspCLI
     on = l[/\A[\w:]+/].to_s
     real = LOWER_CLASS_NAMES[on.delete_prefix("::")]
     line = real.nil? ? l : real + l[on.length..].to_s
-    on == "ActionController::Base" ? "#{line}\n" : "#{line} if defined?(#{on})\n"
+    out = on == "ActionController::Base" ? "#{line}\n" : "#{line} if defined?(#{on})\n"
+    # (a controller's request is a Rusp::Request; ActionDispatch::Request is
+    # the one a middleware makes from the env: a gem's request mixin is both's)
+    out << "Rusp::Request#{l[on.length..]}\n" if on.delete_prefix("::") == "ActionDispatch::Request"
+    out
   end
 end
 

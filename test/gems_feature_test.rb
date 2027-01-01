@@ -332,6 +332,60 @@ class GemsTest < Minitest::Test
     assert_match "require \"rusp_zeitwerk_zeity\" # loader.setup", File.read(File.join(dir, "build/gems_lowered/zeity-0.1.0/lib/zeity.rb"))
   end
 
+  # The Rails API shapes a gem written for Rails uses, lowered at build
+  # time on their lines: x.try(:name) of a literal name, `helper Mod` in a
+  # concern, request.headers["X-Name"], and a superclass named by a
+  # configuration's literal default.
+  def test_rails_api_shapes_are_lowered
+    dir = app("railapi", "gem \"railapi\"\n", %w[railapi-0.1.0])
+    out, st = rusp(dir, "gems:check", "--fast")
+    assert st.success?, out
+    ctrl = File.read(File.join(dir, "build/gems_lowered/railapi-0.1.0/lib/railapi/controller.rb"))
+    assert_match "include ::Railapi::Helper", ctrl
+    assert_match 'request["X-Railapi"]', ctrl
+    assert_match "prop.then { |rusp_try| rusp_try.nil? || !rusp_try.respond_to?(:deferred?) ? nil : rusp_try.deferred? }", ctrl
+    assert_match "prop&.then { |rusp_try| rusp_try.nil? || !rusp_try.respond_to?(:once?) ? nil : rusp_try.once? }", ctrl
+    refute_match ".try(", ctrl
+    assert_equal File.read(File.join(dir, "vendor/gems/railapi-0.1.0/lib/railapi/controller.rb")).lines.size, ctrl.lines.size
+    base = File.read(File.join(dir, "build/gems_lowered/railapi-0.1.0/lib/railapi/base.rb"))
+    assert_match "class BaseController < ::ApplicationController", base
+  end
+
+  # ActiveSupport's Hash and Array extensions (lib/rusp/support/hash_ext.rb),
+  # as gems call them.
+  def test_hash_extensions
+    code = <<~RUBY
+      require #{File.join(ROOT, "lib/rusp/support/hash_ext").dump}
+      require #{File.join(ROOT, "lib/rusp/support/compact_blank").dump}
+      h = { "a" => 1, b: { "c" => [{ "d" => 2 }] } }
+      p h.symbolize_keys.keys, h.deep_symbolize_keys, h.deep_stringify_keys
+      p({ a: { b: 1, c: 2 } }.deep_merge({ a: { c: 3 }, d: 4 }))
+      p({ a: 1 }.deep_merge({ a: 2 }) { |_k, x, y| x + y })
+      p({ a: 1 }.with_defaults(a: 2, b: 3))
+      x = { a: 1, b: 2, c: 3 }
+      p x.extract!(:a, :z), x
+      args = [1, { k: 2 }]
+      p args.extract_options!, args
+      p ["a", "", nil, "b"].compact_blank!, { a: "", b: 1 }.compact_blank!
+    RUBY
+    out, st = Open3.capture2e(RbConfig.ruby, "-e", code)
+    assert st.success?, out
+    assert_equal [
+      '[:a, :b]',
+      '{a: 1, b: {c: [{d: 2}]}}',
+      '{"a" => 1, "b" => {"c" => [{"d" => 2}]}}',
+      '{a: {b: 1, c: 3}, d: 4}',
+      '{a: 3}',
+      '{a: 1, b: 3}',
+      '{a: 1}',
+      '{b: 2, c: 3}',
+      '{k: 2}',
+      '[1]',
+      '["a", "b"]',
+      '{b: 1}'
+    ], out.lines.map(&:chomp)
+  end
+
   def test_build_runs_lowered_hooks_and_zeitwerk_gems
     need_spinel
     dir = app("loweredbuild", "gem \"hooky\"\ngem \"zeity\"\n", %w[hooky-0.1.0 zeity-0.1.0])

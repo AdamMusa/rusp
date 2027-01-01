@@ -23,7 +23,13 @@ module Rusp
           return nil
         end
       end
-      rusp_render_own(template, **opts)
+      # (Rails' render template: "name" is Rusp's render "name")
+      if template.nil? && opts.key?(:template)
+        t = opts[:template]
+        name = t.to_s
+        return rusp_render_own(name.include?("/") ? name : "/" + name, **opts.reject { |k, _v| k == :template || k == :formats })
+      end
+      rusp_render_own(template, **opts.reject { |k, _v| k == :formats })
     end
 
     # helper_method :current_policy / helper MyGem::Helper: a view renders
@@ -178,6 +184,8 @@ module ActionDispatch
 
     def session = @env["rack.session"]
     def headers = Headers.new(@env)
+    def [](name) = Headers.new(@env)[name]
+    def key?(k) = @env.key?(k)
     def get_header(k) = @env[k]
     def set_header(k, v) = (@env[k] = v)
     def request_method = @env["REQUEST_METHOD"].to_s
@@ -204,5 +212,53 @@ end
 module AbstractController
   # (the before/after/around_action chain: Rusp::Controller's own)
   module Callbacks
+  end
+end
+
+module Rusp
+  # The parts of Rails' request API gems call on a controller's request
+  # that Rusp::Request does not answer itself (its headers are read by
+  # name, case aside, with request["X-Name"]; the build lowers a gem's
+  # `request.headers["X-Name"]` to that).
+  class Request
+    # Rack's env-style key?("HTTP_X_INERTIA"): whether the request has
+    # that header (the env's CONTENT_TYPE and CONTENT_LENGTH too).
+    #: (String) -> bool
+    def key?(name)
+      n = name.start_with?("HTTP_") ? name[5..].to_s : name
+      !header(n.downcase.tr("_", "-")).nil?
+    end
+
+    #: (String) -> String?
+    def get_header(name)
+      n = name.start_with?("HTTP_") ? name[5..].to_s : name
+      header(n.downcase.tr("_", "-"))
+    end
+
+    # The path with its query string, as the client asked for it.
+    #: () -> String
+    def fullpath
+      target
+    end
+
+    #: () -> String
+    def original_fullpath
+      target
+    end
+  end
+
+  # ActionDispatch::Flash::FlashHash's to_hash and key?: this request's
+  # messages by name (Rusp's flash holds Strings).
+  class Flash
+    #: () -> Hash[String, String]
+    def to_hash
+      h = {}
+      now_table.each { |k, v| h[k] = v }
+      h
+    end
+
+    def key?(k)
+      !self[k].nil?
+    end
   end
 end
