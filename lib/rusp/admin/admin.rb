@@ -26,26 +26,9 @@
 # and writes build/admin.rb, which holds the resources as data, a `case`
 # per model for reading and writing fields by name, the scope / action
 # dispatch per resource, the admin controller and its routes.
-module Rusp
-  class CreateRuspAdminAudit < Migration
-    def change
-      create_table :rusp_admin_audit do |t|
-        t.string :user_id
-        t.string :user_label
-        t.string :action, null: false
-        t.string :resource, null: false
-        t.string :record_id
-        t.string :record_label
-        t.text :changes
-        t.string :ip
-        t.datetime :created_at
-      end
-      add_index :rusp_admin_audit, [:resource, :record_id]
-      add_index :rusp_admin_audit, :created_at
-    end
-  end
-  MIGRATIONS << CreateRuspAdminAudit.new(130, "create rusp_admin_audit")
+require_relative "audit_migration"
 
+module Rusp
   # Hooks `rusp build` overrides per model (build/admin.rb). The defaults
   # answer for models that have no admin resource.
   class Record

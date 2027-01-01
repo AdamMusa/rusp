@@ -221,4 +221,12 @@ module Rusp
       SQLITE_CACHE.sweep
     end
   }
+  # (quiet unless the cache is SQLite's: runner_sweeps? decides at boot)
+  $rusp_runner_quiet_hooks += 1
+
+  # The SQLite cache's expired entries are swept by the job runner, so a
+  # server whose cache is SQLite starts one at boot.
+  def self.runner_sweeps?
+    $rusp_cache_sqlite == true
+  end
 end

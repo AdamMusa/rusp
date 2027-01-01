@@ -21,7 +21,7 @@
 # Any of these answers 400.
 module Rusp
   module HttpGuard
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <string.h>
 

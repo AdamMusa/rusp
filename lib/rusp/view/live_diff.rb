@@ -38,7 +38,7 @@ module Rusp
   end
 
   module LiveNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <string.h>
       #ifdef SP_RUNTIME_H

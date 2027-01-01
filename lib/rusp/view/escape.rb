@@ -15,7 +15,7 @@
 # Ruby fallback appends an escaped copy instead -- same result, slower.
 module Rusp
   module Escape
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <string.h>
 

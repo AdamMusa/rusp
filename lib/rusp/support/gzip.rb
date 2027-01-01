@@ -10,7 +10,7 @@
 #   Rusp::Gzip.accepts?(request)       # Accept-Encoding allows gzip?
 module Rusp
   module Gzip
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdlib.h>
       #include <string.h>
       #include <stdint.h>

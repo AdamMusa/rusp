@@ -53,7 +53,7 @@ module Rusp
 
   module SQLite
     ffi_lib "rusp_sqlite3"
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <string.h>
       #include <stdlib.h>

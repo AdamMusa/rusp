@@ -127,7 +127,7 @@ $rusp_sv_seq = 0 # declaration order of children, steps and nested groups
 
 module Rusp
   module SupervisionNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <inttypes.h>
       #include <string.h>

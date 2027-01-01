@@ -431,6 +431,16 @@ module Rusp
       $rusp_tm_next_sample = 0
     end
 
+    # From the master's loop (a master in Ruby: under `rusp server` it holds
+    # the program every worker was forked from), once a second: its own
+    # memory and CPU in its slot.
+    #: (Integer) -> void
+    def self.master_tick(now_ms)
+      return if now_ms < $rusp_tm_next_sample
+      $rusp_tm_next_sample = now_ms + 1000
+      TelemetryNative.rusp_tm_sample
+    end
+
     # Ten times a second from each event loop (and the job runner).
     #: (Integer) -> void
     def self.tick(now_ms)

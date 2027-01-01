@@ -420,10 +420,15 @@ needs it, and only then:
 | `sqlite-<key>-source.tar.gz` | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, which the gem leaves out | only where no prebuilt SQLite fits (another platform, musl) | the gem's `vendor/sqlite/` |
 | `rusp-lsp-<version>-<platform>.tar.gz` | `rusp-lsp`, the language server (gems/rusp_lsp) compiled by that Spinel | the editor's first `rusp lsp`, or ahead: `rusp check --fix` in an app whose Gemfile has `rusp_lsp`, an app's bin/setup, `rusp lsp --build` | `~/.cache/rusp/<version>/lsp/` |
 
-and from RubyGems, `rusp_pg` or `rusp_mysql`, the adapter of an app whose
-database is PostgreSQL or MySQL: `rusp new demo --database postgresql`
-installs `rusp_pg` (and downloads no SQLite), as does the first build of an
-existing app whose Gemfile or `config/database.yml` names it. An app whose
+Gems are never installed by a `rusp` command but `rusp check --fix`: the
+Gemfile's gems come from `bundle install`, as in Rails (a new app's
+Gemfile names RubyGems as its source and Rusp's own gems at its version).
+`rusp_pg` or `rusp_mysql` is the adapter of an app whose database is
+PostgreSQL or MySQL: `rusp new demo --database postgresql` downloads no
+SQLite and lists `bundle install` in its next steps when the gem is not
+installed; a command that needs a missing adapter gem stops with
+Bundler's words ("Could not find gem 'rusp_pg (= VERSION)' in locally
+installed gems ... Run `bundle install`") and installs nothing. An app whose
 databases are all PostgreSQL or MySQL links Rusp's stand-in for SQLite
 (`vendor/sqlite/stub.c`, compiled in a second): the SQLite binding's calls
 resolve, and opening a SQLite database fails with a message saying why.
@@ -431,8 +436,8 @@ resolve, and opening a SQLite database fails with a message saying why.
 | `rusp new demo ...` | Downloads at `rusp new` | Then, at the first `rusp server`, `build`... |
 |---|---|---|
 | (`--database sqlite3`, the default) | SQLite for the platform, 2 MB | Spinel with Fluxpinel, 22-26 MB |
-| `--database postgresql` | the `rusp_pg` gem, 17 KB | Spinel with Fluxpinel |
-| `--database mysql` | the `rusp_mysql` gem, 24 KB | Spinel with Fluxpinel |
+| `--database postgresql` | nothing (`bundle install`: the `rusp_pg` gem, 17 KB) | Spinel with Fluxpinel |
+| `--database mysql` | nothing (`bundle install`: the `rusp_mysql` gem, 24 KB) | Spinel with Fluxpinel |
 
 `rusp --version`, `help`, `new`, `generate` and `destroy` download nothing
 else. Each download is one line saying what it is, its size and why,
@@ -544,8 +549,9 @@ is released with:
 
 1. It finds that version's `toolchain.json` and checks it can be trusted
    (below). From 0.1.0.alpha4 on, a version's command and framework are its
-   gem: `rusp upgrade` installs it (`gem install rusp -v VERSION`, through
-   RubyGems) when it is not installed. Going back before 0.1.0.alpha4, it
+   gem, which `rusp upgrade` does not install: without it, it stops and
+   says to run `gem install rusp -v VERSION` (or `bundle install` once the
+   Gemfile's rusp lines name it), then `rusp upgrade VERSION` again. Going back before 0.1.0.alpha4, it
    downloads and verifies that version's framework, its compiled command
    and its Spinel into `~/.cache/rusp/<version>/` and
    `~/.cache/rusp/spinel/<rev>/`, as that version did.
@@ -808,8 +814,8 @@ objects built for a different one). So a command starts in seconds, as in Rails:
 
 | on a fresh `rusp new` app with a scaffold | compiled (before) | Fluxpinel |
 |---|---|---|
-| `rusp db:migrate` | 36 min (the whole app compiled, 8.7 MB) | 0.8 s |
-| `rusp db:rollback` | the same compile | 1.3 s |
+| `rusp db:migrate` | 36 min (the whole app compiled, 8.7 MB) | 0.3 s (0.6 s after an edit) |
+| `rusp db:rollback` | the same compile | 0.3 s |
 | `rusp routes` | 93 min (the same compile) | 0.6 s |
 | `rusp runner 'puts Post.count'` | 76 min (a program of its own) | 1.3 s |
 | `rusp console` (to the first result) | (always Fluxpinel) | 1.9 s |
@@ -819,6 +825,33 @@ The first command after installing Rusp also compiles the framework's C
 fragments into Fluxpinel's cache, once: 18 s for `db:migrate` there, and
 21 s more for the first `runner` or `test` (the mailer's and the job
 queue's C). (Both columns measured while the machine ran other builds.)
+
+The db: tasks run `build/db_main.rb`: the models, their migrations
+(Rusp's own included, such as the admin's audit table), the seeds and
+what they reach (the mailers, the job queue), without the web side
+(controllers, routes, the dispatch), the tools' screens, the import map
+or the development loop. It is written again only when something it is
+written from changed (the app's files, the settings, Rusp itself:
+`build/db_main.stamp` holds a digest of them), so a db: task after
+another starts the interpreter at once; and the app's assets are read
+from their files on the interpreter rather than embedded as C, so editing
+a stylesheet gives Fluxpinel nothing to compile again (that recompile
+was 4-5 s of every db: task, and of the next `rusp server` start, after
+an asset changed).
+
+`rusp server` runs one web worker in development (`RUSP_WORKERS` sets
+another count), forked from the master that loaded the program, and
+starts the job runner at the first enqueue unless the app has jobs or a
+schedule of its own. The worker stops after `RUSP_WORKER0_IDLE_S` (5 s)
+without a connection (an open page's live-reload socket is one), and the
+next request forks it again. On a fresh `rusp new` app with a scaffold the master
+holds about 48 MB (the parsed program: Rusp's framework is most of it)
+and the worker 10-30 MB of its own (what it has run and allocated), next
+to the `rusp server` command itself (about 25 MB of Ruby): about 74 MB
+quiet and 105 MB right after a burst of requests, against about 100 MB
+and 105 MB for Rails 8.1's `bin/rails server` on the same app (macOS
+footprint, shared pages counted once). The dashboard shows each process's private memory beside its RSS
+([docs/telemetry-and-dashboard.md](telemetry-and-dashboard.md#the-dashboard)).
 
 Spinel only writes warnings about the app's own files (app/, config/,
 db/, lib/, test/); those about Rusp's lib/, the code `rusp build`

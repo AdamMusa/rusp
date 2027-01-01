@@ -27,7 +27,7 @@
 # link it. Registered in the core's telemetry exporter registry.
 module Rusp
   module SentryNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <unistd.h>
       #include <string.h>
       static char rusp_sentry_host[256];

@@ -4,7 +4,7 @@
 # a request's path.
 module Rusp
   module OSData
-    ffi_source <<~C
+    ffi_source <<-C
       #ifdef _WIN32
       #include <windows.h>
       #else

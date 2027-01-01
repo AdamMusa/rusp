@@ -6,7 +6,7 @@
 # they hold something of their own (see EventLoop#cable_obj).
 module Rusp
   module WsNative
-    ffi_source <<~'C'
+    ffi_source <<-'C'
       #include <stdint.h>
       #include <stdlib.h>
       #include <string.h>

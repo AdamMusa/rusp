@@ -248,9 +248,20 @@ module Rusp
 
   # Worker processes when RUSP_WORKERS is not set: one per core
   # (rusp/record runs more for a PostgreSQL/MySQL app, whose workers
-  # spend part of each request waiting on their database socket).
+  # spend part of each request waiting on their database socket). In
+  # development one web worker (dev_workers?).
   def self.default_workers
+    return 1 if dev_workers?
     Native.rusp_ncpu
+  end
+
+  # Development: one web worker unless RUSP_WORKERS says otherwise. Every
+  # worker under `rusp server` holds its own copy of the interpreted
+  # program's heap (tens of MB each), and a page served by one worker
+  # reloads as fast as by eight.
+  #: () -> bool
+  def self.dev_workers?
+    ENV["RUSP_ENV"].to_s == "development"
   end
 
   # The boot log's line about a server database (rusp/record): where it

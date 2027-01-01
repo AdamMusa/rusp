@@ -150,7 +150,7 @@ module RuspCLI
   #: () -> void
   def self.dev_loop_env
     ENV["RUSP_LIVE_RELOAD"] = "1" unless ENV["RUSP_LIVE_RELOAD"].to_s == "0"
-    require "net/http" # (dev_push, once: not on the first change)
+    require "socket" # (dev_push, once: not on the first change)
     # The pages' socket idles with one heartbeat every 30 s instead of every 3,
     # unless a cable client that calls a socket stale after 6 s without one
     # listens (see dev_stale_clients?).
@@ -365,13 +365,22 @@ module RuspCLI
     $rusp_cli_dev_push_thread = Thread.new { dev_push }
   end
 
+  # One POST /rusp/dev/notify to the app, over a plain socket: Net::HTTP
+  # would stay in this process's memory for as long as `rusp server` runs.
   #: () -> void
   def self.dev_push
     host = ENV["HOST"].to_s
     host = "127.0.0.1" if host.empty? || host == "0.0.0.0"
     host = "::1" if host == "::"
     port = ENV["PORT"].to_s.empty? ? 3000 : ENV["PORT"].to_i
-    Net::HTTP.start(host, port, open_timeout: 1, read_timeout: 5) { |h| h.post("/rusp/dev/notify", "", { "Accept" => "*/*" }) }
+    Socket.tcp(host, port, connect_timeout: 1) do |s|
+      s.write("POST /rusp/dev/notify HTTP/1.1\r\nHost: #{host.include?(":") ? "[#{host}]" : host}:#{port}\r\nAccept: */*\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+      begin
+        s.readpartial(4096) while IO.select([s], nil, nil, 5) # (the answer, until the app closes)
+      rescue EOFError
+        nil
+      end
+    end
   rescue StandardError
     nil # (the app is not up: the pages catch up when they connect again)
   end

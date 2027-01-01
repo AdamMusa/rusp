@@ -700,7 +700,7 @@ module Rusp
 
   # Is there decoded or undecoded TLS input buffered in the connection?
   module RedisNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <poll.h>
       #include <errno.h>
       /* 1 when fd has input waiting (or was closed: a read will say so). */

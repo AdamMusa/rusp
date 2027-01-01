@@ -2180,6 +2180,7 @@ module RuspCLI
   end
 
   $rusp_cli_new_database = "" # rusp new --database=...
+  $rusp_cli_new_missing_gem = "" # rusp new: the adapter gem `bundle install` installs (cli/toolchain.rb)
 
   # The adapter family `rusp new --database=NAME` asks for (SQLite by default).
   #: () -> String
@@ -2236,14 +2237,14 @@ module RuspCLI
   def self.gems_dev_tool(g)
     return "" unless gems_gemfile_names(Dir.pwd).include?(g)
     it = gems_integration_named(g.delete_prefix("rusp_"), Dir.pwd)
-    die("the Gemfile names #{g}, which is not installed: gem install #{g} (its version is Rusp's, #{RUSP_VERSION})") if it.nil?
+    die(missing_gem_message(g, "the Gemfile names it")) if it.nil?
     it.dir
   end
 
   # How to turn a development gem on, for the messages of the commands that need it.
   #: (String) -> String
   def self.gems_dev_hint(g)
-    "add it to the Gemfile's development group:\n\n  group :development do\n    gem \"#{g}\"\n  end\n"
+    "add it to the Gemfile's development group, then run `bundle install`:\n\n  group :development do\n    gem \"#{g}\", \"#{RUSP_VERSION}\"\n  end\n"
   end
 
   # ---- rusp build --report ------------------------------------------------------

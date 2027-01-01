@@ -7,7 +7,7 @@
 # call blocks today: a worker waits for its database.
 module Rusp
   module DBNet
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/types.h>
       #include <inttypes.h>
       #include <sys/socket.h>

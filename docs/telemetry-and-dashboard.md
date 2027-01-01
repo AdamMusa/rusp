@@ -252,7 +252,7 @@ Pages, each updated once a second while open:
 
 | Page | Shows |
 |---|---|
-| Home | Rusp and Spinel versions, uptime, environment, OS and load, binary size, every process (pid, state, uptime, RSS, CPU time and %, requests, 5xx, sockets, restarts, heartbeat), throughput and latency charts |
+| Home | Rusp and Spinel versions, uptime, environment, OS and load, binary size, the server's memory, every process (pid, state, uptime, RSS, private memory, CPU time and %, requests, 5xx, sockets, restarts, heartbeat), throughput and latency charts |
 | Metrics | windows 5 min / 15 min / 1 h (1 s points) and 24 h (1 min points): requests/s, p50/p95/p99 latency, 4xx/5xx per second, SQL/s; per-route table sortable by count, errors, time, p50/p95/p99, max; the app's metrics |
 | Requests | slow requests, failed requests, the most recent kept requests, each linked to its trace |
 | Traces | filter by route/path/name, status (errors, 2xx..5xx), kind (request, job, cable), minimum duration; detail = waterfall with nested spans |
@@ -262,7 +262,7 @@ Pages, each updated once a second while open:
 | Logs | newest lines of every process, level and text filter, with request ids |
 | Errors | exceptions grouped by class and first backtrace frame, with count, first/last seen, backtrace, link to the last failing trace |
 | Jobs | see below |
-| OS data | CPUs, load, memory total and available, swap, the disk the app runs from, and per process its memory, CPU time and open sockets (HTTP keep-alive connections, WebSockets, the listener) |
+| OS data | CPUs, load, memory total and available, swap, the disk the app runs from, and per process its memory (RSS and private), CPU time and open sockets (HTTP keep-alive connections, WebSockets, the listener) |
 | Supervision | the supervision tree, nested groups indented: groups (strategy, restart intensity, running or failed, with the reason and the retry countdown) and every child (kind, state, pid, uptime, restarts, restart policy, shutdown timeout, heartbeat, last exit), dynamic children by id; the boot steps with their timing; replacements (crashes, stall kills, heartbeat restarts, error-budget and memory-cap retirements) with reason, time and the exit-to-accepting latency; the unique-task keys running now (runner, time, waiters); docs/fault-tolerance.md |
 
 Pages are server-rendered (charts are inline SVG) and kept current by a
@@ -277,6 +277,21 @@ While the socket is refused or down (an `ApplicationConnection#connect`
 that rejects anonymous sockets refuses it, for example) `dashboard.js`
 fetches the page fragment every 2 seconds instead. The dashboard's own requests, scrapes and refreshes are
 left out of the numbers it shows.
+
+**Memory.** A process's RSS counts every page it has in memory, also the
+pages it shares with the other processes: the workers are forked from the
+master and share its pages until they write them, and every process maps
+the same binary. Added up, the RSS counts those shared pages once per
+process. So each process also shows its **private** memory, the resident
+pages it alone holds (macOS: the private and copied pages of its regions,
+as top(1)'s RPRVT; Linux: `Private_Clean` + `Private_Dirty` of
+`/proc/<pid>/smaps_rollup`), sampled every 5 seconds; and the server's
+memory (Home, OS data) is the sum of the private memory plus the largest
+shared part of any one process, the shared pages counted once. Under
+`rusp server` the master is the interpreter that loaded the app and the
+worker its fork: most of the worker's RSS is the master's pages. The
+Prometheus endpoint has `rusp_process_private_memory_bytes` beside
+`rusp_process_resident_memory_bytes`.
 
 ## Jobs
 

@@ -27,7 +27,11 @@ module Rusp
 
   Telemetry.on_enable do
     $rusp_sql_watched = true
-    # (an app without the job queue has no job runner to tick)
-    RUNNER_HOOKS << proc { Telemetry.runner_tick } if defined?(RUNNER_HOOKS)
+    # (an app without the job queue has no job runner to tick; a quiet hook:
+    # the runner reports itself once something starts it)
+    if defined?(RUNNER_HOOKS)
+      RUNNER_HOOKS << proc { Telemetry.runner_tick }
+      $rusp_runner_quiet_hooks = $rusp_runner_quiet_hooks.to_i + 1
+    end
   end
 end

@@ -47,7 +47,7 @@ module Rusp
   class TaskChannelError < StandardError; end
 
   module Co
-    ffi_source <<~C
+    ffi_source <<-C
       #include <sys/mman.h>
       #include <inttypes.h>
       #include <string.h>

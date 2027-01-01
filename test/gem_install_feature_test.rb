@@ -7,7 +7,7 @@
 #
 #   - --version, help and check answer, downloading nothing;
 #   - `rusp new` (SQLite) downloads SQLite only; `rusp new --database
-#     postgresql` installs the rusp_pg gem (from the assets' directory) and
+#     postgresql` installs no gem (its next steps say `bundle install`) and
 #     downloads no SQLite; neither downloads Spinel;
 #   - a scaffold, `rusp build` (which downloads Spinel), the binary serving /
 #     and /posts (ports 10240-10249), `rusp server` serving /, none of them
@@ -157,7 +157,8 @@ class GemInstallTest < Minitest::Test
   def test_c_new_downloads_only_the_database_pieces
     out, st = rusp("new", "pgapp", "--database", "postgresql")
     assert st.success?, out
-    assert_match(/Installing rusp_pg #{Regexp.escape(VERSION)} from .*: the new app's database is PostgreSQL/, out)
+    refute_match "Installing", out, "rusp new installs no gem"
+    assert_match "bundle install   # rusp_pg, the database adapter", out
     refute File.exist?(File.join(GemInstall.cache, "sqlite")), "no SQLite for a PostgreSQL app"
     out, st = rusp("new", "early")
     assert st.success?, out

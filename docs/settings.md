@@ -30,9 +30,9 @@ their feature (for instance `Rusp.json_time_format = :db`,
 |---|---|---|
 | `PORT`, `HOST` | `3000`, `127.0.0.1` | where to listen; a port another program already listens on (on that address, or the wildcard `0.0.0.0` beside loopback either way round) stops the server at boot with "another server is already listening there" |
 | `RUSP_PORTS` | | extra listening ports or a range (`9000-9015`) |
-| `RUSP_WORKERS` | one per core | worker processes; `0` serves in one process with no supervisor |
+| `RUSP_WORKERS` | one per core; `1` in development (`RUSP_ENV=development`, `rusp server`) | worker processes; `0` serves in one process with no supervisor |
 | `RUSP_MIN_WORKERS` | `1` (`-1` with `RUSP_WORKERS` set) | on-demand workers: this many kept running when idle, the rest forked at once when the running ones are saturated; `-1` forks every worker at boot ([performance-http.md](performance-http.md#the-default-worker-pool)) |
-| `RUSP_WORKER0_IDLE_S` | `5` (`0` with `RUSP_MIN_WORKERS` set) | worker 0 of the default pool stops after this long quiet too: a quiet server is the master alone, and the next connection forks worker 0 ([performance-memory.md](performance-memory.md)) |
+| `RUSP_WORKER0_IDLE_S` | `5` (`0` with `RUSP_MIN_WORKERS` set) | worker 0 of the default pool (also development's one worker) stops after this long quiet too: a quiet server is the master alone, and the next connection forks worker 0 ([performance-memory.md](performance-memory.md)) |
 | `RUSP_WORKER_IDLE_S` | `5` | an extra worker idle this long is stopped |
 | `RUSP_THREADS` | `1` | event loops per worker (`0`: one per core) |
 | `RUSP_ELASTIC` | on (off when the server terminates TLS: a TLS connection cannot move between workers) | `0`: start all workers at boot instead of as load grows; every worker accepts |
@@ -299,7 +299,7 @@ Fluxpinel, which `reload!` puts back), `RUSP_CLI_REPORT` (`1`: the app
 Fluxpinel runs reports an error that stops it as `rusp` does,
 lib/rusp/support/cli_report.rb), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
-`RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL` and `RUSP_LSP_TEST_CMD` are read by Rusp's own test suites.
+`RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL`, `RUSP_LSP_TEST_CMD` and `RUSP_FOOTPRINT_KEEP` (keep the dev-footprint test's app) are read by Rusp's own test suites.
 `RUSP_RELEASE_WORK` (the work directory of `script/release_build.sh`,
 default `tmp/release`: the pinned Spinel and the static libraries Fluxpinel
 links) and `RUSP_RELEASE_UNCHECKED` (`1`: the release scripts skip the

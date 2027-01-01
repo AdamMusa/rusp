@@ -200,7 +200,7 @@ module RuspCLI
   # gem resolves (gems/, vendor/gems, RubyGems: integration_dirs).
   def self.adapter_requires(m, lib, family)
     i = integrations.find { |x| x.adapter == family }
-    die("config/database.yml uses #{family}, but gem \"#{gems_adapter_gem(family)}\" is not installed (gem install #{gems_adapter_gem(family)})") if i.nil?
+    die(missing_gem_message(gems_adapter_gem(family), "config/database.yml uses #{family}")) if i.nil?
     integration_lines(m, lib, i, app_source)
   end
 

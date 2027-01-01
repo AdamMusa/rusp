@@ -106,6 +106,17 @@ class FrameworkRulesTest < Minitest::Test
                 "Fiber.new (use an Enumerator generator: lib/rusp/server/park.rb)"
   end
 
+  # An ffi_source's C as a squiggly heredoc (<<~C) parses into one string
+  # part per line, which the interpreter (`rusp server`, the db: tasks)
+  # joins by adding each line to the text so far: a 2,000-line block
+  # allocated ~140 MB, the framework's blocks ~400 MB at every start, and
+  # the heap stayed fragmented. <<-C is one string.
+  def test_ffi_source_c_is_one_string
+    assert_none FrameworkSource.offenders(/ffi_source\s*\(?\s*<<~/), "ffi_source <<~C (write ffi_source <<-C)"
+    gems = Dir.glob(File.join(ROOT, "{gems,lib/rusp/integrations}/**/*.rb")).select { |f| File.read(f).match?(/ffi_source\s*\(?\s*<<~/) }
+    assert_empty gems, "ffi_source <<~C (write ffi_source <<-C)"
+  end
+
   def test_no_to_sym_in_lib
     assert_none FrameworkSource.offenders(/\.to_sym\b|\.intern\b/),
                 "String#to_sym/intern at run time (generate a name -> Symbol table in `rusp build`)"

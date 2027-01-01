@@ -40,6 +40,10 @@ module Rusp
   # Procs the job runner calls on every pass of its loop (each throttles
   # itself): the scheduler, the presence sweeper, cache expiry.
   RUNNER_HOOKS = []
+  # How many of them only look after a runner that is already up (the
+  # telemetry's heartbeat of the runner itself): no reason to start one at
+  # boot (jobs_runner_at_boot?).
+  $rusp_runner_quiet_hooks = 0
 
   # A queue other than the database's (an integration's, e.g. Redis):
   # subclass this and register an instance by name at load time; config/app.rb
@@ -946,8 +950,9 @@ module Rusp
   # notifications and event listeners when used), so a runner process
   # would sit idle in apps that never enqueue (~4.5 MB). The Supervisor
   # starts it with the workers only when the app defines jobs of its own,
-  # has runner hooks (schedule, SQLite cache sweeps, telemetry ticks),
-  # finds jobs already queued at boot, or had one before a SIGHUP reload.
+  # has runner hooks that must run (a schedule, an exporter, SQLite cache
+  # sweeps; not the telemetry's heartbeat of the runner itself), finds jobs
+  # already queued at boot, or had one before a SIGHUP reload.
   # Otherwise the first enqueue starts it: the job is in the database
   # (that is the queue) before the worker sends the master SIGUSR2; the
   # master notices within one 50 ms turn of its loop and forks the runner,
@@ -957,7 +962,7 @@ module Rusp
   $rusp_jobs_lazy = false      # inherited by the workers: wake the master on enqueue
 
   module JobsNative
-    ffi_source <<~C
+    ffi_source <<-C
       #include <signal.h>
       #include <string.h>
       #include <unistd.h>
@@ -1024,7 +1029,7 @@ module Rusp
     was = ENV["RUSP_JOBS_RUNNER"].to_s
     ENV.delete("RUSP_JOBS_RUNNER")
     return true if was == "1" || $rusp_jobs_waiting || !$rusp_jobs_listening
-    return true unless RUNNER_HOOKS.empty?
+    return true if RUNNER_HOOKS.size > $rusp_runner_quiet_hooks || Rusp.runner_sweeps?
     return true if ENV["RUSP_JOBS_EAGER"] == "1"
     JOB_CLASSES.each { |c| return true unless FRAMEWORK_JOBS.include?(c) }
     $rusp_jobs_lazy = true
@@ -1033,6 +1038,12 @@ module Rusp
 
   def self.jobs_lazy?
     $rusp_jobs_lazy
+  end
+
+  # Expired entries of a shared cache to sweep from the runner, at boot
+  # (rusp/support/cache_store redefines it).
+  def self.runner_sweeps?
+    false
   end
 
   #: (bool) -> void

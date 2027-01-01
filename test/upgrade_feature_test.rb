@@ -157,7 +157,7 @@ class UpgradeTest < Minitest::Test
     assert st.success?, out
     assert_match "Rusp #{V1} -> #{V2} (dry run: nothing is changed)", out
     assert_match "signed release file, verified", out
-    assert_match "would install   the rusp #{V2} gem", out
+    assert_match "needs           the rusp #{V2} gem, not installed: gem install rusp -v #{V2}", out
     assert_match "would change  rusp.lock", out
     assert_match "- rusp #{V1}", out
     assert_match "+ rusp #{V2}", out
@@ -178,9 +178,20 @@ class UpgradeTest < Minitest::Test
   end
 
   def test_d_the_upgrade
+    # rusp upgrade installs no gem: without it, it stops and says how
+    out, st = Up.rusp("upgrade", V2)
+    refute st.success?, out
+    assert_match "rusp #{V2} is not installed: its command and framework come with its gem.", out
+    assert_match "gem install rusp -v #{V2}, or bundle install", out
+    refute_match "Installing", out
+    refute File.directory?(File.join(Up::GEM_HOME, "gems", "rusp-#{V2}")), "nothing installed"
+    refute_match(/^rusp #{Regexp.escape(V2)}$/, lock)
+    o, s2 = Open3.capture2e({ "GEM_HOME" => Up::GEM_HOME, "GEM_PATH" => Up::GEM_HOME },
+                            "gem", "install", "--local", "--no-document", "--install-dir", Up::GEM_HOME, File.join(Up::REL, V2, "rusp-#{V2}.gem"))
+    assert s2.success?, o
     out, st = Up.rusp("upgrade", V2)
     assert st.success?, out
-    assert_match(/Installing rusp #{Regexp.escape(V2)} from .*rusp-#{Regexp.escape(V2)}\.gem: rusp upgrade #{Regexp.escape(V2)}/, out)
+    refute_match "Installing", out
     assert File.directory?(File.join(Up::GEM_HOME, "gems", "rusp-#{V2}"))
     assert_match(/^rusp #{Regexp.escape(V2)}$/, lock)
     assert_match "gem \"rusp\", \"#{V2}\"", File.read(File.join(Up::APP, "Gemfile"))

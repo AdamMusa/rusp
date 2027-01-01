@@ -22,7 +22,7 @@
 # compare-and-swap or add.
 module Rusp
   module RateLimitTable
-    ffi_source <<~C
+    ffi_source <<-C
       #include <stdint.h>
       #include <stdlib.h>
       #include <sys/types.h>

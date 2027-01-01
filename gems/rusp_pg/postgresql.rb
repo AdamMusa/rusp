@@ -26,7 +26,7 @@ module Rusp
   # String per message or per cell. Anything else (an ErrorResponse, a
   # notice, a parameter status) stops the parser and is read in Ruby.
   module PGNative
-    ffi_source <<~'C'
+    ffi_source <<-'C'
       #include <stdint.h>
       #include <string.h>
       extern char *rusp_rr_bytes(intptr_t h, intptr_t len, int t);

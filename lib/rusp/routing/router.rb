@@ -185,7 +185,7 @@ module Rusp
   # one when the app reads it. A leaf whose route has segment constraints
   # (`id: /\d+/`) is left to Router#walk, which can call the regexps.
   module RouteNative
-    ffi_source <<~'C'
+    ffi_source <<-'C'
       #include <stdint.h>
       #include <stdlib.h>
       #include <string.h>

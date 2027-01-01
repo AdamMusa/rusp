@@ -30,7 +30,7 @@ $rusp_tls_built = true # (Rusp.run refuses RUSP_TLS_CERT in a binary without thi
 
 module Rusp
   module TLSServer
-    ffi_source <<~C
+    ffi_source <<-C
       #include <dlfcn.h>
       #include <stdlib.h>
       #include <string.h>

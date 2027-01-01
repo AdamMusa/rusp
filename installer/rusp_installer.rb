@@ -38,19 +38,28 @@
 require "digest"
 require "fileutils"
 require "json"
-require "net/http"
-require "rubygems/package"
 require "tmpdir"
-begin
-  require "openssl"
-rescue LoadError
-  nil # no TLS here: https downloads fail and --fix builds from source
-end
-require "uri"
-require "zlib"
 
 module RuspInstaller
   class Error < StandardError; end
+
+  # The libraries a download, an unpack or a signature check needs, loaded
+  # by those (net!): a command that only reads the gem's record (`rusp
+  # server` asks where the language server is) does not hold Net::HTTP,
+  # RubyGems' tar reader and OpenSSL in memory (~7 MB) for as long as it runs.
+  def self.net!
+    return if defined?(@net) && @net
+    require "net/http"
+    require "rubygems/package"
+    begin
+      require "openssl"
+    rescue LoadError
+      nil # no TLS here: https downloads fail and --fix builds from source
+    end
+    require "uri"
+    require "zlib"
+    @net = true
+  end
 
   PLATFORMS = %w[darwin-arm64 darwin-x86_64 linux-x86_64 linux-arm64 windows-x86_64].freeze
 
@@ -233,6 +242,7 @@ module RuspInstaller
   # Fetches an asset into dir and checks it against the gem's record.
   # Answers the file; raises Error saying what is wrong.
   def self.fetch(asset, from, dir, version, label = nil)
+    net!
     src = source(asset, from, version)
     out = File.join(dir, asset["name"])
     bar = Progress.new(label || asset["name"], asset["size"].to_i)
@@ -275,9 +285,12 @@ module RuspInstaller
   # An error worth another attempt (the network, not the file).
   class Transient < StandardError; end
 
-  TRANSIENT = [Errno::ECONNRESET, Errno::ECONNREFUSED, Errno::ECONNABORTED, Errno::ETIMEDOUT, Errno::EPIPE,
-               Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::EADDRNOTAVAIL, EOFError, Timeout::Error, Net::OpenTimeout, Net::ReadTimeout,
-               SocketError, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : EOFError)].freeze
+  def self.transient
+    net!
+    @transient ||= [Errno::ECONNRESET, Errno::ECONNREFUSED, Errno::ECONNABORTED, Errno::ETIMEDOUT, Errno::EPIPE,
+                    Errno::EHOSTUNREACH, Errno::ENETUNREACH, Errno::EADDRNOTAVAIL, EOFError, Timeout::Error, Net::OpenTimeout, Net::ReadTimeout,
+                    SocketError, (defined?(OpenSSL) ? OpenSSL::SSL::SSLError : EOFError)].freeze
+  end
 
   # download, up to ATTEMPTS times, each one resuming where the last stopped.
   def self.download_retrying(uri, out, bar)
@@ -285,7 +298,7 @@ module RuspInstaller
     attempt = 1
     begin
       download(uri, out, 0, bar)
-    rescue Transient, *TRANSIENT => e
+    rescue Transient, *transient => e
       raise Error, "#{uri}: #{e.message} (#{attempt} attempts)" if attempt >= ATTEMPTS
       attempt += 1
       bar.note("#{e.message}; retrying (#{attempt}/#{ATTEMPTS})...")
@@ -301,6 +314,7 @@ module RuspInstaller
   end
 
   def self.download(uri, out, hops, bar = Quiet.new)
+    net!
     raise Error, "#{uri}: too many redirects" if hops > 5
     local = uri.scheme == "http" && %w[127.0.0.1 localhost ::1 [::1]].include?(uri.host)
     raise Error, "refusing #{uri}: not https" unless uri.scheme == "https" || local
@@ -348,6 +362,7 @@ module RuspInstaller
   # Unpacks a .tar.gz into dest (which must not exist), through a scratch
   # directory renamed into place. Entries and links must stay inside.
   def self.install(archive, dest)
+    net!
     parent = File.dirname(dest)
     FileUtils.mkdir_p(parent, mode: 0o700)
     tmp = "#{dest}.tmp-#{Process.pid}"
@@ -445,6 +460,7 @@ module RuspInstaller
 
   # A small file over https:// or file:// (at most 1 MB).
   def self.read_url(url)
+    net!
     case url
     when %r{\Afile://}
       path = URI(url).path
@@ -465,6 +481,7 @@ module RuspInstaller
   end
 
   def self.signed?(data, sig_b64, keys)
+    net!
     return false unless defined?(OpenSSL)
     sig = sig_b64.to_s.unpack1("m") # base64 (the base64 library is not a default gem any more)
     keys.any? do |pem|
