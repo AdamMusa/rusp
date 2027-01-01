@@ -15,7 +15,8 @@ mount Rusp::Admin => "/admin"
 `admin.rb` (with `access.rb`, `controller.rb`, `views.rb`) is the panel;
 `audit_migration.rb` is what the db: tasks load; `cli.rb` is its
 build-time half (reads `app/admin`, writes `build/admin.rb`) and `rusp
-generate admin`. It depends on rusp_auth for the permissions it enforces.
+generate admin`. The permissions it enforces (`Rusp::Authorization`) are
+Rusp's core, so it works with any authentication: rusp_auth, or the app's own.
 Docs: docs/admin.md, docs/modules.md#admin.
 
 ## Remove it

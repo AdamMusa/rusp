@@ -75,6 +75,7 @@ module Rusp
       CONFIG.path = p
       return if ENV["RUSP_ADMIN"] == "0"
       MOUNTED[0] = 1
+      Rusp::OWN_LOGIN_TOOLS << "rusp_admin" unless Rusp::OWN_LOGIN_TOOLS.include?("rusp_admin") # (no authenticate block around it)
       r.cable "#{p}/cable" # the panel's live view (Rusp::ToolLive)
       ToolShell.register("Admin", "shield", p)
       r.get p + "/login", to: "rusp_admin#login"

@@ -1,9 +1,9 @@
-# rusp_auth: authentication for Rusp apps: rusp generate authentication, two-factor sign-in, OAuth, permissions and groups.
+# rusp_auth: authentication for Rusp apps: rusp generate authentication, two-factor sign-in and OAuth.
 # One of Rusp's tools, a first-party gem versioned with rusp (docs/modules.md):
 # `rusp new` puts `gem "rusp_auth"` in the Gemfile. It has no `file` lines: `rusp build`
 # (cli/modules.rb) loads it, the library files (totp.rb, oauth.rb, authorization.rb) are compiled in when the app's code uses
 # them, authorization.rb also with the admin; cli.rb is the generator.
 # Without the gem, nothing of it is compiled in.
 name auth
-summary authentication for Rusp apps: rusp generate authentication, two-factor sign-in, OAuth, permissions and groups
+summary authentication for Rusp apps: rusp generate authentication, two-factor sign-in and OAuth
 database no

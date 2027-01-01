@@ -73,8 +73,8 @@ end
 
 | Gem | What it holds | Mounted |
 |---|---|---|
-| `rusp_auth` | `rusp generate authentication` and `generate oauth`, `Rusp::TOTP`, `Rusp::OAuth`, `Rusp::Authorization` | (code in your app) |
-| `rusp_admin` | the admin panel, its build-time half and `rusp generate admin` (depends on rusp_auth) | `mount Rusp::Admin` |
+| `rusp_auth` | `rusp generate authentication` and `generate oauth`, `Rusp::TOTP`, `Rusp::OAuth` | (code in your app) |
+| `rusp_admin` | the admin panel, its build-time half and `rusp generate admin` | `mount Rusp::Admin` |
 | `rusp_dashboard` | the dashboard | `mount Rusp::Dashboard` |
 | `rusp_jobs` | the job monitor | `mount Rusp::Jobs` |
 | `rusp_mail` | the development mailbox (in the development group) | `mount Rusp::Mailbox` |
@@ -82,8 +82,8 @@ end
 What Rails has in its core stays in Rusp's: the job API (`Rusp::Job`,
 `ActiveJob::Base`, queues, retries, recurring jobs), sending and receiving
 mail (`Rusp::Mailer`, Action Mailbox), `has_secure_password`, API tokens,
-`Rusp::Policy`, the telemetry the dashboard reads, and the `mount` routing
-itself. The gems live in Rusp's `gems/` and are released with every Rusp
+`Rusp::Policy` and `Rusp::Authorization` (permissions and groups), the
+telemetry the dashboard reads, and the `mount` routing itself. The gems live in Rusp's `gems/` and are released with every Rusp
 version; the rusp gem carries a copy of each, so `rusp new` and the
 generators work before `bundle install`.
 
@@ -103,9 +103,16 @@ A tool is compiled in when a line mounts it and the Gemfile names its gem.
 A mount line whose gem the Gemfile lacks stops the build, with the line to
 add (`rusp gems:check --fix` adds it; `rusp check` reports it), as a
 `config/database.yml` adapter without its gem does; so does code of the
-app that uses `Rusp::TOTP`, `Rusp::OAuth` or `Rusp::Authorization` without
-rusp_auth (or rusp_admin, which depends on it). An app without a Gemfile
-(one from before gems) is not asked.
+app that uses `Rusp::TOTP` or `Rusp::OAuth` without rusp_auth. An app
+without a Gemfile (one from before gems) is not asked.
+
+No tool gem uses another's code, and the core names none of them: each
+plugs in where a Rails gem would (a mount line in `config/routes.rb`, the
+routes' `authenticate` blocks, `current_user`, the job API's events), so
+removing one leaves its mount point free for another gem mounted at the
+same path (see **Replace** below). The permissions and groups the admin
+enforces (`Rusp::Authorization`) are core, beside the policies, so the admin
+works with any authentication.
 
 ## For every tool
 

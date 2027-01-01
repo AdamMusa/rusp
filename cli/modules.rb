@@ -9,7 +9,9 @@
 # Each of Rusp's tools is a first-party gem, versioned with Rusp, that
 # `rusp new` puts in the Gemfile: its library, its build-time code and its
 # generators live in gems/rusp_<tool>/ (rusp_auth holds the authentication
-# generator, two-factor sign-in, OAuth and the permissions the admin reads).
+# generator, two-factor sign-in and OAuth). No tool gem uses another's code:
+# the permissions the admin enforces (Rusp::Authorization) are core, beside
+# the policies, so each gem can be swapped for another on its own.
 # `rusp build` reads the mount lines as text. A tool is compiled in only
 # when a line mounts it and the Gemfile names its gem (the mailbox only in
 # development builds), so an app that deletes the line (and the gem)
@@ -96,9 +98,8 @@ module RuspCLI
 
   # The tool gems the app needs and its Gemfile does not name: [gem, why]
   # (rusp check and rusp gems:check report them; --fix adds the lines). A
-  # mount line needs its tool's gem; the app's own use of Rusp::TOTP,
-  # Rusp::OAuth or Rusp::Authorization needs rusp_auth (or rusp_admin,
-  # which depends on it). An app without a Gemfile is not asked.
+  # mount line needs its tool's gem; the app's own use of Rusp::TOTP or
+  # Rusp::OAuth needs rusp_auth. An app without a Gemfile is not asked.
   #: () -> Array[Array[String]]
   def self.tool_gems_missing
     out = [[""]].first(0)
@@ -108,7 +109,7 @@ module RuspCLI
       g = tool_gem(mount_tool(l[0].to_s))
       out << [g, "config/routes.rb:#{l[2]} mounts #{l[0]}"] unless g.empty? || names.include?(g) || out.any? { |o| o[0] == g }
     end
-    unless names.include?("rusp_auth") || names.include?("rusp_admin")
+    unless names.include?("rusp_auth")
       what = auth_gem_uses
       out << ["rusp_auth", "the app uses #{what}"] unless what.empty?
     end
@@ -121,17 +122,16 @@ module RuspCLI
     used = services_used
     return "Rusp::TOTP" if used.include?("totp")
     return "Rusp::OAuth" if used.include?("oauth")
-    return "Rusp::Authorization" if authorization_used?([""].first(0))
     ""
   end
 
   # A library of rusp_auth that the app's own code uses (what): the Gemfile
-  # must name rusp_auth, or rusp_admin, which depends on it.
+  # must name rusp_auth.
   #: (String, String) -> String
   def self.auth_gem_file(f, what)
     if File.exist?("Gemfile") && !$rusp_cli_tool_gems_ok.include?("rusp_auth")
       names = gems_gemfile_names(Dir.pwd)
-      unless names.include?("rusp_auth") || names.include?("rusp_admin")
+      unless names.include?("rusp_auth")
         die("the app uses #{what}, but the Gemfile has no gem \"rusp_auth\": add it (rusp gems:check --fix adds it)")
       end
       $rusp_cli_tool_gems_ok << "rusp_auth"
@@ -269,8 +269,7 @@ module RuspCLI
     # (Router#authenticate, for a build that compiles none of the tools a block wraps)
     m << "require_relative #{File.join(lib, "rusp/routing/mounts").dump}\n" if routes_authenticate?
     if auth
-      f = tools.include?("admin") ? tool_gem_file("rusp_auth", "authorization") : auth_gem_file("authorization", "Rusp::Authorization")
-      m << "require_relative #{f.dump}\n"
+      m << "require_relative #{File.join(lib, "rusp/controller/authorization").dump}\n" # permissions and groups (with the admin, or named by the app)
     end
     m << tool_gem_require("rusp_jobs", "monitor") if tools.include?("jobs")
     m << tool_gem_require("rusp_mail", "inbox") if tools.include?("mailbox")

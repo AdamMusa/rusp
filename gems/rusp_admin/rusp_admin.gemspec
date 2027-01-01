@@ -16,5 +16,4 @@ Gem::Specification.new do |spec|
   spec.files = Dir["integration.rusp", "README.md", "*.rb"]
   spec.require_paths = ["."]
   spec.add_dependency "rusp", "= #{rusp_version}"
-  spec.add_dependency "rusp_auth", "= #{rusp_version}" # the permissions the admin enforces (Rusp::Authorization)
 end

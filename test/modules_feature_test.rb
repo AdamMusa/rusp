@@ -920,7 +920,7 @@ class ModulesNewOptionsTest < Minitest::Test
     refute_includes File.read(File.join(app, "build/main.rb")), "rusp_jobs/monitor"
   end
 
-  MODULE_FILES = %w[gems/rusp_admin/ gems/rusp_auth/ gems/rusp_jobs/ gems/rusp_mail/ gems/rusp_dashboard/
+  MODULE_FILES = %w[gems/rusp_admin/ gems/rusp_auth/ gems/rusp_jobs/ gems/rusp_mail/ gems/rusp_dashboard/ lib/rusp/controller/authorization.rb
                     lib/rusp/routing/mounts.rb lib/rusp/server/peer.rb lib/rusp/support/tool_settings.rb
                     lib/rusp/telemetry/os_data.rb].freeze
 

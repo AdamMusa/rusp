@@ -60,6 +60,11 @@ module Rusp
     end
   end
 
+  # The controllers of mounted tools that have their own login (the admin's
+  # rusp_mount adds its controller): an authenticate block may not wrap them.
+  OWN_LOGIN_TOOLS = [""]
+  OWN_LOGIN_TOOLS.clear
+
   # The authenticate blocks the routes are inside while they are drawn.
   TOOL_AUTH_SCOPE = [ToolAuth.new("", nil)]
   TOOL_AUTH_SCOPE.clear
@@ -88,8 +93,8 @@ module Rusp
       while i < n
         rt = @routes[i]
         cp = rt.controller_path
-        if cp == "rusp_admin"
-          raise ArgumentError, "authenticate ... do: the admin has its own login (app/controllers/admin/application_controller.rb); mount it outside the block"
+        if OWN_LOGIN_TOOLS.include?(cp)
+          raise ArgumentError, "authenticate ... do: #{rt.verb} #{rt.pattern} belongs to a tool with its own login; mount it outside the block"
         end
         unless cp.start_with?("rusp_")
           raise ArgumentError, "authenticate ... do: #{rt.verb} #{rt.pattern} is not a mounted tool; guard your own routes in their controller (before_action)"
