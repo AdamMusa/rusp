@@ -381,7 +381,7 @@ class DevLoopTest < Minitest::Test
       ["mailer", "app/mailers/authentication_mailer.rb", nil, "  def devloop_mailer_probe\n    Blog.fnd_mailer(1)\n  end\n", "fnd_mailer"],
       ["concern", "app/controllers/concerns/authentication.rb", "module Authentication\n", "  def devloop_concern_probe\n    Blog.fnd_concern(1)\n  end\n", "fnd_concern"],
       ["helper", "app/helpers/devloop_probe_helper.rb", :new, "module DevloopProbeHelper\n  def devloop_helper_probe\n    Blog.fnd_helper(1)\n  end\nend\n", "fnd_helper"],
-      ["job", "app/jobs/devloop_probe_job.rb", :new, "class DevloopProbeJob < ApplicationJob\n  def perform\n    Blog.fnd_job(1)\n  end\nend\n", "fnd_job"],
+      ["job", "app/jobs/devloop_probe_job.rb", :new, "class DevloopProbeJob < Rusp::Job\n  def perform\n    Blog.fnd_job(1)\n  end\nend\n", "fnd_job"],
       ["initializer", "config/initializers/devloop_probe.rb", :new, "DEVLOOP_PROBE = 1\nBlog.fnd_init(1) if false\n", "fnd_init"]
     ]
     cases.each do |kind, rel, anchor, code, name|
