@@ -54,6 +54,7 @@ test/fixtures/rails_app/**/*  /.*/  -- the app rusp convert's test converts, com
 test/credentials_feature_test.rb  /.*/  -- the interoperability test: names the library that wrote its fixtures and that it round-trips files with
 # ---- the framework API third-party gems depend on, provided by Rusp (lib/rusp/provided, cli/gems.rb GEMS_RUSP_PROVIDED)
 lib/rusp/provided/**/*  /.*/  -- the API those gems call, by its names (Rails::Railtie, ActiveSupport.on_load, ...): it cannot be described without them
+lib/rusp/support/as_notifications.rb  /.*/  -- the ActiveSupport::Notifications API gems and an app's code call (moved out of lib/rusp/provided/active_support.rb so an app can have it alone), by its names and its events
 cli/gems.rb  /\b(rails|railties|activesupport|actionpack|actionview|activemodel|activerecord|activejob|actionmailer|actioncable|activestorage|actiontext|actionmailbox)\b|\bRails::(Railtie|Engine)\b|\bRails\.rusp_boot\b|`require "rails"`/  -- the gem names and API Rusp provides for gems that depend on them
 test/gems_feature_test.rb  /.*/  -- the gems test's fixtures and expectations name the provided gems and their API
 test/fixtures/gems/**/*  /.*/  -- fixture gems written against that API

@@ -197,7 +197,7 @@ module Rusp
       end
     end
 
-    # A statement SQLite refused, as Rails reports it: an unknown column or a
+    # A statement SQLite refused, reported with what it needs to be fixed: an unknown column or a
     # syntax error as "SQLite3::SQLException: no such column: posts.nope:",
     # the statement with its values and a caret under where SQLite stopped;
     # a constraint as "SQLite3::ConstraintException: NOT NULL constraint
@@ -3901,8 +3901,8 @@ module Rusp
       end
       write_attribute("lock_version", 0) if info.lock && read_attribute("lock_version").nil?
       gen = info.generated
-      # every column (each holds its value or its default), as Rails writes
-      # an INSERT; one whose default is an expression only when assigned
+      # every column (each holds its value or its default): one statement
+      # per model, whatever was set; one whose default is an expression only when assigned
       names = info.columns.select { |c| c != "id" && !gen.include?(c) && (attribute_changed?(c) || !info.expr_default?(c)) }
       names << "id" if attribute_changed?("id") && !read_attribute("id").nil?
       # One statement: the row comes back from the INSERT (RETURNING) with

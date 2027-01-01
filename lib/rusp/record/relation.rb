@@ -684,8 +684,8 @@ module Rusp
     end
 
     # The associations to load in the records' own query (eager_load's,
-    # and an includes' whose table a where or references() names), one per
-    # name, as Rails decides between its two strategies.
+    # and an includes' whose table a where or references() names: its
+    # conditions need the table joined), one per name.
     def eager_heads
       heads = Record.association_list
       return heads if @includes.empty?

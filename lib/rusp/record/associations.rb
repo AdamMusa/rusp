@@ -1770,8 +1770,8 @@ module Rusp
     end
 
     # eager_load: the records and the named associations (belongs_to,
-    # has_one, has_many) in one LEFT OUTER JOIN query, each column named as
-    # Rails names it ("posts"."id" AS t0_r0, "comments"."id" AS t1_r0); a
+    # has_one, has_many) in one LEFT OUTER JOIN query, each column named by
+    # its table and position ("posts"."id" AS t0_r0, "comments"."id" AS t1_r0); a
     # has_many's rows come back once per child and fold into one record per
     # id. The paths below a joined association are preloaded after.
     #: (Rusp::Relation, Array[Rusp::Association]) -> Array[Rusp::Record]

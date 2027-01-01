@@ -569,8 +569,8 @@ module Rusp
       return nil if sql.match?(INTERNAL)
       name = "#{RequestLog.sql_name(sql, model)} (#{ms1(d)}ms)"
       name = "CACHE " + name if cached
-      # (SQLite's statements with their values written in, as its Rails
-      # driver logs them; a server database's with the binds after them)
+      # (SQLite's statements with their values written in; a server
+      # database's with the binds after them)
       inl = RequestLog.sql_inline?
       text = (inl ? RequestLog.inline_sql(sql, binds) : sql).gsub(/\s+/, " ").strip
       b = inl ? "" : RequestLog.binds_text(sql, binds)
@@ -693,8 +693,8 @@ module Rusp
       "[#{parts.join(", ")}]"
     end
 
-    # The statement with its values in place of the ?s, as Rails' SQLite
-    # driver logs it: 'text' (quotes doubled), 12, 2.5, TRUE, FALSE, NULL;
+    # The statement with its values in place of the ?s, as SQLite's
+    # statements are logged: 'text' (quotes doubled), 12, 2.5, TRUE, FALSE, NULL;
     # a filtered column's value is '[FILTERED]'.
     #: (String, Array[untyped]) -> String
     def self.inline_sql(sql, binds)
@@ -1039,8 +1039,8 @@ module Rusp
       nil
     end
 
-    # Are statements logged with their values written in (SQLite, as its
-    # Rails driver does)? The database layer redefines this.
+    # Are statements logged with their values written in (SQLite)? The
+    # database layer redefines this.
     #: () -> bool
     def self.sql_inline?
       false
