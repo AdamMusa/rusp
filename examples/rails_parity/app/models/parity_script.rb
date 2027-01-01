@@ -3,8 +3,7 @@
 # db:seed`): each case prints its label, its result's inspect (or the
 # error's class and message) and the SQL it ran. test/rails_parity_test.rb
 # compares the output with Rails' (test/fixtures/rails_parity/rails.txt).
-# ParitySql (app/models/parity_sql.rb) collects the SQL: Rails' copy
-# subscribes to ActiveSupport::Notifications (test/fixtures/rails_parity).
+# ParitySql (app/models/parity_sql.rb) collects the SQL.
 module ParityScript
   SQL = []
 
@@ -40,6 +39,11 @@ module ParityScript
     writes(ann)
     associations
     errors
+    more_queries(ann)
+    transactions(ann)
+    times(ann)
+    schema(ann)
+    notifications
   end
 
   def self.finders
@@ -199,5 +203,109 @@ module ParityScript
     show("unknown attribute") { Post.new(nope: 1).inspect }
     show("unknown column") { Post.where(nope: 1).to_a.inspect }
     show("find nil") { Post.find(nil).inspect }
+  end
+
+  def self.more_queries(ann)
+    show("where.not two keys") { Post.where.not(published: true, views: 0).order(:id).pluck(:title).inspect }
+    show("where exclusive range") { Post.where(views: 5...20).order(:id).pluck(:title).inspect }
+    show("where endless range") { Post.where(views: 12..).order(:id).pluck(:title).inspect }
+    show("where one-element array") { Post.where(id: [1]).pluck(:title).inspect }
+    show("where array with nil") { Post.where(body: ["First", nil]).order(:id).pluck(:title).inspect }
+    show("or of two conditions") { Post.where(author_id: 1, published: true).or(Post.where(views: 0)).order(:id).pluck(:title).inspect }
+    show("includes with references") { Post.includes(:author).where(authors: { name: "Ann" }).order(:id).map { |p| p.author.name }.inspect }
+    show("preload has_many") { Post.preload(:comments).order(:id).map { |p| p.comments.size }.inspect }
+    show("count with limit") { Post.limit(2).count.inspect }
+    show("exists? with string") { Post.where("views > ?", 100).exists?.inspect }
+    show("sum grouped") { Post.group(:author_id).sum(:views).inspect }
+    show("average grouped") { Post.group(:author_id).average(:views).inspect }
+    show("update_all hash") { Post.where(id: 3).update_all(published: true).inspect }
+    show("touch") { Post.find(1).touch.inspect }
+    show("increment!") { Post.find(1).increment!(:views).views.inspect }
+    show("reload") { Post.find(1).reload.title.inspect }
+    show("new attributes") { Post.new(author: ann).attributes.keys.inspect }
+  end
+
+  def self.transactions(ann)
+    show("nested transaction") do
+      Post.transaction do
+        Post.transaction { raise ActiveRecord::Rollback }
+        Post.count.inspect
+      end
+    end
+    show("requires_new") do
+      Post.transaction do
+        Post.transaction(requires_new: true) do
+          Post.create!(author: ann, title: "Sp")
+          raise ActiveRecord::Rollback
+        end
+        Post.where(title: "Sp").count.inspect
+      end
+    end
+    show("transaction raises") do
+      begin
+        Post.transaction do
+          Post.create!(author: ann, title: "Raised")
+          raise "boom"
+        end
+      rescue RuntimeError => e
+        e.message
+      end
+      Post.where(title: "Raised").count.inspect
+    end
+  end
+
+  def self.times(ann)
+    t = Post.create!(author: ann, title: "Timed", created_at: Time.utc(2026, 1, 2, 3, 4, 5, 678901))
+    show("time class") { Post.find(t.id).created_at.class.name.inspect }
+    show("time zone") { Post.find(t.id).created_at.zone.inspect }
+    show("Time.zone") { Time.zone.name.inspect }
+    show("time inspect") { Post.find(t.id).created_at.inspect }
+    show("time to_s") { Post.find(t.id).created_at.to_s.inspect }
+    show("time iso8601") { Post.find(t.id).created_at.iso8601.inspect }
+    show("time iso8601(3)") { Post.find(t.id).created_at.iso8601(3).inspect }
+    show("time as_json") { Post.find(t.id).created_at.as_json.inspect }
+    show("record as_json time") { Post.find(t.id).as_json(only: [:id, :created_at]).inspect }
+    show("time parts") do
+      c = Post.find(t.id).created_at
+      [c.year, c.month, c.day, c.hour, c.min, c.sec, c.usec, c.wday, c.yday].inspect
+    end
+    show("time strftime") { Post.find(t.id).created_at.strftime("%Y-%m-%d %H:%M:%S.%6N %Z").inspect }
+    show("time to_i") { Post.find(t.id).created_at.to_i.inspect }
+    show("time plus") { (Post.find(t.id).created_at + 3600).inspect }
+    show("time difference") do
+      c = Post.find(t.id).created_at
+      ((c + 90) - c).inspect
+    end
+    show("time compare") do
+      c = Post.find(t.id).created_at
+      [c < c + 1, c == Post.find(t.id).created_at, c > Time.utc(2025, 1, 1)].inspect
+    end
+    show("time utc") { Post.find(t.id).created_at.utc.inspect }
+    show("time in_time_zone") { Post.find(t.id).created_at.in_time_zone("Eastern Time (US & Canada)").inspect }
+    show("time in_time_zone to_s") { Post.find(t.id).created_at.in_time_zone("Tokyo").to_s.inspect }
+    show("where time range") do
+      c = Post.find(t.id).created_at
+      Post.where(created_at: c..(c + 1)).count.inspect
+    end
+    show("time assign string") { Post.new(created_at: "2026-03-04 05:06:07").created_at.inspect }
+  end
+
+  def self.schema(ann)
+    show("foreign key restricts") do
+      a = Author.create!(name: "Fk")
+      a.posts.create!(title: "Child")
+      Author.where(id: a.id).delete_all.inspect
+    end
+    show("timestamps not null") { Post.insert_all([{ author_id: ann.id, title: "Raw" }], record_timestamps: false).inspect }
+  end
+
+  def self.notifications
+    show("instrument") do
+      got = []
+      sub = ActiveSupport::Notifications.subscribe("parity.check") { |_n, _s, _f, _id, payload| got << payload[:n] }
+      r = ActiveSupport::Notifications.instrument("parity.check", n: 7) { 42 }
+      ActiveSupport::Notifications.unsubscribe(sub)
+      [r, got].inspect
+    end
   end
 end

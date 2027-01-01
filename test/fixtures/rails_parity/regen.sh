@@ -21,10 +21,7 @@ rm -rf db/migrate storage/development.sqlite3*
 mkdir -p db/migrate
 cp "$APP"/db/migrate/*.rb db/migrate/
 cp "$APP"/db/seeds.rb db/seeds.rb
-for f in "$APP"/app/models/*.rb; do
-  case "$(basename "$f")" in parity_sql.rb) ;; *) cp "$f" app/models/ ;; esac
-done
-cp "$ROOT/test/fixtures/rails_parity/parity_sql.rb" app/models/parity_sql.rb
+cp "$APP"/app/models/*.rb app/models/
 bin/rails db:migrate > /dev/null
 bin/rails db:seed > "$ROOT/test/fixtures/rails_parity/rails.txt"
 echo "wrote test/fixtures/rails_parity/rails.txt (Rails $(bin/rails -v | cut -d' ' -f2))"

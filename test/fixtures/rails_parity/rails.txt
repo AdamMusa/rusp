@@ -67,7 +67,7 @@ SQL: SELECT "posts".* FROM "posts" WHERE "posts"."title" = 'Rails' LIMIT 1
 => "Cy"
 SQL: SELECT "authors".* FROM "authors" WHERE "authors"."name" = 'Cy' LIMIT 1 /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: INSERT INTO "authors" ("name", "created_at", "updated_at") VALUES ('Cy', '2026-12-29 22:53:10.329542', '2026-12-29 22:53:10.329542') RETURNING "id" /*application='RailsAr'*/
+SQL: INSERT INTO "authors" ("name", "created_at", "updated_at") VALUES ('Cy', '2026-12-31 05:40:48.030513', '2026-12-31 05:40:48.030513') RETURNING "id" /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 ## order
 => ["Draft", "Hello", "Ruby", "Rails"]
@@ -236,7 +236,7 @@ SQL: SELECT "posts".* FROM "posts" WHERE "posts"."author_id" = 2 /* loading for 
 => true
 SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 3 LIMIT 1 /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: UPDATE "posts" SET "views" = 1, "updated_at" = '2026-12-29 22:53:10.417319' WHERE "posts"."id" = 3 /*application='RailsAr'*/
+SQL: UPDATE "posts" SET "views" = 1, "updated_at" = '2026-12-31 05:40:48.094065' WHERE "posts"."id" = 3 /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 ## update invalid
 => false
@@ -253,7 +253,7 @@ SQL: DELETE FROM "comments" WHERE "comments"."approved" = FALSE /*application='R
 ## destroy
 => true
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (1, 'Gone', NULL, FALSE, 0, '2026-12-29 22:53:10.426937', '2026-12-29 22:53:10.426937') RETURNING "id" /*application='RailsAr'*/
+SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (1, 'Gone', NULL, FALSE, 0, '2026-12-31 05:40:48.096896', '2026-12-31 05:40:48.096896') RETURNING "id" /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
 SQL: SELECT "comments".* FROM "comments" WHERE "comments"."post_id" = 5 /*application='RailsAr'*/
@@ -266,7 +266,7 @@ SQL: SELECT "posts".* FROM "posts" WHERE "posts"."title" = 'Nothing' /*applicati
 => 4
 SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 4 LIMIT 1 /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (4, 'Hi', FALSE, '2026-12-29 22:53:10.434929', '2026-12-29 22:53:10.434929') RETURNING "id" /*application='RailsAr'*/
+SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (4, 'Hi', FALSE, '2026-12-31 05:40:48.100178', '2026-12-31 05:40:48.100178') RETURNING "id" /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 ## build
 => [true, 4]
@@ -275,7 +275,7 @@ SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 4 LIMIT 1 /*application=
 => 1
 SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 3 LIMIT 1 /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (3, 'Pushed', FALSE, '2026-12-29 22:53:10.439063', '2026-12-29 22:53:10.439063') RETURNING "id" /*application='RailsAr'*/
+SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (3, 'Pushed', FALSE, '2026-12-31 05:40:48.102828', '2026-12-31 05:40:48.102828') RETURNING "id" /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 SQL: SELECT COUNT(*) FROM "comments" WHERE "comments"."post_id" = 3 /*application='RailsAr'*/
 ## association count
@@ -291,13 +291,13 @@ SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1
 ## dependent destroy
 => [0, 0]
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: INSERT INTO "authors" ("name", "created_at", "updated_at") VALUES ('Dee', '2026-12-29 22:53:10.452261', '2026-12-29 22:53:10.452261') RETURNING "id" /*application='RailsAr'*/
+SQL: INSERT INTO "authors" ("name", "created_at", "updated_at") VALUES ('Dee', '2026-12-31 05:40:48.121214', '2026-12-31 05:40:48.121214') RETURNING "id" /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (4, 'Temp', NULL, FALSE, 0, '2026-12-29 22:53:10.454699', '2026-12-29 22:53:10.454699') RETURNING "id" /*application='RailsAr'*/
+SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (4, 'Temp', NULL, FALSE, 0, '2026-12-31 05:40:48.122616', '2026-12-31 05:40:48.122616') RETURNING "id" /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
-SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (6, 'x', FALSE, '2026-12-29 22:53:10.459335', '2026-12-29 22:53:10.459335') RETURNING "id" /*application='RailsAr'*/
+SQL: INSERT INTO "comments" ("post_id", "body", "approved", "created_at", "updated_at") VALUES (6, 'x', FALSE, '2026-12-31 05:40:48.124153', '2026-12-31 05:40:48.124153') RETURNING "id" /*application='RailsAr'*/
 SQL: COMMIT TRANSACTION /*application='RailsAr'*/
 SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
 SQL: SELECT "posts".* FROM "posts" WHERE "posts"."author_id" = 4 /*application='RailsAr'*/
@@ -322,3 +322,152 @@ SELECT "posts".* FROM "posts" WHERE "posts"."nope" = 1 /*application='RailsAr'*/
 SQL: SELECT "posts".* FROM "posts" WHERE "posts"."nope" = 1 /*application='RailsAr'*/
 ## find nil
 => ActiveRecord::RecordNotFound: Couldn't find Post without an ID
+## where.not two keys
+=> ["Hello", "Rails", "Draft", "Ruby"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE NOT ("posts"."published" = TRUE AND "posts"."views" = 0) ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## where exclusive range
+=> ["Hello"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."views" >= 5 AND "posts"."views" < 20 ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## where endless range
+=> ["Rails"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."views" >= 12 ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## where one-element array
+=> ["Hello"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE "posts"."id" = 1 /*application='RailsAr'*/
+## where array with nil
+=> ["Hello", "Draft"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE ("posts"."body" = 'First' OR "posts"."body" IS NULL) ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## or of two conditions
+=> ["Hello", "Rails"]
+SQL: SELECT "posts"."title" FROM "posts" WHERE ("posts"."author_id" = 1 AND "posts"."published" = TRUE OR "posts"."views" = 0) ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## includes with references
+=> ["Ann", "Ann"]
+SQL: SELECT "posts"."id" AS t0_r0, "posts"."author_id" AS t0_r1, "posts"."title" AS t0_r2, "posts"."body" AS t0_r3, "posts"."published" AS t0_r4, "posts"."views" AS t0_r5, "posts"."created_at" AS t0_r6, "posts"."updated_at" AS t0_r7, "authors"."id" AS t1_r0, "authors"."name" AS t1_r1, "authors"."created_at" AS t1_r2, "authors"."updated_at" AS t1_r3 FROM "posts" LEFT OUTER JOIN "authors" ON "authors"."id" = "posts"."author_id" WHERE "authors"."name" = 'Ann' ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+## preload has_many
+=> [1, 1, 1, 1]
+SQL: SELECT "posts".* FROM "posts" ORDER BY "posts"."id" ASC /*application='RailsAr'*/
+SQL: SELECT "comments".* FROM "comments" WHERE "comments"."post_id" IN (1, 2, 3, 4) /*application='RailsAr'*/
+## count with limit
+=> 2
+SQL: SELECT COUNT(*) FROM (SELECT 1 AS one FROM "posts" LIMIT 2) AS subquery_for_count /*application='RailsAr'*/
+## exists? with string
+=> false
+SQL: SELECT 1 AS one FROM "posts" WHERE (views > 100) LIMIT 1 /*application='RailsAr'*/
+## sum grouped
+=> {1 => 25, 2 => 4}
+SQL: SELECT SUM("posts"."views") AS "sum_views", "posts"."author_id" AS "posts_author_id" FROM "posts" GROUP BY "posts"."author_id" /*application='RailsAr'*/
+## average grouped
+=> {1 => 0.125e2, 2 => 0.2e1}
+SQL: SELECT AVG("posts"."views") AS "average_views", "posts"."author_id" AS "posts_author_id" FROM "posts" GROUP BY "posts"."author_id" /*application='RailsAr'*/
+## update_all hash
+=> 1
+SQL: UPDATE "posts" SET "published" = TRUE WHERE "posts"."id" = 3 /*application='RailsAr'*/
+## touch
+=> true
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: UPDATE "posts" SET "updated_at" = '2026-12-31 05:40:48.134933' WHERE "posts"."id" = 1 /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+## increment!
+=> 6
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+SQL: UPDATE "posts" SET "views" = COALESCE("posts"."views", 0) + 1 WHERE "posts"."id" = 1 /*application='RailsAr'*/
+## reload
+=> "Hello"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 1 LIMIT 1 /*application='RailsAr'*/
+## new attributes
+=> ["id", "author_id", "title", "body", "published", "views", "created_at", "updated_at"]
+## nested transaction
+=> 4
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: SELECT COUNT(*) FROM "posts" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+## requires_new
+=> 0
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (1, 'Sp', NULL, FALSE, 0, '2026-12-31 05:40:48.137943', '2026-12-31 05:40:48.137943') RETURNING "id" /*application='RailsAr'*/
+SQL: ROLLBACK TRANSACTION /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: SELECT COUNT(*) FROM "posts" WHERE "posts"."title" = 'Sp' /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+## transaction raises
+=> 0
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (1, 'Raised', NULL, FALSE, 0, '2026-12-31 05:40:48.141229', '2026-12-31 05:40:48.141229') RETURNING "id" /*application='RailsAr'*/
+SQL: ROLLBACK TRANSACTION /*application='RailsAr'*/
+SQL: SELECT COUNT(*) FROM "posts" WHERE "posts"."title" = 'Raised' /*application='RailsAr'*/
+## time class
+=> "ActiveSupport::TimeWithZone"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1 /*application='RailsAr'*/
+## time zone
+=> "UTC"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## Time.zone
+=> "UTC"
+## time inspect
+=> 2026-01-02 03:04:05.678901000 UTC +00:00
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time to_s
+=> "2026-01-02 03:04:05 UTC"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time iso8601
+=> "2026-01-02T03:04:05Z"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time iso8601(3)
+=> "2026-01-02T03:04:05.678Z"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time as_json
+=> "2026-01-02T03:04:05.678Z"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## record as_json time
+=> {"id" => 7, "created_at" => "2026-01-02T03:04:05.678Z"}
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time parts
+=> [2026, 1, 2, 3, 4, 5, 678901, 5, 2]
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time strftime
+=> "2026-01-02 03:04:05.678901 UTC"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time to_i
+=> 1767323045
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time plus
+=> 2026-01-02 04:04:05.678901000 UTC +00:00
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time difference
+=> 90.0
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time compare
+=> [true, true, true]
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time utc
+=> 2026-01-02 03:04:05.678901 UTC
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time in_time_zone
+=> 2026-01-01 22:04:05.678901000 EST -05:00
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## time in_time_zone to_s
+=> "2026-01-02 12:04:05 +0900"
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+## where time range
+=> 1
+SQL: SELECT "posts".* FROM "posts" WHERE "posts"."id" = 7 LIMIT 1
+SQL: SELECT COUNT(*) FROM "posts" WHERE "posts"."created_at" BETWEEN '2026-01-02 03:04:05.678901' AND '2026-01-02 03:04:06.678901' /*application='RailsAr'*/
+## time assign string
+=> 2026-03-04 05:06:07.000000000 UTC +00:00
+## foreign key restricts
+=> ActiveRecord::InvalidForeignKey: SQLite3::ConstraintException: FOREIGN KEY constraint failed
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "authors" ("name", "created_at", "updated_at") VALUES ('Fk', '2026-12-31 05:40:48.159887', '2026-12-31 05:40:48.159887') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: BEGIN immediate TRANSACTION /*application='RailsAr'*/
+SQL: INSERT INTO "posts" ("author_id", "title", "body", "published", "views", "created_at", "updated_at") VALUES (5, 'Child', NULL, FALSE, 0, '2026-12-31 05:40:48.162228', '2026-12-31 05:40:48.162228') RETURNING "id" /*application='RailsAr'*/
+SQL: COMMIT TRANSACTION /*application='RailsAr'*/
+SQL: DELETE FROM "authors" WHERE "authors"."id" = 5 /*application='RailsAr'*/
+## timestamps not null
+=> ActiveRecord::NotNullViolation: SQLite3::ConstraintException: NOT NULL constraint failed: posts.created_at
+SQL: INSERT INTO "posts" ("author_id","title") VALUES (1, 'Raw') ON CONFLICT  DO NOTHING RETURNING "id" /*application='RailsAr'*/
+## instrument
+=> [42, [7]]

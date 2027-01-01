@@ -1,7 +1,8 @@
 # Side by side with Rails 8.1: examples/rails_parity runs one script of
 # everyday ActiveRecord usage (app/models/parity_script.rb: finders,
 # chaining, scopes, calculations, Enumerable on a relation, inspect,
-# writes, associations, errors), compiled by Spinel and under `rusp
+# writes, associations, errors, transactions, times, schema defaults,
+# notifications), compiled by Spinel and under `rusp
 # db:seed`, and each case's result (its inspect, or the error's class and
 # message) and its number of SQL statements are compared with what a real
 # Rails 8.1 app printed for the same script, models, migrations and seeds
@@ -37,8 +38,9 @@ if ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
 end
 
 # { label => { res: [lines], sql: [statements] } } of the script's output
-# (Rails' query-log comments and timestamps taken out; transaction
-# statements counted apart: see KNOWN).
+# (Rails' query-log comments taken out; transaction statements counted
+# apart and not compared: a save that writes one row and nothing else is
+# its own statement in Rusp, without BEGIN/COMMIT).
 def parse(text)
   cases = {}
   cur = nil
@@ -78,14 +80,12 @@ FLUX = run_script(RUSP, "db:seed", "-e", "production", chdir: APP)
 class RailsParityTest < Minitest::Test
   # The cases where Rusp answers differently from Rails 8.1, on purpose or
   # for now, and why. A case here must still differ (a fix removes it).
-  KNOWN = {
-    "preload" => "Rusp's includes/preload/eager_load are one strategy: a belongs_to " \
-                 "comes in the main query (a LEFT OUTER JOIN), a has_many in a second one",
-    "eager_load" => "the same: a has_many is a second query, not a LEFT OUTER JOIN",
-    "average" => "average is a Float (9.25); Rails answers a BigDecimal (0.925e1)",
-    "unknown column" => "the message is SQLite's alone (Rails adds the SQL and a caret), " \
-                        "and a statement that fails to prepare is not in the SQL events"
-  }.freeze
+  TIMES = "a datetime column reads as a String in Rusp (\"2026-01-02 03:04:05\"), " \
+          "Rails' as an ActiveSupport::TimeWithZone, and Time.zone is not there yet"
+  KNOWN = ["time class", "time zone", "Time.zone", "time inspect", "time to_s", "time iso8601", "time iso8601(3)",
+           "time as_json", "record as_json time", "time parts", "time strftime", "time to_i", "time plus",
+           "time difference", "time compare", "time utc", "time in_time_zone", "time in_time_zone to_s",
+           "where time range", "time assign string"].to_h { |l| [l, TIMES] }.freeze
 
   def compare(rusp, label)
     rails = RAILS.fetch(label)
