@@ -10,6 +10,7 @@ module Rusp
     # names a file (which is deleted first), with every migration applied
     # and the job queue's table created.
     def self.prepare
+      return prepare_remote if DB.kind > 0
       path = ENV["RUSP_TEST_DATABASE"].to_s
       if path.empty?
         path = ":memory:"
@@ -26,13 +27,95 @@ module Rusp
     # reset), so each test starts from the fixtures alone. A transaction
     # per test is not used: SQLite does not nest BEGIN, and the app's own
     # `transaction` blocks must keep working inside a test.
+    # PostgreSQL and MySQL: config/database.yml's test database, emptied and
+    # migrated for this run (db:test:prepare). Only a database whose name
+    # says it is one for tests is emptied.
+    def self.prepare_remote
+      name = DB.config.database.to_s
+      unless name.include?("test")
+        raise Error, "rusp test empties its database first: config/database.yml's test database is #{name.inspect}, " \
+                     "whose name does not say it is for tests (name it like app_test)"
+      end
+      if DB.kind == 1
+        DB.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        DB.execute("CREATE SCHEMA public")
+      else
+        DB.execute("SET FOREIGN_KEY_CHECKS = 0")
+        DB.table_names.each { |t| DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(t)) }
+        DB.execute("SET FOREIGN_KEY_CHECKS = 1")
+      end
+      migrate_from_schema
+      Jobs.setup!
+    end
+
+    # As Rails builds a test database: db/schema.rb when the build compiled
+    # one (with Rusp's own tables; the migrations up to its version count as
+    # run), then the migrations after it (a schema's migrations need not run
+    # from an empty database, and in real apps often do not).
+    def self.migrate_from_schema
+      s = Schema::DEFINITIONS.last
+      unless s.nil?
+        referential_integrity(false)
+        begin
+          s.run
+        ensure
+          referential_integrity(true)
+        end
+        Rusp.ensure_schema_migrations
+        done = DB.execute("SELECT version FROM schema_migrations").map { |r| r["version"].to_s }
+        MIGRATIONS.each do |m|
+          next if m.version > s.version || done.include?(m.version.to_s) # (the compiled schema has Rusp's own tables too)
+          DB.execute("INSERT INTO schema_migrations (version) VALUES (?)", [m.version])
+        end
+      end
+      Rusp.migrate!
+    end
+
+    # Foreign keys off while the fixtures go in (a row may name one inserted later).
+    def self.referential_integrity(on)
+      case DB.kind
+      when 0 then DB.execute(on ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF")
+      when 1 then DB.execute(on ? "SET session_replication_role = DEFAULT" : "SET session_replication_role = replica")
+      else DB.execute(on ? "SET FOREIGN_KEY_CHECKS = 1" : "SET FOREIGN_KEY_CHECKS = 0")
+      end
+      nil
+    end
+
     def self.reset
+      return reset_remote if DB.kind > 0
       tables = DB.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations'")
       DB.execute("PRAGMA foreign_keys = OFF")
       tables.each { |r| DB.execute("DELETE FROM " + DB.quote_name(r["name"].to_s)) }
       has_seq = !DB.execute("SELECT name FROM sqlite_master WHERE name = 'sqlite_sequence'").empty?
       DB.execute("DELETE FROM sqlite_sequence") if has_seq
       DB.execute("PRAGMA foreign_keys = ON")
+      Rusp::DELIVERIES.clear
+    end
+
+    # PostgreSQL: each fixture table's id sequence past the ids the
+    # fixtures took (an insert by the app would otherwise reuse id 1).
+    def self.sync_ids(tables)
+      return nil unless DB.kind == 1
+      tables.each do |t|
+        next unless DB.columns(t).include?("id")
+        q = DB.quote_name(t)
+        DB.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE(MAX(id), 0) + 1, false) FROM " + q, [q])
+      end
+      nil
+    end
+
+    # Every table emptied, ids from 1 again (TRUNCATE ... RESTART IDENTITY).
+    def self.reset_remote
+      ts = DB.table_names.reject { |t| t == "schema_migrations" || t == "ar_internal_metadata" }
+      unless ts.empty?
+        if DB.kind == 1
+          DB.execute("TRUNCATE TABLE " + ts.map { |t| DB.quote_name(t) }.join(", ") + " RESTART IDENTITY CASCADE")
+        else
+          DB.execute("SET FOREIGN_KEY_CHECKS = 0")
+          ts.each { |t| DB.execute("TRUNCATE TABLE " + DB.quote_name(t)) }
+          DB.execute("SET FOREIGN_KEY_CHECKS = 1")
+        end
+      end
       Rusp::DELIVERIES.clear
     end
 

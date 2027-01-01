@@ -275,6 +275,11 @@ module Rusp
   # Mailers are controllers without a request: their templates see every
   # view helper (t, l, link_to, number_to_currency, named routes...).
   class Mailer < Controller
+    # ActionMailer::Base.deliveries: the mail delivered so far (test delivery).
+    def self.deliveries
+      Rusp::DELIVERIES
+    end
+
     attr_accessor :rusp_mailer_action
 
     def self.default(from: nil, reply_to: nil)

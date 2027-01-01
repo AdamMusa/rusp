@@ -38,6 +38,7 @@ module Rusp
     attr_accessor :chain_ids #: Array[Integer]
     attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
+    attr_accessor :missing_controller #: String (a route to a controller the app does not have: its name)
     attr_reader :param_keys #: Array[String]
     # "posts/index": the template an implicit render looks for (made once,
     # not concatenated per request).
@@ -72,6 +73,7 @@ module Rusp
       @view_name = "#{controller_path}/#{action}".freeze
       @action_id = -1
       @action_missing = false
+      @missing_controller = ""
       # CSRF protection is on unless the controller chain says
       # skip_forgery_protection; App#boot! settles it.
       @csrf = true
@@ -975,12 +977,30 @@ module Rusp
         return r
       end
       target = to
-      if target.nil?
+      if target.nil? && top.nil?
+        # `get "users/show"` (as `rails generate controller` writes it): users#show, named users_show
+        segs = p.delete_prefix("/").split("/")
+        if segs.size < 2 || segs.any? { |x| x.start_with?(":") || x.start_with?("*") || x.include?(".") }
+          raise ArgumentError, "route #{verb} #{p} needs to: \"controller#action\""
+        end
+        target = segs[0, segs.size - 1].join("/") + "#" + segs.last.to_s
+        target = @module_scope.join("/") + "/" + target unless @module_scope.empty?
+        as = segs.join("_") if as.nil? && !Rusp::NAMED_ROUTES.key?(segs.join("_"))
+      elsif target.nil?
         # `get :preview` inside member/collection -> posts#preview
-        raise ArgumentError, "route #{verb} #{p} needs to: \"controller#action\"" if top.nil?
         target = top[2] + "#" + p.delete_prefix("/")
       elsif !@module_scope.empty? && !target.include?("/")
         target = @module_scope.join("/") + "/" + target
+      end
+      if as.nil? && top.nil? && target.is_a?(String)
+        # a static path names its route, as Rails names it (post "users/verify",
+        # to: "users#verify" in namespace :api is api_users_verify), when the name is free
+        segs = p.delete_prefix("/").split("/")
+        cand = segs.join("_")
+        full = (@as_scope.reject(&:empty?) + [cand]).join("_")
+        if !segs.empty? && segs.all? { |x| x.match?(/\A[a-z_][a-z0-9_]*\z/) } && !NAMED_ROUTES.key?(full)
+          as = cand
+        end
       end
       add(verb, scoped_path(normalize(p)), target.to_s, as.nil? ? nil : as.to_s, cons)
     end

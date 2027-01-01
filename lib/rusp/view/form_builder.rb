@@ -178,13 +178,28 @@ module Rusp
       Rusp.raw("<input type=\"radio\" id=\"#{rid}\" name=\"#{field_name(attr)}\" value=\"#{Rusp.escape_html(v)}\"#{checked}#{extra_attrs(opts)}>")
     end
 
-    # choices: ["a", "b"] | [["Label", "value"], ...] | { "Label" => "value" }
-    def select(attr, choices, selected: nil, include_blank: false, prompt: nil, **opts)
+    # choices: ["a", "b"] | [["Label", "value"], ...] | { "Label" => "value" } | 1..10 |
+    # options_for_select(...)'s HTML; then Rails' two Hashes, the select's
+    # options (selected:, include_blank:, prompt:) and the tag's attributes:
+    #   f.select :kind, [["Buyer", "buyer"]], { include_blank: true }, class: "input"
+    def select(attr, choices = nil, options = nil, html_options = nil, selected: nil, include_blank: false, prompt: nil, **opts)
+      if options.is_a?(Hash)
+        selected = options[:selected] if options.key?(:selected)
+        include_blank = options[:include_blank] if options.key?(:include_blank)
+        prompt = options[:prompt] if options.key?(:prompt)
+      end
+      html_options&.each { |k, v| opts[k] = v }
       cur = selected.nil? ? value_of(attr) : selected.to_s
       html = +""
       html << "<option value=\"\">#{Rusp.escape_html(prompt_text(prompt))}</option>" if prompt && prompt != false
       html << "<option value=\"\">#{include_blank.is_a?(String) ? Rusp.escape_html(include_blank) : ""}</option>" if include_blank && include_blank != false
-      if choices.is_a?(Hash)
+      if choices.is_a?(Rusp::SafeString) || choices.is_a?(String)
+        html << choices.to_s # (options_for_select's <option> tags)
+      elsif choices.is_a?(Range)
+        choices.to_a.each { |c| html << option_tag(c.to_s, c.to_s, cur) }
+      elsif choices.nil?
+        nil
+      elsif choices.is_a?(Hash)
         choices.each { |label, val| html << option_tag(label.to_s, val.to_s, cur) }
       else
         choices.each do |c|

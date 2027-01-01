@@ -998,6 +998,27 @@ module Rusp
       ""
     end
 
+    # options_for_select([["Label", "v"], "w"], "v") / ({ "Label" => "v" }, selected): <option> tags
+    def options_for_select(container, selected = nil)
+      sel = selected.is_a?(Array) ? selected.map(&:to_s) : [selected.to_s]
+      out = +""
+      list = container.is_a?(Hash) ? container.to_a : container.to_a
+      list.each do |c|
+        label = c.is_a?(Array) ? c[0].to_s : c.to_s
+        value = c.is_a?(Array) ? c[1].to_s : c.to_s
+        mark = !selected.nil? && sel.include?(value) ? " selected" : ""
+        out << "<option value=\"" << Rusp.escape_html(value) << "\"" << mark << ">" << Rusp.escape_html(label) << "</option>\n"
+      end
+      Rusp.raw(out)
+    end
+
+    # options_from_collection_for_select(Author.all, :id, :name, selected)
+    def options_from_collection_for_select(collection, value_method, text_method, selected = nil)
+      pairs = [["", ""]].first(0)
+      collection.each { |item| pairs << [Rusp.attribute_of(item, text_method.to_s).to_s, Rusp.attribute_of(item, value_method.to_s).to_s] }
+      options_for_select(pairs, selected)
+    end
+
     # form_for(@post) / form_for(resource, as: :user, url: session_path(:user), html: { method: :post, class: "x" })
     # / form_for(:search, url: "/search"): form_with's form, with the id and
     # class Rails gives it (new_post / edit_post_1) unless html: names them.

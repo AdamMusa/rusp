@@ -150,6 +150,10 @@ module Rusp
   class Controller
     attr_reader :request, :response, :action_name
 
+    # "admin/posts" and "posts" for Admin::PostsController, as Rails answers them.
+    def controller_path; @controller_path.to_s; end
+    def controller_name; @controller_path.to_s.split("/").last.to_s; end
+
     # `sleep` in an action: a request running on a coroutine (RUSP_PARK=1,
     # or a parked database request) parks for that long and its worker
     # serves its other connections meanwhile; anywhere else it sleeps, as
@@ -1360,19 +1364,51 @@ module Rusp
   end
 
   # "/posts/:post_id/comments/:id" + [post, comment] -> "/posts/1/comments/7"
+  # A trailing Hash, as Rails' route helpers take one: its keys fill the
+  # segments of their name (post_path(id: 5)), format: and anchor: add
+  # ".json" and "#x", and the rest are the query string
+  # (edit_password_url(token: t) -> ...?token=t).
   def self.fill_route(pattern, args)
+    opts = args.last.is_a?(Hash) ? args.last : nil
+    pos = opts.nil? ? args : args[0, args.size - 1]
+    used = [""].first(0)
     i = 0
     segs = pattern.split("/").map do |seg|
       if seg.start_with?(":") || seg.start_with?("*")
-        v = args[i]
-        i += 1
+        name = seg[1..].to_s
+        v = nil
+        if !opts.nil? && (opts.key?(name.to_sym) || opts.key?(name))
+          v = opts.key?(name.to_sym) ? opts[name.to_sym] : opts[name]
+          used << name
+        else
+          v = pos[i]
+          i += 1
+        end
         v.is_a?(Record) ? v.to_param : Params.escape(v.to_s)
       else
         seg
       end
     end
     p = segs.join("/")
-    p.empty? ? "/" : p
+    p = "/" if p.empty?
+    return p if opts.nil?
+    fmt = ""
+    anchor = ""
+    q = [""].first(0)
+    opts.each do |k, v|
+      ks = k.to_s
+      next if used.include?(ks) || v.nil?
+      if ks == "format"
+        fmt = "." + v.to_s
+      elsif ks == "anchor"
+        anchor = "#" + v.to_s
+      elsif v.is_a?(Array)
+        v.each { |x| q << Params.escape(ks) + "%5B%5D=" + Params.escape(x.to_s) }
+      else
+        q << Params.escape(ks) + "=" + Params.escape(v.is_a?(Record) ? v.to_param.to_s : v.to_s)
+      end
+    end
+    p + fmt + (q.empty? ? "" : "?" + q.join("&")) + anchor
   end
 
   # A record's canonical path: Post 5 -> /posts/5

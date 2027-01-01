@@ -304,7 +304,7 @@ class MinitestCompatTest < Minitest::Test
     a, = rusp("test", "--seed", "42", "-v")
     b, = rusp("test", "--seed", "42", "-v")
     order = ->(o) { o.scan(/^(\w+#test_\w+) = /).flatten }
-    assert_equal 13, order.call(a).size, a
+    assert_equal 17, order.call(a).size, a
     assert_equal order.call(a), order.call(b)
     c, = rusp("test", "--seed", "7", "-v")
     refute_equal order.call(a), order.call(c)

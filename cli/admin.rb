@@ -991,7 +991,7 @@ module RuspCLI
   def self.admin_app(m, lib, root)
     File.delete("build/admin.rb") if !admin_used? && File.exist?("build/admin.rb") # (no trace of a removed admin)
     return unless admin_used?
-    ruby_files("app/admin").each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
+    ruby_files("app/admin").each { |f| m << "require_relative #{app_abs(root, f).dump}\n" }
     m << "require_relative #{File.join(root, "config/admin").dump}\n" if File.exist?("config/admin.rb")
     compile_admin(lib, root)
     m << "require_relative #{File.join(root, "build/admin").dump}\n"

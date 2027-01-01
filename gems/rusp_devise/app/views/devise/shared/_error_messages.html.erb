@@ -1,0 +1,10 @@
+<% if resource.errors.any? %>
+  <div id="error_explanation" data-turbo-cache="false">
+    <h2><%= resource.errors.count == 1 ? "1 error" : "#{resource.errors.count} errors" %> prohibited this <%= resource_name %> from being saved:</h2>
+    <ul>
+      <% resource.errors.full_messages.each do |message| %>
+        <li><%= message %></li>
+      <% end %>
+    </ul>
+  </div>
+<% end %>

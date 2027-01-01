@@ -291,6 +291,12 @@ module Rusp
       base_url + @target
     end
 
+    # The path with its query string, as Rails' request.fullpath.
+    #: () -> String
+    def fullpath
+      @target
+    end
+
     #: () -> String
     def original_url
       url

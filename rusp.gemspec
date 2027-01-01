@@ -45,7 +45,7 @@ Gem::Specification.new do |spec|
   # app on SQLite needs it), the adapter gems (rusp_pg, rusp_mysql: their
   # own gems, installed when an app's database needs one), cli/build.sh (a
   # clone's). test/gem_install_feature_test.rb fails above GEM_LIMIT.
-  dirs = %w[lib/ cli/ installer/ gems/rusp_sqlite/ gems/rusp_linter/ gems/rusp_console/ gems/rusp_lsp/]
+  dirs = %w[lib/ cli/ installer/ gems/rusp_sqlite/ gems/rusp_linter/ gems/rusp_console/ gems/rusp_lsp/ gems/rusp_devise/]
   files = %w[exe/rusp vendor/sqlite/README.md vendor/sqlite/build.sh vendor/sqlite/stub.c SPINEL_VERSION CHANGELOG.md LICENSE README.md]
   listed = IO.popen(["git", "-C", __dir__, "ls-files", "-z"], &:read).to_s.split("\0")
   spec.files = listed.select do |f|

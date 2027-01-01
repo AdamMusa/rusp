@@ -516,7 +516,7 @@ module Rusp
           ks = k.to_s
           next if common.key?(k) || v.nil? || v == false
           own = Record.validator_options(ks, v)
-          if ks == "length" && own.key?(:in)
+          if ks == "length" && (own.key?(:in) || own.key?(:within))
             own = Record.range_options(own)
           end
           if VALIDATION_KINDS.include?(ks)

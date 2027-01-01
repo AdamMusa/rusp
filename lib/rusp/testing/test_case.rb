@@ -404,6 +404,12 @@ module Rusp
       Testing.flash_value(session, "notice")
     end
 
+    # flash[:notice] after a request, as Rails' integration tests read it:
+    # the messages the last response set.
+    def flash
+      TestFlash.new(session["_flash"].to_s)
+    end
+
     # ---- response assertions ---------------------------------------------------
 
     # assert_response :success | :redirect | :missing | :error | :created | 201
@@ -591,6 +597,27 @@ module Rusp
       @rusp_current_url = target
       tr
     end
+  end
+
+  # The flash of the last response (IntegrationTest#flash): flash[:notice] / flash["alert"].
+  class TestFlash
+    def initialize(raw)
+      @h = Params.table
+      return if raw.empty?
+      begin
+        parsed = JSON.parse(raw)
+        parsed.each { |k, v| @h[k.to_s] = v.to_s } if parsed.is_a?(Hash)
+      rescue JSON::ParserError
+        nil
+      end
+    end
+
+    def [](k); @h[k.to_s]; end
+    def key?(k); @h.key?(k.to_s); end
+    def empty?; @h.empty?; end
+    def notice; @h["notice"]; end
+    def alert; @h["alert"]; end
+    def to_h; @h; end
   end
 
   module Testing
@@ -934,4 +961,31 @@ end
 
 module Minitest
   Test = Rusp::TestCase
+end
+
+# The other base classes Rails generates tests on (a mailer's, a job's, a
+# channel's, a helper's): Rusp's test case, with its mail, job and
+# broadcast assertions.
+module ActionMailer
+  TestCase = Rusp::TestCase
+end
+
+module ActiveJob
+  TestCase = Rusp::TestCase
+end
+
+module ActionView
+  TestCase = Rusp::TestCase
+end
+
+module ActionCable
+  module Channel
+    TestCase = Rusp::TestCase
+  end
+
+  module Connection
+    TestCase = Rusp::TestCase
+  end
+
+  TestCase = Rusp::TestCase
 end
