@@ -117,7 +117,8 @@ module Rusp
       extern int sqlite3_errcode(sqlite3 *);
       extern int sqlite3_extended_errcode(sqlite3 *);
       extern const char *sqlite3_errmsg(sqlite3 *);
-      extern int sqlite3_error_offset(sqlite3 *);
+      /* weak: SQLite 3.38+; an older one linked in (the interpreter's) has none */
+      extern int sqlite3_error_offset(sqlite3 *) __attribute__((weak));
       extern int sqlite3_get_autocommit(sqlite3 *);
       extern const char *sqlite3_libversion(void);
       extern int sqlite3_threadsafe(void);
@@ -160,7 +161,7 @@ module Rusp
       intptr_t rusp_sq_errcode(intptr_t db) { return sqlite3_extended_errcode(RUSP_SQ_DB(db)); }
       const char *rusp_sq_errmsg(intptr_t db) { return sqlite3_errmsg(RUSP_SQ_DB(db)); }
       /* where in the statement the last error is (-1: unknown) */
-      intptr_t rusp_sq_error_offset(intptr_t db) { return sqlite3_error_offset(RUSP_SQ_DB(db)); }
+      intptr_t rusp_sq_error_offset(intptr_t db) { return sqlite3_error_offset ? sqlite3_error_offset(RUSP_SQ_DB(db)) : -1; }
       intptr_t rusp_sq_changes(intptr_t db) { return sqlite3_changes(RUSP_SQ_DB(db)); }
       /* The writers' queue (DB.transaction, RUSP_WRITE_QUEUE=1): a FIFO
          ticket lock in a small shared file beside the database (PATH,
