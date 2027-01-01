@@ -32,9 +32,15 @@ $rusp_cli_admin_create = false  # build/modules.rb defines Rusp::Admin.dispatch_
 
 module RuspCLI
   # [constant in config/routes.rb, tool]
-  MODULE_TOOLS = [["Rusp::Admin", "admin"], ["Rusp::Dashboard", "dashboard"], ["Rusp::Jobs", "jobs"], ["Rusp::Mailbox", "mailbox"], ["Rusp::Auth", "auth"]]
-  # [tool, the first-party gem that is it]
-  TOOL_GEMS = [["admin", "rusp_admin"], ["dashboard", "rusp_dashboard"], ["jobs", "rusp_jobs"], ["mailbox", "rusp_mail"], ["auth", "rusp_auth"]]
+  # The tools, each registered by its gem's build-time half
+  # (gems/rusp_<tool>/cli.rb, loaded before this file):
+  # [constant in config/routes.rb, tool, gem, which builds compile it in
+  # (a lambda of mode, dev, uses_db), the method adding its library's
+  # manifest lines (m, tools) or "", the method writing its controller
+  # into build/modules.rb (parent, info, admin) or ""].
+  $rusp_cli_tools ||= [[""]].first(0)
+  MODULE_TOOLS = $rusp_cli_tools.map { |t| [t[0], t[1]] }
+  TOOL_GEMS = $rusp_cli_tools.map { |t| [t[1], t[2]] }
   MOUNT_LINE = /\A(\s*)mount\s+([A-Z][\w:]*)\s*(?:=>|,\s*at:)\s*(["'][^"']*["'])(.*)\z/
 
   # Every mount line of config/routes.rb: [constant, path, line number].
@@ -200,11 +206,7 @@ module RuspCLI
   #: (String, bool, bool) -> Array[String]
   def self.tools_compiled(mode, dev, uses_db)
     out = [""].first(0)
-    out << "admin" if uses_db && tool_mounted?("admin")
-    out << "dashboard" if mode == "app" && tool_mounted?("dashboard")
-    out << "jobs" if uses_db && mode == "app" && tool_mounted?("jobs")
-    out << "mailbox" if uses_db && mode == "app" && dev && tool_mounted?("mailbox")
-    out << "auth" if uses_db && mode != "runner" && tool_mounted?("auth") # (test builds too: the app's tests sign in)
+    $rusp_cli_tools.each { |t| out << t[1].to_s if t[3].call(mode, dev, uses_db) && tool_mounted?(t[1].to_s) }
     out
   end
 
@@ -275,12 +277,8 @@ module RuspCLI
     if auth
       m << "require_relative #{File.join(lib, "rusp/controller/authorization").dump}\n" # permissions and groups (with the admin, or named by the app)
     end
-    if tools.include?("auth") || auth_macro_used? # (the routes, or a model's `auth` line)
-      auth_gem_file("auth", "a model's `auth` line") unless tools.include?("auth") # (the Gemfile must name rusp_auth)
-      m << tool_gem_require("rusp_auth", "auth")
-    end
-    m << tool_gem_require("rusp_jobs", "monitor") if tools.include?("jobs")
-    m << tool_gem_require("rusp_mail", "inbox") if tools.include?("mailbox")
+    # each tool gem's library (its build-time half decides: the mount, or the app's use)
+    $rusp_cli_tools.each { |t| send(t[4].to_s, m, tools) unless t[4].to_s.empty? }
     m << "$rusp_dashboard_mounted = true\n" if tools.include?("dashboard")
     nil
   end
@@ -408,46 +406,6 @@ module RuspCLI
     c
   end
 
-  # The empty job monitor's snippet: one of the app's jobs enqueued as the
-  # app would write it (`CleanupJob.perform_later(user)`).
-  #: () -> String
-  def self.job_snippet
-    scan_classes("app/jobs").each do |c|
-      cls = c[0].to_s
-      next if cls == "ApplicationJob" || !cls.end_with?("Job")
-      m = c[2].find { |mm| mm[0].to_s == "perform" }
-      next if m.nil?
-      args = m[1].to_s.split(",").map do |a|
-        a = a.strip.sub(/\s*=.*\z/, "")
-        (km = a.match(/\A(\w+):/)) ? "#{km[1]}: #{km[1]}" : a.delete_prefix("&").delete_prefix("**").delete_prefix("*")
-      end.reject(&:empty?)
-      return "#{cls}.perform_later#{args.empty? ? "" : "(" + args.join(", ") + ")"}"
-    end
-    "CleanupJob.perform_later   # after: rusp generate job Cleanup"
-  end
-
-  # The empty inbox's snippet: a delivery through one of the app's own
-  # mailers, as the app would write it (`UserMailer.welcome(user).deliver_later`);
-  # the app's mailers first, the generated authentication's last.
-  #: () -> String
-  def self.mail_snippet
-    best = ""
-    scan_classes("app/mailers").each do |c|
-      cls = c[0].to_s
-      next if cls.end_with?("Preview") || cls == "ApplicationMailer"
-      m = c[2].find { |mm| mm[0].to_s != "initialize" && !mm[0].to_s.end_with?("?") && !mm[0].to_s.end_with?("!") }
-      next if m.nil?
-      args = m[1].to_s.split(",").map do |a|
-        a = a.strip.sub(/\s*=.*\z/, "")
-        (km = a.match(/\A(\w+):/)) ? "#{km[1]}: #{km[1]}" : a.delete_prefix("&").delete_prefix("**").delete_prefix("*")
-      end.reject(&:empty?)
-      line = "#{cls}.#{m[0]}#{args.empty? ? "" : "(" + args.join(", ") + ")"}.deliver_later"
-      return line unless cls == "AuthenticationMailer"
-      best = line if best.empty?
-    end
-    best.empty? ? "UserMailer.welcome(user).deliver_later   # after: rusp generate mailer User welcome" : best
-  end
-
   # build/modules.rb (written only when something in it is used; removed
   # otherwise, so no trace of a removed tool stays in build/).
   #: (Array[String], bool, bool) -> bool
@@ -459,33 +417,11 @@ module RuspCLI
     admin = tools.include?("admin")
     code = +"# Generated by `rusp build` from config/routes.rb (the mounted tools). Do not edit.\n"
     used = false
-    if tools.include?("dashboard") && !tool_controller_overridden?("dashboard")
+    # each mounted tool's controller, from its gem's build-time half (the app's own file replaces it)
+    $rusp_cli_tools.each do |t|
+      next if t[5].to_s.empty? || !tools.include?(t[1].to_s) || tool_controller_overridden?(t[1].to_s)
       used = true
-      code << "class RuspDashboardController < #{parent}\n  include Rusp::Dashboard::Actions\n  protect_from_forgery\n  before_action :rusp_tool_guard\n\n"
-      %w[index show_page trace job retry_job discard_job retry_all discard_all pause_queue resume_queue data].each do |a|
-        code << "  def #{a}\n    dash_#{a}\n  end\n\n"
-      end
-      code << tool_guard_code("dashboard", "Rusp::Dashboard.public?", "Rusp::Dashboard::HOOKS", info, admin) << "end\n\n"
-    end
-    if tools.include?("jobs") && !tool_controller_overridden?("jobs")
-      used = true
-      code << "class RuspJobsController < #{parent}\n  include Rusp::JobsMonitor::Actions\n  protect_from_forgery\n  before_action :rusp_tool_guard\n\n"
-      [%w[index index], %w[show show], %w[data data], %w[recurring recurring], %w[retry_job retry], %w[discard_job discard],
-       %w[retry_all retry_all], %w[discard_all discard_all], %w[pause pause], %w[resume resume]].each do |pair|
-        code << "  def #{pair[0]}\n    jobs_#{pair[1]}\n  end\n\n"
-      end
-      code << "  def jobs_snippet\n    #{job_snippet.dump}\n  end\n\n"
-      code << tool_guard_code("jobs", "Rusp::JobsMonitor.public?", "Rusp::JobsMonitor::HOOKS", info, admin) << "end\n\n"
-    end
-    if tools.include?("mailbox") && !tool_controller_overridden?("mailbox")
-      used = true
-      code << "class RuspMailboxController < #{parent}\n  include Rusp::MailInbox::Actions\n  protect_from_forgery\n  before_action :rusp_mailbox_guard\n  before_action :rusp_tool_guard\n\n"
-      [%w[index index], %w[show show], %w[html html], %w[text text], %w[raw raw], %w[attachment attachment], %w[destroy destroy],
-       %w[clear clear], %w[poll poll], %w[send_test test]].each do |pair|
-        code << "  def #{pair[0]}\n    inbox_#{pair[1]}\n  end\n\n"
-      end
-      code << "  def inbox_snippet\n    #{mail_snippet.dump}\n  end\n\n"
-      code << tool_guard_code("mailbox", "", "", info, admin) << "end\n\n"
+      code << send(t[5].to_s, parent, info, admin)
     end
     if auth && uses_db
       used = true
@@ -516,55 +452,7 @@ module RuspCLI
     used
   end
 
-  # bin/<app> admin:create EMAIL [--password PW] (rusp admin:create): makes
-  # (or promotes) a superuser. The password: --password, else
-  # RUSP_ADMIN_CREATE_PASSWORD.
-  ADMIN_CREATE_CODE = <<~'RUBY'
-    module Rusp
-      module Admin
-        def self.dispatch_command(argv)
-          return unless argv[0].to_s == "admin:create"
-          email = ""
-          password = ENV["RUSP_ADMIN_CREATE_PASSWORD"].to_s
-          i = 1
-          while i < argv.size
-            a = argv[i].to_s
-            if a == "--password" || a == "-p"
-              password = argv[i + 1].to_s
-              i += 1
-            elsif a.start_with?("--password=")
-              password = a[11, a.length - 11].to_s
-            elsif !a.start_with?("-")
-              email = a.strip.downcase
-            end
-            i += 1
-          end
-          if email.empty? || !email.include?("@")
-            $stderr.puts "usage: admin:create EMAIL [--password PW] (or RUSP_ADMIN_CREATE_PASSWORD)"
-            exit(1)
-          end
-          Rusp.migrate!
-          user = User.find_by(email: email)
-          created = user.nil?
-          user = User.new(email: email) if user.nil?
-          if created && password.empty?
-            $stderr.puts "admin:create: a new user needs a password (--password PW, or RUSP_ADMIN_CREATE_PASSWORD)"
-            exit(1)
-          end
-          user.password = password unless password.empty?
-          user.admin = true
-          if user.save
-            puts(created ? "Created admin #{email}." : "#{email} is now an admin.")
-            exit(0)
-          end
-          $stderr.puts "admin:create: #{user.errors.full_messages.join(", ")}"
-          exit(1)
-        end
-      end
-    end
-  RUBY
 
-  # The admin controller's extra actions and permission check when the
   # routes mount the admin (compile_admin adds this to RuspAdminController).
   #: (bool, bool) -> String
   def self.admin_mount_code(auth, has_user)

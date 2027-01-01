@@ -987,9 +987,19 @@ module RuspCLI
   # `rusp generate auth:views NAME...`: the features' view folders.
   AUTH_VIEW_FEATURES = %w[sessions registrations passwords confirmations two_factor magic_links]
 
+  ($rusp_cli_tools ||= [[""]].first(0)) << ["Rusp::Auth", "auth", "rusp_auth", ->(mode, _dev, uses_db) { uses_db && mode != "runner" }, "auth_requires", ""] # (test builds too: the app's tests sign in)
   ($rusp_cli_model_macros ||= [["", ""]].first(0)) << ["^  auth[ \\t]*(#.*)?$", "auth_model_macro"]
   ($rusp_cli_engines ||= [["", ""]].first(0)) << ["auth", "auth_engine_prepare"]
   ($rusp_cli_user_providers ||= [""].first(0)) << "auth"
+
+  # auth.rb with the mount, or for a model's `auth` line (whose gem the Gemfile must name).
+  #: (String, Array[String]) -> void
+  def self.auth_requires(m, tools)
+    return unless tools.include?("auth") || auth_macro_used?
+    auth_gem_file("auth", "a model's `auth` line") unless tools.include?("auth")
+    m << tool_gem_require("rusp_auth", "auth")
+    nil
+  end
 
   # A model's `auth` line: the lines of gems/rusp_auth/user_macro.rb in its
   # place; the model's has_secure_password becomes Rusp::SecurePassword,

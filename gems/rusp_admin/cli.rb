@@ -1091,3 +1091,58 @@ module RuspCLI
     end
   end
 end
+
+# ---- code build/modules.rb and build/admin.rb take from the admin (cli/modules.rb) ----
+module RuspCLI
+  ($rusp_cli_tools ||= [[""]].first(0)).unshift(["Rusp::Admin", "admin", "rusp_admin", ->(_mode, _dev, uses_db) { uses_db }, "", ""])
+
+  # bin/<app> admin:create EMAIL [--password PW] (rusp admin:create): makes
+  # (or promotes) a superuser. The password: --password, else
+  # RUSP_ADMIN_CREATE_PASSWORD.
+  ADMIN_CREATE_CODE = <<~'RUBY'
+    module Rusp
+      module Admin
+        def self.dispatch_command(argv)
+          return unless argv[0].to_s == "admin:create"
+          email = ""
+          password = ENV["RUSP_ADMIN_CREATE_PASSWORD"].to_s
+          i = 1
+          while i < argv.size
+            a = argv[i].to_s
+            if a == "--password" || a == "-p"
+              password = argv[i + 1].to_s
+              i += 1
+            elsif a.start_with?("--password=")
+              password = a[11, a.length - 11].to_s
+            elsif !a.start_with?("-")
+              email = a.strip.downcase
+            end
+            i += 1
+          end
+          if email.empty? || !email.include?("@")
+            $stderr.puts "usage: admin:create EMAIL [--password PW] (or RUSP_ADMIN_CREATE_PASSWORD)"
+            exit(1)
+          end
+          Rusp.migrate!
+          user = User.find_by(email: email)
+          created = user.nil?
+          user = User.new(email: email) if user.nil?
+          if created && password.empty?
+            $stderr.puts "admin:create: a new user needs a password (--password PW, or RUSP_ADMIN_CREATE_PASSWORD)"
+            exit(1)
+          end
+          user.password = password unless password.empty?
+          user.admin = true
+          if user.save
+            puts(created ? "Created admin #{email}." : "#{email} is now an admin.")
+            exit(0)
+          end
+          $stderr.puts "admin:create: #{user.errors.full_messages.join(", ")}"
+          exit(1)
+        end
+      end
+    end
+  RUBY
+
+  # The admin controller's extra actions and permission check when the
+end

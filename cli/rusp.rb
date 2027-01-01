@@ -3777,9 +3777,8 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/telemetry/report").dump}\n" if report
     # (the OTLP exporter and Sentry are integrations: lib/rusp/integrations/otel, sentry)
     if dashboard
-      # (gem rusp_dashboard)
-      m << tool_gem_require("rusp_dashboard", "dashboard")
-      m << tool_gem_require("rusp_dashboard", "dashboard_db") if uses_db
+      t = $rusp_cli_tools.find { |x| x[1] == "dashboard" } # (its gem's build-time half: gems/rusp_dashboard/cli.rb)
+      send("dashboard_requires", m, uses_db) unless t.nil?
     end
   end
 
@@ -8284,8 +8283,12 @@ module RuspCLI
   end
 end
 
-require_relative "../gems/rusp_admin/cli" # the admin's build-time half and generator (gem rusp_admin)
-require_relative "../gems/rusp_auth/cli" # rusp generate authentication (gem rusp_auth)
+# Rusp's tool gems' build-time halves (gems/rusp_<tool>/cli.rb), before cli/modules.rb, which calls what they register
+require_relative "../gems/rusp_admin/cli" # the admin's build-time half and generator
+require_relative "../gems/rusp_dashboard/cli"
+require_relative "../gems/rusp_jobs/cli"
+require_relative "../gems/rusp_mail/cli"
+require_relative "../gems/rusp_auth/cli" # rusp generate authentication, the mounted engine
 require_relative "features"
 require_relative "generators"
 require_relative "frontend"

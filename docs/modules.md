@@ -711,7 +711,10 @@ icon (`Rusp::ToolIcons`). No icon font, no CDN.
 
 ## How it works
 
-`rusp build` (`cli/modules.rb`) reads the mount lines as text and:
+`rusp build` (`cli/modules.rb`) reads the mount lines as text. Each tool
+gem has a build-time half (`gems/rusp_<tool>/cli.rb`) that registers its
+mount constant, which builds compile it in, its library and its controller;
+the core names no tool. Then the build:
 
 * writes `build/routes.rb`, your routes with each mount line compiled to
   `X.rusp_mount(self, "/path")`; a tool left out of this build becomes
