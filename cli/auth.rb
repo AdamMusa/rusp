@@ -107,7 +107,9 @@ module RuspCLI
     if Dir.exist?("test") || $rusp_auth_quiet
       write("test/integration/authentication_test.rb", AUTH_TEST)
     end
+    $rusp_route_quiet = $rusp_auth_quiet # (rusp new lists no routes: `rusp routes` shows them)
     add_route(AUTH_ROUTES)
+    $rusp_route_quiet = false
     return if $rusp_auth_quiet # (rusp new says what comes next)
     say "\nAuthentication added: sign up, sign in (remember me, rate limited), email confirmation,\n" \
         "password reset and two-factor sign-in (/two_factor). Protect a controller with\n" \

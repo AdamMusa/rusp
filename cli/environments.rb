@@ -653,9 +653,9 @@ end
 
 # ---- rusp new: the app's layout ----------------------------------------------------
 module RuspCLI
-  # bin/ holds the app's scripts (rusp, dev, setup) and the compiled
-  # binary, bin/<app>; an app named like one of the scripts compiles to
-  # build/<app> instead.
+  # bin/ holds the app's scripts (rusp, dev; setup in an app converted from
+  # Rails) and the compiled binary, bin/<app>; an app named like one of the
+  # scripts compiles to build/<app> instead.
   BIN_SCRIPTS = %w[rusp dev setup]
 
   #: () -> String
@@ -697,13 +697,9 @@ module RuspCLI
     write("bin/rusp", "#!/bin/sh\n# The rusp command for this app: RUSP if set, else the one that created\n# the app, else rusp on PATH.\n" \
                       "[ -n \"$RUSP\" ] && exec \"$RUSP\" \"$@\"\n[ -x #{creator.dump} ] && exec #{creator.dump} \"$@\"\nexec rusp \"$@\"\n")
     write("bin/dev", "#!/bin/sh\n# The app in development: rebuilds and reloads on every change.\nexec \"$(dirname \"$0\")/rusp\" server \"$@\"\n")
-    write("bin/setup", "#!/bin/sh\n# Checks the toolchain, then creates and migrates the development database.\n" \
-                       "# Then: bin/rusp check (does the app build? every problem at once; also in CI),\n" \
-                       "#       bin/dev (the server), bin/rusp test.\nset -e\ncd \"$(dirname \"$0\")/..\"\nbin/rusp doctor\n" \
-                       "# the editor's language server (rusp_lsp), installed ahead of the editor's first start\n" \
-                       "bin/rusp lsp --build >/dev/null || echo \"bin/setup: the language server is not installed (above); the editor's first start tries again\"\n" \
-                       "bin/rusp db:migrate\necho \"Ready: bin/dev\"\n")
-    BIN_SCRIPTS.each { |s| File.chmod(0o755, "bin/#{s}") }
+    # (no bin/setup: `rusp check --fix` installs the toolchain, then
+    # `rusp db:migrate` and `bin/dev`, in development)
+    %w[rusp dev].each { |s| File.chmod(0o755, "bin/#{s}") if File.exist?("bin/#{s}") }
   end
 
   CONFIG_YML_DATABASE = <<~YAML
@@ -856,7 +852,7 @@ module RuspCLI
     write("config/database.yml", gems_database_yml(family, name)) unless family == "sqlite3"
     write_error_pages
     write("public/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0b5cad\"/></svg>\n") unless api
-    write("README.md", "# #{camelize(name)}\n\n```sh\nbin/setup        # check the toolchain, create the database\nbin/dev          # http://localhost:3000, rebuilt on every change\nbin/rusp test    # the tests in test/\nbin/rusp build   # #{release_binary_path}: the whole app, one file to deploy\n```\n")
+    write("README.md", "# #{camelize(name)}\n\n```sh\nrusp check --fix # install the toolchain (Spinel, SQLite): once\nbin/dev          # http://localhost:3000, rebuilt on every change\nbin/rusp test    # the tests in test/\nbin/rusp build   # #{release_binary_path}: the whole app, one file to deploy\n```\n")
     write(".gitignore", "/build/\n/#{release_binary_path}\n/db/*.sqlite3*\n/log/\n/storage/\n/tmp/\n.env\n/config/master.key\n")
     write(".github/workflows/ci.yml", CI_WORKFLOW)
     write_bin_scripts(name)

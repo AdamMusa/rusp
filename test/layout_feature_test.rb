@@ -95,7 +95,8 @@ class LayoutTest < Minitest::Test
     assert_equal LAYOUT, NEW_FILES, "rusp new writes exactly the kept paths (test/fixtures/conventional_app_paths.txt)"
     NOT_GENERATED.each { |f| refute NEW_FILES.include?(f), "#{f} is not generated" }
     REFERENCE.each { |r| refute r[2].to_s.strip.empty?, "#{r[0]}: a reason" }
-    %w[bin/rusp bin/dev bin/setup].each { |f| assert File.executable?(File.join(APP, f)), f }
+    %w[bin/rusp bin/dev].each { |f| assert File.executable?(File.join(APP, f)), f }
+    refute File.exist?(File.join(APP, "bin/setup")), "no bin/setup: rusp check --fix sets up the toolchain"
     refute NEW_FILES.any? { |f| f.end_with?(".keep") }, "no empty folders"
     NEW_FILES.each do |f|
       next if f.end_with?(".key", ".enc", ".png")

@@ -568,6 +568,7 @@ module RuspCLI
       exit(1)
     end
     require "fileutils"
+    $rusp_toolchain_fixing = true # the one command that downloads and builds (cli/toolchain.rb)
     toolchain_fix($rusp_check_all) # downloads: Spinel, the app's database pieces (cli/toolchain.rb)
     want = check_wanted_spinel
     env = ENV["SPINEL"].to_s
@@ -619,13 +620,20 @@ module RuspCLI
         done << "Fluxpinel: not built in #{File.dirname(spinel_bin)}, which --fix does not change: (cd #{File.dirname(spinel_bin)} && make fluxpinel)"
       end
     end
-    if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) && File.exist?(sqlite_shared_path)
-      done << "SQLite: built (#{sqlite_dir})"
-    elsif !$rusp_check_all && (!File.exist?("config/routes.rb") || !app_uses_sqlite?)
-      nil # (installed the first time an app on SQLite needs it)
+    had = File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) && File.exist?(sqlite_shared_path) &&
+          File.exist?(File.join(sqlite_dir, "nofts/librusp_sqlite3.a"))
+    if !$rusp_check_all && !File.exist?("config/routes.rb")
+      done << "SQLite: built (#{sqlite_dir})" if had # (outside an app: Spinel only)
+    elsif !$rusp_check_all && !app_uses_sqlite?
+      # PostgreSQL or MySQL only: Rusp's stand-in, which no other command compiles
+      die("could not compile vendor/sqlite/stub.c (see above)") unless build_sqlite("stub") && build_sqlite("stub shared")
+      done << "SQLite: Rusp's stand-in ready (the app's databases are PostgreSQL or MySQL)"
     else
-      die("could not compile the vendored SQLite (see above)") if sqlite_archive(true).empty? || !build_sqlite("shared")
-      done << "SQLite: compiled into #{sqlite_dir}"
+      # every library a later command links or loads (with FTS5, without,
+      # shared): none of them compiles SQLite afterwards
+      ok = !sqlite_archive(true).empty? && build_sqlite("shared") && build_sqlite("nofts")
+      die("could not compile the vendored SQLite (see above)") unless ok
+      done << (had ? "SQLite: built (#{sqlite_dir})" : "SQLite: compiled into #{sqlite_dir}")
     end
     return unless File.exist?("config/routes.rb")
     fix_tool_deprecations(done) # the tools' settings moved to the routes and the admin's controller (cli/modules.rb)
@@ -649,6 +657,7 @@ module RuspCLI
     elsif !text.empty?
       done << "rusp.lock: matches#{File.exist?("Gemfile") ? " the Gemfile" : ""}"
     end
+    fluxpinel_warm(done) # Rusp's C for Fluxpinel, which no other command compiles (cli/toolchain.rb)
   end
 
   # ---- the database adapter's gem ---------------------------------------------------

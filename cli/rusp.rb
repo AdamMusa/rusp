@@ -5012,8 +5012,12 @@ module RuspCLI
     return if src.include?(line.strip)
     idx = src.rindex("end")
     File.write("config/routes.rb", src[0, idx].to_s + line + src[idx..].to_s)
-    status("route", "#{line.strip}")
+    status("route", "#{line.strip}") unless $rusp_route_quiet
   end
+
+  # True while `rusp new` adds its tools' routes: they are not listed
+  # (`rusp routes` shows them).
+  $rusp_route_quiet = false
 
   def self.gen_controller(name, actions)
     plural = underscore(name)
@@ -5642,9 +5646,14 @@ module RuspCLI
     ERB
     write("app/assets/stylesheets/application.css", APP_CSS)
     new_app_tools(name, $rusp_new_skip_tools) # authentication, config/admin.rb, app/admin (cli/modules.rb)
-    steps = ["cd #{name}", "bin/setup", "bin/rusp generate scaffold Post title:string body:text"]
-    steps << "bin/rusp admin:create you@example.com   # the first admin, for /admin" unless $rusp_new_skip_tools.include?("admin") || $rusp_new_skip_tools.include?("auth")
-    new_summary(name, "", steps + ["bin/dev"])
+    new_summary(name, "", new_app_steps(name))
+  end
+
+  # What to run after `rusp new NAME`: into the app, `rusp check --fix`
+  # (the only command that downloads or builds the toolchain), the server.
+  #: (String) -> Array[String]
+  def self.new_app_steps(name)
+    ["cd #{name}", "rusp check --fix", "rusp server"]
   end
 
   # app/assets/stylesheets/application.css of a new app: the layout, flash
@@ -5931,8 +5940,7 @@ module RuspCLI
         end
       end
     RUBY
-    new_summary(name, "API ", ["cd #{name}", "bin/rusp generate api Post title:string body:text",
-                               "bin/rusp generate channel Chat speak", "bin/rusp server"])
+    new_summary(name, "API ", new_app_steps(name))
   end
 
   # ---- spinel ---------------------------------------------------------------------
@@ -6515,6 +6523,11 @@ module RuspCLI
     quick = sqlite_quick_stamp(arg, script)
     mark = File.join(sqlite_dir, "checked." + (arg.empty? ? "static" : arg.tr(" ", "_")))
     return true if !quick.empty? && File.exist?(mark) && File.read(mark) == quick
+    # The gem compiles nothing outside `rusp check --fix` (cli/toolchain.rb):
+    # a library still missing stops the command (a clone compiles it here).
+    if quick.empty? && !$rusp_toolchain_fixing && toolchain
+      toolchain_missing!(arg.start_with?("stub") ? "SQLite's stand-in (vendor/sqlite/stub.c, for an app on PostgreSQL or MySQL)" : "SQLite")
+    end
     ok = arg.empty? ? system("sh", script) : system("sh", script, *arg.split(" "))
     if ok
       quick = sqlite_quick_stamp(arg, script)
@@ -7295,6 +7308,7 @@ module RuspCLI
 
   HELP = {
     "new" => "rusp new NAME [--api] [-d|--database=sqlite3|postgresql|mysql] [--skip-...]\n\nCreates an app in the conventional layout with only the files a fresh app\nuses (a start page and its test, a Dockerfile, .gitignore), authentication, and the\ntools mounted in config/routes.rb: /admin, /dashboard, /jobs and, in development,\n/mail (docs/modules.md). --api makes a JSON\nbackend (token auth, CORS, WebSockets, SPA fallback) for a separate JavaScript\nfrontend. --database (-d) picks the adapter gem of the Gemfile (rusp_sqlite, the\ndefault; rusp_pg or rusp_mysql, with a config/database.yml; mariadb-* is mysql).\n" \
+             "Downloads and builds nothing: run `rusp check --fix` in the app next (Spinel,\nSQLite or the adapter gem), then `rusp server`.\n" \
              "Leave files out: --skip-git (-G: .gitignore), --skip-docker, --skip-ci (.github),\n--skip-test (-T), --skip-javascript (-J: import map and Stimulus), --skip-active-record\n(-O: no models, no database), --skip-auth, --skip-admin, --skip-dashboard, --skip-jobs,\n--skip-mailbox, --skip-tools (all four tools). The other --skip-* options name files a Rusp app\nnever has. -j/--javascript: import maps (a Vite frontend goes in frontend/).",
     "admin:create" => "rusp admin:create EMAIL [--password PW]   (alias: createsuperuser)\n\nMakes a superuser for the admin (users.admin = true), or makes an existing\nuser one. Without --password (or RUSP_ADMIN_CREATE_PASSWORD) it asks for the\npassword twice. Runs the app's development build (on Fluxpinel when installed);\nthe release binary does the same: bin/<app> admin:create EMAIL.",
     "generate" => "rusp generate KIND NAME [args]   (alias: g)\n\n" \
@@ -7375,10 +7389,10 @@ module RuspCLI
              "speak LSP over stdin/stdout. Diagnostics while you type (views, partials,\n" \
              "layouts, routes and route helpers, columns, models, callbacks, locale keys,\n" \
              "instance variables in views, unknown helpers), Spinel's analysis on save,\n" \
-             "completion, go to definition, hover and document symbols. A release downloads\n" \
-             "the prebuilt server on first use (sha256-checked, once per version; rusp check\n" \
-             "--fix and bin/setup install it ahead); a clone of Rusp compiles it with Spinel.\n" \
-             "--build only installs it; --check DIR prints the diagnostics of every file of\n" \
+             "completion, go to definition, hover and document symbols. `rusp check --fix`\n" \
+             "installs a release's prebuilt server (sha256-checked, once per version); a clone\n" \
+             "of Rusp compiles it with Spinel. --build prints its path (a clone compiles it\n" \
+             "there); --check DIR prints the diagnostics of every file of\n" \
              "the app at DIR (exit 1 on errors). See docs/tooling.md.",
     "credentials:edit" => "rusp credentials:edit [-e ENV]\n\nDecrypts config/credentials.yml.enc into $VISUAL (else $EDITOR) and encrypts it\nagain when the editor exits. Creates the file and config/master.key on first use\n(the key goes in .gitignore). -e ENV (--environment): config/credentials/ENV.yml.enc\nwith config/credentials/ENV.key, which the app reads instead in ENV.\nRUSP_MASTER_KEY or RAILS_MASTER_KEY overrides any key file. The files are\nAES-128-GCM, the format existing apps' credentials.yml.enc files have, so they\nopen as they are; files of earlier Rusp versions are rewritten in it (new key).\nIn the app: Rusp.credentials[:key], .dig(:aws, :key), .aws.key.\nrusp credentials:diff --enroll: git diff shows them decrypted.",
     "credentials:show" => "rusp credentials:show [-e ENV]\n\nPrints the decrypted credentials the app reads in ENV (RUSP_ENV, else development):\nconfig/credentials/ENV.yml.enc when it exists, else config/credentials.yml.enc.\nrusp credentials:fetch PATH prints one value, rusp credentials:keys lists the keys.",
@@ -7392,7 +7406,7 @@ module RuspCLI
     "doctor" => "rusp doctor [--fix] [--json] [--deep]\n\nThe same as rusp check (rusp help check).",
     "spinel:install" => "rusp spinel:install [REVISION]\n\nFetches and builds a Spinel revision into ~/.cache/rusp/spinel/<rev>/ (git clone,\ncheckout, make deps && make; RUSP_SPINEL_REPO names another repository,\nRUSP_SPINEL_CACHE another directory). REVISION defaults to the app's rusp.lock,\noutside an app to the revision this Rusp is verified with. The app's builds\nthen use it automatically (SPINEL still overrides it). See docs/tooling.md,\n\"Pinning Spinel\".",
     "spinel:update" => "rusp spinel:update [REVISION]\n\nMoves rusp.lock to another Spinel (default: the revision this Rusp is verified\nwith), installing it when needed, then rebuilds the app and runs its tests\nwith it. A failed build or test puts the old lock back. Commit rusp.lock after.",
-    "check" => "rusp check [--fix] [--json] [--deep]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can: clones and\nbuilds the pinned Spinel and Fluxpinel into ~/.cache/rusp/spinel/<rev>/, compiles\nSQLite, writes rusp.lock (no sudo, no system packages, no app code changed).\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the scan of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views). Seconds.\n--deep adds what `rusp build` runs anyway, slow on a big app: the gem probes and\nSpinel's front end over the whole program (`spinel -c`: no C compiler), each\nrefusal as file:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
+    "check" => "rusp check [--fix] [--json] [--deep]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can, and is the\nonly command that downloads or builds: the pinned Spinel and Fluxpinel into\n~/.cache/rusp/spinel/<rev>/, Rusp's C compiled for Fluxpinel, SQLite (or the\nadapter gem), the language server; writes rusp.lock (no sudo, no system packages,\nno app code changed). --fix --all installs every piece and adapter gem.\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the scan of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views). Seconds.\n--deep adds what `rusp build` runs anyway, slow on a big app: the gem probes and\nSpinel's front end over the whole program (`spinel -c`: no C compiler), each\nrefusal as file:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
     "gems:check" => "rusp gems:check [--verbose] [--fast]\n\nRusp supports a gem only if Spinel can compile it into the binary. Resolves\nthe Gemfile (vendor/gems, Rusp's own gems/, then the local RubyGems install;\nnothing is fetched), scans each gem's Ruby (C extensions, eval, ObjectSpace,\nbinding, run-time loading...), then compiles a probe app with each gem and\nreports Spinel's refusals by gem, file and line (cached; --fast skips the probe).\nExits 1 when a gem is refused or missing. `rusp build` stops on the same\nrefusals. See docs/tooling.md#gems.",
     "version" => "rusp version\n\nPrints Rusp's version and the Spinel revision it was verified with.",
     "convert" => "rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check]\n(also: rusp migrate-from-rails)\n\nWrites a Rusp app in NEW_APP from an app in the conventional layout\n(app/, config/, db/, lib/, public/, test/); APP is only read. Starts from\nwhat `rusp new` writes, copies the app's code, rewrites the settings files,\nmigrations, require lines and script commands for Rusp, keeps the gems\nSpinel compiles (removing those Rusp has built in, commenting out the\nrest), then runs `rusp build` and writes CONVERSION.md: what was copied,\nrewritten and left out, and what still needs a human (file:line, with a\nsuggested fix). A missing or empty NEW_APP becomes the app; an existing\ndirectory with files in it gets the app inside it, as with cp and mv\n(NEW_APP/<the app's name>), unless --force (which writes over NEW_APP's\nown files). --no-check skips the build. See docs/migrating.md."
@@ -7694,10 +7708,12 @@ module RuspCLI
   end
 
   # The language server's binary: the release's prebuilt rusp-lsp for this
-  # platform, downloaded into the cache once per version and checked against
-  # toolchain.json's sha256 (its messages on stderr: stdout may be the
-  # editor's LSP channel). Only a clone of Rusp, whose toolchain.json lists
-  # no assets, compiles it (lsp_compile). Dies when it cannot be had.
+  # platform, downloaded into the cache once per version by `rusp check
+  # --fix` and checked against toolchain.json's sha256 (its messages on
+  # stderr: stdout may be the editor's LSP channel); any other command
+  # finds it missing and stops (toolchain_missing!). Only a clone of Rusp,
+  # whose toolchain.json lists no assets, compiles it (lsp_compile). Dies
+  # when it cannot be had.
   #: (String) -> String
   def self.need_lsp(why)
     tc = toolchain
@@ -7707,6 +7723,12 @@ module RuspCLI
     die("rusp lsp: this release has no prebuilt language server for #{plat.empty? ? RUBY_PLATFORM : plat}") if asset.nil?
     have = lsp_installed
     return have unless have.empty?
+    unless $rusp_toolchain_fixing # (only `rusp check --fix` downloads, cli/toolchain.rb)
+      if File.exist?("config/routes.rb") && File.exist?("Gemfile") && !gems_gemfile_names(Dir.pwd).include?("rusp_lsp")
+        die("rusp lsp: the language server is not installed: add rusp_lsp to the Gemfile's development group, then run `rusp check --fix`")
+      end
+      toolchain_missing!("The language server (rusp-lsp #{RUSP_VERSION})")
+    end
     dest = File.join(RUSP_CACHE_DIR, "lsp", "rusp-lsp-" + asset["sha256"].to_s[0, 16])
     bin = exe(File.join(dest, "rusp-lsp"))
     die("rusp lsp: the language server is not installed, and RUSP_NO_DOWNLOAD=1 refuses the download (rusp check --fix --from DIR installs it)") if toolchain_offline?
@@ -7767,9 +7789,9 @@ module RuspCLI
   end
 
   # `rusp lsp [--build | --check DIR [--time]]`: the server (need_lsp), run;
-  # editors start it and speak LSP over stdin/stdout. --build installs it
-  # and prints its path (bin/setup: in an app whose Gemfile has no
-  # rusp_lsp, nothing).
+  # editors start it and speak LSP over stdin/stdout. --build prints its
+  # path (a clone compiles it; the gem's is installed by `rusp check
+  # --fix`; in an app whose Gemfile has no rusp_lsp, nothing).
   #: (Array[String]) -> void
   def self.run_lsp(args)
     if args.include?("--build")
@@ -7915,11 +7937,24 @@ module RuspCLI
     ENV["SPINEL_GC_FULL_INTERVAL"] = "2" if ENV["SPINEL_GC_FULL_INTERVAL"].to_s.empty?
     ENV["SPINEL_GC_THRESHOLD_KB"] = "2048" if ENV["SPINEL_GC_THRESHOLD_KB"].to_s.empty?
     if ENV["FLUXPINEL_CACHE"].to_s.empty?
-      key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
-      ENV["FLUXPINEL_CACHE"] = File.join(RUSP_CACHE_DIR, "fluxpinel", key) # (Fluxpinel makes it, 0700)
-      # (the first run compiles the framework's C for this interpreter: say so, it takes a while)
-      status("fluxpinel", "compiling Rusp's C for this interpreter, once per Rusp and Spinel version (a minute or more)") unless Dir.exist?(ENV["FLUXPINEL_CACHE"]) || $rusp_nested
+      ENV["FLUXPINEL_CACHE"] = fluxpinel_cache_dir(interp) # (Fluxpinel makes it, 0700)
+      unless Dir.exist?(ENV["FLUXPINEL_CACHE"].to_s)
+        # The first run compiles the framework's C for this interpreter: the
+        # gem leaves that to `rusp check --fix` (fluxpinel_warm), which says
+        # so; a clone compiles it here.
+        toolchain_missing!("Rusp's C for Fluxpinel (compiled once per Rusp and Spinel version)") if toolchain && !$rusp_toolchain_fixing
+        status("fluxpinel", "compiling Rusp's C for this interpreter, once per Rusp and Spinel version (a minute or more)") unless $rusp_nested
+      end
     end
+  end
+
+  # Where Fluxpinel `interp` keeps Rusp's C compiled for it, when
+  # FLUXPINEL_CACHE is not set: one directory per interpreter binary and
+  # Rusp version under the Rusp cache.
+  #: (String) -> String
+  def self.fluxpinel_cache_dir(interp)
+    key = Rusp::Digest::SHA256.hexdigest(toolchain_identity(interp) + "\n" + RUSP_VERSION)[0, 16].to_s
+    File.join(RUSP_CACHE_DIR, "fluxpinel", key)
   end
 
   # A compiler's or interpreter's identity for cache keys: its path, size
@@ -7959,7 +7994,7 @@ module RuspCLI
   # lib/) with their sizes and times, and the RUSP_ and DATABASE_
   # settings (but those that change on every command). Any change gives
   # another digest; no setting's value is written anywhere.
-  DB_STAMP_VOLATILE = %w[RUSP_STARTED_AT RUSP_CLI_REPORT RUSP_NESTED RUSP_TRACE RUSP_ADMIN_CREATE_PASSWORD RUSP_CONSOLE_ENV RUSP_CONSOLE_ARGV].freeze
+  DB_STAMP_VOLATILE = %w[RUSP_STARTED_AT RUSP_CLI_REPORT RUSP_NESTED RUSP_TOOLCHAIN_FIX RUSP_TRACE RUSP_ADMIN_CREATE_PASSWORD RUSP_CONSOLE_ENV RUSP_CONSOLE_ARGV].freeze
 
   #: () -> String
   def self.db_sources_stamp

@@ -43,10 +43,11 @@ Three differences apply to every guide:
 * Install Spinel and the `rusp` gem: [installation.md](installation.md).
 * `rusp new blog` (`--database=postgresql` or `mysql`; `--api`) writes the
   conventional layout, with only the files Rusp reads: `app/`,
-  `config/application.rb`, `config/routes.rb`, `bin/rusp`, `bin/dev`,
-  `bin/setup`, a Gemfile with the adapter gem, `public/`, `test/`.
-  `bin/rusp` is the app's command; there is no `bin/rails`.
-* `bin/setup`, `bin/rusp generate scaffold Post title:string body:text`,
+  `config/application.rb`, `config/routes.rb`, `bin/rusp`, `bin/dev`, a
+  Gemfile with the adapter gem, `public/`, `test/`. It downloads nothing.
+  `bin/rusp` is the app's command; there is no `bin/rails`, and no
+  `bin/setup`: `rusp check --fix` installs the toolchain, once.
+* `rusp check --fix`, `bin/rusp generate scaffold Post title:string body:text`,
   `bin/dev`: `rusp server` runs the app on Spinel's interpreter and reloads
   it on every change; `rusp db:migrate`, `test`, `console` and `runner` run
   on it too, so nothing is compiled until `rusp build`

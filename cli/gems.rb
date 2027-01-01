@@ -2180,7 +2180,6 @@ module RuspCLI
   end
 
   $rusp_cli_new_database = "" # rusp new --database=...
-  $rusp_cli_new_missing_gem = "" # rusp new: the adapter gem `bundle install` installs (cli/toolchain.rb)
 
   # The adapter family `rusp new --database=NAME` asks for (SQLite by default).
   #: () -> String

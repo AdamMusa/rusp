@@ -596,11 +596,9 @@ module RuspCLI
       run_app(["admin:create", email], {}, true)
       return
     end
-    # on the interpreter, as `rusp server` runs the app: no compile
-    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
-    ENV["DYLD_LIBRARY_PATH"] = sqlite_dir
-    ENV["LD_LIBRARY_PATH"] = sqlite_dir
-    ENV["PATH"] = sqlite_dir + File::PATH_SEPARATOR + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
+    # on the interpreter, as `rusp server` runs the app: no compile (SQLite's
+    # shared library and Rusp's C for Fluxpinel come from `rusp check --fix`)
+    interpreter_env(interp)
     ENV["RUSP_ENV"] = ENV["RUSP_ENV"] || "development"
     main = build("app", true, false)
     exec([interp, interp], main, "admin:create", email)
