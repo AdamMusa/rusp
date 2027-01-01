@@ -156,6 +156,14 @@ rescue Rusp::Cancelled => e
   cerr = e
 end
 check("cancel runs ensure", log == %w[start ensure] && !cerr.nil?, log.inspect)
+# (a cancel raises the one Rusp::CANCEL, its message "cancelled", every time;
+# object_id, as equal? on a rescued exception is false on Spinel 49eda357)
+t2 = Rusp::Task.spawn { Rusp.sleep_ms(10_000) }
+Rusp::Co.run_ready
+t2.cancel
+t2.join
+check("cancel raises the sentinel", !cerr.nil? && cerr.object_id == Rusp::CANCEL.object_id && t2.error.object_id == Rusp::CANCEL.object_id && cerr.message == "cancelled",
+      "#{cerr.inspect} #{t2.error.inspect}")
 
 # 6. break / next / return from blocks across parks
 def find_first_over(limit, ch)
@@ -237,7 +245,7 @@ seen.pop
 Rusp::Co.run_all
 st = Rusp::Co.stats
 check("spawn runs and contains failures", seen.size == 300 && st["live"] == 0, "#{seen.size} #{st.inspect}")
-check("spawn frees failed slots", Rusp::CO_FREE_SLOTS.size >= 350, Rusp::CO_FREE_SLOTS.size.to_s)
+check("spawn frees failed slots", Rusp::CO_SPAWN_FREE.size >= 350, Rusp::CO_SPAWN_FREE.size.to_s)
 
 # 9. churn: many short coroutines leave nothing behind
 stats0 = Rusp::Co.stats
