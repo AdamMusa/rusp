@@ -712,6 +712,10 @@ module Rusp
       if c.closing || pending.empty? || c.paused
         flush(c)
       else
+        # A large body written apart from its head (write_response) joins
+        # the output first: process begins with none pending, and the
+        # answers pipelined behind it go after it.
+        body_join(out) unless @body_pend.empty?
         c.inbuf = Connection::NO_INPUT
         process(c, pending)
       end

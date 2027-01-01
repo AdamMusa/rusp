@@ -784,6 +784,22 @@ class DatabaseAdaptersTest < Minitest::Test
       assert_kind_of Integer, r["authors"]
       assert_equal [[3, 1], true, [3, 1], true], behind.map(&:value)
       assert Time.now - t0 < 4, "#{(Time.now - t0).round(2)} s in all"
+      # A parked request's large answer (written apart from its head) with
+      # requests pipelined behind it: each answer whole, in order (the
+      # body was dropped when the next request began).
+      sock = TCPSocket.new("127.0.0.1", port)
+      sock.write("GET /checks/big HTTP/1.1\r\nHost: x\r\n\r\nGET /checks/ping HTTP/1.1\r\nHost: x\r\n\r\n")
+      answers = Array.new(2) do
+        head = +""
+        head << sock.readpartial(1) until head.end_with?("\r\n\r\n")
+        len = head[/content-length: (\d+)/i, 1].to_i
+        body = +""
+        body << sock.readpartial(len - body.bytesize) while body.bytesize < len
+        JSON.parse(body)
+      end
+      sock.close
+      assert_equal 20_000, answers[0]["pad"].to_s.size, "the pipelined large answer"
+      assert answers[1]["pong"], answers[1].inspect
     ensure
       s.stop
     end
