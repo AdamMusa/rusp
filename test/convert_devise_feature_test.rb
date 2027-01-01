@@ -73,7 +73,9 @@ src("config/routes.rb", <<~RUBY)
   Rails.application.routes.draw do
     devise_for :users, path_names: { sign_in: "login" }
     resources :memos, only: [:index]
-    mount_avo at: "/backoffice"
+    authenticate :user, ->(u) { u.admin? } do
+      mount_avo at: "/backoffice"
+    end
     root "memos#index"
   end
 RUBY

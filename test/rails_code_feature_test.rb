@@ -184,6 +184,9 @@ write("app/views/pages/show.html.erb", <<~ERB)
 ERB
 out, st = rusp("generate", "model", "Tag", "name:string", "post:references")
 raise "rusp generate model failed:\n#{out}" unless st.success?
+# a model's body reads another model's constant (tag.rb sorts after post.rb)
+tag_rb = File.read(File.join(APP, "app/models/tag.rb"))
+File.write(File.join(APP, "app/models/tag.rb"), tag_rb.sub(/^(class Tag\b.*\n)/) { "#{$1}  NAME_RE = /\\A[a-z]+\\z/\n" })
 post_rb = File.read(File.join(APP, "app/models/post.rb"))
 File.write(File.join(APP, "app/models/post.rb"), post_rb.sub(/^(class Post\b.*\n)/) { "#{$1}#{<<~EXT}" })
     has_many :tags, dependent: :destroy do
@@ -196,6 +199,7 @@ File.write(File.join(APP, "app/models/post.rb"), post_rb.sub(/^(class Post\b.*\n
 
       def names = pluck(:name).sort
     end
+    TAG_FORMAT = Tag::NAME_RE
     MOODS = %w[hot cold].freeze
     MOODS.each { |m| define_method(:"\#{m}?") { title == m } }
     MOODS.each do |m|
@@ -380,6 +384,10 @@ write("test/models/contact_test.rb", <<~RUBY)
       assert b.gold?
       assert_equal "silver", Badge.new.kind
       assert_equal "gold", Rusp::DB.execute("SELECT kind FROM badges WHERE id = ?", [b.id]).first["kind"]
+    end
+
+    test "a model's body reads another model's constant" do
+      assert Post::TAG_FORMAT.match?("abc")
     end
 
     test "a plain class under a model's name" do

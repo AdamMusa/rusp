@@ -1243,6 +1243,16 @@ module RuspCLI
         $cv_notes << "the rails/health route points at Rusp's health check"
         next
       end
+      if (tool = convert_engine_mount(code)) && tool.start_with?("mount Rusp::Admin") && out.lines.last.to_s.match?(/\A\s*authenticate\b.*\bdo\s*(\|\w*\|)?\s*\z/)
+        # the admin panel checks its own sign-in (app/controllers/admin/application_controller.rb):
+        # out of the authenticate block, which is left empty
+        opener = out.lines.last.to_s
+        out = out.lines[0...-1].join
+        out << opener[/\A\s*/].to_s << tool << " # rusp: it was `#{code.strip}`, inside `#{opener.strip}` (the admin panel checks its own sign-in)\n"
+        out << opener
+        $cv_notes << "`#{code.strip}` mounts Rusp's admin panel, outside the authenticate block"
+        next
+      end
       if (tool = convert_engine_mount(code))
         # an engine of a gem Rusp has the tool of: the tool, at the same path
         out << line[/\A\s*/].to_s << tool << " # rusp: it was `#{code.strip}`\n"

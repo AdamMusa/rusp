@@ -2681,8 +2681,6 @@ module RuspCLI
     support = files.select { |f| !first.include?(f) && (sups[f].nil? || sups[f].none? { |e| models.include?(e.split("\t")[0].to_s) }) }
     # superclasses before subclasses (Car < Vehicle needs vehicle.rb first)
     rest = files - first - support
-    defined_in = gen_typed_table
-    rest.each { |f| (sups[f] || gen_strings).each { |e| (defined_in[e.split("\t")[1].to_s] ||= gen_strings) << f } }
     # a plain class under a model's name (class CourseGeneration::Material
     # beside the CourseGeneration model): after the models
     nested = support.select do |f|
@@ -2690,21 +2688,9 @@ module RuspCLI
       !top.empty? && models.include?(top)
     end
     support -= nested
-    placed = first + superclass_order(support) # (plain classes too: GithubClient < ProviderClient)
-    files_to_place = files - nested
-    while placed.size < files_to_place.size
-      progress = false
-      rest.each do |f|
-        next if placed.include?(f)
-        needs = (sups[f] || gen_strings).map { |e| defined_in[e.split("\t")[0].to_s] }.compact.flatten - [f]
-        next unless needs.all? { |x| placed.include?(x) }
-        placed << f
-        progress = true
-      end
-      unless progress
-        rest.each { |f| placed << f unless placed.include?(f) }
-      end
-    end
+    # plain classes, then the models: each after what it inherits from,
+    # mixes in or reads as it loads (validates format: { with: Other::RE })
+    placed = first + superclass_order(support) + superclass_order(rest)
     placed + superclass_order(nested)
   end
 
