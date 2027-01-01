@@ -2,6 +2,20 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### Development: `rusp server` starts fast, and stops on what the checks find
+
+- **`rusp server` starts on a fresh app in about half the time, and says "ready" only when the app answers.** Measured on a fresh `rusp new` app, first request served, median of 5, on a loaded 8-core machine (load average 45-50; quiet-machine numbers to follow): first start (sources written, 3 migrations pending) 3.0 s before, 1.6 s now; second start 2.6 s before, 1.5 s now; `db:migrate` with nothing to migrate 1.30 s before, 1.05 s now. The changes:
+  - **No build on a start when nothing changed.** `rusp server` starts on the sources the previous `rusp server` wrote when nothing they come from changed (`build/dev_sources.stamp`, a digest of the app's files, Rusp's and the settings; any other build removes it).
+  - **The sources are written in a fork of the command**, on a start and on every full reload: no second Ruby to start and no CLI to load again.
+  - **The `rusp` command's own Ruby is compiled once** and read back from `<cache>/iseq/` (`RUSP_ISEQ_CACHE=0` turns it off): about 60 ms less CPU before every command. The build reads Rusp's method names from a cache instead of scanning lib/ (4.7 MB) each time.
+  - **"ready in" is the first HTTP answer**, not the first accepted connection: the master's socket accepts connections before a worker serves them, and "ready" could come seconds early.
+  - **The checks start once the app serves**, instead of competing with its boot.
+  - **Migrations print their banners and operation lines without the SQL log lines** (on the server's boot step too); `RUSP_LOG_SQL=1` brings them back.
+  - **Fluxpinel boots again on this release's framework**: park.rb's preemption C is left out where there are no coroutines to preempt (threaded programs and Fluxpinel).
+- **A check error stops the app until it is fixed.** While `rusp server`'s checks hold an error, every request gets a 500 page with each error (file and line, message, "did you mean", the code around it; text for a request that is not for a page), and the log says `blocked  GET /posts: 1 check error, see above` instead of the request's lines. Stylesheets, images, scripts and the live-reload client still load, and saving the fix clears the page by itself. Warnings block nothing.
+- **The checks cover every Ruby file of the app**: lib/, config/initializers/, the routes and db/seeds.rb get the call checks (`Post.ne`), and a method called with no receiver that the class doesn't have (`auth_tokn(...)` in a model, a mailer, a job...) is an error. An app that reopens a Rusp class, methods its Gemfile's gems define and `ffi_func` methods are known, so none of them is reported.
+- **Images, fonts and every other asset reload in place.** Under `rusp server`, the files of app/assets/ and public/ are served from disk (a fingerprinted URL too), with their plain URL in the pages. An edited or new image, icon or font is an `asset` change: the page fetches it again wherever it is used (`<img>`, `srcset`, `<source>`, `poster`, icon links, SVG `<image>` and `<use>`, inline `url()`) and reloads its stylesheets for `url()` and `@font-face`, with no page reload and no restart. A deleted or renamed file rebuilds the assets. A reload that changed a script, the import map or vendor/javascript (now watched) loads the page again instead of morphing it.
+
 ### Development: memory and `db:` task time
 
 - **`rusp server` holds a quarter of what it did under traffic.** On a fresh `rusp new` app with a scaffold and four migrations, the app's processes and the `rusp` command beside them hold about 74 MB when quiet and about 105 MB right after a few seconds of traffic (macOS footprint, shared pages counted once). In 0.1.0.alpha5 they held about 115 MB quiet and about 400 MB after the same traffic, which forked a worker per core next to a job runner that sat idle. Rails 8.1's development server (`bin/rails server`) on the same app holds about 100 MB quiet and about 105 MB after the same traffic. The changes:
