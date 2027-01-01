@@ -6026,6 +6026,14 @@ module RuspCLI
   # compiled, $LOAD_PATH under Fluxpinel), so a `require "digest/sha2"` in
   # the app or a gem gets the Digest the framework uses instead of a second
   # implementation loaded over it.
+  # Can the Spinel that builds count polls for a program hook
+  # (--poll-hook: its runtime declares sp_poll_hook)?
+  #: () -> bool
+  def self.spinel_poll_hook?
+    h = File.join(File.dirname(spinel_bin), "lib/sp_sched.h")
+    File.exist?(h) && File.read(h).include?("sp_poll_hook")
+  end
+
   #: () -> String
   def self.stdlib_root
     File.join(RUSP_HOME, "lib/rusp/stdlib")
@@ -6139,6 +6147,12 @@ module RuspCLI
       parts["REQUEST_LOG"] = ENV["RUSP_LOG"] == "1" || request_log_configured? || part_used?(src, "REQUEST_LOG", REQUEST_LOG_WORDS)
     end
     parts.each { |name, used| argv << "-D" << "RUSP_#{name}=#{used}" }
+    # Preemption (lib/rusp/server/coroutine.rb): a program whose requests
+    # run on coroutines is built with Spinel's counted polls where that
+    # Spinel has them (--poll-hook), so a request that computes for long
+    # is parked after RUSP_PREEMPT_MS and its worker serves the others
+    # meanwhile. RUSP_PREEMPT=0 builds without them.
+    argv << "--poll-hook" if parts["COROUTINES"] && ENV["RUSP_PREEMPT"] != "0" && spinel_poll_hook?
     # macOS: export only main. Every global function was otherwise in the
     # export trie and, being exported, a root dead-stripping keeps (hello:
     # 1,516 symbols, ~100 KB of the binary). Nothing in Rusp or Spinel's

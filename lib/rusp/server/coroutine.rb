@@ -71,6 +71,10 @@ module Rusp
       #include <fcntl.h>
       #include <errno.h>
 
+      /* What preemption calls (the hook below; lib/rusp/server/park.rb
+         sets it). */
+      void (*rusp_co_preempt_fn)(void);
+
       /* The Ruby method every coroutine starts in (Rusp.co_entry below).
          Spinel names a module's singleton method sp_<Module>_s_<name> and
          gives this one an Integer in and nothing out (its value is never
@@ -282,6 +286,11 @@ module Rusp
       static int rusp_co_ready_flag;          /* initialised and usable */
       static intptr_t rusp_co_live, rusp_co_parked, rusp_co_mapped, rusp_co_spawns, rusp_co_switches, rusp_co_peak;
       static void (*rusp_co_prev_hook)(void);
+      #ifdef SP_POLL_TICK
+      /* preemption (below): on, and the poll budget a request's coroutine
+         is resumed with at most */
+      static int rusp_co_pre_on, rusp_co_pre_every = 64;
+      #endif
       /* Compact parking (the default; RUSP_CO_COMPACT=0 gives every
          coroutine a stack of its own): a coroutine resumed from the loop
          runs on one shared run stack; when it parks, the bytes it
@@ -998,6 +1007,9 @@ module Rusp
         }
         sp_thread_stack_lo = rusp_co_lo(c); sp_thread_stack_hi = rusp_co_hi(c);
         c->resumer = r; c->state = CO_RUNNING; c->queued = 0; c->gc_marks = 0;
+      #ifdef SP_POLL_TICK
+        if (rusp_co_pre_on && c->external && sp_poll_budget > rusp_co_pre_every) sp_poll_budget = rusp_co_pre_every;
+      #endif
         rusp_co_cur = c; rusp_co_switches++;
       }
 
@@ -1160,6 +1172,101 @@ module Rusp
       intptr_t rusp_co_can_park(intptr_t h) {
         return rusp_co_cur && rusp_co_cur->id == h && sp_fiber_current == sp_fiber_worker_root();
       }
+
+      /* ---- preemption ------------------------------------------------------
+         A request that keeps its worker's core (a loop computing for tens of
+         milliseconds) is parked after RUSP_PREEMPT_MS of running, at the
+         back of the loop's queue: the loop serves its other connections and
+         resumes it, as the BEAM's schedulers time-share a process that
+         spins. It needs a Spinel built with --poll-hook support (its
+         runtime defines SP_POLL_TICK, sp_poll_hook): its loops and
+         recursions then count down a budget, and every SPINEL_POLL_EVERY
+         ticks call this hook, at a point where Ruby code may run (no
+         runtime lock held, the frame's roots live), as at a park point.
+         rusp build passes --poll-hook to such a Spinel (cli/rusp.rb).
+         Without it nothing here is compiled and a request runs to its end.
+
+         The hook reads the clock (the CPU's counter where it has one: no
+         system call) only on a parked request's coroutine; elsewhere it
+         returns at once. Spinel counts a tick per pass of most loops but
+         one per 1,024 passes of a scalar-only `while`, so the budget
+         adapts: it halves while hooks come further apart than a sixteenth
+         of the slice and doubles while they come closer than a 64th
+         (RUSP_PREEMPT_EVERY fixes it instead). A request's coroutine is
+         resumed with at most that budget left, and its slice starts at its
+         first hook after a switch (rusp_co_switches moved), so a resume
+         costs a store. Past the slice it calls rusp_co_preempt_fn:
+         Rusp.co_preempt (lib/rusp/server/park.rb, which sets it; a program
+         without parked requests has none), by the C name Spinel gives it
+         as the trampoline calls Rusp.co_entry. That parks the request with
+         Rusp.park_sleep(0) where it may (on its own coroutine, outside a
+         transaction), keeping the request-scoped state park_yield keeps. */
+      #ifdef SP_POLL_TICK
+      #define RUSP_CO_PREEMPT_BUILT 1
+      static int64_t rusp_co_pre_slice;     /* the slice in clock units (0: off) */
+      static int64_t rusp_co_pre_lo, rusp_co_pre_hi; /* the hooks' spacing aimed at */
+      static int64_t rusp_co_pre_t0;        /* when the running slice began */
+      static int64_t rusp_co_pre_last;      /* the last hook */
+      static intptr_t rusp_co_pre_sw = -1;  /* rusp_co_switches then */
+      static int rusp_co_pre_in;            /* inside Rusp.co_preempt */
+      static int rusp_co_pre_fixed;         /* RUSP_PREEMPT_EVERY given */
+      static intptr_t rusp_co_preempts;     /* parks by preemption (stat 18) */
+      #if defined(__aarch64__)
+      static inline int64_t rusp_co_pre_now(void) { uint64_t v; __asm__ __volatile__("mrs %0, cntvct_el0" : "=r"(v)); return (int64_t)v; }
+      static int64_t rusp_co_pre_hz(void) { uint64_t f; __asm__ __volatile__("mrs %0, cntfrq_el0" : "=r"(f)); return f ? (int64_t)f : 1000000000; }
+      #else
+      static inline int64_t rusp_co_pre_now(void) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+      }
+      static int64_t rusp_co_pre_hz(void) { return 1000000000; }
+      #endif
+      static void rusp_co_poll_hook(void) {
+        rusp_co *c = rusp_co_cur;
+        if (!c || !c->external || rusp_co_pre_in) return;
+        int64_t now = rusp_co_pre_now();
+        if (!rusp_co_pre_fixed && rusp_co_pre_sw == rusp_co_switches) { /* (hooks of one run: no park between) */
+          int64_t dt = now - rusp_co_pre_last;
+          if (dt > rusp_co_pre_hi && rusp_co_pre_every > 1) rusp_co_pre_every >>= 1;
+          else if (dt < rusp_co_pre_lo && rusp_co_pre_every < (1 << 16)) rusp_co_pre_every <<= 1;
+        }
+        rusp_co_pre_last = now;
+        sp_poll_budget = rusp_co_pre_every;
+        if (rusp_co_pre_sw != rusp_co_switches) { rusp_co_pre_sw = rusp_co_switches; rusp_co_pre_t0 = now; return; }
+        if (now - rusp_co_pre_t0 < rusp_co_pre_slice) return;
+        if (sp_fiber_current != sp_fiber_worker_root()) return;
+        void (*f)(void) = rusp_co_preempt_fn;
+        if (!f) return;
+        rusp_co_pre_t0 = now; /* (when it may not park now: asked again a slice later) */
+        intptr_t sw = rusp_co_switches;
+        rusp_co_pre_in = 1;
+        f();
+        rusp_co_pre_in = 0;
+        if (rusp_co_switches != sw) rusp_co_preempts++;
+      }
+      #else
+      #define RUSP_CO_PREEMPT_BUILT 0
+      static intptr_t rusp_co_preempts;
+      #endif
+      /* Installs the hook with a slice of `us` microseconds (0: off).
+         1 when on, 0 when this build cannot preempt. */
+      intptr_t rusp_co_preempt_init(intptr_t us) {
+      #if RUSP_CO_PREEMPT_BUILT
+        int64_t hz = rusp_co_pre_hz();
+        rusp_co_pre_slice = (int64_t)((double)us * (double)hz / 1e6);
+        rusp_co_pre_hi = rusp_co_pre_slice / 16;
+        rusp_co_pre_lo = rusp_co_pre_slice / 64;
+        const char *pe = getenv("RUSP_PREEMPT_EVERY");
+        if (pe && atoi(pe) > 0) { rusp_co_pre_every = atoi(pe); rusp_co_pre_fixed = 1; }
+        sp_poll_hook = us > 0 ? rusp_co_poll_hook : NULL;
+        rusp_co_pre_on = us > 0;
+        return us > 0;
+      #else
+        (void)us;
+        return 0;
+      #endif
+      }
+      intptr_t rusp_co_preempt_built(void) { return RUSP_CO_PREEMPT_BUILT; }
 
       /* ---- the scheduler: a ready queue and a timer heap ------------------
          For coroutines the loop schedules itself (Rusp::Task): a woken one
@@ -1475,6 +1582,7 @@ module Rusp
           }
           return t;
         }
+        case 18: return rusp_co_preempts;
         default: return -1;
         }
       }
@@ -1505,6 +1613,8 @@ module Rusp
       intptr_t rusp_co_notify_fd(void) { return -1; }
       intptr_t rusp_co_notify(intptr_t h) { (void)h; return 0; }
       intptr_t rusp_co_notify_next(void) { return -1; }
+      intptr_t rusp_co_preempt_init(intptr_t us) { (void)us; return 0; }
+      intptr_t rusp_co_preempt_built(void) { return 0; }
       #endif
     C
 
@@ -1533,6 +1643,8 @@ module Rusp
     ffi_func :rusp_co_clock_ms, [], :long
     ffi_func :rusp_co_notify_fd, [], :long
     ffi_func :rusp_co_notify_next, [], :long
+    ffi_func :rusp_co_preempt_init, [:long], :long
+    ffi_func :rusp_co_preempt_built, [], :long
 
     WOKEN = 1
     CANCELLED = 2
@@ -1548,7 +1660,21 @@ module Rusp
       return s == 1 if s != 0
       ok = ENV["RUSP_CO"] != "0" && Co.rusp_co_init(ENV["RUSP_CO_STACK_KB"].to_i, (ENV["RUSP_CO_POOL"] || "-1").to_i) == 1
       $rusp_co_state = ok ? 1 : 2
+      Co.preempt_start if ok
       ok
+    end
+
+    # The preemption slice (RUSP_PREEMPT_MS, default 1; 0: off), where
+    # the Spinel that built the program can preempt (rusp_co_preempt_built).
+    # (sup_run's "cpu hog 1%", good requests per second at load ~260:
+    # 0.5 ms 9.2k, 1 ms 9.1k, 2 ms 8.8k; Phoenix 5.8k, Rust 5.6k)
+    #: () -> void
+    def self.preempt_start
+      return nil if Co.rusp_co_preempt_built != 1
+      v = ENV["RUSP_PREEMPT_MS"].to_s
+      us = v.empty? ? 1000 : (v.to_f * 1000).to_i
+      Co.rusp_co_preempt_init(us < 0 ? 0 : us)
+      nil
     end
 
     # A job's slot in Rusp::CO_JOBS (what Rusp.co_entry runs).
@@ -1660,7 +1786,7 @@ module Rusp
     def self.stats
       h = {} #: Hash[String, Integer]
       %w[live parked mapped pooled spawns switches peak stack_bytes guard_bytes ready timers saved_bytes compact
-         parked_struct_bytes parked_root_bytes parked_exc_bytes parked_copy_bytes parked_handlers].each_with_index do |k, i|
+         parked_struct_bytes parked_root_bytes parked_exc_bytes parked_copy_bytes parked_handlers preempts].each_with_index do |k, i|
         h[k] = Co.rusp_co_stat(i)
       end
       h
