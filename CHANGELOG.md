@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.1.0.alpha5.1 (2026-12-29)
+
+A hotfix for 0.1.0.alpha5: one fix, nothing else. It is a separate release instead of part of the next alpha because it restores a protection that 0.1.0.alpha5 lost, and apps in production should not wait for the next feature release to get it back.
+
+### Fixed
+
+- **A request body that trickles in is cut off again.** Up to 0.1.0.alpha4, once `RUSP_HEADER_TOTAL_MS` (30 s) has passed, a request whose body arrives slower than `RUSP_BODY_MIN_RATE` (1024 bytes a second on average) is closed, so a client sending a byte every few seconds cannot hold a connection, and its worker's slot, for as long as it likes. In 0.1.0.alpha5 that check was dropped from the server's sweep when the lean master's start-up work was merged, leaving only the idle timeout, which each new byte resets. It is back, and the security suite's slow-client tests cover it again.
+
+### Install or upgrade
+
+```sh
+gem install rusp --pre   # 0.1.0.alpha5.1
+```
+
+In an app on 0.1.0.alpha5, run `rusp upgrade` once the gem is installed, then rebuild and redeploy (`rusp build`). Same Spinel as 0.1.0.alpha5 (49eda357b122).
+
 ## 0.1.0.alpha5 (2026-12-29)
 
 Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server prebuilt, fixes `rusp console` and the commands around it, pushes live reload instead of polling, and turns the built-in tools into live views. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.

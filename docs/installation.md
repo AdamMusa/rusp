@@ -1,6 +1,6 @@
 # Installation
 
-Rusp 0.1.0.alpha5 is an alpha, for testing; please report what you find at
+Rusp 0.1.0.alpha5.1 is an alpha, for testing; please report what you find at
 https://github.com/AdamMusa/rusp/issues.
 
 1. Install Rusp (an alpha: `--pre` installs prereleases):

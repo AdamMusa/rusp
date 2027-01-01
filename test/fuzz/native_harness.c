@@ -90,6 +90,16 @@ void *rusp_shared_map(const char *tag, size_t n, int *fresh) {
   return m == MAP_FAILED ? NULL : m;
 }
 
+/* lib/rusp/server/native.rb's: a buffer allocated on first use (the cable
+   fragment's read buffer) */
+void *rusp_lazy_buf(void **slot, size_t n) {
+  if (!*slot) {
+    *slot = calloc(1, n);
+    if (!*slot) abort();
+  }
+  return *slot;
+}
+
 #include "frag_guard.c"   /* lib/rusp/security/http_guard.rb */
 #include "frag_cable.c"   /* lib/rusp/cable/cable.rb (CableNative) */
 #include "frag_rr.c"      /* lib/rusp/record/adapters/sqlite.rb (rusp_rr_*) */
