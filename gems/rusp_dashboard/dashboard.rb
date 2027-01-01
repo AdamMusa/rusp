@@ -458,7 +458,7 @@ module Rusp
       out = +"<div class=\"tabs\">"
       WINDOWS.each do |w|
         on = w[0].to_s == cur ? " class=\"on\"" : ""
-        out << "<a#{on} href=\"#{Dashboard.base}/#{page}?window=#{w[0]}\">#{h(w[1].to_s)}</a>"
+        out << "<a#{on} rusp-patch href=\"#{Dashboard.base}/#{page}?window=#{w[0]}\">#{h(w[1].to_s)}</a>"
       end
       out << "</div>"
       out
@@ -647,7 +647,7 @@ module Rusp
       out << "<h2>Routes</h2><table><tr><th>Route</th><th>Action</th>"
       [["count", "Requests"], ["errors", "5xx"], ["total", "Time"], ["p50", "p50"], ["p95", "p95"], ["p99", "p99"], ["max", "Max"]].each do |c|
         mark = c[0] == sort ? " ▾" : ""
-        out << "<th class=\"n\"><a href=\"#{Dashboard.base}/metrics?window=#{win}&sort=#{c[0]}\">#{h(c[1].to_s)}#{mark}</a></th>"
+        out << "<th class=\"n\"><a rusp-patch href=\"#{Dashboard.base}/metrics?window=#{win}&sort=#{c[0]}\">#{h(c[1].to_s)}#{mark}</a></th>"
       end
       out << "<th class=\"n\">4xx</th></tr>"
       routes.each do |r|
@@ -706,7 +706,7 @@ module Rusp
         st = TelemetryReport.int(r, 2)
         flags = TelemetryReport.int(r, 4)
         tid = TelemetryReport.str(r, 5)
-        link = (flags & 4) != 0 ? "<a href=\"#{Dashboard.base}/traces/#{h(tid)}\">view</a>" : "<span class=\"muted\">not sampled</span>"
+        link = (flags & 4) != 0 ? "<a rusp-patch href=\"#{Dashboard.base}/traces/#{h(tid)}\">view</a>" : "<span class=\"muted\">not sampled</span>"
         tags = +""
         tags << " <span class=\"pill warn\">slow</span>" if (flags & 2) != 0
         out << "<tr><td class=\"mono\">#{clock(TelemetryReport.int(r, 0))}</td><td>#{h(TelemetryReport.str(r, 6))}</td>" \
@@ -752,7 +752,7 @@ module Rusp
            end
       kn = KINDS.index(kind) || 0
       rows = TelemetryReport.traces(200, q, sc, (min.to_f * 1000).to_i, kn)
-      out = +"<h1>Traces</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/traces\">"
+      out = +"<h1>Traces</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/traces\" rusp-submit=\"dash_get\" rusp-change=\"dash_get\" rusp-value-_rl_to=\"#{Dashboard.base}/traces\">"
       out << "<label>Route, path or name<input name=\"q\" value=\"#{h(q)}\"></label>"
       out << "<label>Status<select name=\"status\">"
       ["", "errors", "2xx", "3xx", "4xx", "5xx"].each { |v| out << "<option value=\"#{v}\"#{v == st ? " selected" : ""}>#{v.empty? ? "any" : v}</option>" }
@@ -777,7 +777,7 @@ module Rusp
         out << "<tr><td class=\"mono\">#{clock(TelemetryReport.int(r, 0))}</td><td>#{h(KINDS[k] || "")}</td>" \
                "<td>#{h(TelemetryReport.str(r, 9))}#{tags}</td><td><code>#{h(TelemetryReport.str(r, 6))} #{h(TelemetryReport.str(r, 7))}</code></td>" \
                "<td class=\"n #{status_class(stv)}\">#{stv}</td><td class=\"n\">#{dur(TelemetryReport.num(r, 1))}</td>" \
-               "<td class=\"n\">#{TelemetryReport.int(r, 10)}</td><td><a class=\"mono\" href=\"#{Dashboard.base}/traces/#{h(tid)}\">#{h(tid[0, 12].to_s)}…</a></td></tr>"
+               "<td class=\"n\">#{TelemetryReport.int(r, 10)}</td><td><a class=\"mono\" rusp-patch href=\"#{Dashboard.base}/traces/#{h(tid)}\">#{h(tid[0, 12].to_s)}…</a></td></tr>"
       end
       out << "</table>"
       out
@@ -787,7 +787,7 @@ module Rusp
     #: (String) -> String
     def self.page_trace(id)
       recs = TelemetryReport.trace(id)
-      out = +"<p><a href=\"#{Dashboard.base}/traces\">← Traces</a></p>"
+      out = +"<p><a rusp-patch href=\"#{Dashboard.base}/traces\">← Traces</a></p>"
       if recs.empty?
         out << "<h1>Trace not found</h1><p class=\"muted\">#{h(id)} is no longer in memory (each process keeps its newest traces).</p>"
         return out
@@ -989,7 +989,7 @@ module Rusp
       lvl = LEVELS.index(o["level"].to_s) || 0
       q = o["q"].to_s
       rows = TelemetryReport.logs(300, lvl, q)
-      out = +"<h1>Logs</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/logs\">"
+      out = +"<h1>Logs</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/logs\" rusp-submit=\"dash_get\" rusp-change=\"dash_get\" rusp-value-_rl_to=\"#{Dashboard.base}/logs\">"
       out << "<label>Contains<input name=\"q\" value=\"#{h(q)}\"></label><label>Level<select name=\"level\">"
       LEVELS.each_with_index { |l, i| out << "<option#{i == lvl ? " selected" : ""}>#{l}</option>" }
       out << "</select></label><button>Filter</button></form>"
@@ -1022,7 +1022,7 @@ module Rusp
                "<details><summary class=\"muted\">backtrace</summary><pre>#{h(TelemetryReport.str(r, 3))}</pre></details></td>" \
                "<td><code>#{h(TelemetryReport.str(r, 2))}</code></td><td class=\"n\">#{num(TelemetryReport.int(r, 4))}</td>" \
                "<td>#{ago(TelemetryReport.int(r, 5), now)}</td><td>#{ago(TelemetryReport.int(r, 6), now)}</td>" \
-               "<td>#{tid.empty? ? "" : "<a href=\"#{Dashboard.base}/traces/#{h(tid)}\">last</a>"}</td></tr>"
+               "<td>#{tid.empty? ? "" : "<a rusp-patch href=\"#{Dashboard.base}/traces/#{h(tid)}\">last</a>"}</td></tr>"
       end
       out << "</table>"
       out
@@ -1103,11 +1103,11 @@ module Rusp
         nav << [p[1].to_s, ICONS[p[0].to_s].to_s, href, p[0] == page ? "1" : ""]
       end
       top = "<span class=\"who\">#{ToolIcons.svg("activity")} #{h(app_name)}</span>"
-      html = ToolShell.shell("Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + inner + "</div>", notice)
+      html = ToolShell.shell("Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">\u0000</div>", notice)
       b = Dashboard.base
-      html = html.gsub("<a href=\"" + b + "\"", "<a rusp-patch href=\"" + b + "\"").gsub("<a href=\"" + b + "/", "<a rusp-patch href=\"" + b + "/")
-                 .gsub("<a class=\"brand\" href=\"" + b + "\"", "<a class=\"brand\" rusp-patch href=\"" + b + "\"")
-      Dashboard.live_forms(html)
+      html = html.gsub("<a href=\"" + b, "<a rusp-patch href=\"" + b).gsub("<a class=\"brand\" href=\"" + b + "\"", "<a class=\"brand\" rusp-patch href=\"" + b + "\"")
+      i = html.index("\u0000").to_i
+      html[0, i].to_s + inner + html[(i + 1)..].to_s
     end
 
     # A job action of the dashboard, by its POST's path: done, then
@@ -1136,39 +1136,6 @@ module Rusp
         return [(parts[2] == "pause" ? "Paused" : "Resumed") + " queue #{q}.", b + "/jobs"]
       end
       ["", ""]
-    end
-
-    # The dashboard's own forms as live forms: a POST (a job action) runs in
-    # the live view and a GET (the filters) navigates as it is typed in; the
-    # page's own submit without JavaScript.
-    #: (String) -> String
-    def self.live_forms(html)
-      b = Dashboard.base
-      out = +""
-      i = 0
-      n = html.length
-      while i < n
-        j = html.index("<form ", i)
-        if j.nil?
-          out << html[i, n - i].to_s
-          break
-        end
-        e = html.index(">", j)
-        break if e.nil?
-        out << html[i, j - i].to_s
-        tag = html[j, e - j + 1].to_s
-        a = tag.index("action=\"")
-        action = a.nil? ? "" : tag[(a + 8)...tag.index("\"", a + 8).to_i].to_s
-        if !action.start_with?(b + "/") || tag.include?(" rusp-")
-          out << tag
-        elsif tag.include?("method=\"post\"")
-          out << "<form rusp-submit=\"dash_post\" rusp-value-_rl_to=\"" << h(action) << "\"" << tag[5..].to_s
-        else
-          out << "<form rusp-submit=\"dash_get\" rusp-change=\"dash_get\" rusp-value-_rl_to=\"" << h(action) << "\"" << tag[5..].to_s
-        end
-        i = e + 1
-      end
-      out
     end
 
     # A URL's page of the dashboard: [page, option key, its value] (["", "", ""]
@@ -1219,7 +1186,7 @@ module Rusp
       nil
     end
 
-    # The dashboard's live forms (Dashboard.live_forms): the filters
+    # The dashboard's live forms (their rusp-submit attributes, written with the page): the filters
     # navigate as they are typed in; a job action runs here (its form's CSRF
     # token must be the page's: the socket joined with the signed token of
     # a page its access rule let in), then its page shows, with the notice.

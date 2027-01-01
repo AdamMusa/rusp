@@ -75,7 +75,7 @@ module Rusp
         if c[0] == "mean"
           out << "<th class=\"n\">#{label}</th>"
         else
-          out << "<th class=\"n\"><a href=\"#{Dashboard.base}/database?window=#{win}&sort=#{c[0]}\">#{h(label)}</a></th>"
+          out << "<th class=\"n\"><a rusp-patch href=\"#{Dashboard.base}/database?window=#{win}&sort=#{c[0]}\">#{h(label)}</a></th>"
         end
       end
       out << "</tr>"
@@ -145,7 +145,7 @@ module Rusp
     # ---- Jobs -------------------------------------------------------------------------
 
     def self.post_button(action, label, csrf, confirm, danger = false, hidden = "")
-      "<form class=\"inline\" method=\"post\" action=\"#{h(action)}\" data-confirm=\"#{h(confirm)}\">" \
+      "<form class=\"inline\" method=\"post\" action=\"#{h(action)}\" data-confirm=\"#{h(confirm)}\" rusp-submit=\"dash_post\" rusp-value-_rl_to=\"#{h(action)}\">" \
         "<input type=\"hidden\" name=\"authenticity_token\" value=\"#{h(csrf)}\">#{hidden}" \
         "<button#{danger ? " class=\"danger\"" : ""}>#{h(label)}</button></form>"
     end
@@ -198,7 +198,7 @@ module Rusp
         a = stats[q] || [0, 0, 0, 0, 0, 0]
         paused = a[5] == 1
         per_min = Jobs.done_per_minute(q).map(&:to_f)
-        out << "<tr><td><a href=\"#{Dashboard.base}/jobs?queue=#{uri(q)}&state=#{state}\"><code>#{h(q)}</code></a></td>"
+        out << "<tr><td><a rusp-patch href=\"#{Dashboard.base}/jobs?queue=#{uri(q)}&state=#{state}\"><code>#{h(q)}</code></a></td>"
         5.times { |i| out << "<td class=\"n#{i == 3 && a[i] > 0 ? " bad" : ""}\">#{num(a[i])}</td>" }
         out << "<td style=\"width:180px\">#{sparkline(per_min)}</td>"
         out << "<td>#{paused ? "<span class=\"pill warn\">paused</span>" : "<span class=\"pill ok\">running</span>"}</td><td>"
@@ -219,10 +219,10 @@ module Rusp
       labels = { "ready" => totals[0], "scheduled" => totals[1], "running" => totals[2], "failed" => totals[3], "done" => totals[4] }
       Jobs::STATES.each do |s|
         on = s == state ? " class=\"on\"" : ""
-        out << "<a#{on} href=\"#{Dashboard.base}/jobs?state=#{s}#{queue.empty? ? "" : "&queue=" + uri(queue)}\">#{s} (#{num(labels[s] || 0)}#{s == "done" ? " in 1 h" : ""})</a>"
+        out << "<a#{on} rusp-patch href=\"#{Dashboard.base}/jobs?state=#{s}#{queue.empty? ? "" : "&queue=" + uri(queue)}\">#{s} (#{num(labels[s] || 0)}#{s == "done" ? " in 1 h" : ""})</a>"
       end
       out << "</div>"
-      out << "<p>queue: <code>#{h(queue)}</code> · <a href=\"#{Dashboard.base}/jobs?state=#{state}\">all queues</a></p>" unless queue.empty?
+      out << "<p>queue: <code>#{h(queue)}</code> · <a rusp-patch href=\"#{Dashboard.base}/jobs?state=#{state}\">all queues</a></p>" unless queue.empty?
       if state == "failed" && totals[3] > 0
         hidden = queue.empty? ? "" : "<input type=\"hidden\" name=\"queue\" value=\"#{h(queue)}\">"
         out << "<p>" + post_button("#{Dashboard.base}/jobs/retry_all", "Retry all failed", csrf, "Retry every failed job#{queue.empty? ? "" : " of " + queue}?", false, hidden) +
@@ -243,7 +243,7 @@ module Rusp
         out << "<th></th></tr>"
         jobs.each do |j|
           id = j["id"].to_s
-          out << "<tr><td class=\"n\"><a href=\"#{Dashboard.base}/jobs/#{h(id)}\">#{h(id)}</a></td><td><code>#{h(j["class"].to_s)}</code></td>" \
+          out << "<tr><td class=\"n\"><a rusp-patch href=\"#{Dashboard.base}/jobs/#{h(id)}\">#{h(id)}</a></td><td><code>#{h(j["class"].to_s)}</code></td>" \
                  "<td>#{h(j["queue"].to_s)}</td><td class=\"n\">#{h(j["attempts"].to_s)}</td><td>#{ms_stamp(j["created_at"].to_s)}</td>"
           case state
           when "scheduled" then out << "<td>#{ms_stamp(j["run_at"].to_s)}</td>"
@@ -313,7 +313,7 @@ module Rusp
       csrf = o["csrf"].to_s
       id = o["job"].to_s
       j = Jobs.find(id.to_i)
-      out = +"<p><a href=\"#{Dashboard.base}/jobs\">← Jobs</a></p>"
+      out = +"<p><a rusp-patch href=\"#{Dashboard.base}/jobs\">← Jobs</a></p>"
       if j.nil?
         out << "<h1>Job #{h(id)} not found</h1><p class=\"muted\">It finished and left the history, or was discarded.</p>"
         return out
