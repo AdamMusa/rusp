@@ -525,7 +525,7 @@ module RuspCLI
   #: () -> String
   def self.app_digest
     d = +""
-    app_glob("app/**/*").sort.each do |f|
+    without_admin_files(app_glob("app/**/*").sort).each do |f|
       next unless File.file?(f)
       d << f << "\0" << Rusp::Digest::SHA256.hexdigest(File.binread(f)) << "\n"
     end
@@ -4370,7 +4370,7 @@ module RuspCLI
 
   # app/controllers (and app/channels' ApplicationConnection) -> build/dispatch.rb.
   def self.compile_dispatch
-    ctrl = app_glob("app/controllers/**/*.rb").sort + app_glob("app/channels/**/*.rb").sort
+    ctrl = without_admin_files(app_glob("app/controllers/**/*.rb").sort) + app_glob("app/channels/**/*.rb").sort # (gems/rusp_admin/cli.rb)
     # The admin panel's RuspAdminController is itself generated (build/admin.rb,
     # written earlier in `build`); it needs dispatch like any app controller.
     ctrl << "build/admin_controller.rb" if admin_app_controller? && File.exist?("build/admin_controller.rb") # (Rusp::Admin::Controller)
@@ -6435,7 +6435,7 @@ module RuspCLI
 
   # Does the app's own Ruby (app/, config/, lib/, db/) match `re`?
   def self.app_source_match?(re)
-    Dir.glob("{app,config,lib,db}/**/*.rb").each do |f|
+    without_admin_files(Dir.glob("{app,config,lib,db}/**/*.rb")).each do |f|
       next if base_only_file?(f)
       src = File.read(f)
       src = src.gsub(/^[ \t]*mount[ \t]+[A-Z][\w:]*[ \t]*(=>|,)[^\n]*/, "") if f == "config/routes.rb" # (a tool's mount line: cli/modules.rb)

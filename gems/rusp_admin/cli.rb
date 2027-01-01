@@ -902,6 +902,22 @@ module RuspCLI
     File.exist?(ADMIN_APP_CONTROLLER) && admin_used?
   end
 
+  # The app's files that belong to the admin (app/admin, config/admin.rb,
+  # its controller): left out of every part of a build that does not
+  # compile the admin in, so deleting the mount line (and the gem) builds
+  # the program of an app that never had them.
+  #: (String) -> bool
+  def self.admin_file?(f)
+    f.start_with?("app/admin/") || f == "config/admin.rb" || f == ADMIN_APP_CONTROLLER
+  end
+
+  # files without the admin's when the admin is not compiled in.
+  #: (Array[String]) -> Array[String]
+  def self.without_admin_files(files)
+    return files if admin_used? || files.none? { |f| admin_file?(f) }
+    files.reject { |f| admin_file?(f) }
+  end
+
   # The app's controllers in load order. With the admin's controller,
   # build/admin_controller.rb (Rusp::Admin::Controller, a subclass of the
   # app's ApplicationController) comes after ApplicationController and
