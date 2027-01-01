@@ -380,6 +380,17 @@ module RuspCLI
   # the app's Avo resource covers (the app's own wins).
   #: (String, Array[Array[String]]) -> void
   def self.convert_gem_leftovers(dest, gems)
+    # controllers an admin gem generated (class Avo::PostsController <
+    # Avo::ResourcesController): Rusp's admin panel serves those pages
+    Dir.glob(File.join(dest, "app/controllers/**/*_controller.rb")).sort.each do |f|
+      m = File.read(f).match(/^\s*class\s+[\w:]+\s*<\s*(?:::)?(Avo|ActiveAdmin|Administrate|RailsAdmin|MissionControl)::\w+/)
+      next if m.nil?
+      rel = f.delete_prefix(dest + "/")
+      File.delete(f)
+      $cv_copied.delete(rel)
+      $cv_rewritten.reject! { |r| r[0] == rel }
+      $cv_left << [rel, "a controller of the #{m[1]} gem's: Rusp's admin panel takes its place"]
+    end
     Dir.glob(File.join(dest, "app/admin/**/*.rb")).sort.each do |f|
       rel = f.delete_prefix(dest + "/")
       if File.read(f).match?(/^\s*ActiveAdmin\.register\b/)
