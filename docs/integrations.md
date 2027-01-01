@@ -8,7 +8,7 @@ Rusp ships it as *integrations*, separate packages:
   `lib/rusp/integrations/<name>/`. It holds its code, an
   `integration.rusp` manifest, a `README.md` and its own `test/`.
   A first-party gem, `gems/rusp_<name>/`, is the same directory plus a
-  gemspec (`gems/rusp_hello` is the example): moving an integration there
+  gemspec (`gems/rusp_linter`, `gems/rusp_sqlite`, ...): moving an integration there
   changes no code.
 * The core never requires or names an integration. Each integration
   registers itself with one of the core's registries when it loads. That

@@ -115,8 +115,7 @@ files = IO.popen(["tar", "-xOf", gem, "data.tar.gz"]) { |io| IO.popen(%w[tar -tz
 puts "built      #{gem} (#{files} files, #{(File.size(gem) / 1024.0 / 1024).round(1)} MB)"
 
 # The first-party gems (gems/rusp_*: the database adapters, the language
-# server and the development gems), versioned with rusp itself; rusp_hello
-# is the example, not released.
+# server and the development gems), versioned with rusp itself.
 RELEASED_GEMS = %w[rusp_sqlite rusp_pg rusp_mysql rusp_lsp rusp_linter rusp_console]
 gems = [gem]
 RELEASED_GEMS.each do |g|

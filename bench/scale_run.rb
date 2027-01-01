@@ -93,14 +93,14 @@ SERVERS = [
 # The HTTP scenario: the hello-world servers of bench/run.rb, "/" (13-byte text).
 PHOENIX_HELLO = File.join(RIVALS, "bench/phoenix-hello/_build/prod/rel/hello/bin/hello")
 HTTP_SERVERS = [
-  { name: "Rusp", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
+  { name: "Rusp", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_bin", "build/hello"))],
     env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_KEEPALIVE_TIMEOUT_MS" => "600000" } },
   # The same with elastic workers off (every worker accepts; no idle
   # connections passed between workers).
-  { name: "Rusp-static", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
+  { name: "Rusp-static", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_bin", "build/hello"))],
     env: { "PORT" => RUSP_PORT.to_s, "RUSP_WORKERS" => "8", "RUSP_ELASTIC" => "0", "RUSP_KEEPALIVE_TIMEOUT_MS" => "600000" } },
   # As shipped: no setting but the port.
-  { name: "Rusp-default", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_hello_bin", "build/hello"))],
+  { name: "Rusp-default", port: RUSP_PORT, cmd: [File.join(ROOT, opt("rusp_bin", "build/hello"))],
     env: { "PORT" => RUSP_PORT.to_s } },
   { name: "C", port: 3001, cmd: [File.join(BIN, "c-kqueue")] },
   { name: "Rust", port: 3004, cmd: [File.join(BIN, "rust-actix")] },

@@ -5,7 +5,7 @@
 # extensions with Rusp's alternative, run-time loading, missing gems);
 # `rusp build` stopping on a refused gem and mapping Spinel's refusals in a
 # gem's file back to the gem; a real build of a single-file app using
-# fixture gems and the first-party rusp_hello, an integration (`bin/app routes`); and a
+# fixture gems and the first-party rusp_hello (test/fixtures/gems/hello), an integration (`bin/app routes`); and a
 # full app with `rusp build --report` (size per gem) and per-gem
 # telemetry read from GET /rusp/metrics (port 9561).
 #
@@ -50,7 +50,8 @@ class GemsTest < Minitest::Test
 
   # bin/rusp in dir; RUSP_GEM_PATH="" keeps the machine's gems out unless asked.
   def rusp(dir, *args, rubygems: false, env: {})
-    e = { "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_CACHE_DIR" => CACHE }.merge(env)
+    # (test/fixtures/gems/hello, the first-party gem rusp_hello: an integration found as Rusp's own are)
+    e = { "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_CACHE_DIR" => CACHE, "RUSP_INTEGRATIONS_PATH" => FIXTURES }.merge(env)
     e["RUSP_GEM_PATH"] = "" unless rubygems
     Open3.capture2e(e, RUSP, *args, chdir: dir)
   end
@@ -176,8 +177,8 @@ class GemsTest < Minitest::Test
     dir = app("firstparty", "gem \"rusp_hello\", \"~> 0.1\"\n", [])
     out, st = rusp(dir, "gems:check")
     assert st.success?, out
-    # a first-party gem is an integration (gems/rusp_hello/integration.rusp): no probe, no -I root
-    assert_match "ok       rusp_hello 0.1.0: the integration `hello` (gems/rusp_hello), loaded by its integration.rusp, as `rusp integrations` lists it", out
+    # a first-party gem is an integration (test/fixtures/gems/hello/integration.rusp): no probe, no -I root
+    assert_match "ok       rusp_hello 0.1.0: the integration `hello` (test/fixtures/gems/hello), loaded by its integration.rusp, as `rusp integrations` lists it", out
     assert_match "Integrations compiled in: hello (Gemfile)", out
     refute_match "probing", out
     # `rusp integrations` agrees
@@ -665,7 +666,7 @@ class GemsTest < Minitest::Test
     main = File.read(File.join(dir, "build/app.main.rb"))
     assert_match "def greeting = self[\"greeting\"]", main
     assert_match "def name!", main
-    refute_match(/def method_missing/, File.read(File.join(ROOT, "lib/rusp/provided/active_support.rb")))
+    refute_includes File.read(File.join(ROOT, "lib/rusp/provided/active_support.rb")), "def method" + "_missing" # (no catch-all reader)
     out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
     assert st.success?, out
     assert_match "hello, configy (nil)", out

@@ -1,4 +1,4 @@
-# rusp_hello: the example first-party gem. Its integration.rusp loads
+# rusp_hello: the first-party gem fixture. Its integration.rusp loads
 # version.rb, then this file, after the core library it needs
 # (crypto/digest): no require here, as in every integration.
 module Rusp
