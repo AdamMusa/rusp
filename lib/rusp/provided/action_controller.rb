@@ -221,7 +221,7 @@ module Rusp
   # name, case aside, with request["X-Name"]; the build lowers a gem's
   # `request.headers["X-Name"]` to that).
   class Request
-    # Rack's env-style key?("HTTP_X_INERTIA"): whether the request has
+    # Rack's env-style key?("HTTP_X_NAME"): whether the request has
     # that header (the env's CONTENT_TYPE and CONTENT_LENGTH too).
     #: (String) -> bool
     def key?(name)
