@@ -597,6 +597,13 @@ module Rusp
         if (rusp_lm_arena && k >= 0 && k < RUSP_SHM_IV) ((rusp_shm_head *)rusp_lm_arena)->iv[k] = v;
         return 0;
       }
+      /* 1 for the one process of the tree that turns `k` from `from` to `to` */
+      intptr_t rusp_lm_iv_claim(intptr_t k, intptr_t from, intptr_t to) {
+        if (!rusp_lm_arena || k < 0 || k >= RUSP_SHM_IV) return 0;
+        int64_t want = (int64_t)from;
+        return __atomic_compare_exchange_n(&((rusp_shm_head *)rusp_lm_arena)->iv[k], &want, (int64_t)to, 0,
+                                           __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
+      }
       const char *rusp_lm_sv(intptr_t k) {
         return rusp_lm_arena && k >= 0 && k < RUSP_SHM_SV ? ((rusp_shm_head *)rusp_lm_arena)->sv[k] : "";
       }

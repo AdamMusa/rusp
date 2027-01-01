@@ -68,12 +68,16 @@ module Rusp
       #if defined(__APPLE__)
       #include <crt_externs.h>
       #include <mach-o/dyld.h>
+      #include <spawn.h>
+      #else
+      #include <dirent.h>
       #endif
 
       /* native.rb */
       intptr_t rusp_shm_init(void *at, intptr_t size);
       intptr_t rusp_lm_iv(intptr_t k);
       intptr_t rusp_lm_iv_set(intptr_t k, intptr_t v);
+      intptr_t rusp_lm_iv_claim(intptr_t k, intptr_t from, intptr_t to);
       const char *rusp_lm_sv(intptr_t k);
       intptr_t rusp_lm_fds_note(int skip);
       intptr_t rusp_lm_nfds(void);
@@ -139,7 +143,7 @@ module Rusp
              LK_EAGER_RETIRE, LK_LOG_LEVEL, LK_LOG_JSON, LK_VERBOSE, LK_WS_WORKERS, LK_WS_FULL, LK_HTTP_FULL, LK_SPREAD_AT,
              LK_CRASH, LK_DBST, LK_RETIRE, LK_RECYCLE, LK_POISON, LK_MEMCAP, LK_SATURATED, LK_BUSY, LK_STUCK_MS, LK_PRESENCE,
              LK_DB_SETUP, LK_DB_STEP, LK_CKPT, LK_CKPT_MS, LK_JOBS, LK_JOBS_AT_BOOT, LK_JOBS_LAZY, LK_JOBS_LISTENING, LK_DB_DONE,
-             LK_JOBS_WAITING, LK_C0_GONE,
+             LK_JOBS_WAITING, LK_C0_GONE, LK_SUCCESSOR,
              LK_HUB_RFD = 64 };
       enum { LS_STATUS, LS_WARN, LS_BOOT, LS_WAL };
       enum { R_BOOT = 0, R_WORKER = 1, R_DBSTEP = 2, R_CKPT = 3, R_SOLO = 4 };
@@ -722,6 +726,9 @@ module Rusp
         lm_log(1, m);
       }
 
+      /* the previous generation (RUSP_OLD_PIDS): draining; a stop waits for it */
+      static pid_t lm_old_pids[64];
+      static int lm_n_old;
       static void lm_retire_previous_generation(void) {
         const char *old = getenv("RUSP_OLD_PIDS");
         if (!old || !*old) return;
@@ -729,7 +736,11 @@ module Rusp
         unsetenv("RUSP_OLD_PIDS");
         usleep(200000); /* the new workers are polling the socket by now */
         intptr_t n = 0;
-        for (char *s = strtok(list, ","); s; s = strtok(NULL, ",")) { intptr_t p = strtoll(s, NULL, 10); if (p > 0) { kill((pid_t)p, SIGTERM); n++; } }
+        char ids[1200]; snprintf(ids, sizeof ids, "%s", list);
+        for (char *s = strtok(ids, ","); s; s = strtok(NULL, ",")) {
+          intptr_t p = strtoll(s, NULL, 10);
+          if (p > 0) { kill((pid_t)p, SIGTERM); n++; if (lm_n_old < 64) lm_old_pids[lm_n_old++] = (pid_t)p; }
+        }
         char m[96];
         if (lm_from_mode == SOLO_GROW) snprintf(m, sizeof m, "the solo process's connections drain in the old generation (pid %s)", list);
         else snprintf(m, sizeof m, "reloaded; asked %" PRIdPTR " previous process(es) to drain", n);
@@ -839,6 +850,67 @@ module Rusp
         sigprocmask(SIG_SETMASK, &held, NULL);
         execve(lm_solo_bin, lm_argv, env);
         return errno;
+      }
+      /* ---- a killed master's successor ----
+         A master killed without a word (SIGKILL, the OOM killer) leaves its
+         workers serving on the listening socket, unsupervised; each notices
+         within a second (EventLoop#tick) and drains. The first of them to
+         notice (the claim, in the shared region every process of the tree
+         maps) runs the program again on the same socket, as a solo
+         process's watchdog does, so the kernel's queue of connections is
+         taken up by a new server while the old workers finish what they
+         hold: no process waits for this beside the server. Its pid, or 0
+         (another worker took it, or no lean master). */
+      intptr_t rusp_lm_successor(intptr_t lfd) {
+        if (lfd < 0 || !lm_argv || !rusp_lm_iv_claim(LK_SUCCESSOR, 0, 1)) return 0;
+        lm_solo_lfd = (int)lfd;
+        lm_wd_fd = -1;
+        lm_solo_path();
+        char **env = lm_solo_env(SOLO_KILLED, 0);
+        if (!env) return 0;
+        sigset_t none; sigemptyset(&none);
+      #if defined(__APPLE__)
+        /* (only 0, 1, 2 and the listening socket pass: not the connections
+           this worker holds, whose clients would wait on the new process) */
+        posix_spawnattr_t at; posix_spawn_file_actions_t fa;
+        posix_spawnattr_init(&at); posix_spawn_file_actions_init(&fa);
+        sigset_t all; sigfillset(&all);
+        posix_spawnattr_setsigmask(&at, &none);
+        posix_spawnattr_setsigdefault(&at, &all);
+        posix_spawnattr_setflags(&at, POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+        for (int fd = 0; fd <= 2; fd++) posix_spawn_file_actions_addinherit_np(&fa, fd);
+        posix_spawn_file_actions_addinherit_np(&fa, (int)lfd);
+        pid_t p = 0;
+        int e = posix_spawn(&p, lm_solo_bin, &fa, &at, lm_argv, env);
+        posix_spawn_file_actions_destroy(&fa); posix_spawnattr_destroy(&at);
+        return e == 0 ? (intptr_t)p : 0;
+      #else
+        fflush(stderr);
+        pid_t p = fork();
+        if (p < 0) return 0;
+        if (p == 0) {
+          for (int i = 1; i < 32; i++) if (i != SIGKILL && i != SIGSTOP) signal(i, SIG_DFL);
+          sigprocmask(SIG_SETMASK, &none, NULL);
+          int fl = fcntl((int)lfd, F_GETFD);
+          if (fl >= 0) fcntl((int)lfd, F_SETFD, fl & ~FD_CLOEXEC);
+          DIR *d = opendir("/proc/self/fd");
+          if (d) {
+            int own = dirfd(d), fds[4096], n = 0;
+            struct dirent *de;
+            while ((de = readdir(d)) != NULL && n < 4096) {
+              int fd = atoi(de->d_name);
+              if (de->d_name[0] >= '0' && de->d_name[0] <= '9' && fd > 2 && fd != own && fd != (int)lfd) fds[n++] = fd;
+            }
+            closedir(d);
+            for (int i = 0; i < n; i++) close(fds[i]);
+          } else {
+            for (int fd = 3; fd < 65536; fd++) if (fd != (int)lfd) close(fd);
+          }
+          execve(lm_solo_bin, lm_argv, env);
+          _exit(127);
+        }
+        return (intptr_t)p;
+      #endif
       }
       static void lm_solo_say(const char *a, int num, const char *b) {
         char m[200]; size_t k = 0;
@@ -1082,6 +1154,20 @@ module Rusp
         }
         return lm_solo_nolds;
       }
+      /* A stop: the old generation still draining is waited for (it holds
+         the listening socket), within grace_ms, then killed. */
+      intptr_t rusp_lm_solo_wait_olds(intptr_t grace_ms) {
+        intptr_t until = rusp_now_ms() + grace_ms;
+        while (rusp_lm_solo_reap() > 0) {
+          if (rusp_now_ms() >= until) {
+            for (int i = 0; i < lm_solo_nolds; i++) { kill(lm_solo_olds[i], SIGKILL); waitpid(lm_solo_olds[i], NULL, 0); }
+            lm_solo_nolds = 0;
+            break;
+          }
+          usleep(10000);
+        }
+        return 0;
+      }
       /* A solo process's own lines, as the master writes its: the first line
          Logging writes loads the time zone's file (~0.85 M instructions). */
       intptr_t rusp_lm_log(intptr_t lvl, const char *msg) { lm_log(lvl, msg); return 0; }
@@ -1270,6 +1356,24 @@ module Rusp
           lm_publish();
         }
         if (lm_shutdown_on) rusp_sv_shutdown_step();
+        /* A previous generation still draining (a solo process's or a
+           reload's) holds the listening socket and its last requests: the
+           server has stopped when it has, or a server started next on the
+           port shares the socket with a process about to close it. Its
+           children, like the workers (the process that forked them is this
+           one, run again); within the grace, then killed. */
+        intptr_t old_until = rusp_now_ms() + lm_shut_grace + 1000;
+        for (int i = 0; i < lm_n_old; i++) {
+          /* (signalled only while it is a child not yet reaped: a pid reaped
+             earlier may name another process by now) */
+          if (waitpid(lm_old_pids[i], NULL, WNOHANG) != 0) continue;
+          kill(lm_old_pids[i], SIGTERM);
+          for (;;) {
+            if (waitpid(lm_old_pids[i], NULL, WNOHANG) != 0) break;
+            if (rusp_now_ms() >= old_until) { kill(lm_old_pids[i], SIGKILL); waitpid(lm_old_pids[i], NULL, 0); break; }
+            usleep(10000);
+          }
+        }
         lm_publish();
         if (lm_status_path[0] && lm_file_on) unlink(lm_status_path);
         lm_log(1, "all workers stopped");
@@ -1433,9 +1537,11 @@ module Rusp
       intptr_t rusp_lm_solo_handover(intptr_t mode) { (void)mode; return -1; }
       intptr_t rusp_lm_solo_old(intptr_t pid) { (void)pid; return 0; }
       intptr_t rusp_lm_solo_reap(void) { return 0; }
+      intptr_t rusp_lm_solo_wait_olds(intptr_t grace_ms) { (void)grace_ms; return 0; }
       intptr_t rusp_lm_idle(void) { return 0; }
       intptr_t rusp_lm_watchdog_start(intptr_t lfd, intptr_t maxfd) { (void)lfd; (void)maxfd; return 0; }
       intptr_t rusp_lm_watchdog_quit(void) { return 0; }
+      intptr_t rusp_lm_successor(intptr_t lfd) { (void)lfd; return 0; }
       #endif
     C
     ffi_func :rusp_lm_role, [], :long
@@ -1449,9 +1555,11 @@ module Rusp
     ffi_func :rusp_lm_solo_handover, [:long], :long
     ffi_func :rusp_lm_solo_old, [:long], :long
     ffi_func :rusp_lm_solo_reap, [], :long
+    ffi_func :rusp_lm_solo_wait_olds, [:long], :long, blocking: true
     ffi_func :rusp_lm_idle, [], :long
     ffi_func :rusp_lm_watchdog_start, [:long, :long], :long
     ffi_func :rusp_lm_watchdog_quit, [], :long
+    ffi_func :rusp_lm_successor, [:long], :long
 
     BOOT = 0
     WORKER = 1 # a worker, or the job runner (Supervisor::JOBS_IDX)
@@ -1515,6 +1623,7 @@ module Rusp
     K_DB_DONE = 44
     K_JOBS_WAITING = 45
     K_C0_GONE = 46
+    K_SUCCESSOR = 47 # (rusp_lm_successor's claim)
     K_HUB_RFD = 64 # one per worker
     MAX_WORKERS = 64
     S_STATUS = 0
@@ -1641,6 +1750,7 @@ module Rusp
         exit!(1)
       end
       LeanMaster.rusp_lm_watchdog_quit
+      LeanMaster.rusp_lm_solo_wait_olds(cfg.shutdown_grace_ms + 1000) # (an old generation still draining)
       LeanMaster.rusp_lm_log(1, "shut down cleanly")
       exit!(0)
     end
