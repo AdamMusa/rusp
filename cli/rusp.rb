@@ -2683,8 +2683,16 @@ module RuspCLI
     rest = files - first - support
     defined_in = gen_typed_table
     rest.each { |f| (sups[f] || gen_strings).each { |e| (defined_in[e.split("\t")[1].to_s] ||= gen_strings) << f } }
+    # a plain class under a model's name (class CourseGeneration::Material
+    # beside the CourseGeneration model): after the models
+    nested = support.select do |f|
+      top = File.read(f)[/^\s*(?:class|module)\s+(?:::)?([A-Z]\w*)::[A-Z]/, 1].to_s
+      !top.empty? && models.include?(top)
+    end
+    support -= nested
     placed = first + superclass_order(support) # (plain classes too: GithubClient < ProviderClient)
-    while placed.size < files.size
+    files_to_place = files - nested
+    while placed.size < files_to_place.size
       progress = false
       rest.each do |f|
         next if placed.include?(f)
@@ -2697,7 +2705,7 @@ module RuspCLI
         rest.each { |f| placed << f unless placed.include?(f) }
       end
     end
-    placed
+    placed + superclass_order(nested)
   end
 
   # app/models -> build/models (rewritten); answers the generated methods.

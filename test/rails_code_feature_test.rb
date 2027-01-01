@@ -295,6 +295,8 @@ RUBY
 # Stimulus controllers beside view components, pinned as Rails apps pin them
 write("app/components/badge/badge_controller.js", "export default class {}\n")
 File.write(File.join(APP, "config/importmap.rb"), File.read(File.join(APP, "config/importmap.rb")) + "pin_all_from \"app/components\", under: \"controllers\", to: \"\"\n")
+# a plain class under a model's name, in the model's folder
+write("app/models/post/headline.rb", "class Post::Headline\n  def self.of(post) = post.title.to_s.upcase\nend\n")
 # a class body that reads a class of a file loaded after it (alphabetically)
 write("app/services/generators/a_table.rb", "module Generators\n  class ATable\n    ALL = { b: BItem }.freeze\n  end\nend\n")
 write("app/services/generators/b_item.rb", "module Generators\n  class BItem\n    NAME = \"b\"\n  end\nend\n")
@@ -347,6 +349,10 @@ write("test/models/contact_test.rb", <<~RUBY)
       assert b.gold?
       assert_equal "silver", Badge.new.kind
       assert_equal "gold", Rusp::DB.execute("SELECT kind FROM badges WHERE id = ?", [b.id]).first["kind"]
+    end
+
+    test "a plain class under a model's name" do
+      assert_equal "HOT", Post::Headline.of(Post.new(title: "hot"))
     end
 
     test "define_method over a literal constant" do
