@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>Bad request (400)</title>
+<style>:root{color-scheme:light dark;--bg:#fbf9f8;--text:#1c1917;--muted:#5f5753;--faint:#78706c;--line:#ebe5e2;--card:#fff;
+--code-bg:#f5f0ee;--accent:#be123c;--accent-soft:rgba(225,29,72,.07);--ring:#e11d48;--glow:rgba(244,63,94,.12);
+--shadow:0 1px 2px rgba(28,25,23,.04),0 6px 20px -12px rgba(28,25,23,.12)}
+@media (prefers-color-scheme:dark){:root{--bg:#0f0d0c;--text:#f5f5f4;--muted:#b4aca8;--faint:#958c88;--line:#2a2422;--card:#171413;
+--code-bg:#1d1918;--accent:#fb7185;--accent-soft:rgba(251,113,133,.1);--ring:#fb7185;--glow:rgba(244,63,94,.14);
+--shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px -18px rgba(0,0,0,.7)}}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+code,pre{font-family:ui-monospace,SFMono-Regular,"SF Mono",Menlo,Consolas,"Liberation Mono",monospace}
+a{color:var(--accent);text-underline-offset:3px}
+a:focus-visible,button:focus-visible{outline:2px solid var(--ring);outline-offset:3px;border-radius:10px}
+.page{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:48px 20px}
+.box{width:100%;max-width:36rem;text-align:center}
+.box.wide{max-width:960px;text-align:left}
+.status{display:flex;align-items:center;justify-content:center;gap:0;margin:0;font-size:1.25rem;line-height:1.4;font-weight:600;letter-spacing:-.01em}
+.wide .status{justify-content:flex-start}
+.status .code{padding-right:18px;margin-right:18px;border-right:1px solid var(--line);color:var(--faint);font-variant-numeric:tabular-nums;letter-spacing:.04em}
+.status .title{text-wrap:balance;text-align:left}
+.text{margin:14px auto 0;max-width:30rem;color:var(--muted);font-size:15px;text-wrap:pretty}
+.wide .text{margin-left:0;max-width:none}
+.home{margin:22px 0 0;font-size:15px}
+.home a{font-weight:500}
+.detail{margin:28px 0 0;text-align:left;border:1px solid var(--line);border-radius:12px;background:var(--card);overflow:hidden}
+.detail h2{margin:0;padding:12px 18px;border-bottom:1px solid var(--line);font-size:13.5px;font-weight:600;color:var(--muted)}
+.detail .msg{margin:0;padding:14px 18px;border-bottom:1px solid var(--line);font:600 14.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap}
+.detail pre{margin:0;padding:14px 18px;background:var(--code-bg);font-size:13px;line-height:1.7;overflow-x:auto}
+.detail pre .app{color:var(--text);font-weight:600}
+.detail h2+pre,.detail pre+h2{border-top:1px solid var(--line)}
+.detail pre+h2,.detail .tip+h2{margin-top:0}
+.detail .tip{margin:0;padding:12px 18px;border-bottom:1px solid var(--line);background:var(--accent-soft);font-size:14px}
+.detail .l{display:block}.detail .l b{color:var(--faint);font-weight:400}.detail .here{background:var(--accent-soft);color:var(--text);font-weight:600}
+.detail pre .fw{color:var(--faint)}
+.detail .hint{margin:0;padding:11px 18px;color:var(--faint);font-size:13px;border-top:1px solid var(--line)}
+.detail .msg+.hint{border-top:0;padding-top:0;padding-bottom:14px;border-bottom:1px solid var(--line)}
+.detail .hint code{font-size:.92em;padding:.1em .35em;border-radius:5px;background:var(--code-bg);color:var(--text)}
+.routes{width:100%;border-collapse:collapse;font-size:13px}
+.routes th{padding:8px 18px;text-align:left;font-weight:600;color:var(--faint);background:var(--code-bg);border-bottom:1px solid var(--line)}
+.routes td{padding:6px 18px;border-bottom:1px solid var(--line);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+.routes tr:last-child td{border-bottom:0}
+.routes td:first-child{color:var(--muted);font-weight:600;white-space:nowrap}
+.routes td:last-child{color:var(--muted)}
+.scroll{max-height:60vh;overflow:auto}
+@media (max-width:640px){.page{padding:18vh 16px 36px;align-items:flex-start}.page:has(.wide){padding-top:32px}
+.status{font-size:1.125rem}.status .code{padding-right:14px;margin-right:14px}
+.routes th,.routes td,.detail h2,.detail .msg,.detail pre,.detail .hint{padding-left:14px;padding-right:14px}
+.routes td:last-child,.routes th:last-child{display:none}}
+</style>
+</head>
+<body>
+<!-- public/400.html: this app's own page for 400 responses (edit it freely) -->
+<main class="page" id="rusp-error">
+<div class="box">
+<h1 class="status"><span class="code">400</span><span class="title">Bad request</span></h1>
+<p class="text">The server could not understand the request. Check the address or the form, and try again.</p>
+<p class="home"><a href="/">Go to the home page</a></p>
+</div>
+</main>
+</body>
+</html>

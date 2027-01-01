@@ -84,3 +84,13 @@ test/fixtures/**/log/
 # the same for the benchmark apps
 bench/**/rusp.lock
 bench/**/log/
+
+# bench/fresh: rival apps (never committed), built tools and per-run copies of the database
+bench/fresh/rivals/
+bench/fresh/bin/
+bench/fresh/work/
+bench/fresh/app/config/master.key
+bench/fresh/app/db/*.sqlite3*
+bench/fresh/app/log/
+bench/fresh/app/tmp/
+bench/fresh/app/build/

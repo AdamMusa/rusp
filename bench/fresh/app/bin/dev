@@ -1,0 +1,3 @@
+#!/bin/sh
+# The app in development: rebuilds and reloads on every change.
+exec "$(dirname "$0")/rusp" server "$@"

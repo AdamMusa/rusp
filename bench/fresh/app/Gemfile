@@ -1,0 +1,17 @@
+source "https://rubygems.org"
+
+# Gems compiled into the binary with the app: only gems Spinel can compile
+# (rusp gems:check). The database adapter (config/database.yml agrees):
+gem "rusp_sqlite", "0.1.0.alpha5.1"
+
+# Tools for development, never in the release binary: rusp lint, reload on
+# save in rusp server, rusp console, rusp lsp (editors).
+group :development do
+  gem "rusp_linter", "0.1.0.alpha5.1"
+  gem "rusp_console", "0.1.0.alpha5.1"
+  gem "rusp_lsp", "0.1.0.alpha5.1"
+end
+
+group :test do
+  gem "minitest" # provided by Rusp: rusp test runs Minitest tests
+end

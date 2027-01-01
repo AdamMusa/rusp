@@ -1,0 +1,7 @@
+#!/bin/sh
+# The rusp command for this app: RUSP if set, else the repository's exe/rusp
+# (this app lives in bench/fresh/app), else rusp on PATH.
+[ -n "$RUSP" ] && exec "$RUSP" "$@"
+here=$(cd "$(dirname "$0")/../../../.." && pwd)
+[ -x "$here/exe/rusp" ] && exec "$here/exe/rusp" "$@"
+exec rusp "$@"

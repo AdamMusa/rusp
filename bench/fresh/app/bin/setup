@@ -1,0 +1,11 @@
+#!/bin/sh
+# Checks the toolchain, then creates and migrates the development database.
+# Then: bin/rusp check (does the app build? every problem at once; also in CI),
+#       bin/dev (the server), bin/rusp test.
+set -e
+cd "$(dirname "$0")/.."
+bin/rusp doctor
+# the editor's language server (rusp_lsp), installed ahead of the editor's first start
+bin/rusp lsp --build >/dev/null || echo "bin/setup: the language server is not installed (above); the editor's first start tries again"
+bin/rusp db:migrate
+echo "Ready: bin/dev"
