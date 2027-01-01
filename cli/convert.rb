@@ -1690,8 +1690,8 @@ module RuspCLI
     return c unless c.empty?
     base = name.gsub("-", "_")
     out = [camelize(base)]
-    # ruby_llm -> RubyLLM too (short parts as acronyms); ruflet_rails ->
-    # Ruflet too (the library a -rails/-ruby gem wraps)
+    # ruby_llm -> RubyLLM too (short parts as acronyms); widget_rails ->
+    # Widget too (the library a -rails/-ruby gem wraps: widget_rails)
     acr = base.split("_").map { |p| p.length <= 3 && p.length > 1 ? p.upcase : camelize(p) }.join
     out << acr unless out.include?(acr)
     core = base.sub(/_(rails|ruby|rb|client|sdk)\z/, "")
