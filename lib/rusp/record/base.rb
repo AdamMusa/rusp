@@ -540,7 +540,7 @@ module Rusp
           begin
             st.bind_all(binds) unless binds.empty?
             yield st
-          rescue StatementInvalid => e
+          rescue SQLError => e
             raise DB.statement_error(e, sql, binds, t0)
           ensure
             c.release(st)
