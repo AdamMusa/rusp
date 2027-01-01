@@ -1141,13 +1141,20 @@ works and the client's router takes over. Routes and assets always win;
 and its props; the official client adapters (`@inertiajs/react`,
 `@inertiajs/vue3`, `@inertiajs/svelte`) render it. Routing, sessions,
 authentication, authorization, validation and redirects stay in Rusp;
-there is no API to write. The protocol is the API of the inertia_rails
-gem, provided by Rusp (gems/inertia_rails, loaded only when the Gemfile
-names it; nothing of the gem itself is compiled):
+there is no API to write. Rusp runs the inertia_rails gem itself, as a
+Rails app does (`gem install inertia_rails`, or vendor it):
 
 ```ruby
 # Gemfile
 gem "inertia_rails"
+```
+
+```ruby
+# config/initializers/inertia_rails.rb
+InertiaRails.configure do |config|
+  config.version = Rusp.asset_version          # the frontend build's digest: a stale client reloads
+  config.always_include_errors_hash = true
+end
 ```
 
 ```ruby
@@ -1163,9 +1170,9 @@ class ProductsController < ApplicationController
   def index
     render inertia: "Products/Index", props: {
       products: Product.order(:name).map { |p| { id: p.id, name: p.name } },
-      stats: -> { Stats.compute },               # evaluated only when sent
-      report: inertia_optional { Report.slow },  # only when a partial reload asks for it
-      filters: inertia_always(params[:q])        # even on partial reloads that do not name it
+      stats: -> { Stats.compute },                        # evaluated only when sent
+      report: InertiaRails.optional { Report.slow },      # only when a partial reload asks for it
+      filters: InertiaRails.always { params[:q] }         # even on partial reloads that do not name it
     }
   end
 
@@ -1174,81 +1181,28 @@ class ProductsController < ApplicationController
     if product.save
       redirect_to "/products", notice: "Created"
     else
-      inertia_errors(product.errors)              # or a Hash: { name: "is taken" }
-      redirect_to "/products/new"
+      redirect_to "/products/new", inertia: { errors: product.errors }
     end
   end
 end
 ```
 
-```jsx
-// frontend/src/inertia.jsx
-import { createInertiaApp } from "@inertiajs/react"
-import { createRoot } from "react-dom/client"
-const pages = import.meta.glob("./pages/**/*.jsx", { eager: true })
-createInertiaApp({
-  resolve: (name) => pages[`./pages/${name}.jsx`],
-  setup: ({ el, App, props }) => createRoot(el).render(<App {...props} />),
-})
-```
+The gem's documentation is the reference (https://inertia-rails.dev).
+What the build does for it: the gem's engine hooks (the controller
+module, its request and flash extensions) are placed at build time, its
+`inertia_share` blocks run as callbacks, its `inertia` template gets its
+locals, and its session values (errors, history flags) round-trip as
+JSON. Server-side rendering is not run (it needs Node beside the binary).
 
-What Rusp implements of [the protocol](https://inertiajs.com/the-protocol):
-
-* **First visit:** the layout (`application`, or `Rusp.inertia layout:
-  "inertia"`, or `render inertia: ..., layout: "x"`) around `<script
-  data-page="app" type="application/json">` (what the 3.x adapters read)
-  and `<div id="app" data-page="...">` (what 1.x and 2.x read). `Rusp.inertia
-  initial_page: :script` (or `:attribute`) writes only one; `root: "app"`
-  renames the element.
-* **Client visits** (`X-Inertia: true`): the page object as JSON
-  (`component`, `props`, `url`, `version`, `flash`, `encryptHistory`,
-  `clearHistory`), with `X-Inertia: true` and `Vary: X-Inertia`.
-* **Asset version:** the digest of the build's manifest (`Rusp.inertia
-  version: "..."` or `RUSP_INERTIA_VERSION` to choose one; `"dev"` under
-  `rusp server`). A `GET` client visit with another `X-Inertia-Version`
-  gets **409** with `X-Inertia-Location`, before routing, and the client
-  reloads the page with the new assets.
-* **Partial reloads:** `X-Inertia-Partial-Component` (the same component)
-  with `X-Inertia-Partial-Data` (only these props) or
-  `X-Inertia-Partial-Except`; lambdas are called only for props that are
-  sent; `inertia_optional { }` (also `inertia_lazy`) only when asked for;
-  `inertia_always(v)` always; `errors` always.
-* **Shared props:** `inertia_share key: value` in a controller class
-  (inherited, a subclass adds to them) and one `inertia_share do ... end`
-  block per controller class (a subclass's block replaces its parent's).
-  Page props win over shared props of the same name.
-* **Validation errors:** `redirect_to path, inertia: { errors: record.errors }`
-  (each attribute's messages, as an Array; a Hash as it is) or
-  `inertia_errors(hash_or_record_errors)` (one message per attribute)
-  keeps them in the session for the next Inertia page, as `props.errors`,
-  under `X-Inertia-Error-Bag`'s name when the client sends one.
-* **History:** `redirect_to path, inertia: { clear_history: true }` makes
-  the next page clear the client's history; `encryptHistory` comes from
-  `Rusp.inertia encrypt_history: true` (or `InertiaRails.configure`) or
-  `render inertia: ..., encrypt_history: true`.
-* **The InertiaRails namespace:** `InertiaRails.configure { |config| ... }`
-  (version, encrypt_history, root_dom_id,
-  use_script_element_for_initial_page), `InertiaRails.configuration.version`
-  (what an app's tests send as `X-Inertia-Version`), `InertiaRails.optional`,
-  `.lazy` and `.always`.
-* **Redirects:** `redirect_to` answering a `PUT`, `PATCH` or `DELETE`
-  client visit is a **303** (so the client follows it with a `GET`);
-  `inertia_location(url)` is a 409 with `X-Inertia-Location` for a client
-  visit (an external site, or a non-Inertia page) and a plain redirect
-  otherwise.
-* **Flash:** `flash[:notice]` and the rest go out as the page's `flash`
-  (Inertia 3's `page.flash`; read `usePage().flash`).
-* **CSRF:** the session's token is also set as the `XSRF-TOKEN` cookie
-  (not HttpOnly), which the adapters send back as `X-XSRF-TOKEN`;
-  `protect_from_forgery` accepts that header beside `X-CSRF-Token`.
-
-`render inertia:` is compiled to `render_inertia` (which you may call
-directly), an `inertia_share do` block to a method, and redirect_to's
-one-line `inertia: { errors: x }` / `inertia: { clear_history: x }` to
-typed keywords, by `rusp build` (the `rewrite` lines of
-gems/inertia_rails/integration.rusp); props go out through Rusp's JSON
-encoder (records through their `to_json`). Not implemented: server-side
-rendering (it would need Node beside the binary), deferred and merge props.
+**Moving from Rusp's stand-in** (gems/inertia_rails, deprecated: it answers
+`gem "inertia_rails"` only where the gem is not installed, with a build
+warning, and goes in the next release): `inertia_optional { }` /
+`inertia_lazy` / `inertia_always(v)` become `InertiaRails.optional { }` /
+`InertiaRails.lazy` / `InertiaRails.always { v }`; `inertia_errors(x)`
+becomes `redirect_to path, inertia: { errors: x }`; `Rusp.inertia
+version:` / `RUSP_INERTIA_VERSION` become `config.version` in
+`InertiaRails.configure`; `X-Inertia-Error-Bag` is not supported by the
+gem; `inertia_location` answers 409 to every visit.
 
 ### Development: `rusp server`
 

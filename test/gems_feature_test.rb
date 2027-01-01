@@ -302,6 +302,23 @@ class GemsTest < Minitest::Test
   # the gem itself (until the gem compiles with Rusp as it is): the Gemfile
   # line stays as written, nothing of the gem is resolved (its dependency
   # neither), and naming it turns the package on.
+  # A package marked `deprecated` gives way to an installed copy of its
+  # gem; where the gem is not installed it still answers the Gemfile line,
+  # with a warning naming the release it goes in.
+  def test_a_deprecated_package_gives_way_to_the_gem
+    ints = { "RUSP_INTEGRATIONS_PATH" => File.join(ROOT, "test/fixtures/integrations") }
+    dir = app("deprecatedpkg", "gem \"tinydep\"\n", %w[tinydep-0.3.0])
+    out, st = rusp(dir, "gems:check", "--fast", env: ints)
+    assert st.success?, out
+    assert_match(/ok\s+tinydep 0\.3\.0: vendor\/gems\/tinydep-0\.3\.0/, out)
+    refute_match "deprecated", out
+    FileUtils.rm_rf(File.join(dir, "vendor/gems/tinydep-0.3.0"))
+    out, st = rusp(dir, "gems:check", "--fast", env: ints)
+    assert st.success?, out
+    assert_match(/ok\s+tinydep [\w.]+: the integration `tinypkg`/, out)
+    assert_match "resolves to Rusp's stand-in (test/fixtures/integrations/tinypkg), which goes in 0.1.0.alpha7: install the gem (gem install tinydep)", out
+  end
+
   def test_a_provided_package_wins_over_the_gem
     dir = app("providespkg", "gem \"shouty\", \"~> 1.0\"\n", %w[shouty-1.2.0 tinydep-0.3.0])
     out, st = rusp(dir, "gems:check", "--fast", env: { "RUSP_INTEGRATIONS_PATH" => File.join(ROOT, "test/fixtures/integrations") })

@@ -32,7 +32,8 @@ ENVS = { "PORT" => PORT.to_s, "RUSP_WORKERS" => "1", "RUSP_ENV" => "production",
 READY = File.executable?(RUSP)
 if READY
   FileUtils.cp_r(File.join(__dir__, "app"), APP)
-  BUILD_OUT, BUILD_ST = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", chdir: APP)
+  # (RUSP_GEM_PATH="": the machine's copy of the gem would win over this package, deprecated)
+  BUILD_OUT, BUILD_ST = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_GEM_PATH" => "" }, RUSP, "build", chdir: APP)
   BIN = File.join(APP, "bin/notes")
   if BUILD_ST.success?
     MIGRATE_OUT, = Open3.capture2e(ENVS, BIN, "db:migrate", chdir: APP)

@@ -1,4 +1,9 @@
-# inertia_rails, provided by Rusp
+# inertia_rails, provided by Rusp (deprecated)
+
+**Deprecated in 0.1.0.alpha6, removed in 0.1.0.alpha7.** Rusp runs the
+inertia_rails gem itself: `gem install inertia_rails`, and `gem "inertia_rails"`
+resolves to it. This package answers that line only where the gem is not
+installed, with a build warning. Moving over: docs/views-and-frontend.md#inertia.
 
 The [Inertia](https://inertiajs.com) page protocol for Rusp: controllers
 pick a page component and its props, the official client adapters

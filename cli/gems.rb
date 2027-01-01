@@ -996,7 +996,13 @@ module RuspCLI
       end
       if path.empty? && !name.start_with?("rusp_")
         pv = integration_providing(name)
+        # (a deprecated package gives way to an installed copy of the gem)
+        pv = nil if !pv.nil? && !pv.deprecated.empty? && !gems_candidates(name, root).empty?
         unless pv.nil?
+          unless pv.deprecated.empty?
+            status("deprecated", "gem \"#{name}\" resolves to Rusp's stand-in (#{pv.dir.delete_prefix(RUSP_HOME + "/")}), which goes in #{pv.deprecated}: " \
+                                 "install the gem (gem install #{name}) and Rusp compiles the gem itself")
+          end
           # Rusp's package of the gem's API (integration.rusp `provides`): it
           # wins over a copy of the gem itself until the gem compiles with Rusp
           # as it is; nothing of the gem is resolved, scanned or compiled

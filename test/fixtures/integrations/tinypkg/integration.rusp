@@ -1,0 +1,8 @@
+# A deprecated provided package (test/gems_feature_test.rb): Rusp's stand-in
+# for the tinydep gem, which gives way to an installed copy of the gem.
+name tinypkg
+summary tinydep's API, provided until the gem itself is installed
+provides tinydep
+deprecated 0.1.0.alpha7
+database no
+file tinypkg.rb

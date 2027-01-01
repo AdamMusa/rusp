@@ -65,7 +65,7 @@ Environment (all optional except the secret):
 | `RUSP_HOSTS`, `RUSP_FORCE_SSL=1` | | allowed Host headers (comma-separated, `.example.com` for subdomains); HSTS and Secure cookies |
 | `RUSP_CACHE_STORE=sqlite` | `memory` | the cache shared by every worker |
 | `RUSP_ASSET_HOST` | | prefix of asset URLs in tags (a CDN) |
-| `RUSP_INERTIA_VERSION` | the frontend build's digest | Inertia's asset version |
+| `RUSP_INERTIA_VERSION` | the frontend build's digest | Inertia's asset version, for Rusp's deprecated inertia_rails stand-in (the gem itself reads `config.version`) |
 | `RUSP_TRUST_PROXY=1`, `RUSP_PROXY_HOPS` | 1 | use the `X-Forwarded-For` entry your proxy appended (the last, or the hops-th from the end) for `request.remote_ip` (rate limits) -- only behind a proxy you control |
 | `RUSP_MIGRATE=0` | | do not run pending migrations at boot (run `bin/app db:migrate` yourself) |
 | `RUSP_MAIL_DELIVERY=smtp`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | `log`; `SMTP_TLS=auto` | `SMTP_TLS`: `auto` (STARTTLS when offered), `starttls` (required), `tls` (implicit, port 465), `off`; TLS 1.3, or TLS 1.2 (ECDHE + AES-GCM) for servers without 1.3; the server's certificate is verified against the CA bundle (`SSL_CERT_FILE`) |

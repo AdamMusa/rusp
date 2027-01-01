@@ -1713,17 +1713,17 @@ vendor/gems is compiled as a C extension instead, where Spinel's
 C-extension layer is installed.
 
 **Rusp's stand-ins and the normal gems.** Rusp adds no new stand-in
-gems: a gem runs as itself, or its feature maps onto what Rusp has (Devise
-onto Rusp's authentication). The stand-ins that exist stay until their
-normal gem runs with no benchmark row lost, then give way to it (a
-build-time warning naming the gem, for one release). Where each stands:
+gems: a gem runs as itself, or the app drops it for what Rusp has built in
+(Devise for Rusp's authentication, pg for Rusp's PostgreSQL adapter). A
+stand-in gives way to its gem where the gem runs with no benchmark row
+lost (a build-time warning naming the gem, for one release). Where each stands:
 
 | Stand-in | Normal gem | Status |
 |---|---|---|
-| `gems/inertia_rails` | inertia_rails 3.22 | The gem loads and serves on `rusp server` up to its page template. Still missing from Rusp: callbacks given as blocks that close over a class method's arguments (`inertia_share`), a template's `locals:` (`render template: "inertia", locals: { page: }`), ActionView's `tag.script` / `tag.div` / `safe_join`, and flash values that are Hashes. The stand-in takes `InertiaRails.always(value)`; the gem takes a block. |
+| `gems/inertia_rails` | inertia_rails 3.22 | Switched: the gem itself runs (test/inertia_gem_feature_test.rb: its page, client visits, partial reloads, the version's 409, errors and history across redirects, 303s). `gem "inertia_rails"` resolves to an installed copy; the stand-in answers it only where the gem is not installed, with a warning, and goes in 0.1.0.alpha7 ([moving from it](views-and-frontend.md#inertia)). |
 | `rusp_sqlite` | sqlite3 | Spinel bundles sqlite3 2.9.5, but Rusp's adapter does not use it (Rusp::SQLite, above the module: its Mutex links the threaded runtime, about 9% of request CPU; the system libsqlite3 is not fork-safe on macOS; rows come back as Hashes); Windows has no system libsqlite3. Stays. |
 | `rusp_pg`, `rusp_mysql` | pg, mysql2 | C extensions over libpq and libmysqlclient. pg uses 245 names of CRuby's C API, 65 of which Spinel does not provide, and its calls block the worker: Rusp's own clients pipeline the queries of a worker's parked requests on one socket, which the CRUD rows depend on. Stay. |
-| provided `bcrypt` | bcrypt 3.1.22 | Its C extension compiles through Spinel's C-extension layer, but Rusp's toolchain does not install that layer (bin/spinel-cext-build and its runtime are not in the toolchain asset). And its `BCrypt::Password` is a String subclass, which Spinel lets widen every String of the program (and a subclass's own `==` can be skipped where the value is typed as a String). Stays until both are fixed. |
+| provided `bcrypt` | bcrypt 3.1.22 | Its C extension compiles through Spinel's C-extension layer, but Rusp's toolchain does not install that layer (bin/spinel-cext-build and its runtime are not in the toolchain asset). And its `BCrypt::Password` is a String subclass, which Spinel lets widen every String of the program (and a subclass's own `==` can be skipped where the value is typed as a String). Rusp's own bcrypt stays (`has_secure_password`); an app drops the gem. |
 
 The generated program calls `Rails.rusp_boot` once the app is loaded
 (after config/initializers; a single-file app right after its gems).

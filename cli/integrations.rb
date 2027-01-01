@@ -26,6 +26,9 @@
 #                                                # `gem "some_gem"` resolves to this directory ("provided by
 #                                                # Rusp") and turns it on, ahead of a copy of the gem itself,
 #                                                # until the gem compiles with Rusp as it is
+#   deprecated 0.1.0.alpha7                      # a `provides` package that gives way to the gem itself:
+#                                                # an installed copy of the gem wins, and a build that
+#                                                # still resolves to this package warns (it goes in that release)
 #   replaces some_gem                            # a gem of the old stack this one stands in for, with
 #                                                # the same API: `rusp convert` puts gem "rusp_NAME" in its place
 #   rewrite /\bfetch_page\(/ rusp_fetch_page(      # the build rewrites the app's controller code, line by
@@ -66,7 +69,7 @@ module RuspCLI
   # config/database.yml family it serves, or "")], uses, needs, depends,
   # files ([file, regex source or ""]).
   class Integration
-    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files, :rewrites, :replaces, :provides
+    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files, :rewrites, :replaces, :provides, :deprecated
 
     def initialize(dir)
       @dir = dir
@@ -88,6 +91,7 @@ module RuspCLI
       @replaces.clear
       @provides = [""]
       @provides.clear
+      @deprecated = ""
       path = File.join(dir, "integration.rusp")
       File.read(path).each_line.with_index do |raw, i|
         line = raw.strip
@@ -110,6 +114,8 @@ module RuspCLI
           @files << [m[1].to_s, m[2].to_s]
         elsif (m = line.match(/\Aprovides\s+([\w.-]+)\z/))
           @provides << m[1].to_s
+        elsif (m = line.match(/\Adeprecated\s+([\w.-]+)\z/))
+          @deprecated = m[1].to_s
         elsif (m = line.match(/\Areplaces\s+([\w.-]+)\z/))
           @replaces << m[1].to_s
         elsif (m = line.match(/\Arewrite\s+\/(.*)\/\s+(\S.*)\z/))
