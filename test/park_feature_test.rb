@@ -138,7 +138,7 @@ class ParkTest < Minitest::Test
   def test_reads_on_another_worker_see_a_write_answered_before_them
     port = PORT + 1
     log = File.join(DIR, "server2.log")
-    pid = Process.spawn({ "PORT" => port.to_s, "CRUD_DB" => DB_PATH, "RUSP_WORKERS" => "2" }, [BIN, BIN],
+    pid = Process.spawn({ "PORT" => port.to_s, "CRUD_DB" => DB_PATH, "RUSP_WORKERS" => "2", "SECRET_KEY_BASE" => "p" * 64 }, [BIN, BIN],
                         out: log, err: log, pgroup: true)
     Timeout.timeout(20) do
       begin
