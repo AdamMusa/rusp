@@ -700,6 +700,16 @@ class ModulesAppTest < Minitest::Test
         assert_match want, got, "#{from} -> #{to}"
         ws.close
       end
+      # the dashboard's job actions run in place too (the form's CSRF token must be the page's)
+      page = b.get("/dashboard/jobs").body
+      csrf = page[/name="csrf-token" content="([^"]+)"/, 1]
+      ws, = b.live("/dashboard/jobs", "/dashboard/cable")
+      ws.send_text(JSON.generate([1, { "action" => "e", "e" => "dash_post", "v" => { "_rl_to" => "/dashboard/queues/default/pause", "authenticity_token" => csrf } }]))
+      got = ws.until_text(/Paused queue default|"redirect"/)
+      refute_includes got, "\"redirect\"", "a job action: no page load"
+      ws.send_text(JSON.generate([1, { "action" => "e", "e" => "dash_post", "v" => { "_rl_to" => "/dashboard/queues/default/resume", "authenticity_token" => csrf } }]))
+      assert_includes ws.until_text(/Resumed queue default/), "Resumed queue default"
+      ws.close
     end
   end
 

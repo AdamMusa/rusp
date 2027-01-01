@@ -1105,8 +1105,70 @@ module Rusp
       top = "<span class=\"who\">#{ToolIcons.svg("activity")} #{h(app_name)}</span>"
       html = ToolShell.shell("Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + inner + "</div>", notice)
       b = Dashboard.base
-      html.gsub("<a href=\"" + b + "\"", "<a rusp-patch href=\"" + b + "\"").gsub("<a href=\"" + b + "/", "<a rusp-patch href=\"" + b + "/")
-          .gsub("<a class=\"brand\" href=\"" + b + "\"", "<a class=\"brand\" rusp-patch href=\"" + b + "\"")
+      html = html.gsub("<a href=\"" + b + "\"", "<a rusp-patch href=\"" + b + "\"").gsub("<a href=\"" + b + "/", "<a rusp-patch href=\"" + b + "/")
+                 .gsub("<a class=\"brand\" href=\"" + b + "\"", "<a class=\"brand\" rusp-patch href=\"" + b + "\"")
+      Dashboard.live_forms(html)
+    end
+
+    # A job action of the dashboard, by its POST's path: done, then
+    # [the notice, the URL of the page it leads to] (["", ""] for no action).
+    # The controller's actions and the live view's forms (DashboardLive) both run it.
+    #: (String, String, String) -> Array[String]
+    def self.run_action(path, queue, state)
+      b = Dashboard.base
+      return ["", ""] unless path.start_with?(b + "/")
+      parts = path[(b.length + 1)..].to_s.split("/")
+      if parts.size == 2 && parts[0] == "jobs" && parts[1] == "retry_all"
+        return ["#{Dashboard.bulk_action("retry", queue)} failed job(s) queued again.", b + "/jobs?state=ready"]
+      elsif parts.size == 2 && parts[0] == "jobs" && parts[1] == "discard_all"
+        return ["#{Dashboard.bulk_action("discard", queue)} failed job(s) discarded.", b + "/jobs?state=failed"]
+      elsif parts.size == 3 && parts[0] == "jobs" && parts[2] == "retry"
+        id = parts[1].to_s
+        ok = Dashboard.job_action("retry", id)
+        return [ok ? "Job #{id} queued again." : "Job #{id} is not a failed job.", b + "/jobs?state=failed"]
+      elsif parts.size == 3 && parts[0] == "jobs" && parts[2] == "discard"
+        id = parts[1].to_s
+        ok = Dashboard.job_action("discard", id)
+        return [ok ? "Job #{id} discarded." : "Job #{id} could not be discarded (running or gone).", b + "/jobs?state=" + state]
+      elsif parts.size == 3 && parts[0] == "queues" && (parts[2] == "pause" || parts[2] == "resume")
+        q = Params.unescape(parts[1].to_s)
+        Dashboard.queue_action(parts[2].to_s, q)
+        return [(parts[2] == "pause" ? "Paused" : "Resumed") + " queue #{q}.", b + "/jobs"]
+      end
+      ["", ""]
+    end
+
+    # The dashboard's own forms as live forms: a POST (a job action) runs in
+    # the live view and a GET (the filters) navigates as it is typed in; the
+    # page's own submit without JavaScript.
+    #: (String) -> String
+    def self.live_forms(html)
+      b = Dashboard.base
+      out = +""
+      i = 0
+      n = html.length
+      while i < n
+        j = html.index("<form ", i)
+        if j.nil?
+          out << html[i, n - i].to_s
+          break
+        end
+        e = html.index(">", j)
+        break if e.nil?
+        out << html[i, j - i].to_s
+        tag = html[j, e - j + 1].to_s
+        a = tag.index("action=\"")
+        action = a.nil? ? "" : tag[(a + 8)...tag.index("\"", a + 8).to_i].to_s
+        if !action.start_with?(b + "/") || tag.include?(" rusp-")
+          out << tag
+        elsif tag.include?("method=\"post\"")
+          out << "<form rusp-submit=\"dash_post\" rusp-value-_rl_to=\"" << h(action) << "\"" << tag[5..].to_s
+        else
+          out << "<form rusp-submit=\"dash_get\" rusp-change=\"dash_get\" rusp-value-_rl_to=\"" << h(action) << "\"" << tag[5..].to_s
+        end
+        i = e + 1
+      end
+      out
     end
 
     # A URL's page of the dashboard: [page, option key, its value] (["", "", ""]
@@ -1157,8 +1219,31 @@ module Rusp
       nil
     end
 
+    # The dashboard's live forms (Dashboard.live_forms): the filters
+    # navigate as they are typed in; a job action runs here (its form's CSRF
+    # token must be the page's: the socket joined with the signed token of
+    # a page its access rule let in), then its page shows, with the notice.
     def rusp_dispatch(name, params)
-      nil # (a client of the polling page sent "tick": render again)
+      to = "#{params[:_rl_to]}"
+      if name == "dash_get"
+        q = +""
+        params.to_unsafe_h.each do |k, v|
+          next if k.start_with?("_rl_") || k == "_target" || k == "authenticity_token" || v.to_s.empty?
+          q << (q.empty? ? "?" : "&") << Params.escape(k) << "=" << Params.escape(v)
+        end
+        url = to + q
+        return nil unless dash_go(url)
+        push_patch(to: url, replace: !"#{params[:_target]}".empty?)
+      elsif name == "dash_post"
+        csrf = "#{@dash_opts["csrf"]}"
+        return nil if csrf.empty? || "#{params[:authenticity_token]}" != csrf
+        res = Dashboard.run_action(to, "#{params[:queue]}", "#{params[:state]}")
+        return nil if res[1].empty?
+        return nil unless dash_go(res[1])
+        @dash_notice = res[0]
+        push_patch(to: res[1])
+      end
+      nil
     end
 
     def rusp_handles_params?
@@ -1169,17 +1254,23 @@ module Rusp
     # page renders in place and the address bar follows; a URL that is not
     # a page of the dashboard loads.
     def handle_params(params, uri)
+      return nil unless connected? # (the page's own render: its controller chose the page from the request)
       url = uri.to_s
       i = url.index("://")
-      path = i.nil? ? url : url[(url.index("/", i + 3) || url.length)..].to_s
+      local = i.nil? ? url : url[(url.index("/", i + 3) || url.length)..].to_s
+      redirect(to: local) unless dash_go(local)
+      nil
+    end
+
+    # Shows the page of a local URL (path and query); false when it is no page of the dashboard.
+    #: (String) -> bool
+    def dash_go(local)
+      path = local
       q = path.index("?")
       query = q.nil? ? "" : path[(q + 1)..].to_s
       path = path[0, q] unless q.nil?
       pg = Dashboard.page_of(path)
-      if pg[0].empty?
-        redirect(to: path + (query.empty? ? "" : "?" + query))
-        return nil
-      end
+      return false if pg[0].empty?
       o = Params.table
       query.split("&").each do |pair|
         kv = pair.split("=", 2)
@@ -1188,10 +1279,11 @@ module Rusp
       end
       o[pg[1]] = pg[2] unless pg[1].empty?
       o["csrf"] = "#{@dash_opts["csrf"]}"
+      return true if pg[0] == @dash_page && o == @dash_opts # (the page on screen: the join, a patch to itself; its notice stays)
       @dash_opts = o
       @dash_page = pg[0]
       @dash_notice = ""
-      nil
+      true
     end
 
     # The tick: render again (handle_info's render pushes only the diff).
@@ -1262,33 +1354,34 @@ module Rusp
       end
 
       def dash_retry_job
-        ok = Dashboard.job_action("retry", "#{params[:id]}")
-        redirect_to Dashboard.base + "/jobs?state=failed", notice: ok ? "Job #{params[:id]} queued again." : "Job #{params[:id]} is not a failed job."
+        dash_run_action
       end
 
       def dash_discard_job
-        ok = Dashboard.job_action("discard", "#{params[:id]}")
-        redirect_to Dashboard.base + "/jobs?state=" + "#{params[:state]}", notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
+        dash_run_action
       end
 
       def dash_retry_all
-        n = Dashboard.bulk_action("retry", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs?state=ready", notice: "#{n} failed job(s) queued again."
+        dash_run_action
       end
 
       def dash_discard_all
-        n = Dashboard.bulk_action("discard", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs?state=failed", notice: "#{n} failed job(s) discarded."
+        dash_run_action
       end
 
       def dash_pause_queue
-        Dashboard.queue_action("pause", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs", notice: "Paused queue #{params[:queue]}."
+        dash_run_action
       end
 
       def dash_resume_queue
-        Dashboard.queue_action("resume", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs", notice: "Resumed queue #{params[:queue]}."
+        dash_run_action
+      end
+
+      # A job action (the POST's path): done, then the page it leads to, with its notice.
+      def dash_run_action
+        res = Dashboard.run_action(request.path, "#{params[:queue]}", "#{params[:state]}")
+        return head(:not_found) if res[1].empty?
+        redirect_to res[1], notice: res[0]
       end
 
       # The numbers behind the pages, as JSON: GET <path>/data/<page>

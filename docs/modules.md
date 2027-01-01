@@ -642,9 +642,9 @@ the tool's own cable endpoint (`<path>/cable`).
   deletes change in place.
 * **Dashboard**: pushed by the server (above), no client tick; its tabs
   and links are live patches too (the tabs are part of the live view, so
-  the current one follows), the back button included. Its job actions
-  (retry, discard, pause) still load the page; the job monitor runs the
-  same actions in place.
+  the current one follows), the back button included; its filters
+  navigate as they are typed in, and its job actions (retry, discard,
+  pause, resume) run in place with their notice.
 
 How: a tool's page is rendered by its own controller, guard and all,
 inside a live root (`Rusp::ToolLive`, `lib/rusp/view/tool_live.rb`; the

@@ -48,7 +48,8 @@
   offers, not by name.
 - The dashboard navigates live like the other tools: its tabs and links
   are live patches over its socket (the address bar and the back button
-  follow, the current tab too), with plain links without JavaScript. A
+  follow, the current tab too), its filters navigate as they are typed in
+  and its job actions run in place, all plain HTML without JavaScript. A
   feature test walks from one page to another of each tool (admin, jobs,
   dashboard, mail) over the socket, with no page load.
 - Settings sit where a Rails app keeps them: the admin's in
