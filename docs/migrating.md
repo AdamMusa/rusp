@@ -136,7 +136,13 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    `mount Sidekiq::Web`, `mount_avo`, `mount Avo::Engine`,
    `ActiveAdmin.routes(self)`, `mount LetterOpenerWeb::Engine`) mounts
    Rusp's tool at the same path, and `delivery_method = :letter_opener`
-   becomes `:inbox`. Every other gem goes through `rusp gems:check`'s
+   becomes `:inbox`. Pagy's calls become Rusp's pagination:
+   `@pagy, @posts = pagy(Post.all, limit: 10)` is
+   `@posts = (Post.all).page(params[:page]).per(10)` (and `@pagy = @posts`),
+   `pagy_nav(@pagy)` is `paginate(@pagy)`, `@pagy.pages` / `.count` /
+   `.page` / `.next` / `.prev` are `total_pages` / `total_count` /
+   `current_page` / `next_page` / `prev_page`, and the page size defaults
+   to the app's `Pagy::DEFAULT[:limit]`. Every other gem goes through `rusp gems:check`'s
    resolver, scan and Spinel probe: kept when Spinel compiles it, dropped
    otherwise, with the reason (not installed, a C extension, a plugin that
    depends on a part of Rails, a `git:` source, a Spinel refusal) and the

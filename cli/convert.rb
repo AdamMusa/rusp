@@ -17,6 +17,7 @@
 #   5. `rusp build` runs on the result (convert_check) and its problems,
 #      with what the scans found, go to CONVERSION.md and the terminal.
 require_relative "convert_devise" # (a Devise app: Rusp's authentication in its place)
+require_relative "convert_pagy" # (Pagy's calls as Rusp's pagination)
 
 module RuspCLI
   # What the conversion did, for CONVERSION.md and the summary.
@@ -758,6 +759,8 @@ module RuspCLI
       out = convert_routes(out, rel)
     end
     out = convert_requires(out, rel) if rel.end_with?(".rb") || rel.end_with?(".rake") || rel.start_with?("bin/") || rel.start_with?("script/")
+    # (Pagy left the Gemfile: its calls as Rusp's pagination, cli/convert_pagy.rb)
+    out = convert_pagy(out, rel) if $cv_gone_gems.include?("pagy") && rel.start_with?("app/") && (rel.end_with?(".rb") || rel.end_with?(".erb"))
     if rel.start_with?("bin/") || rel.start_with?("script/")
       out = convert_commands(out, rel)
       convert_script_notes(out, rel)

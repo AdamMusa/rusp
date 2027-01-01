@@ -18,6 +18,9 @@
 #   Devise's names mapped; its other Devise pages, gem, initializer and
 #   locale left out; :lockable and the options of devise_for in CONVERSION.md
 #
+# Pagy, which Rusp's pagination replaces, is converted too: pagy(scope,
+# limit:) -> scope.page(params[:page]).per(n), pagy_nav -> paginate.
+#
 # Fluxpinel runs the tests (no Spinel compile).
 #
 #   ruby test/convert_devise_feature_test.rb
@@ -48,6 +51,7 @@ src("Gemfile", <<~RUBY)
   gem "rails", "~> 8.1.1"
   gem "sqlite3", ">= 2.1"
   gem "devise", "~> 4.9"
+  gem "pagy", "~> 9.3"
 RUBY
 src("config/application.rb", <<~RUBY)
   require_relative "boot"
@@ -107,14 +111,24 @@ src("app/controllers/application_controller.rb", <<~RUBY)
 RUBY
 src("app/controllers/memos_controller.rb", <<~RUBY)
   class MemosController < ApplicationController
+    include Pagy::Backend
     before_action :authenticate_user!
 
     def index
       @who = current_user.display_name
+      @pagy, @memos = pagy(Memo.order(:id), limit: 2)
     end
   end
 RUBY
-src("app/views/memos/index.html.erb", "<h1>Memos of <%= @who %></h1>\n")
+src("app/helpers/application_helper.rb", "module ApplicationHelper\n  include Pagy::Frontend\nend\n")
+src("app/models/memo.rb", "class Memo < ApplicationRecord\nend\n")
+src("db/migrate/20260101000001_create_memos.rb", "class CreateMemos < ActiveRecord::Migration[8.1]\n  def change\n    create_table :memos do |t|\n      t.string :body\n      t.timestamps\n    end\n  end\nend\n")
+src("app/views/memos/index.html.erb", <<~ERB)
+  <h1>Memos of <%= @who %></h1>
+  <% @memos.each do |m| %><p class="memo"><%= m.body %></p><% end %>
+  <p id="pages"><%= @pagy.page %>/<%= @pagy.pages %></p>
+  <%== pagy_nav(@pagy) if @pagy.pages > 1 %>
+ERB
 src("app/views/layouts/application.html.erb", <<~ERB)
   <!DOCTYPE html>
   <html><head><title>Memo</title></head><body>
@@ -230,6 +244,16 @@ src("test/integration/memos_test.rb", <<~'RUBY')
       assert_equal "Signed out successfully.", flash[:notice]
     end
 
+    test "Pagy's calls as Rusp's pagination" do
+      %w[a b c].each { |b| Memo.create!(body: b) }
+      sign_in users(:one)
+      get memos_url(page: 2)
+      assert_select "p.memo", 1
+      assert_select "p.memo", "c"
+      assert_select "p#pages", "2/2"
+      assert_select "a[href*=?]", "page=1"
+    end
+
     test "sign up with the sanitizer's extra key and Devise's password length" do
       assert_no_difference("User.count") do
         post user_registration_path, params: { user: { email: "cy@example.com", password: "12345", password_confirmation: "12345" } }
@@ -266,6 +290,8 @@ class ConvertDeviseTest < Minitest::Test
     assert_includes File.read(mig), "rename_column :users, :encrypted_password, :password_digest"
     assert_empty Dir.glob(File.join(DEST, "db/migrate/*_create_users.rb")).reject { |f| f.include?("devise_create_users") }, "Rusp's users migration"
     refute_match(/^\s*gem "devise"/, read("Gemfile"))
+    refute_match(/^\s*gem "pagy"/, read("Gemfile"))
+    assert_includes read("app/controllers/memos_controller.rb"), "@memos = (Memo.order(:id)).page(params[:page]).per(2)"
     routes = read("config/routes.rb")
     refute_match(/^\s*devise_for/, routes)
     assert_includes routes, "as: \"new_user_session\""
@@ -287,7 +313,7 @@ class ConvertDeviseTest < Minitest::Test
     assert STATUS.success?, OUT
     out, st = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "test", chdir: DEST)
     assert st.success?, out
-    assert_match "5 runs", out
+    assert_match "6 runs", out
     assert_match " 0 failures, 0 errors, 0 skips", out
   end
 end
