@@ -600,6 +600,8 @@ module RuspCLI
     return "" if convert_credentials_file?(rel)
     if rel.start_with?("config/") && !rel.start_with?("config/locales/") && !rel.start_with?("config/environments/") &&
        !rel.start_with?("config/initializers/") && !CONVERT_CONFIG_FILES.include?(rel)
+      # a data file the app's code reads (Rails.root.join("config/x.json")) comes along
+      return "" if !rel.end_with?(".rb") && convert_code_names?(rel)
       return rel.match?(/\Aconfig\/deploy\.[\w-]+\.yml\z/) ? "Kamal's configuration: a Rusp app deploys as one binary (docs/deploy.md)" :
                rel.match?(/\Aconfig\/puma[\w-]*\.rb\z/) ? "the binary is the server" : "Rusp does not read it"
     end
@@ -1462,6 +1464,22 @@ module RuspCLI
         convert_human("#{rel}:#{n}", l.strip, "Rusp installs no gems: `rusp gems:check` checks the Gemfile")
       end
     end
+  end
+
+  $cv_code_text = ""
+  $cv_code_text_read = false
+
+  # Does the app's code (app/, lib/, config/*.rb) name this file: its path
+  # ("config/x.json") or, in quotes, its name?
+  #: (String) -> bool
+  def self.convert_code_names?(rel)
+    unless $cv_code_text_read
+      $cv_code_text_read = true
+      $cv_code_text = Dir.glob(File.join($cv_src, "{app,lib}/**/*.{rb,erb,rake}")).concat(Dir.glob(File.join($cv_src, "config/**/*.rb")))
+                         .map { |f| File.read(f).scrub }.join("\n")
+    end
+    base = File.basename(rel)
+    $cv_code_text.include?(rel) || $cv_code_text.include?("\"#{base}\"") || $cv_code_text.include?("'#{base}'")
   end
 
   # Where the app uses a dropped gem: "3 places (app/x.rb:4, ...)", or "not called".
