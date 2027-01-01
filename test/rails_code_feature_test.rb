@@ -32,6 +32,7 @@
 #   controllers beside view components)
 # - config.x.payments.currency = "EUR" in an initializer, read back
 #   through Rails.application.config.x and Rails.configuration.x
+# - ActiveSupport::OrderedOptions.new in a test, with an upper-case name
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -526,6 +527,15 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_equal "EUR", Rails.application.config.x.payments.currency
       assert_equal false, Rails.configuration.x.signups_open
       assert_nil Rails.application.config.x.payments.fee
+    end
+
+    test "a settings object the test makes" do
+      o = ActiveSupport::OrderedOptions.new
+      o.CLIENT_ID = "abc"
+      o.region = "eu"
+      assert_equal "abc", o.CLIENT_ID
+      assert_equal "eu", o[:region]
+      assert_nil o.missing_one
     end
 
     test "a Hash in the session and params.fetch with a default" do

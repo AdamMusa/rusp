@@ -5048,7 +5048,7 @@ module RuspCLI
     m << gems_prepare(root, mode, dev, compile) unless db # Gemfile: check, -I roots, requires (cli/gems.rb)
     # (the db tasks resolve no gems, but load the controllers' concerns: an
     # `extend ActiveSupport::Concern` there needs the provided part)
-    m << "require_relative #{File.join(lib, "rusp/provided/active_support").dump}\n" if db && gems_app_provided?(root)
+    m << "require_relative #{File.join(lib, "rusp/provided/active_support").dump}\n" << gems_app_options_code(root) if db && gems_app_provided?(root)
     # An app's `require "somegem/..."` (an initializer's) finds the gem Rusp
     # provides on Fluxpinel too (a compiled build gets it from the gems' -I roots)
     integrations.each { |i| m << "$LOAD_PATH.unshift(#{i.dir.dump})\n" if !i.provides.empty? && integration_in_gemfile?(i) } unless compile

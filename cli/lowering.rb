@@ -348,17 +348,21 @@ module RuspCLI
   OPTIONS_KEYWORDS = %w[alias and begin break case def defined do else elsif end ensure false for if in module next nil not or
                         redo rescue retry return self super then true undef unless until when while yield]
 
-  #: (Array[String]) -> Array[String]
-  def self.lower_option_names(files)
+  # config_vars: also the names read off a configuration (config.x.y), as
+  # a gem's Railtie reads them; false for the app's own settings objects
+  # alone (ActiveSupport::OrderedOptions.new), its configuration being Rusp's.
+  #: (Array[String], ?bool) -> Array[String]
+  def self.lower_option_names(files, config_vars = true)
     out = [""].first(0)
     files.each do |f|
       next unless File.file?(f)
       src = File.read(f)
-      vars = ["config", "configuration"]
+      vars = config_vars ? ["config", "configuration"] : [""].first(0)
       src.scan(/\b([a-z_]\w*)\s*=\s*(?:::)?ActiveSupport::(?:Ordered|Inheritable)Options\.new\b/) { |m| vars << m[0].to_s }
       # (a local holding a settings object read off the configuration)
-      src.scan(/^\s*([a-z_]\w*)\s*=\s*[\w:.]*\b(?:config|configuration)\.[a-z_][\w.]*\s*$/) { |m| vars << m[0].to_s }
-      src.scan(/\b([a-z_]\w*(?:\.[a-z_]\w*)+)(\(|[ \t]+[:\w"'@\[])?/) do |m|
+      src.scan(/^\s*([a-z_]\w*)\s*=\s*[\w:.]*\b(?:config|configuration)\.[a-z_][\w.]*\s*$/) { |m| vars << m[0].to_s } if config_vars
+      # (a name may be upper-case: options.GITHUB_CLIENT_ID = ...)
+      src.scan(/\b([a-z_]\w*(?:\.[A-Za-z_]\w*)+)(\(|[ \t]+[:\w"'@\[])?/) do |m|
         parts = m[0].to_s.split(".")
         at = parts.index { |p| vars.include?(p) }
         next if at.nil?
