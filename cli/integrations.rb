@@ -36,7 +36,7 @@
 #                                                # mailers, helpers) that is one more app folder when the
 #                                                # Gemfile turns the integration on; the app's own files
 #                                                # win (a view of the same name, a class of its own)
-#   model_macro devise password password_confirmation ? rusp_devise_password_required?
+#   model_macro sluggable slug_source ? slug_needed?
 #                                                # a model DSL the integration defines (a class method
 #                                                # of Rusp::Record): a model line calling it gets these
 #                                                # virtual attributes (readers, writers that also call
