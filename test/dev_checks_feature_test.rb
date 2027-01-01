@@ -80,29 +80,39 @@ CASES = [
 class DevChecksTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
-  CASES.each_with_index do |(kind, rel, make, text), i|
-    define_method("test_#{format("%02d", i)}_#{kind}") do
-      path = File.join(APP, rel)
-      before = File.exist?(path) ? File.read(path) : nil
-      File.write(path, make.call(before.to_s))
-      begin
-        # the language server's checks (the editor's diagnostics), from its
-        # sources as `rusp server` runs them where the binary isn't built
-        lsp, = sh("ruby", "-E", "UTF-8:UTF-8", "-r", File.join(ROOT, "cli/stubs"), "-e", "RUSP_LSP_INTERPRETED = true; load ARGV.shift",
-                  File.join(ROOT, "gems/rusp_lsp/lsp.rb"), "--check", APP, "--warnings", "--home", ROOT)
-        assert_match(/#{Regexp.escape(rel)}:\d+:\d+: error: .*#{Regexp.escape(text)}/, lsp, "rusp lsp --check (#{kind})")
-        # rusp lint on that file
-        lint, = sh(RUSP, "lint", rel)
-        assert_match(/#{Regexp.escape(rel)}:\d+: .*#{Regexp.escape(text)}/, lint, "rusp lint (#{kind})")
-        # rusp server's console, and the page it blocks
-        line = wait_for("the #{kind} error in the console") { File.read(LOG).lines.find { |l| l.include?("error  #{rel}:") && l.include?(text) } }
-        assert line, kind
-        r = wait_for("the #{kind} error page", 60) { x = get("/products"); x.code == "500" && (x.body.include?(rel) || x.body.include?(text)) ? x : nil }
-        assert_equal "500", r.code
-      ensure
-        before.nil? ? FileUtils.rm_f(path) : File.write(path, before)
-      end
-      wait_for("the #{kind} fix serving") { get("/products").code == "200" }
+  def test_00_model = check_case(0)
+  def test_01_migration = check_case(1)
+  def test_02_test = check_case(2)
+  def test_03_view = check_case(3)
+  def test_04_image = check_case(4)
+  def test_05_stimulus = check_case(5)
+  def test_06_yaml = check_case(6)
+  def test_07_javascript = check_case(7)
+  def test_08_stylesheet = check_case(8)
+  def test_09_credentials = check_case(9)
+
+  def check_case(i)
+    kind, rel, make, text = CASES[i]
+    path = File.join(APP, rel)
+    before = File.exist?(path) ? File.read(path) : nil
+    File.write(path, make.call(before.to_s))
+    begin
+      # the language server's checks (the editor's diagnostics), from its
+      # sources as `rusp server` runs them where the binary isn't built
+      lsp, = sh("ruby", "-E", "UTF-8:UTF-8", "-r", File.join(ROOT, "cli/stubs"), "-e", "RUSP_LSP_INTERPRETED = true; load ARGV.shift",
+                File.join(ROOT, "gems/rusp_lsp/lsp.rb"), "--check", APP, "--warnings", "--home", ROOT)
+      assert_match(/#{Regexp.escape(rel)}:\d+:\d+: error: .*#{Regexp.escape(text)}/, lsp, "rusp lsp --check (#{kind})")
+      # rusp lint on that file
+      lint, = sh(RUSP, "lint", rel)
+      assert_match(/#{Regexp.escape(rel)}:\d+: .*#{Regexp.escape(text)}/, lint, "rusp lint (#{kind})")
+      # rusp server's console, and the page it blocks
+      line = wait_for("the #{kind} error in the console") { File.read(LOG).lines.find { |l| l.include?("error  #{rel}:") && l.include?(text) } }
+      assert line, kind
+      r = wait_for("the #{kind} error page", 60) { x = get("/products"); x.code == "500" && (x.body.include?(rel) || x.body.include?(text)) ? x : nil }
+      assert_equal "500", r.code
+    ensure
+      before.nil? ? FileUtils.rm_f(path) : File.write(path, before)
     end
+    wait_for("the #{kind} fix serving") { get("/products").code == "200" }
   end
 end
