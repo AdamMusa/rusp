@@ -6,15 +6,23 @@ two-factor sign-in, magic links and OAuth.
 ```ruby
 # Gemfile (rusp new writes it; --skip-auth leaves it out)
 gem "rusp_auth"
+
+# config/routes.rb
+mount Rusp::Auth => "/"                 # only: [:sign_in, :sign_up, ...] to draw fewer
 ```
 
-- `rusp generate authentication` (`cli.rb`): users, sessions, sign up / in /
-  out, password reset, email confirmation, TOTP two-factor sign-in with
-  recovery codes, magic links, rate limits. It writes ordinary code into
-  the app, which the app owns.
-- `rusp generate oauth github google`: "Sign in with ..." on top of it.
-- `Rusp::TOTP` (`totp.rb`), `Rusp::OAuth` (`oauth.rb`): compiled in when the
-  app's code uses them.
+- `auth.rb`: `Rusp::Auth` (the mount, `Rusp::Auth.setup` in
+  config/initializers/auth.rb) and `Rusp::Auth::Controller` (current_user,
+  Devise's helpers and hooks), included in the app's ApplicationController.
+- `app/`: the controllers (`Rusp::Auth::SessionsController` ...), the views
+  (`app/views/auth/...`) and the mailer. `rusp build` uses an app file of
+  the same path instead; `rusp generate auth:views` and `rusp generate
+  auth:controllers` write them.
+- `user_macro.rb`: what a model's `auth` line stands for.
+- `totp.rb` (`Rusp::TOTP`), `oauth.rb` (`Rusp::OAuth`): compiled in when used.
+- `cli.rb`: the generators (`rusp generate authentication`, `oauth`,
+  `auth:views`, `auth:controllers`) and the engine's build step.
+
 `has_secure_password`, API tokens, `Rusp::Policy` and `Rusp::Authorization`
 (permissions and groups) are Rusp's core. Docs: docs/modules.md#authentication.
 

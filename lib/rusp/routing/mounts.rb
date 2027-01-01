@@ -191,4 +191,53 @@ module Rusp
     $stderr.puts("rusp: " + msg)
     nil
   end
+
+  # The routes a mount drew (rusp routes marks them "(mount Rusp::Auth)"):
+  # a module that draws routes calls router.rusp_mount_source(name) before
+  # and router.rusp_mount_source("") after.
+  class MountSource
+    attr_reader :name #: String
+    attr_reader :routes #: Array[Rusp::Route]
+
+    #: (String) -> void
+    def initialize(name)
+      @name = name
+      @routes = [Route.new("GET", "/", "x", "x", "")]
+      @routes.clear
+    end
+  end
+
+  MOUNT_SOURCES = [MountSource.new("")]
+  MOUNT_SOURCES.clear
+  MOUNT_FROM = [0]
+
+  class Router
+    #: (String) -> void
+    def rusp_mount_source(name)
+      if name.empty?
+        src = MOUNT_SOURCES.last
+        if src
+          i = MOUNT_FROM[0]
+          while i < @routes.size
+            src.routes << @routes[i]
+            i += 1
+          end
+        end
+      else
+        MOUNT_SOURCES << MountSource.new(name)
+        MOUNT_FROM[0] = @routes.size
+      end
+      nil
+    end
+  end
+
+  class Route
+    # One row of `routes`, with the mount that drew the route.
+    #: () -> Array[String]
+    def table_row
+      from = ""
+      MOUNT_SOURCES.each { |s| from = s.name if s.routes.include?(self) }
+      [@name.to_s, @verb, @pattern, from.empty? ? target_text : target_text + "  (mount " + from + ")"]
+    end
+  end
 end

@@ -20,7 +20,10 @@ module RuspCLI
   # Model macros expanded before the model rewrite, one line for one line
   # (so file:line messages stay right): `soft_deletes` -> a default scope.
   #: (String) -> String
+  $rusp_cli_model_macros ||= [["", ""]].first(0) # [regex, method]: a tool gem's model macro (gems/rusp_auth/cli.rb: `auth`)
+
   def self.expand_model_macros(src)
+    $rusp_cli_model_macros.each { |mm| src = send(mm[1].to_s, src) if src.match?(Regexp.new(mm[0].to_s)) }
     return src unless src.include?("soft_deletes") || src.include?("has_rich_text")
     out = +""
     src.each_line do |line|

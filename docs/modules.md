@@ -5,7 +5,7 @@ and that each app should be able to change:
 
 | Part | Where | Like |
 |---|---|---|
-| [Authentication](#authentication) | `/sign_in`, `/sign_up`, ... (code in your app) | Rails 8's authentication generator |
+| [Authentication](#authentication) | `mount Rusp::Auth => "/"`: `/sign_in`, `/sign_up`, ... | Devise, Rails 8's authentication generator |
 | [Authorization](#authorization) | policies, permissions, groups | Pundit policies plus Django's permissions and groups |
 | [Admin](#admin) | `/admin` | the Django admin |
 | [Dashboard](#dashboard) | `/dashboard` | Phoenix LiveDashboard |
@@ -45,17 +45,17 @@ Rusp.routes do
   #     mount Rusp::Dashboard => "/dashboard"
   #     mount Rusp::Jobs => "/jobs"
   #   end
+  mount Rusp::Auth => "/"             # sign up, sign in, passwords... (config/initializers/auth.rb)
   mount Rusp::Admin => "/admin"
   mount Rusp::Dashboard => "/dashboard"
   mount Rusp::Jobs => "/jobs"
   mount Rusp::Mailbox => "/mail" if Rusp.env.development?
-  # ... the authentication routes
 end
 ```
 
 - [The tools are gems](#the-tools-are-gems)
 - [For every tool](#for-every-tool)
-- [Authentication](#authentication)
+- [Authentication](#authentication) ([Customize auth](#customize-auth))
 - [Authorization](#authorization)
 - [Admin](#admin)
 - [Dashboard](#dashboard)
@@ -223,20 +223,104 @@ production, and reports settings left in their older places
 
 ## Authentication
 
-`rusp new` runs `rusp generate authentication`: users (with an `admin`
-boolean), sessions, sign up / in / out, password reset, email
-confirmation, two-factor sign-in, magic links, rate limits. It is code in
-your app (`app/controllers/concerns/authentication.rb`, the controllers,
-views and models): change any of it. `current_user` works in controllers
-and views ([app-services.md](app-services.md)).
+Authentication is the `rusp_auth` gem, mounted like the other tools:
 
-**Replace** it: delete those files and give `ApplicationController` your
-own `current_user` (any object; the routes' `authenticate` rule gets it),
-or use another library's. Then change the admin's methods in
+```ruby
+# config/routes.rb (rusp new writes this one line)
+mount Rusp::Auth => "/"
+```
+
+That line draws sign up, sign in and out, password reset, email
+confirmation, two-factor sign-in (TOTP with recovery codes) and magic
+links, with rate limits, at `/sign_in`, `/sign_up`, `/passwords/new`, ...
+The routes keep their names, so `sign_in_path`, `sign_out_path`,
+`sign_up_path`, `new_password_path`, `edit_password_path`,
+`new_confirmation_path`, `confirmation_path`, `two_factor_path`,
+`two_factor_challenge_path`, `two_factor_recovery_codes_path`,
+`new_magic_link_path` and `magic_link_path` work in views and redirects.
+`rusp routes` lists each one, marked `(mount Rusp::Auth)`.
+
+The app holds only what is its own: the `users` and `sessions`
+migrations, `app/models/session.rb`, and a two-line model:
+
+```ruby
+class User < ApplicationRecord
+  has_secure_password
+  auth # sign-in, confirmation, two-factor and magic-link tokens
+end
+```
+
+`current_user`, `user_signed_in?` (`authenticated?`), `authenticate_user!`
+(`require_authentication`) and `require_confirmed_email` work in every
+controller and view ([app-services.md](app-services.md)).
+
+### Customize auth
+
+It works like Devise, with fewer files. Each change is one file; every
+other page and controller stays the gem's.
+
+**Where a user lands** after signing in, signing up or out: one method in
+`ApplicationController`, with Devise's names:
+
+```ruby
+class ApplicationController < ActionController::Base
+  def after_sign_in_path_for(user)
+    "/dashboard"
+  end
+  # after_sign_up_path_for(user), after_sign_out_path_for(scope),
+  # stored_location_for(scope) (the page asked for before signing in)
+end
+```
+
+**A page:** `rusp generate auth:views` copies the gem's views into
+`app/views/auth/` (or only some: `rusp generate auth:views sessions
+passwords`). Edit one, say `app/views/auth/sessions/new.html.erb`, to
+restyle the sign-in page; the views you did not generate stay the gem's.
+
+**A controller:** `rusp generate auth:controllers sessions` writes
+`app/controllers/sessions_controller.rb`, a subclass of the gem's:
+
+```ruby
+class SessionsController < Rusp::Auth::SessionsController
+  def create
+    super # then anything of yours
+  end
+end
+```
+
+**Features,** in one place, `config/initializers/auth.rb`:
+
+```ruby
+Rusp::Auth.setup do |c|
+  c.two_factor = false            # no /two_factor, no code at sign-in
+  c.magic_links = false
+  c.sign_up = false               # invite users yourself
+  c.confirmations = false         # no confirmation mail
+  c.password_length = 12..128
+  c.sign_in_after_reset = true    # a password reset signs the user in
+end
+```
+
+or on the mount line, which draws only the routes named:
+`mount Rusp::Auth => "/", only: [:sign_in, :sign_up, :passwords]`.
+**Move** it: `mount Rusp::Auth => "/users"` puts every page under
+`/users` (the route names stay). OAuth ("Sign in with GitHub"): `rusp
+generate oauth github`, whose providers go in `config/initializers/auth.rb`.
+
+**Replace** it: delete the mount line and the gem, and give
+`ApplicationController` your own `current_user` (any object; the routes'
+`authenticate` rule gets it), or use another library's mounted at the
+same paths. Then change the admin's methods in
 `app/controllers/admin/application_controller.rb` (below). **Remove** it:
-`rusp new --skip-auth`. Without users the admin falls back to HTTP Basic
+delete the mount line and `gem "rusp_auth"` (and the model's `auth`
+line): nothing of it is compiled in. `rusp new --skip-auth` writes none of
+it. Without users the admin falls back to HTTP Basic
 (`RUSP_ADMIN_PASSWORD`), and in production the dashboard and job monitor
 stay closed until a routes constraint or rule opens them.
+
+Apps made before keep their explicit routes and the controllers, views and
+concern `rusp generate authentication --full` writes into the app (what
+`rusp new` wrote before 0.1.0.alpha6); they keep working as they are.
 
 The first admin: `bin/rusp admin:create you@example.com` (asks for the
 password; `--password` or `RUSP_ADMIN_CREATE_PASSWORD` for scripts),

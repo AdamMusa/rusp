@@ -13,7 +13,7 @@ Gem::Specification.new do |spec|
   spec.authors = ["Rusp"]
   spec.license = "MIT"
   spec.homepage = "https://github.com/AdamMusa/rusp"
-  spec.files = Dir["integration.rusp", "README.md", "*.rb"]
+  spec.files = Dir["integration.rusp", "README.md", "*.rb", "app/**/*"]
   spec.require_paths = ["."]
   spec.add_dependency "rusp", "= #{rusp_version}"
 end

@@ -32,9 +32,9 @@ $rusp_cli_admin_create = false  # build/modules.rb defines Rusp::Admin.dispatch_
 
 module RuspCLI
   # [constant in config/routes.rb, tool]
-  MODULE_TOOLS = [["Rusp::Admin", "admin"], ["Rusp::Dashboard", "dashboard"], ["Rusp::Jobs", "jobs"], ["Rusp::Mailbox", "mailbox"]]
+  MODULE_TOOLS = [["Rusp::Admin", "admin"], ["Rusp::Dashboard", "dashboard"], ["Rusp::Jobs", "jobs"], ["Rusp::Mailbox", "mailbox"], ["Rusp::Auth", "auth"]]
   # [tool, the first-party gem that is it]
-  TOOL_GEMS = [["admin", "rusp_admin"], ["dashboard", "rusp_dashboard"], ["jobs", "rusp_jobs"], ["mailbox", "rusp_mail"]]
+  TOOL_GEMS = [["admin", "rusp_admin"], ["dashboard", "rusp_dashboard"], ["jobs", "rusp_jobs"], ["mailbox", "rusp_mail"], ["auth", "rusp_auth"]]
   MOUNT_LINE = /\A(\s*)mount\s+([A-Z][\w:]*)\s*(?:=>|,\s*at:)\s*(["'][^"']*["'])(.*)\z/
 
   # Every mount line of config/routes.rb: [constant, path, line number].
@@ -122,6 +122,7 @@ module RuspCLI
     used = services_used
     return "Rusp::TOTP" if used.include?("totp")
     return "Rusp::OAuth" if used.include?("oauth")
+    return "a model's `auth` line" if auth_macro_used?
     ""
   end
 
@@ -203,6 +204,7 @@ module RuspCLI
     out << "dashboard" if mode == "app" && tool_mounted?("dashboard")
     out << "jobs" if uses_db && mode == "app" && tool_mounted?("jobs")
     out << "mailbox" if uses_db && mode == "app" && dev && tool_mounted?("mailbox")
+    out << "auth" if uses_db && mode != "runner" && tool_mounted?("auth") # (test builds too: the app's tests sign in)
     out
   end
 
@@ -230,7 +232,9 @@ module RuspCLI
         cond = rest.match(/\A\s*,?[^#]*?\s((?:if|unless)\s.+)\z/)
         tail = cond.nil? ? "" : " " + cond[1].to_s
         if tool.empty? || tools.include?(tool)
-          out << m[1].to_s << const << ".rusp_mount(self, " << m[3].to_s << ")" << tail
+          # the mount line's options (`only: [...]`) go to rusp_mount
+          opts = (cond.nil? ? rest : rest[0, rest.length - cond[1].to_s.length]).to_s.sub(/\s+#.*\z/, "").strip.sub(/\A,\s*/, "").strip
+          out << m[1].to_s << const << ".rusp_mount(self, " << m[3].to_s << (opts.empty? ? "" : ", " + opts) << ")" << tail
         else
           out << m[1].to_s << "nil # mount " << const << " (not in this build)"
         end
@@ -271,6 +275,10 @@ module RuspCLI
     if auth
       m << "require_relative #{File.join(lib, "rusp/controller/authorization").dump}\n" # permissions and groups (with the admin, or named by the app)
     end
+    if tools.include?("auth") || auth_macro_used? # (the routes, or a model's `auth` line)
+      auth_gem_file("auth", "a model's `auth` line") unless tools.include?("auth") # (the Gemfile must name rusp_auth)
+      m << tool_gem_require("rusp_auth", "auth")
+    end
     m << tool_gem_require("rusp_jobs", "monitor") if tools.include?("jobs")
     m << tool_gem_require("rusp_mail", "inbox") if tools.include?("mailbox")
     m << "$rusp_dashboard_mounted = true\n" if tools.include?("dashboard")
@@ -297,12 +305,38 @@ module RuspCLI
   # What the default access rule may call: [has current_user, users have admin, sign-in path code].
   #: () -> Array[String]
   def self.tools_auth_info
-    ctrl = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
-    has_user = ctrl.include?("def current_user") || ctrl.include?("include Authentication")
+    has_user = current_user_provided?
     users = admin_find_model(admin_models, "User")
     admin_col = !users.nil? && users.column?("admin")
     routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
-    [has_user ? "1" : "", admin_col ? "1" : "", routes.include?("\"/sign_in\"") ? "1" : ""]
+    [has_user ? "1" : "", admin_col ? "1" : "", routes.include?("\"/sign_in\"") || user_provider_path == "/" ? "1" : ""]
+  end
+
+  # Does the app have current_user? Its own (an Authentication concern, a
+  # `def current_user`), or a mounted tool's that gives one with the session
+  # methods a login uses (start_new_session_for, terminate_session): the
+  # tools in $rusp_cli_user_providers (a tool gem's build-time half adds
+  # itself: rusp_auth's engine).
+  #: () -> bool
+  def self.current_user_provided?
+    ctrl = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
+    ctrl.include?("def current_user") || ctrl.include?("include Authentication") || !user_provider_path.empty?
+  end
+
+  # Do start_new_session_for and terminate_session exist (the app's concern, or a provider's)?
+  #: () -> bool
+  def self.session_methods_provided?
+    concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
+    (concern.include?("def start_new_session_for") && concern.include?("def terminate_session")) || !user_provider_path.empty?
+  end
+
+  # Where a tool that provides current_user is mounted ("" when none is).
+  #: () -> String
+  def self.user_provider_path
+    ($rusp_cli_user_providers || [""].first(0)).each do |t|
+      mount_lines.each { |l| return l[1].to_s if mount_tool(l[0].to_s) == t }
+    end
+    ""
   end
 
   # The before_action of a mounted tool's controller: its public setting;
@@ -592,6 +626,7 @@ module RuspCLI
     r << "  # health_probe :database                                       # SELECT 1 on every check\n"
     r << "  # health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n"
     tools = +""
+    tools << "  mount Rusp::Auth => \"/\"             # sign up, sign in, passwords... (config/initializers/auth.rb)\n" unless skipped.include?("auth")
     tools << "  mount Rusp::Admin => \"/admin\"\n" unless skipped.include?("admin")
     tools << "  mount Rusp::Dashboard => \"/dashboard\"\n" unless skipped.include?("dashboard")
     tools << "  mount Rusp::Jobs => \"/jobs\"\n" unless skipped.include?("jobs")
@@ -692,7 +727,7 @@ module RuspCLI
     auth = !skipped.include?("auth")
     if auth
       $rusp_auth_quiet = true
-      gen_authentication
+      gen_authentication_mount # `mount Rusp::Auth => "/"` (gems/rusp_auth/cli.rb)
       $rusp_auth_quiet = false
     end
     if !skipped.include?("admin")

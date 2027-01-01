@@ -4523,7 +4523,7 @@ module RuspCLI
   #: () -> Array[String]
   def self.app_roots
     here = Dir.pwd
-    return $rusp_cli_app_roots if $rusp_cli_app_roots_dir == here
+    return $rusp_cli_app_roots + engine_roots if $rusp_cli_app_roots_dir == here
     $rusp_cli_app_roots_dir = here
     roots = ["app"]
     app_paths_of("app").each { |d| roots << d unless roots.include?(d) }
@@ -4541,7 +4541,38 @@ module RuspCLI
       Dir.glob(g).sort.each { |d| roots << d if File.directory?(d) && !roots.include?(d) && !d.start_with?("build/") }
     end
     $rusp_cli_app_roots = roots
-    roots
+    roots + engine_roots
+  end
+
+  # The app folders a mounted tool gem's engine put in build/ this build
+  # (the last of the app folders: an app file of the same path is used
+  # instead; gems/rusp_auth/cli.rb's auth_engine_prepare).
+  $rusp_cli_engine_roots = [""].first(0)
+  $rusp_cli_engine_first = [""].first(0) # engine controllers loaded right after the app's ApplicationController
+
+  #: () -> Array[String]
+  def self.engine_roots
+    $rusp_cli_engine_roots.select { |d| File.directory?(d) }
+  end
+
+  # Each registered engine ([tool, method] in $rusp_cli_engines, added by a
+  # tool gem's build-time half) is prepared when the routes mount its tool
+  # (never for the db: tasks), else its build files go.
+  #: (bool) -> void
+  def self.engines_prepare(db)
+    return if db # (the db: tasks read models and migrations only; a running server keeps its engine files)
+    $rusp_cli_engine_first = [""].first(0)
+    ($rusp_cli_engines || [["", ""]].first(0)).each { |e| send(e[1].to_s, !db && tool_mounted?(e[0].to_s)) }
+  end
+
+  # The app's controllers with the engines' base controllers right after
+  # ApplicationController (an app controller may subclass one).
+  #: (Array[String]) -> Array[String]
+  def self.engine_controller_order(files)
+    return files if $rusp_cli_engine_first.empty?
+    rest = files - $rusp_cli_engine_first
+    at = rest.index("app/controllers/application_controller.rb")
+    at.nil? ? $rusp_cli_engine_first + rest : rest[0, at + 1] + $rusp_cli_engine_first + rest[(at + 1)..].to_a
   end
 
   # Dir.glob of a pattern under app/ over every app folder (any other
@@ -4636,6 +4667,7 @@ module RuspCLI
     # without the web side (controllers, channels, dispatch, routes).
     db = mode == "db"
     mode = "app" if db
+    engines_prepare(db) # mounted tool gems' app files into build/ (engine_roots), before anything reads app/
     require_adapter_gems(app_db_families) unless $rusp_cli_check # (installs nothing: `rusp check --fix` does; `rusp check` reports)
     check_spinel_lock # rusp.lock (cli/spinel_lock.rb)
     t_all = Time.now.to_f
@@ -4770,7 +4802,7 @@ module RuspCLI
      ruby_files("app/mailers", "application_mailer.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || mailer_used?)) } + ruby_files("app/mailboxes") +
      (db ? [""].first(0) : ruby_files("app/helpers") +
      compat_channel_files + # application_cable/* first (cli/compat.rb)
-     admin_controller_order(ruby_files("app/controllers", "application_controller.rb").reject { |f| tool_controller_file?(f) }, uses_db) +
+     engine_controller_order(admin_controller_order(ruby_files("app/controllers", "application_controller.rb").reject { |f| tool_controller_file?(f) }, uses_db)) +
      ruby_files("app/components") + ruby_files("app/live"))).each do |f|
       ctrl = app_rel(f).start_with?("controllers/") # (app/controllers/, or another app folder's)
       if !f.start_with?("build/") && !ctrl && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
@@ -8129,7 +8161,10 @@ module RuspCLI
       rest = gen_options(argv[3..].to_a.map(&:to_s)) # --skip-routes, --no-test-framework, --parent... (cli/commands.rb)
       return say("rusp generate #{kind}: #{gen_pointer_line(kind)}") unless gen_pointer_line(kind).empty?
       return gen_application_record if kind == "application_record" || kind == "active_record:application_record"
-      return gen_authentication if kind == "authentication"
+      # (the routes mount the gem's engine; --full writes its controllers and views into the app instead)
+      return (argv.include?("--full") ? gen_authentication : gen_authentication_mount) if kind == "authentication"
+      return gen_auth_views(argv[2..].to_a.map(&:to_s).reject { |a| a.start_with?("-") }) if kind == "auth:views"
+      return gen_auth_controllers(argv[2..].to_a.map(&:to_s).reject { |a| a.start_with?("-") }) if kind == "auth:controllers"
       return gen_oauth(argv[2..].to_a.map(&:to_s)) if kind == "oauth"
       gen_check_name!("generate", kind, name) unless name.empty? || %w[pwa offline].include?(kind) # (cli/commands.rb)
       return gen_admin(name) if kind == "admin"

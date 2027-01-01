@@ -829,7 +829,7 @@ module RuspCLI
     end
     # the controller
     ctrl_src = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
-    has_user = ctrl_src.include?("def current_user") || ctrl_src.include?("include Authentication")
+    has_user = ctrl_src.include?("def current_user") || ctrl_src.include?("include Authentication") || current_user_provided?
     users = admin_find_model(models, "User")
     label_expr = "u.id.to_s"
     if users
@@ -1027,14 +1027,13 @@ module RuspCLI
     unless File.exist?(admin_config_file)
       example = picked.empty? ? models[0] : picked[0]
       users = admin_find_model(models, "User")
-      auth = File.exist?("app/controllers/concerns/authentication.rb") ||
-             Dir.glob("app/controllers/**/*.rb").any? { |f| File.read(f).include?("def current_user") }
+      auth = File.exist?("app/controllers/concerns/authentication.rb") || current_user_provided?
       access = ""
       if auth && users && !File.exist?(ADMIN_APP_CONTROLLER)
         # who may use it: a controller of the app (its sign-in over the app's authentication)
-        concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
         model_src = Dir.glob("app/models/user.rb").map { |f| File.read(f) }.join
-        sign_in = concern.include?("def start_new_session_for") && concern.include?("def terminate_session") && users.column?("email") ? admin_sign_in_code(model_src.include?("def two_factor_enabled?")) : nil
+        two_factor = model_src.include?("def two_factor_enabled?") || model_src.match?(/^  auth\b/) # (a gem model macro defines it)
+        sign_in = session_methods_provided? && users.column?("email") ? admin_sign_in_code(two_factor) : nil
         rule = if users.column?("admin") || users.column?("is_admin")
                  col = users.column?("admin") ? "admin" : "is_admin"
                  "  # Who may use the panel: users whose #{col} column is true.\n  def authorize_admin(user)\n    user.#{col}?\n  end\n"

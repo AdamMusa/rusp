@@ -25,6 +25,27 @@
   Gemfile is not asked. **Upgrading an app made before alpha6:** run
   `rusp gems:check --fix` (or add the gem lines of the tools your routes
   mount).
+- **Authentication is one mount line.** `rusp new` writes
+  `mount Rusp::Auth => "/"` instead of 22 routes, and a User model of two
+  lines (`has_secure_password`, `auth`); the controllers, views and mailer
+  are rusp_auth's. The routes keep their names (sign_in_path,
+  new_password_path, ...) and `rusp routes` marks them `(mount Rusp::Auth)`.
+  Customizing works like Devise: Devise's hooks (`after_sign_in_path_for`,
+  `after_sign_up_path_for`, `after_sign_out_path_for`,
+  `stored_location_for`) and helpers (`current_user`, `user_signed_in?`,
+  `authenticate_user!`) in ApplicationController; `rusp generate
+  auth:views` and `auth:controllers` (subclasses of
+  `Rusp::Auth::SessionsController` ... calling `super`) write only the files
+  asked for; `Rusp::Auth.setup` in config/initializers/auth.rb turns
+  features off (or `only:` on the mount line); `mount Rusp::Auth =>
+  "/users"` moves them. Removing the mount line and the gem compiles nothing
+  of it in. Apps with the generated, explicit routes keep working, and
+  `rusp generate authentication --full` still writes that form.
+- No tool gem uses another's code: Rusp::Authorization (permissions and
+  groups) is core beside the policies, so rusp_admin works with any
+  authentication; a tool with its own login, a model macro, an engine's app
+  files and a provider of current_user plug in through hooks the core
+  offers, not by name.
 - Settings sit where a Rails app keeps them: the admin's in
   `config/initializers/admin.rb` (was config/admin.rb), telemetry and the
   dashboard's in `config/initializers/telemetry.rb` (was config/telemetry.rb),
