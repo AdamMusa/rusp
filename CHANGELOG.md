@@ -2,6 +2,11 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### Benchmarks: a brand-new app against every rival
+
+- **`bench/fresh`**: an app made with `rusp new` (one scaffolded SQLite resource, one Action Cable channel) against the same app in hand-written C, Rust (axum), Go (net/http), Bun, Node (cluster) and Phoenix, every server alone through one load generator (`bench/fresh/loadgen/fload.c`: HTTP keep-alive, WebSocket echo and broadcast fan-out, p50/p99/p99.9), with idle and peak memory of the whole process tree, cold start, deploy size and compile times. Results and the Rusp/C ratio of every row: `bench/fresh/RESULTS.md`.
+- **`RUSP_PROFILE_BUILD=1`**: `rusp build` makes Spinel's profiling build (symbols, frame pointers) for sample, Instruments or perf.
+
 ### Development: memory and `db:` task time
 
 - **`rusp server` holds a quarter of what it did under traffic.** On a fresh `rusp new` app with a scaffold and four migrations, the app's processes and the `rusp` command beside them hold about 74 MB when quiet and about 105 MB right after a few seconds of traffic (macOS footprint, shared pages counted once). In 0.1.0.alpha5 they held about 115 MB quiet and about 400 MB after the same traffic, which forked a worker per core next to a job runner that sat idle. Rails 8.1's development server (`bin/rails server`) on the same app holds about 100 MB quiet and about 105 MB after the same traffic. The changes:
