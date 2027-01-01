@@ -308,6 +308,8 @@ check that the fork tags the pin, for an offline dry run) are read by the
 release scripts.
 `RUSP_DEV_CHECK_LOG` (set by `rusp server`): the file a reload's boot check
 writes its output to, which the development error page shows.
+`RUSP_TAILWIND_WATCHING` (set by `rusp server` while the Tailwind CLI's watcher
+runs: its builds leave `app/assets/builds/tailwind.css` to the watcher),
 `RUSP_GEMS_PROBE` and `RUSP_GEMS_PROBE_DIRS` (`rusp gems:check` probing a gem
 with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
 `TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,

@@ -982,6 +982,23 @@ keeps working with a one-hour cache. HTML files, `robots.txt` and
 `favicon.ico` are not fingerprinted. `rusp.js` (and the vendored Turbo)
 are embedded only when the app uses them.
 
+### Tailwind CSS
+
+An app laid out as tailwindcss-rails lays it out keeps that layout: the
+stylesheet's source is `app/assets/tailwind/application.css` (Tailwind 4)
+or `app/assets/stylesheets/application.tailwind.css` with
+`config/tailwind.config.js` (Tailwind 3), and the layout links the built
+file with `stylesheet_link_tag "tailwind"`. `rusp build` runs the Tailwind
+CLI into `app/assets/builds/tailwind.css` when the source or a file it
+scans for class names (views, helpers, `app/javascript`, components)
+changed, and embeds the result with the other assets; `rusp server` runs
+the CLI's watcher beside the app, so a class added to a view is in the
+stylesheet the page reloads. The CLI is `TAILWINDCSS_INSTALL_DIR/tailwindcss`,
+the app's `node_modules/.bin/tailwindcss`, the executable of an installed
+`tailwindcss-ruby` gem of the same major version (`gem install
+tailwindcss-ruby`), or `tailwindcss` on the PATH. Without one, a
+`tailwind.css` built before is served as it is.
+
 ### JavaScript: import maps
 
 JavaScript with no Node and no bundler: the

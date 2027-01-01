@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0.alpha6 (unreleased)
+
+### Converting Rails apps
+
+- **Tailwind CSS is built in, as tailwindcss-rails lays it out.** `rusp build` runs the Tailwind CLI into `app/assets/builds/tailwind.css` (from `app/assets/tailwind/application.css`, or Tailwind 3's `app/assets/stylesheets/application.tailwind.css` with `config/tailwind.config.js`) when the source or a view, helper, script or component changed, and embeds it where `stylesheet_link_tag "tailwind"` looks; `rusp server` runs the CLI's watcher beside the app. The CLI comes from `TAILWINDCSS_INSTALL_DIR`, the app's `node_modules`, an installed `tailwindcss-ruby` gem of the same major version, or the PATH; without one, a stylesheet built before is served. 16 of the 30 Rails apps of the conversion corpus use Tailwind: their pages were unstyled after `rusp convert`.
+
 ## 0.1.0.alpha5.1 (2026-12-29)
 
 A hotfix for 0.1.0.alpha5: one fix, nothing else. It is a separate release instead of part of the next alpha because it restores a protection that 0.1.0.alpha5 lost, and apps in production should not wait for the next feature release to get it back.

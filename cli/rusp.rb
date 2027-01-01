@@ -1412,9 +1412,12 @@ module RuspCLI
       end
     end
     entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
+    compile_tailwind # app/assets/builds/tailwind.css (cli/tailwind.rb)
     # app/assets/<kind>/** (stylesheets, images, fonts...) at /assets/<path under the kind>
+    tw_src = tailwind_input[0].to_s # (the Tailwind stylesheet's source is not served: its build is)
     app_glob("app/assets/*/**/*").sort.each do |f|
       next if File.directory?(f) || File.basename(f) == ".keep"
+      next if !tw_src.empty? && (app_rel(f) == tw_src.delete_prefix("app/") || app_rel(f).start_with?("assets/tailwind/"))
       url = "/assets/" + app_rel(f).delete_prefix("assets/").split("/", 2)[1].to_s
       entries << [url, f] unless entries.any? { |e| e[0] == url }
     end
@@ -7714,6 +7717,8 @@ module RuspCLI
     frontend_dev_env
     $rusp_cli_vite_pid = frontend_dev_start
     status("frontend", "Vite dev server at #{ENV["RUSP_VITE_DEV_SERVER"]} (pid #{$rusp_cli_vite_pid})") if $rusp_cli_vite_pid > 0
+    $rusp_cli_tailwind_pid = tailwind_watch_start # (cli/tailwind.rb)
+    status("tailwind", "watching #{tailwind_input[0]} (pid #{$rusp_cli_tailwind_pid})") if $rusp_cli_tailwind_pid > 0
   end
 
   # Restarts the frontend's dev server if it died (after a second).
@@ -7737,6 +7742,7 @@ module RuspCLI
     return unless $rusp_cli_stop
     say "\n    stopping  the app#{$rusp_cli_vite_pid > 0 ? " and the frontend's dev server" : ""}"
     stop_group($rusp_cli_vite_pid)
+    stop_group($rusp_cli_tailwind_pid)
     stop_child(app_pid)
     stop_child($rusp_cli_dev_check_pid) # (cli/devloop.rb)
     exit(0)
@@ -8109,6 +8115,7 @@ require_relative "auth"
 require_relative "features"
 require_relative "generators"
 require_relative "frontend"
+require_relative "tailwind"
 require_relative "environments"
 require_relative "gems"
 require_relative "lowering"

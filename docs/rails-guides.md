@@ -425,6 +425,9 @@ And commands Rails does not have:
   `package.json`) is built once by `rusp build` with the machine's Node or
   Bun and embedded, so the server needs no Node; `vite_*` helpers, Inertia
   and single-page apps work on it ([views-and-frontend.md](views-and-frontend.md#a-vite-frontend)).
+* Tailwind CSS as tailwindcss-rails has it: `rusp build` runs the Tailwind
+  CLI into `app/assets/builds/tailwind.css` and `rusp server` its watcher
+  ([views-and-frontend.md](views-and-frontend.md#tailwind-css)).
 * Not supported: Sprockets, Sass, and jsbundling's esbuild or Bun scripts.
 * [views-and-frontend.md](views-and-frontend.md#assets).
 
