@@ -25,6 +25,9 @@
 # there is no file and lib/rusp/server/rack.rb is not loaded: the request
 # path is the one every app has.
 module RuspCLI
+  # Rack middleware of the rack gem that Rusp does not compile, with what
+  # takes its place: left out of the chain, with a warning.
+  RACK_BUILT_IN = { "Rack::Deflater" => "assets are served precompressed (gzip); a proxy in front compresses the pages (docs/deploy.md)" }
   $rusp_cli_rack = false
   $rusp_cli_prevent_writes = false # (cli/rusp.rb: while_preventing_writes used)
 
@@ -52,6 +55,10 @@ module RuspCLI
           next
         end
         klass = klass.delete_prefix("::")
+        unless RACK_BUILT_IN[klass].nil?
+          notes << "#{f}:#{i + 1}: #{klass} is not compiled: #{RACK_BUILT_IN[klass]}"
+          next
+        end
         # (config/environments/<env>.rb: only in that environment, as the binary runs)
         envm = f.match(/config\/environments\/(\w+)\.rb\z/)
         entry = [klass, rest.join(", "), envm.nil? ? "" : envm[1].to_s]

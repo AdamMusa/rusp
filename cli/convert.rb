@@ -146,8 +146,7 @@ module RuspCLI
     ["ActiveStorage::", "configures Active Storage's classes: Rusp::Storage has its own settings (config/storage.yml)"],
     ["ActionText::", "configures Action Text's classes: rich text is built in (docs/views-and-frontend.md)"],
     ["Rails.application.reloader", "no code reloader: rusp server rebuilds"],
-    ["Rails.application.executor", "no executor: each request runs to completion"],
-    ["config.middleware", "middleware is `Rusp.use` (rusp generate middleware)"]
+    ["Rails.application.executor", "no executor: each request runs to completion"]
   ]
 
   # Gems Rusp does the job of with nothing to change in the app's code: removed.
@@ -839,8 +838,8 @@ module RuspCLI
       end
       key = config_setting(line)
       if key.empty? || line.lstrip.start_with?("#") || (rel.start_with?("config/initializers/") && (key == "to_prepare" || key == "after_initialize")) ||
-         PATH_SETTING_KEYS.include?(key.split(".").first.to_s)
-        # (code paths stay as written: rusp build reads them, rails_path_config)
+         PATH_SETTING_KEYS.include?(key.split(".").first.to_s) || key.split(".").first.to_s == "middleware"
+        # (code paths and Rack middleware stay as written: rusp build reads them, rails_path_config, cli/rack.rb)
         # (an initializer's to_prepare / after_initialize block stays: rusp build runs it once the app has loaded)
         out << line
         i += 1

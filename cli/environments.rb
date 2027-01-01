@@ -305,8 +305,8 @@ module RuspCLI
       j = config_statement_end(lines, i)
       stmt = +""
       (i..j).each { |k| stmt << lines[k].to_s }
-      if PATH_SETTING_KEYS.include?(key.split(".").first.to_s)
-        # code paths: read by the build itself (rails_path_config)
+      if PATH_SETTING_KEYS.include?(key.split(".").first.to_s) || key.split(".").first.to_s == "middleware"
+        # code paths and Rack middleware: read by the build itself (rails_path_config, cli/rack.rb)
         stmt.each_line { |l| out << "# (read by rusp build) " << l.lstrip }
       elsif CONFIG_SETTINGS.include?(key)
         stmt = config_durations(stmt)
