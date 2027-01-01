@@ -144,7 +144,11 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    `pagy_nav(@pagy)` is `paginate(@pagy)`, `@pagy.pages` / `.count` /
    `.page` / `.next` / `.prev` are `total_pages` / `total_count` /
    `current_page` / `next_page` / `prev_page`, and the page size defaults
-   to the app's `Pagy::DEFAULT[:limit]`. Every other gem goes through `rusp gems:check`'s
+   to the app's `Pagy::DEFAULT[:limit]`. ViewComponent's components
+   become Rusp's: `< ViewComponent::Base` is `< Rusp::Component`,
+   `helpers.x` is `x`, a template's `<%= content %>` is `<%= yield %>`;
+   slots (`renders_one`, `renders_many`) and `with_collection_parameter`
+   are listed. Every other gem goes through `rusp gems:check`'s
    resolver, scan and Spinel probe: kept when Spinel compiles it, dropped
    otherwise, with the reason (not installed, a C extension, a plugin that
    depends on a part of Rails, a `git:` source, a Spinel refusal) and the
