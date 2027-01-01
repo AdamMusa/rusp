@@ -3,10 +3,14 @@
 #
 #   tmp/rusp_dev/build.txt   `rusp build --sources` failed: its output (the
 #                            previous version keeps serving)
+#   tmp/rusp_dev/sources.log the last good `rusp build --sources`'s output,
+#                            said again when `rusp server` starts on those
+#                            sources (dev_sources_fresh?)
 #   tmp/rusp_dev/boot.txt    the new code did not boot on a reload (written by
 #                            the app: lib/rusp/server/dev_loop.rb)
 #   tmp/rusp_dev/check.txt   the errors the language server's checks find
-#                            (Blog.ne: did you mean 'new'?), one per line;
+#                            (Blog.ne: did you mean 'new'?), one per line:
+#                            while there are any, every request gets them;
 #                            warnings.txt their warnings (the terminal only)
 #   tmp/rusp_dev/change.txt  "<n> <kind>": the last change, its kind "css",
 #                            "js", "view", "code" or "full" (dev_change_kind),
