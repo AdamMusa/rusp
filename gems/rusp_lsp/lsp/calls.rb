@@ -111,27 +111,32 @@ module RuspLsp
         sing = index.class_api(c.name)
         next if sing.empty? || sing.key?("method_missing")
         model = index.models[c.name]
-        c.methods_list.each do |m|
-          next if m.end_line <= m.line
+        # each span once, in the method around it (spans and methods run in line order)
+        list = c.methods_list.select { |x| x.end_line > x.line }.sort_by { |x| x.line }
+        mi = 0
+        spans.each do |sp|
+          mi += 1 while mi < list.length && list[mi].end_line <= sp.line
+          break if mi >= list.length
+          m = list[mi]
+          next if sp.line <= m.line || sp.line >= m.end_line
           api = m.singleton ? sing : inst
-          spans.each do |sp|
-            next if sp.line <= m.line || sp.line >= m.end_line
-            b = sp.blank
-            next if guarded?(sp) || b.include?("define_method") || b.include?("eval")
-            b.scan(/(?<![\w.@$:&])([a-z_]\w*[?!]?)(?:\(|[ \t]+(?=["':][\w"']))/) do
-              md = Regexp.last_match
-              n = md[1].to_s
-              next if Checks::KEYWORDS.include?(n) || KERNEL_CALLS.include?(n) || OBJECT_BASICS.include?(n)
-              next if api.key?(n) || inst.key?(n) || sing.key?(n) || n.start_with?("rusp_") || index.gem_method?(n)
-              next if index.helper_defs.key?(n) || index.view_helpers.include?(n) # (a helper: quiet, wherever the app mixes it in)
-              next if m.singleton && CLASS_BASICS.include?(n)
-              next if !m.params.empty? && m.params.match?(/(?<![\w])&?\*{0,2}#{Regexp.escape(n)}\b/) # (a block or proc parameter)
-              next if !model.nil? && (index.derived_record_method?(c.name, n) || model.enum_words.any? { |w| n.include?(w) })
-              from = md.begin(1).to_i
-              d = Checks.at(sp, from, from + n.length, Diag::ERROR,
-                            "undefined method '#{n}' for #{m.singleton ? "class" : "an instance of"} #{c.name}#{model.nil? ? "" : " (a model)"}", "rusp/undefined-method")
-              out << suggest(d, n, ranked(api, m.singleton))
-            end
+          b = sp.blank
+          next if !b.include?("(") && !b.include?("\"") && !b.include?("'") && !b.include?(":")
+          next if guarded?(sp) || b.include?("define_method") || b.include?("eval")
+          b.scan(/(?<![\w.@$:&])([a-z_]\w*[?!]?)(?:\(|[ \t]+(?=["':][\w"']))/) do
+            md = Regexp.last_match
+            n = md[1].to_s
+            next if Checks::KEYWORDS.include?(n) || KERNEL_CALLS.include?(n) || OBJECT_BASICS.include?(n)
+            next if api.key?(n) || inst.key?(n) || sing.key?(n) || n.start_with?("rusp_") || index.gem_method?(n)
+            next if index.helper_defs.key?(n) || index.view_helpers.include?(n) # (a helper: quiet, wherever the app mixes it in)
+            next if n.end_with?("_path") || n.end_with?("_url") # (a route's helper: the route checks judge it)
+            next if m.singleton && CLASS_BASICS.include?(n)
+            next if !m.params.empty? && m.params.match?(/(?<![\w])&?\*{0,2}#{Regexp.escape(n)}\b/) # (a block or proc parameter)
+            next if !model.nil? && (index.derived_record_method?(c.name, n) || model.enum_words.any? { |w| n.include?(w) })
+            from = md.begin(1).to_i
+            d = Checks.at(sp, from, from + n.length, Diag::ERROR,
+                          "undefined method '#{n}' for #{m.singleton ? "class" : "an instance of"} #{c.name}#{model.nil? ? "" : " (a model)"}", "rusp/undefined-method")
+            out << suggest(d, n, ranked(api, m.singleton))
           end
         end
       end
