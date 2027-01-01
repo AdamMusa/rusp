@@ -6472,9 +6472,19 @@ module RuspCLI
   end
 
   # The files a program loads (spinel --dump-load-graph); [] if unknown.
+  # Asked once per source as it stands: a build's detections (WebSockets,
+  # FTS5, parking, the parts) each ask for the same file, and every ask ran
+  # Spinel's front end again.
   def self.program_files(src)
+    @program_files ||= {}
+    st = File.exist?(src) ? File.stat(src) : nil
+    key = [src, st ? st.mtime.to_f : 0.0, st ? st.size : -1]
+    hit = @program_files[src]
+    return hit[1] if hit && hit[0] == key
     out = capture([spinel_bin, src, "--dump-load-graph"] + gems_include_roots)
-    out.scan(/^file \d+ (.+)$/).flatten
+    files = out.scan(/^file \d+ (.+)$/).flatten
+    @program_files[src] = [key, files]
+    files
   end
 
   # Does the app use SQLite's FTS5: a `searchable` model, or an fts5 table
