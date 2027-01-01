@@ -673,6 +673,8 @@ module Rusp
       @passed_seq.pop
       @passed_kind = [0]
       @passed_kind.pop
+      @passed_mark = [0] # (an upgrade's: its target's pass word when it was sent, pass_release)
+      @passed_mark.pop
       @passed_head = 0
       @reclaimed = [0] * 64 # per worker: the last datagram to it this worker took back
       # Shared connections (see "Shared connections" below).
@@ -2984,9 +2986,12 @@ module Rusp
     # Watches this worker's inbox (descriptors other workers pass it).
     def el_join
       # Counted as available from the start (the board's heartbeat).
-      ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, 0, @n_ws, 0, @work)
+      ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, 0, el_ws_count, 0, @work)
       ElasticNative.rusp_el_set_accepting($rusp_el_base, $rusp_hub_slot, 1)
       ElasticNative.rusp_el_set_me($rusp_el_base, $rusp_hub_slot) # (the sender of its datagrams)
+      # (its pass word: shared connections read it, and so does a worker
+      # that passed it an upgrade, pass_release, sharing on or off)
+      Native.rusp_wait_beat(ElasticNative.rusp_el_pass_addr($rusp_el_base, $rusp_hub_slot))
       Native.rusp_wait_hist(ElasticNative.rusp_el_ph_addr($rusp_el_base, $rusp_hub_slot)) if $rusp_db_grow
       sh_join
       fd = ElasticNative.rusp_el_inbox($rusp_el_base, $rusp_hub_slot)
@@ -2999,6 +3004,16 @@ module Rusp
         @inbox = ib
       end
       Native.rusp_watch(@pfd, fd, 0)
+    end
+
+    # The WebSockets this worker holds as the board counts them: its own
+    # and those passed to it that it has not read yet (descriptors in
+    # flight; an upgrade's sender counted it at once). A worker that starts
+    # with upgrades waiting in its inbox would otherwise publish 0 before
+    # reading them, and get the next ones too.
+    #: () -> Integer
+    def el_ws_count
+      @n_ws + ElasticNative.rusp_el_inflight_add($rusp_el_base, $rusp_hub_slot, 0)
     end
 
     # This worker stops accepting (shutdown, recycling): the others take
@@ -3017,7 +3032,7 @@ module Rusp
       base = $rusp_el_base
       me = $rusp_hub_slot
       http = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
-      ElasticNative.rusp_el_publish(base, me, ElasticNative.rusp_el_load(base, me), @n_ws, http, @work)
+      ElasticNative.rusp_el_publish(base, me, ElasticNative.rusp_el_load(base, me), el_ws_count, http, @work)
       el_leave_epoch(me)
       el_check(Native.rusp_now_ms)
     end
@@ -3061,7 +3076,7 @@ module Rusp
       ElasticNative.rusp_el_set_parked($rusp_el_base, $rusp_hub_slot, @park_n)
       el_fd_room(now)
       http = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0)
-      ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, load, @n_ws, http, @work)
+      ElasticNative.rusp_el_publish($rusp_el_base, $rusp_hub_slot, load, el_ws_count, http, @work)
       el_gate_ok # (publishes this worker's count: the accept gate, Elastic.acceptors)
       el_log_counts(now) if @el_verbose && now >= @el_count_log && Elastic.leader == $rusp_hub_slot
       # The first live worker decides how many are active.
@@ -3215,7 +3230,7 @@ module Rusp
           c = idle.at(i + k)
           @conns.remove(c.fd)
           @by_fd[c.fd] = nil
-          pass_hold(c.fd, targets[t], ns, seq, 0)
+          pass_hold(c.fd, targets[t], ns, seq, 0, 0)
           k += 1
         end
         i += sent
@@ -3317,7 +3332,9 @@ module Rusp
       # Counted at once (the target publishes its own count at its next
       # tick), so the next upgrades see where this one went.
       ElasticNative.rusp_el_add_ws($rusp_el_base, t, 1)
-      pass_hold(fd, t, ElasticNative.rusp_el_now_ns, ElasticNative.rusp_el_last_seq, 1)
+      pass_hold(fd, t, ElasticNative.rusp_el_now_ns, ElasticNative.rusp_el_last_seq, 1, ElasticNative.rusp_sh_pass($rusp_el_base, t))
+      # A slot not running yet: the master forks it now, not at its next look.
+      SupervisionNative.rusp_sv_wake($rusp_sv_wake) if $rusp_sv_wake >= 0 && Elastic.starting?(t)
       true
     end
 
@@ -3326,14 +3343,15 @@ module Rusp
     # was still in flight, sometimes reset the connection (a client saw its
     # welcome, then ECONNRESET: 2-3 of 12,000 upgrades handed over); the
     # reference held here until then keeps the socket alive.
-    #: (Integer, Integer, Integer, Integer, Integer) -> void
-    def pass_hold(fd, t, ns, seq, kind)
+    #: (Integer, Integer, Integer, Integer, Integer, Integer) -> void
+    def pass_hold(fd, t, ns, seq, kind, mark)
       Native.rusp_watch(@pfd, fd, 4)
       @passed_fd << fd
       @passed_to << t
       @passed_ns << ns
       @passed_seq << seq
       @passed_kind << kind
+      @passed_mark << mark
     end
 
     # Closes the passed descriptors their worker took (it settled their
@@ -3368,6 +3386,12 @@ module Rusp
             Native.rusp_close(fd)
           elsif now - @passed_ns[i] < PASS_RECLAIM_NS
             break
+          elsif @passed_kind[i] == 1 && now - @passed_ns[i] < PASS_START_NS && ElasticNative.rusp_sh_pass(base, t) == @passed_mark[i]
+            # An upgrade whose worker's loop has not turned since it was
+            # sent: starting (a slot forked for it, ws_target, boots first)
+            # or waiting for a core. It reads its inbox at its next pass;
+            # taken back, the client would get a 503.
+            break
           elsif ElasticNative.rusp_el_reclaim(base, t, me, seq) == 1
             @reclaimed[t] = seq if t < 64
             pass_take_back(fd, t, @passed_kind[i])
@@ -3385,6 +3409,7 @@ module Rusp
         @passed_ns.clear
         @passed_seq.clear
         @passed_kind.clear
+        @passed_mark.clear
         i = 0
       elsif i >= 1024 && i * 2 >= n
         # (the closed ones dropped, so the lists stay short under a steady flow)
@@ -3392,6 +3417,7 @@ module Rusp
         nss = @passed_ns
         sq = @passed_seq
         kd = @passed_kind
+        mk = @passed_mark
         j = 0
         while i < n
           fds[j] = fds[i]
@@ -3399,6 +3425,7 @@ module Rusp
           nss[j] = nss[i]
           sq[j] = sq[i]
           kd[j] = kd[i]
+          mk[j] = mk[i]
           i += 1
           j += 1
         end
@@ -3408,6 +3435,7 @@ module Rusp
           nss.pop
           sq.pop
           kd.pop
+          mk.pop
         end
         i = 0
       end
@@ -3439,16 +3467,30 @@ module Rusp
     end
 
     PASS_RECLAIM_NS = 200_000_000
+    # An upgrade passed to a worker whose loop has not turned since (one
+    # starting -- a slot forked for the upgrade, ws_target -- or one
+    # waiting for a core on a loaded machine) waits this long instead.
+    PASS_START_NS = 3_000_000_000
     PASS_REFUSED = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".freeze
 
     # The worker for the next WebSocket: the one of the first
-    # Elastic.ws_workers holding the fewest (running, not full), -1 to keep
-    # it here. A worker among them keeps it while it holds at most the
-    # fewest plus a little: when those workers accept in turn -- the
-    # elastic gate evens out their accepts once a few thousand
-    # connections are open -- sockets stay where they arrive, and a pass
-    # (two descriptor syscalls in each process and a wake-up of the
-    # other, ~125k instructions per socket) is paid only to even them out.
+    # Elastic.ws_workers holding the fewest (not full), -1 to keep it here.
+    # A worker among them keeps it while it holds at most the fewest plus
+    # a little: when those workers accept in turn -- the elastic gate
+    # evens out their accepts once a few thousand connections are open --
+    # sockets stay where they arrive, and a pass (two descriptor syscalls
+    # in each process and a wake-up of the other, ~125k instructions per
+    # socket) is paid only to even them out.
+    #
+    # With on-demand workers (the default pool) the others are often not
+    # running when a burst of upgrades comes: they retire after a quiet
+    # spell and fork again on traffic. Their slots count too: an upgrade
+    # handed to one waits in its inbox, which starts it (the master forks a
+    # slot whose inbox holds something), and it answers the handshake
+    # first thing. Only running workers counted, every socket of a burst
+    # shorter than a fork -- 64 clients, 1,000, the first thousands of
+    # 10,000 -- stayed on the worker that accepted it, for good (sockets
+    # never move), and the echo ran on one core.
     #: () -> Integer
     def ws_target
       base = $rusp_el_base
@@ -3459,7 +3501,7 @@ module Rusp
       fewest = 0
       j = 0
       while j < k
-        if j != me && Elastic.available?(base, j) && ElasticNative.rusp_el_fd_room(base, j) > 0
+        if j != me && (Elastic.available?(base, j) || Elastic.startable?(base, j)) && ElasticNative.rusp_el_fd_room(base, j) > 0
           n = ElasticNative.rusp_el_ws(base, j)
           if n < Elastic::WS_FULL && (best < 0 || n < fewest)
             best = j
@@ -5275,6 +5317,7 @@ module Rusp
       live = 0
       avail = 0
       blocked = 0 # on the board to accept, but stuck in a long request or full of WebSockets
+      inboxed = false
       j = 0
       while j < n
         pid = @slot_pid[j]
@@ -5286,13 +5329,17 @@ module Rusp
             blocked += 1
           end
         elsif slot_free?(j) && !web_failed? && ElasticNative.rusp_el_inbox(base, j) >= 0 && Memory.rusp_fd_wait(ElasticNative.rusp_el_inbox(base, j), 0) == 1
-          # Connections passed to a worker that stopped before reading them.
-          # (One waiting out its backoff reads them when it restarts.)
+          # Connections passed to a worker that stopped before reading them,
+          # or upgrades placed on a slot not running (EventLoop#ws_target):
+          # every such slot at once, so a burst spread over four is not
+          # started one slot per look. (One waiting out its backoff reads
+          # them when it restarts.)
           spawn(j)
-          return
+          inboxed = true
         end
         j += 1
       end
+      return if inboxed
       acc = Elastic.acceptors(base)
       sat = false
       busy = false

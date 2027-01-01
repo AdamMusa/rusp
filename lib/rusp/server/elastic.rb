@@ -1221,6 +1221,22 @@ module Rusp
       ElasticNative.rusp_el_accepting(base, j) == 1 && ElasticNative.rusp_el_fresh(base, j, STUCK_MS) == 1
     end
 
+    # Slot j of an on-demand pool is not running: stopped after a quiet
+    # spell, or forked and not on the board yet. What is passed to its
+    # inbox waits there, and starts it (the master forks a stopped slot
+    # whose inbox holds something).
+    #: (Integer) -> bool
+    def self.starting?(j)
+      hub = $rusp_hub_base
+      $rusp_on_demand && hub != 0 && CableNative.rusp_hub_alive(hub, j) != 1
+    end
+
+    # May an upgrade go to slot j though it is not running (EventLoop#ws_target)?
+    #: (Integer, Integer) -> bool
+    def self.startable?(base, j)
+      starting?(j) && ElasticNative.rusp_el_inbox(base, j) >= 0
+    end
+
     # The workers that take new connections now: the first `active` live
     # ones that are not full; all live ones when every one is full.
     #
