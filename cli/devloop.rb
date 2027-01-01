@@ -13,7 +13,7 @@
 #                            while there are any, every request gets them;
 #                            warnings.txt their warnings (the terminal only)
 #   tmp/rusp_dev/change.txt  "<n> <kind>": the last change, its kind "css",
-#                            "js", "view", "code" or "full" (dev_change_kind),
+#                            "asset", "js", "view", "code" or "full" (dev_change_kind),
 #                            so the page does no more than that change needs;
 #                            changed.txt its files, one per line
 #

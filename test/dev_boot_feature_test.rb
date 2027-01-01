@@ -9,7 +9,7 @@
 # * The second start writes no sources: build/main.rb is as the first
 #   start left it. A change to the app, or any other build, makes the next
 #   start write them again.
-# * Migrations print the Rails lines, without the SQL log lines.
+# * Migrations print their banners and operation lines (-- create_table), without the SQL log lines.
 #
 #   ruby test/dev_boot_feature_test.rb
 require "minitest/autorun"
