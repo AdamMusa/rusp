@@ -222,7 +222,7 @@ class ResponseTest < Rusp::TestCase
   end
 
   # cookies.signed.permanent[:id] = { value: 5, httponly: true, same_site: :lax }
-  # (what `bin/rails generate authentication` writes), cookies.permanent,
+  # (what an authentication generator writes), cookies.permanent,
   # and the Hash form through the signed and encrypted jars.
   def test_permanent_and_hash_form_cookie_jars
     r = Rusp::Response.new

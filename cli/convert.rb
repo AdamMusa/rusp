@@ -1062,7 +1062,7 @@ module RuspCLI
       n += 1
       code = gen_strip_comment(line.chomp)
       if cable && code.match?(/\A\s*(Rails\.application\.routes\.draw|Rusp\.routes)\s+do\s*(\|\w*\|)?\s*\z/)
-        # Rails mounts Action Cable at /cable itself; Rusp's routes say so
+        # the cable endpoint is /cable; Rusp's routes say so
         out << line << "  cable \"/cable\" # rusp: Action Cable's endpoint, which Rails mounts by itself\n"
         $cv_notes << "cable \"/cable\" added (Action Cable's endpoint)"
         cable = false
@@ -1084,7 +1084,7 @@ module RuspCLI
   # config/database.yml: the separate cache, queue and cable databases go
   # (Rusp keeps those tables itself); the rest is read as written.
   # Does the app serve its progressive web app files (a route of its
-  # config/routes.rb, not commented out, to rails/pwa#manifest or
+  # config/routes.rb, not commented out, to the PWA manifest or
   # #service_worker)? Then app/views/pwa comes along: Rusp's PWA controller
   # serves the same routes (docs/offline.md).
   #: () -> bool
@@ -1093,8 +1093,8 @@ module RuspCLI
     File.exist?(r) && File.read(r).each_line.any? { |l| gen_strip_comment(l.chomp).match?(/["']rails\/pwa#(manifest|service_worker)["']/) }
   end
 
-  # Does the app use Action Cable (channels, or Turbo Streams over it), with
-  # its endpoint where Rails mounts it (config.action_cable.mount_path not nil)?
+  # Does the app use the cable (channels, or Turbo Streams over it), with
+  # its endpoint at /cable (its settings give it no other mount path)?
   #: () -> bool
   def self.convert_cable_used?
     return false if Dir.glob(File.join($cv_src, "config/**/*.rb")).any? { |f| File.read(f).match?(/^\s*config\.action_cable\.mount_path\s*=\s*nil/) }
