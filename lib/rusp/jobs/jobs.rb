@@ -998,6 +998,9 @@ module Rusp
          adopted it (init, a service manager) must not get the signal. */
       intptr_t rusp_jobs_wake(void) {
         pid_t m = rusp_jobs_master;
+        /* (a solo process listened itself: the runner is its own to ask
+           for, by a hand-over to the master on its next tick) */
+        if (m == getpid()) { rusp_jobs_asked = 1; return 0; }
         if (m <= 1 || getppid() != m) return -1;
         return (intptr_t)kill(m, SIGUSR2);
       }

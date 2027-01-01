@@ -1140,7 +1140,8 @@ connections meanwhile:
   second into a busy start) and exec'd at once, whose constructor only
   waits, in C, on a socket the server keeps across its execs, runs the
   program again, solo, in its own process on the same socket. None under systemd or as a container's PID 1, whose
-  runtime restarts the process (`RUSP_SOLO_WATCHDOG`).
+  runtime restarts the process (`RUSP_SOLO_WATCHDOG`). On macOS arm64 the
+  watchdog sheds first (`lm_wd_shed`, below).
 
 The crash handlers, the boot lines (written in C, as the master writes
 them: Logging's first line loads the time zone's file) and the watchdog
@@ -1172,7 +1173,8 @@ steadier. The watchdog costs ~0.85 MB RSS and ~1.15 MB footprint, an
 exec'd image or a plain fork of the server alike: what any macOS process
 costs (`/bin/sleep`: 0.96 MB RSS, 1.0 MB footprint; a C program that only
 reads: 1.5 MB, 1.1 MB), dyld's and libSystem's own pages. The exec'd one
-keeps no copy-on-write share of the server's memory. SIGKILL of the solo process with 8
+keeps no copy-on-write share of the server's memory. (Since then the
+watchdog sheds that floor on macOS arm64, below.) SIGKILL of the solo process with 8
 keep-alive clients sending requests: served again in 6.6-10 ms, the 8
 requests in flight on the dead process lost (16 when the program run again
 saw the load and handed over to the master at once); worker 0 killed under
@@ -1186,12 +1188,84 @@ against 2.78.
 
 Where a solo start's instructions go (marks reading the process's own
 counters, one build): ~20 M before any initializer of the program (exec,
-dyld, libSystem: the same for any program spawned the same way), 0.37 M
+dyld, libSystem; most of it dyld binding the imports, below), 0.37 M
 of constructors, 0.93 M in Spinel's `main` before the program's first
 line, 0.25 M for rusp/support/environment, ~0.8 M for the rest of the
 framework's and the app's top-level code and routes, 0.25 M for
 `App#boot!`, 0.17 M (0.45-0.77 M cycles: socket, bind, listen) to open the
 listener, 0.12 M to the event loop, 0.4 M for the first request.
+
+**Solo for a database app.** `rusp build` marks a database app solo too
+(no WebSockets, no tree of its own). Its setup -- the check for pending
+migrations and the job tables, which worker 0 or the database step runs
+under the master -- runs in the process before its socket opens; an app
+whose job runner starts lazily (the framework's own jobs, such as mail
+delivery; none queued) stays solo until its first enqueue: the job is in
+the database, the process flags itself (the wake an enqueue sends a parent
+master) and its next tick hands over to the master with the runner
+(`RUSP_JOBS_RUNNER=1`), its connections draining in the old generation as
+under load; one with job classes of its own, runner hooks or jobs queued
+at boot runs under the master from the start; with no master there is no checkpointer
+process, so the event loop runs a PASSIVE WAL checkpoint itself on a quiet
+tick (no connection, nothing served since the last tick), at most every
+`RUSP_DB_CHECKPOINT_MS`, and only when its connection wrote since the last
+one (`DB.solo_checkpoint`); SQLite's own automatic checkpoint stays at its
+default for a solo process that is never quiet, which hands over to the
+master first. Each hand-over closes the connection first, as a master closes its own
+before it forks: SQLite keeps a file's shared-memory index mapped and its
+locks counted per process, a fork holds the mapping but none of the
+locks, and a connection the old generation opened on that state let the
+master's first worker reset the index under it (a SIGBUS in the old
+generation under load). The old generation and the master's workers then
+open connections of their own. The CRUD
+benchmark app (bench/crud-rusp), probe of 5 starts at load ~90: one process
+plus the watchdog, 3.08 MB idle and 37.2 M instructions to the first answer,
+against 4.27 MB and 50.4 M with the master (`RUSP_SOLO=0`, same binary);
+Rust (axum) 1.92 MB, 27.0 M.
+
+**Imports bound to the libraries that export them (macOS).** What a
+start spends before the program's first constructor is not the same for
+every program: a C program that imports nothing reaches its first
+constructor in 13.2 M instructions, and the same program importing
+hello's 234 functions from libSystem in 21.4-22.5 M. libSystem exports
+nothing itself; it re-exports ~40 libraries (libcache, libcommonCrypto,
+..., libsystem_c 14th, libsystem_kernel 32nd), and dyld finds each import
+bound to it by searching them in turn: ~50 k instructions an import (the
+22 of libcommonCrypto, 2nd in the list, cost nothing). Binary size, a
+large zero-fill region, 9,000 fixups, thread-locals and classic lazy
+binding (`-no_fixup_chains`: dyld binds at launch anyway) made no
+difference. Bound to the library that exports it (the SDK's
+usr/lib/system/*.tbd before libSystem on the link line), the same program
+starts in 12.85 M. `rusp build` does that on macOS (cli/rusp.rb,
+`libsystem_parts`, with `-dead_strip_dylibs`: hello keeps 10 of them):
+hello at its first constructor 23.4 M -> 15.3 M instructions, to its first
+answer 24.9-27.2 M -> 19.4-22.3 M (probe, load ~240). The binary is then
+bound to the libraries of the macOS it was built for: a later macOS that
+moved one of its functions to another system library would refuse to start
+it (rebuild, or `RUSP_DIRECT_BIND=0`).
+
+**The watchdog's shed (macOS arm64).** A bare process's ~1.1 MB of
+footprint is what the system's libraries set up before any constructor of
+the program runs: malloc's zones and their metadata (~450 KB), the
+libraries' written data and dyld's state (~350 KB), and the page tables
+for all of it. The watchdog never runs that code again: it needs a stack,
+its plan and four system calls. So its constructor makes the plan (the
+program's path, argv, the environment it runs the program in, the line it
+writes) in a mapping of its own, gives every other written region back by
+the kernel's `mach_vm_deallocate` trap -- every region that may be written
+to and has dirty or compressed pages, but the stack, the plan and the
+kernel's deferred-reclaim ring (the kernel kills a process that unmaps
+it) -- and then waits, and at the end execs, with bare `svc` system calls
+that read nothing but the stack and the plan. Measured on hello (macOS
+27, `footprint`): the watchdog 1,152 KB -> 272 KB (page tables 176 KB,
+the stack 32, the plan and dyld's leftovers 48, the reclaim ring 16), a
+bare C program shed the same way 1,120 -> 208 KB; a SIGKILLed solo server
+is served again as before (the watchdog's exec is unchanged). `vmmap`,
+`sample` and `footprint`'s categories cannot read the shed process's
+images any more (dyld's state is gone); its footprint, which the kernel
+keeps, `footprint`, `top` and Activity Monitor still report.
+`RUSP_WATCHDOG_SHED=0` keeps the libraries (the plain wait, ~1.1 MB). Other
+platforms wait as before (Linux's bare process is much smaller).
 
 **What hello compiles in.** Release builds leave out, where no file of
 the program names them (`part_used?` in cli/rusp.rb; `RUSP_<name>=1`

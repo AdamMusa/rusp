@@ -6146,10 +6146,27 @@ module RuspCLI
     # (Release builds only: an incremental build compiles its units with
     # -c, where clang warns that the linker flag is unused.)
     cc = darwin? && !incremental && ENV["RUSP_EXPORT_ALL"] != "1" ? " -Wl,-exported_symbol,_main" : ""
+    # macOS: each import bound to the system library that exports it
+    # (libsystem_c, libsystem_kernel, ...) instead of to libSystem, whose
+    # exports are those of ~40 libraries it re-exports: dyld finds a symbol
+    # bound to libSystem by searching them in turn, ~50 k instructions per
+    # import, before the program's first line (hello's 234 imports: 23.4 M
+    # instructions at its first constructor against 15.3 M, a C program
+    # that imports nothing 13.2 M). The libraries with no import are dropped
+    # again (-dead_strip_dylibs); libSystem stays for anything else. A binary
+    # is bound to the libraries of the macOS it was built for, so a later
+    # macOS that moved one of its functions to another of them would refuse
+    # to start it ("Symbol not found"): rebuild it, or RUSP_DIRECT_BIND=0.
+    unless incremental || $rusp_cli_check || ENV["RUSP_DIRECT_BIND"] == "0"
+      parts = libsystem_parts
+      parts.each { |t| argv << "--link" << t }
+      cc += " -Wl,-dead_strip_dylibs" unless parts.empty?
+    end
     # Solo (lib/rusp/server/lean_master.rb): a lean-master build of an app
-    # with no database and no WebSockets is served by the process it starts
-    # in until it needs the master (RUSP_SOLO=0 at run time: never).
-    solo = !incremental && !tree && !tel && !windows_host? && !File.read(src).include?("rusp/record/base\"") && argv.include?("RUSP_WEBSOCKETS=false")
+    # with no WebSockets is served by the process it starts in until it
+    # needs the master (RUSP_SOLO=0 at run time: never); a database app's
+    # setup and WAL checkpoints run in it.
+    solo = !incremental && !tree && !tel && !windows_host? && argv.include?("RUSP_WEBSOCKETS=false")
     cc += " -DRUSP_SOLO_BUILD=1" if solo
     argv << "--cc=cc#{cc}" unless cc.empty?
     # Windows: lib/rusp/win32 first on the C include path, the POSIX headers
@@ -6184,6 +6201,20 @@ module RuspCLI
     rel = path.delete_prefix(root)
     return true unless rel.start_with?("build/")
     ["build/models/", "build/controllers/", "build/test/", "build/migrate/", "build/runner_script.rb"].any? { |d| rel.start_with?(d) }
+  end
+
+  # The text stubs (.tbd) of the libraries libSystem re-exports, from the
+  # SDK the compiler uses, in libSystem's order; [] off macOS or when the
+  # SDK has none of them (the build binds to libSystem as before).
+  #: () -> Array[String]
+  def self.libsystem_parts
+    return [] unless darwin?
+    sdk = capture(["xcrun", "--show-sdk-path"]).strip
+    tbd = File.join(sdk, "usr/lib/libSystem.B.tbd")
+    return [] if sdk.empty? || !File.exist?(tbd)
+    sec = File.read(tbd)[/^reexported-libraries:\n(.*?)^\S/m, 1].to_s
+    names = sec.scan(%r{/usr/lib/system/([\w.+-]+)\.dylib}).flatten.uniq
+    names.map { |n| File.join(sdk, "usr/lib/system", "#{n}.tbd") }.select { |f| File.exist?(f) }
   end
 
   # (the Ruby running the command says where it is: no uname, which a

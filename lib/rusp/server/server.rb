@@ -2166,6 +2166,19 @@ module Rusp
         solo_hand_over(now, LeanMaster::SOLO_RELOAD)
         return
       end
+      if Rusp.jobs_runner_requested? && !Rusp.stopping?
+        # The first job queued (already in the database, the queue): the
+        # master with the job runner from its start (RUSP_JOBS_RUNNER=1),
+        # this process's connections draining in the old generation.
+        Rusp.log("solo: a job was queued; the master takes over with the job runner") if @el_verbose
+        Rusp.jobs_before_exec(true)
+        solo_hand_over(now, LeanMaster::SOLO_JOBS)
+        if $rusp_solo # (it could not: still serving alone, the job waiting)
+          ENV.delete("RUSP_JOBS_RUNNER")
+          Rusp.jobs_listen
+        end
+        return
+      end
       return unless @accepting
       # Load as the elastic board counts it: the share of the wall clock not
       # spent waiting for events (permille); and the share it was ready to
@@ -2198,6 +2211,7 @@ module Rusp
       end
       @solo_base_kb = Memory.footprint_kb if @solo_base_kb < 0 && @worked && $rusp_solo_recycle_kb > 0
       return unless @conns.size == 0 && !@worked
+      Rusp.solo_tick(now) # (a database app: the WAL checkpoint the master's checkpointer would run)
       if $rusp_solo_retire_s > 0 && @quiet_secs >= $rusp_solo_retire_s
         Rusp.log("solo: quiet for #{@quiet_secs}s; the master alone until the next connection") if @el_verbose
         solo_exec(now, LeanMaster::SOLO_IDLE)
@@ -2222,6 +2236,7 @@ module Rusp
 
     #: (Integer, Integer) -> void
     def solo_exec(now, mode)
+      Rusp.child_exiting # (a database app's connection closed, its WAL checkpointed: the program run again opens its own)
       e = LeanMaster.rusp_lm_solo_exec(mode)
       Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(e)}); still serving alone")
       @solo_next = now + 5000
@@ -2229,6 +2244,12 @@ module Rusp
 
     #: (Integer, Integer) -> void
     def solo_hand_over(now, mode)
+      # (a database app's connection closed first, as a master closes its
+      # own before it forks: SQLite keeps a file's shared-memory index
+      # mapped and its locks counted per process, a fork holds the mapping
+      # but none of the locks, and a connection the fork opened on that
+      # state let the master's first worker reset the index under it)
+      Rusp.before_fork
       r = LeanMaster.rusp_lm_solo_handover(mode)
       if r != 0
         Rusp.log("solo: cannot run the program again (#{SupervisionNative.rusp_sv_strerror(-r)}); still serving alone")

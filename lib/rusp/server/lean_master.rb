@@ -324,7 +324,7 @@ module Rusp
       }
       static char **lm_argv;
       /* solo (below): how the program ran before this exec, if it was a solo process (RUSP_LM_FROM) */
-      enum { SOLO_GROW = 1, SOLO_RELOAD = 2, SOLO_IDLE = 3, SOLO_CRASH = 4, SOLO_FRESH = 5, SOLO_LEAN = 6, SOLO_KILLED = 7 };
+      enum { SOLO_GROW = 1, SOLO_RELOAD = 2, SOLO_IDLE = 3, SOLO_CRASH = 4, SOLO_FRESH = 5, SOLO_LEAN = 6, SOLO_KILLED = 7, SOLO_JOBS = 8 };
       static int lm_from_mode, lm_from_sig;
       static int lm_idle_start; /* (the first child hands off and stops: the master starts alone) */
       /* It could not take this program (telemetry on, ...): run it again
@@ -730,7 +730,7 @@ module Rusp
           if (p > 0) { kill((pid_t)p, SIGTERM); n++; if (lm_n_old < 64) lm_old_pids[lm_n_old++] = (pid_t)p; }
         }
         char m[96];
-        if (lm_from_mode == SOLO_GROW) snprintf(m, sizeof m, "the solo process's connections drain in the old generation (pid %s)", list);
+        if (lm_from_mode == SOLO_GROW || lm_from_mode == SOLO_JOBS) snprintf(m, sizeof m, "the solo process's connections drain in the old generation (pid %s)", list);
         else snprintf(m, sizeof m, "reloaded; asked %" PRIdPTR " previous process(es) to drain", n);
         lm_log(1, m);
       }
@@ -751,7 +751,9 @@ module Rusp
            * a quiet spell (RUSP_WORKER0_IDLE_S): the master alone;
            * a crash (a fatal signal, an event loop that has not turned for
              RUSP_WORKER_STALL_MS, an exception out of the loop): the
-             program again under the master, in the same process.
+             program again under the master, in the same process;
+           * the first job queued by an app whose job runner starts lazily:
+             as more load, the master with the job runner from its start.
          The old generation's death is no one's business but the new
          program's (RUSP_OLD_PIDS: drained, then reaped). */
       #ifndef RUSP_SOLO_BUILD
@@ -814,6 +816,7 @@ module Rusp
         else if (mode == SOLO_CRASH) out[k++] = lm_solo_crash_var;
         else if (mode == SOLO_LEAN) out[k++] = "RUSP_LM_FROM=lean";
         else if (mode == SOLO_KILLED) out[k++] = "RUSP_LM_FROM=killed";
+        else if (mode == SOLO_JOBS) out[k++] = "RUSP_LM_FROM=jobs";
         /* (solo again: the watchdog goes on watching this process) */
         if ((mode == SOLO_RELOAD || mode == SOLO_FRESH) && lm_wd_fd >= 0) { snprintf(v, sizeof v, "RUSP_LM_WATCHDOG=%d", lm_wd_fd); out[k++] = strdup(v); }
         out[k] = NULL;
@@ -969,10 +972,139 @@ module Rusp
          the program again in its own process, solo, on the same socket --
          the kernel queued the connections meanwhile -- and the new server
          forks a watchdog of its own. */
-      static void lm_watchdog(int fd, int lfd) {
+      #if defined(__APPLE__) && defined(__aarch64__)
+      /* ---- the watchdog's shed (macOS arm64) ----
+         An exec'd process has paid for the system's libraries by the time
+         a constructor runs: malloc's zones and metadata, the libraries'
+         written data, dyld's own state -- about 1.1 MB of footprint, all of
+         it for code the watchdog never runs again. It needs a stack, its
+         plan (the program's path, argv, the environment it runs the
+         program in, the line it writes) and four system calls. So it makes
+         the plan in a mapping of its own, gives every other written region
+         back (mach_vm_deallocate, as the kernel's trap: no library state is
+         read after the first region goes), and waits with system calls that
+         touch nothing but the stack and the plan: ~0.2 MB. The kernel's
+         deferred-reclaim ring stays (the kernel kills a process that
+         unmaps it); so do the stack, the code and clean mappings. What
+         reads a process's images (vmmap, sample, footprint's categories)
+         cannot read the watchdog's any more; its footprint, which the
+         kernel keeps, it still reports. RUSP_WATCHDOG_SHED=0 keeps the
+         libraries (the plain wait below). */
+      #include <mach/mach.h>
+      #include <mach/mach_vm.h>
+      #include <sys/syscall.h>
+      #ifndef VM_MEMORY_VM_RECLAIM
+      #define VM_MEMORY_VM_RECLAIM 22
+      #endif
+      /* a system call, or with a negative number a Mach trap: the result, -errno on an error */
+      static inline __attribute__((always_inline)) long lm_sys3(long num, long a, long b, long c) {
+        register long x0 __asm__("x0") = a, x1 __asm__("x1") = b, x2 __asm__("x2") = c, x16 __asm__("x16") = num;
+        __asm__ volatile("svc #0x80\\n\\tb.cc 1f\\n\\tneg x0, x0\\n1:"
+                         : "+r"(x0), "+r"(x1), "+r"(x2)
+                         : "r"(x16)
+                         : "memory", "cc", "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x17");
+        return x0;
+      }
+      static size_t lm_wd_len(const char *s) { size_t n = 0; while (s[n]) n++; return n; }
+      static char *lm_wd_put(char **at, const char *s) {
+        char *d = *at; size_t n = lm_wd_len(s) + 1;
+        memcpy(d, s, n); *at = d + n;
+        return d;
+      }
+      /* Never returns once it has shed; returns (nothing shed) if it cannot plan. */
+      __attribute__((noinline, no_stack_protector)) static void lm_wd_shed(int fd, int lfd, pid_t server) {
+        lm_solo_lfd = lfd;
+        lm_wd_fd = -1;
+        lm_solo_path();
+        char **env = lm_solo_env(SOLO_KILLED, 0);
+        if (!env) return;
+        int fl = fcntl(lfd, F_GETFD);
+        if (fl >= 0) fcntl(lfd, F_SETFD, fl & ~FD_CLOEXEC);
+        char say[256];
+        snprintf(say, sizeof say, "rusp: the solo process (pid %d) was killed; its watchdog runs the program again on the same socket\\n", (int)server);
+        size_t na = 0, ne = 0, bytes = 0;
+        while (lm_argv[na]) bytes += lm_wd_len(lm_argv[na++]) + 1;
+        while (env[ne]) bytes += lm_wd_len(env[ne++]) + 1;
+        bytes += (na + ne + 2) * sizeof(char *) + lm_wd_len(lm_solo_bin) + 1 + lm_wd_len(say) + 1;
+        enum { NDROP = 4096 }; /* (address space: only the pages written are paid for) */
+        size_t off = (bytes + 15) & ~(size_t)15;
+        size_t size = (off + NDROP * 2 * sizeof(uint64_t) + 16383) & ~(size_t)16383;
+        char *plan = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
+        if (plan == MAP_FAILED) return;
+        char **pargv = (char **)plan, **penv = pargv + na + 1;
+        char *s = (char *)(penv + ne + 1);
+        for (size_t i = 0; i < na; i++) pargv[i] = lm_wd_put(&s, lm_argv[i]);
+        pargv[na] = NULL;
+        for (size_t i = 0; i < ne; i++) penv[i] = lm_wd_put(&s, env[i]);
+        penv[ne] = NULL;
+        const char *bin = lm_wd_put(&s, lm_solo_bin);
+        const char *line = lm_wd_put(&s, say);
+        long line_len = (long)lm_wd_len(line);
+        uint64_t *drop = (uint64_t *)(plan + off);
+        int nd = 0;
+        /* what goes: every region written to that may be written to, but
+           the stack, the plan and the reclaim ring; neighbours merged */
+        mach_port_t task = mach_task_self();
+        volatile char here = 0;
+        uintptr_t sp = (uintptr_t)&here;
+        mach_vm_address_t a = 0;
+        natural_t depth = 0;
+        for (;;) {
+          mach_vm_size_t sz = 0;
+          vm_region_submap_info_data_64_t info;
+          mach_msg_type_number_t cnt = VM_REGION_SUBMAP_INFO_COUNT_64;
+          if (mach_vm_region_recurse(task, &a, &sz, &depth, (vm_region_recurse_info_t)&info, &cnt) != KERN_SUCCESS) break;
+          if (info.is_submap) { depth++; continue; }
+          int keep = (sp >= a && sp < a + sz) || ((uintptr_t)plan < a + sz && (uintptr_t)plan + size > a) ||
+                     info.user_tag == VM_MEMORY_VM_RECLAIM || (info.protection & VM_PROT_EXECUTE) ||
+                     !(info.max_protection & VM_PROT_WRITE) || (info.pages_dirtied == 0 && info.pages_swapped_out == 0);
+          if (!keep) {
+            if (nd > 0 && drop[2 * nd - 2] + drop[2 * nd - 1] == a) drop[2 * nd - 1] += sz;
+            else if (nd < NDROP) { drop[2 * nd] = a; drop[2 * nd + 1] = sz; nd++; }
+          }
+          a += sz;
+        }
+        /* from here: no library code (its data is going), no global */
+        for (int i = 0; i < nd; i++) lm_sys3(-12 /* _kernelrpc_mach_vm_deallocate_trap */, (long)task, (long)drop[2 * i], (long)drop[2 * i + 1]);
+        for (;;) {
+          char b = 0;
+          union { struct cmsghdr h; char buf[CMSG_SPACE(sizeof(int))]; } cm;
+          struct iovec io;
+          io.iov_base = &b; io.iov_len = 1;
+          struct msghdr mh;
+          mh.msg_name = NULL; mh.msg_namelen = 0; mh.msg_iov = &io; mh.msg_iovlen = 1;
+          mh.msg_control = cm.buf; mh.msg_controllen = sizeof cm.buf; mh.msg_flags = 0;
+          long n = lm_sys3(SYS_recvmsg, fd, (long)&mh, 0);
+          if (n == -EINTR) continue;
+          if (n < 0) lm_sys3(SYS_exit, 1, 0, 0);
+          if (n == 0) break;
+          if (mh.msg_controllen >= CMSG_LEN(sizeof(int)) && cm.h.cmsg_level == SOL_SOCKET && cm.h.cmsg_type == SCM_RIGHTS) {
+            int got = *(int *)CMSG_DATA(&cm.h);
+            /* (a new listening socket takes the old one's number, the one the plan names) */
+            if (got != lfd) { lm_sys3(SYS_dup2, got, lfd, 0); lm_sys3(SYS_close, got, 0, 0); }
+          }
+          if (b == 'Q') lm_sys3(SYS_exit, 0, 0, 0);
+        }
+        lm_sys3(SYS_write, 2, (long)line, line_len);
+        lm_sys3(SYS_close, fd, 0, 0);
+        /* TERM, INT and HUP stay blocked across the exec, as lm_solo_exec has them */
+        unsigned int held = (1u << (SIGTERM - 1)) | (1u << (SIGINT - 1)) | (1u << (SIGHUP - 1));
+        lm_sys3(SYS_sigprocmask, SIG_SETMASK, (long)&held, 0);
+        lm_sys3(SYS_execve, (long)bin, (long)pargv, (long)penv);
+        lm_sys3(SYS_exit, 1, 0, 0);
+        for (;;) {}
+      }
+      #endif
+      static void lm_watchdog(int fd, int lfd, int shed) {
         signal(SIGHUP, SIG_IGN); /* (a reload is the server's) */
         signal(SIGPIPE, SIG_IGN);
         pid_t server = getppid();
+      #if defined(__APPLE__) && defined(__aarch64__)
+        const char *no = getenv("RUSP_WATCHDOG_SHED");
+        if (shed && lfd >= 0 && !(no && strcmp(no, "0") == 0)) lm_wd_shed(fd, lfd, server);
+      #else
+        (void)shed;
+      #endif
         for (;;) {
           char b = 0;
           char cbuf[CMSG_SPACE(sizeof(int))];
@@ -1028,7 +1160,7 @@ module Rusp
           setenv("RUSP_LM_WATCHDOG_RUN", v, 1);
           lm_solo_path();
           execv(lm_solo_bin, lm_argv);
-          lm_watchdog(ws[1], (int)lfd); /* (the exec failed: wait here, a larger process) */
+          lm_watchdog(ws[1], (int)lfd, 0); /* (the exec failed: wait here, a larger process) */
         }
         close(ws[1]);
         lm_wd_fd = ws[0];
@@ -1291,6 +1423,7 @@ module Rusp
         lm_grown_at = rusp_now_ms();
         lm_publish();
         if (lm_from_mode == SOLO_GROW) lm_log(1, "solo: more load than one worker serves; the master takes over");
+        else if (lm_from_mode == SOLO_JOBS) lm_log(1, "solo: a job was queued; the master takes over with the job runner");
         else if (lm_from_mode == SOLO_CRASH) {
           if (lm_from_sig == SIGALRM) snprintf(m, sizeof m, "solo: the event loop stalled; serving under the master from now on");
           else if (lm_from_sig > 0) snprintf(m, sizeof m, "solo: the process crashed (signal %d); serving under the master from now on", lm_from_sig);
@@ -1390,7 +1523,7 @@ module Rusp
           unsetenv("RUSP_LM_WATCHDOG_RUN");
           lm_argv0 = argv[0];
           lm_argv = argv;
-          lm_watchdog(cfd, wlfd);
+          lm_watchdog(cfd, wlfd, 1);
         }
         const char *v = getenv("RUSP_LEAN_MASTER");
         if (v && strcmp(v, "0") == 0) return;
@@ -1412,6 +1545,7 @@ module Rusp
           else if (strncmp(v, "crash:", 6) == 0) { lm_from_mode = SOLO_CRASH; lm_from_sig = atoi(v + 6); }
           else if (strcmp(v, "lean") == 0) lm_from_mode = SOLO_LEAN;
           else if (strcmp(v, "killed") == 0) lm_from_mode = SOLO_KILLED;
+          else if (strcmp(v, "jobs") == 0) lm_from_mode = SOLO_JOBS;
           unsetenv("RUSP_LM_FROM");
         }
         lm_idle_start = lm_from_mode == SOLO_IDLE;
@@ -1562,6 +1696,7 @@ module Rusp
     SOLO_CRASH = 4
     SOLO_FRESH = 5
     SOLO_LEAN = 6
+    SOLO_JOBS = 8 # (7, SOLO_KILLED, is the C's alone: a killed solo process's watchdog)
 
     # The hand-off's numbers (the C enum above).
     K_WORKERS = 0
@@ -1685,19 +1820,43 @@ module Rusp
     # Solo (the C above): an app whose master has nothing to do yet is
     # served by the process it started in, which is its own supervisor
     # until the master's work begins. One that needs the master from the
-    # start (a database step, a job runner, several workers at once,
-    # several loops, telemetry, extra listeners) runs again under it.
-    # Does not return.
+    # start (a job runner at boot, several workers at once, several loops,
+    # telemetry, extra listeners) runs again under it. A database app's
+    # setup (pending migrations, the job tables: what worker 0 or the
+    # database step does under the master) runs here, before the socket
+    # opens, and its WAL checkpoints on the loop's quiet ticks
+    # (Rusp.solo_tick). An app whose job runner starts lazily (the
+    # framework's own jobs, nothing queued) stays solo until its first
+    # enqueue, which hands over to the master with the runner. Does not
+    # return.
     #: (Integer) -> void
     def lean_solo(n)
       cfg = @cfg
       on_demand = n > 1 && cfg.min_workers >= 0 && cfg.min_workers <= 1
       ok = cfg.threads == 1 && n >= 1 && n <= LeanMaster::MAX_WORKERS && (n == 1 || on_demand) && !$rusp_telemetry &&
-           $rusp_db_setup == 0 && $rusp_db_step == 0 && !Rusp.jobs_enabled? && $rusp_extra_lfds.empty? && !RUSP_WEBSOCKETS
+           ($rusp_db_step == 0 || Rusp.jobs_enabled?) && $rusp_extra_lfds.empty? && !RUSP_WEBSOCKETS
       unless ok
         e = LeanMaster.rusp_lm_solo_exec(LeanMaster::SOLO_LEAN)
         Rusp.log("solo: cannot run the program again under the master (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
         exit!(1)
+      end
+      # (a job runner from the start -- the app's own job classes, runner
+      # hooks, one before a reload -- is the master's: it starts it)
+      lean_solo_runner if Rusp.jobs_enabled? && Rusp.jobs_runner_at_boot?
+      setup = $rusp_db_setup != 0 ? $rusp_db_setup : $rusp_db_step
+      if setup != 0
+        queued = false
+        begin
+          Rusp.boot_database(setup == 1)
+          queued = Rusp.jobs_waiting?
+        rescue => e
+          Rusp.log_error(e, "database setup")
+          Rusp.log("database setup failed; not starting")
+          exit!(1)
+        end
+        $rusp_db_setup = 0
+        $rusp_db_step = 0
+        lean_solo_runner if queued # (jobs queued already: the runner now)
       end
       open_listener
       $rusp_solo = true
@@ -1740,6 +1899,16 @@ module Rusp
       LeanMaster.rusp_lm_solo_wait_olds(cfg.shutdown_grace_ms + 1000) # (an old generation still draining)
       LeanMaster.rusp_lm_log(1, "shut down cleanly")
       exit!(0)
+    end
+
+    # The program again under the master, with the job runner from its
+    # start (RUSP_JOBS_RUNNER=1). Does not return.
+    def lean_solo_runner
+      Rusp.child_exiting
+      Rusp.jobs_before_exec(true)
+      e = LeanMaster.rusp_lm_solo_exec(LeanMaster::SOLO_LEAN)
+      Rusp.log("solo: cannot run the program again under the master (#{SupervisionNative.rusp_sv_strerror(e)}); stopping")
+      exit!(1)
     end
 
     # What #run does before it forks, and the hand-off of its results.
