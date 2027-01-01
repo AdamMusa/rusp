@@ -16,7 +16,7 @@ class Devise::SessionsController < DeviseController
       remember_me(rec) if Rusp::Record.truthy?(p["remember_me"])
       self.resource = rec
       yield rec if block_given?
-      redirect_to after_sign_in_path_for(rec), notice: "Signed in successfully."
+      redirect_to after_sign_in_path_for(rec), notice: "Signed in successfully.", status: devise_redirect_status
       return
     end
     self.resource = resource_class.new
@@ -28,6 +28,6 @@ class Devise::SessionsController < DeviseController
   def destroy
     sign_out
     yield if block_given?
-    redirect_to after_sign_out_path_for(resource_name), notice: "Signed out successfully.", status: :see_other
+    redirect_to after_sign_out_path_for(resource_name), notice: "Signed out successfully.", status: devise_redirect_status
   end
 end

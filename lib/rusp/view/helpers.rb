@@ -213,6 +213,20 @@ module Rusp
     out
   end
 
+  # <input type="submit" name="commit" value="Save">, the submit button of
+  # submit_tag and a form builder's submit (name: nil leaves the name out;
+  # the clicked button's name and value come with the form's params).
+  def self.submit_input(value, opts)
+    name = opts.key?(:name) ? opts[:name] : "commit"
+    rest = opts.reject { |k, _v| k == :name || k == :value || k == :type }
+    s = +"<input type=\"submit\""
+    s << " name=\"" << Rusp.escape_html(name.to_s) << "\"" unless name.nil? || name == false
+    s << " value=\"" << Rusp.escape_html(value) << "\""
+    s << Rusp.tag_attributes(rest) unless rest.empty?
+    s << ">"
+    Rusp.raw(s)
+  end
+
   VOID_TAGS = %w[area base br col embed hr img input link meta source track wbr]
 
   def self.content_tag_html(name, content, attrs)
@@ -812,6 +826,11 @@ module Rusp
       yield
       __o << "</a>"
       ""
+    end
+
+    # submit_tag "Search", class: "btn" / submit_tag (value "Save changes")
+    def submit_tag(value = "Save changes", **opts)
+      Rusp.submit_input(value.to_s, opts)
     end
 
     def button_tag(content = "Button", **attrs)

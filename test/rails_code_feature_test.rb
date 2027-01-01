@@ -255,8 +255,23 @@ write("app/avo/resources/post.rb", <<~RUBY)
   end
 RUBY
 write("app/assets/images/logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n")
+# the Rails authentication generator's sign-in page: session_path is the
+# app's route (an integration the app does not use defines one too)
+write("app/controllers/sessions_controller.rb", <<~RUBY)
+  class SessionsController < ApplicationController
+    def new
+    end
+  end
+RUBY
+write("app/views/sessions/new.html.erb", <<~ERB)
+  <%= form_with url: session_path do |form| %>
+    <%= form.submit "Sign in" %>
+  <% end %>
+  <%= form_with url: "/page", method: :get do |f| %><%= submit_tag "Search", class: "s" %><% end %>
+  <%= link_to "Forgot password?", new_session_path %>
+ERB
 routes = File.read(File.join(APP, "config/routes.rb"))
-File.write(File.join(APP, "config/routes.rb"), routes.sub(/^(Rusp\.routes do\n|Rails\.application\.routes\.draw do\n)/) { "#{$1}  get \"page\" => \"pages#show\"\n  post \"contact\" => \"pages#contact\"\n  mount_avo at: \"/backoffice\"\n" })
+File.write(File.join(APP, "config/routes.rb"), routes.sub(/^(Rusp\.routes do\n|Rails\.application\.routes\.draw do\n)/) { "#{$1}  resource :session, only: %i[new create]\n  get \"page\" => \"pages#show\"\n  post \"contact\" => \"pages#contact\"\n  mount_avo at: \"/backoffice\"\n" })
 write("test/models/contact_test.rb", <<~RUBY)
   require "test_helper"
 
@@ -372,6 +387,15 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_select "input.agree[type=checkbox][value=yes]"
       assert_select "button.send[type=submit] b", "now"
       assert_select "p#visits", "1" # (a concern that includes a compact Tracking::Counter)
+    end
+
+    test "a route helper an unused integration also defines is the app's" do
+      get "/session/new"
+      assert_response :success
+      assert_select "form[action=?]", "/session"
+      assert_select "a[href=?]", "/session/new"
+      assert_select "form[action=?] input[type=submit][name=commit][value=?]", "/session", "Sign in"
+      assert_select "input.s[type=submit][name=commit][value=Search]"
     end
 
     test "Avo's resources are the admin panel's, at mount_avo's path" do

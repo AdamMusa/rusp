@@ -4556,7 +4556,10 @@ module RuspCLI
   def self.route_helper_code(sources)
     defined = { "" => true }
     defined.delete("")
-    (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + Dir.glob(File.join(RUSP_HOME, "gems/*/*.rb")) + sources).each do |f|
+    # an integration's own helpers (Devise's new_session_path) count only
+    # when the app uses that integration: an app of its own keeps them
+    gem_files = integrations_used.flat_map { |i| Dir.glob(File.join(i.dir, "*.rb")) }
+    (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + gem_files + sources).each do |f|
       next unless f.end_with?(".rb")
       File.read(f).scan(/\bdef\s+(?:self\.)?(\w+)/).each { |x| defined[x[0].to_s] = true }
     end

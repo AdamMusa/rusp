@@ -17,8 +17,8 @@ module Devise
     attr_accessor :error_status, :redirect_status
 
     def initialize
-      @error_status = :unprocessable_entity
-      @redirect_status = :see_other
+      @error_status = :ok
+      @redirect_status = :found
     end
   end
 

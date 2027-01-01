@@ -7,7 +7,7 @@ class Devise::UnlocksController < DeviseController
 
   def create
     redirect_to new_session_path(resource_name),
-                notice: "You will receive an email with instructions for how to unlock your account in a few minutes."
+                notice: "You will receive an email with instructions for how to unlock your account in a few minutes.", status: devise_redirect_status
   end
 
   def show

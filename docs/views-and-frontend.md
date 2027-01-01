@@ -122,9 +122,11 @@ The builder's fields: `text_field`, `text_area`, `password_field`,
 `datetime_field`, `file_field`, `hidden_field`, `check_box`,
 `radio_button`, `select`, `collection_select`, `label`, `submit`,
 `rich_text_area`, nested `fields_for` (with `index:`), and `errors` / `error`
-for messages. Fields with errors get `aria-invalid="true"`; `f.error :attr`
+for messages. `submit` (and `submit_tag` outside a builder) writes Rails'
+`<input type="submit" name="commit" value="Create Post">`; `button` writes a
+`<button>`. Fields with errors get `aria-invalid="true"`; `f.error :attr`
 renders `<div class="field-error">Name can't be blank</div>`. Not there yet:
-`form_tag`, `form_for` and the `*_tag` helpers, `collection_check_boxes`,
+`form_tag` and the `*_tag` field helpers, `collection_check_boxes`,
 `collection_radio_buttons`, `grouped_collection_select`, `date_select`,
 `time_select`, month and week fields.
 

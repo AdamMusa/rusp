@@ -68,6 +68,13 @@ class DeviseController < ApplicationController
     nil
   end
 
+  # Devise's responder: the status of the redirect after a form's POST,
+  # PUT or DELETE (config.responder.redirect_status; :found unless the
+  # initializer says otherwise, :see_other in what Rails 7 generates).
+  def devise_redirect_status
+    Devise::CONFIG.responder.redirect_status
+  end
+
   # The page of an action: the app's controller's own view, else
   # app/views/devise/..., as Devise's view paths look them up.
   def rusp_devise_render(name, status = :ok)

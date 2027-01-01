@@ -13,7 +13,7 @@ class Devise::PasswordsController < DeviseController
     if resource.errors.empty?
       yield resource if block_given?
       redirect_to after_sending_reset_password_instructions_path_for(resource_name),
-                  notice: "You will receive an email with instructions on how to reset your password in a few minutes."
+                  notice: "You will receive an email with instructions on how to reset your password in a few minutes.", status: devise_redirect_status
       return
     end
     rusp_devise_render("passwords/new", :unprocessable_entity)
@@ -32,9 +32,9 @@ class Devise::PasswordsController < DeviseController
       yield rec if block_given?
       if Devise::CONFIG.sign_in_after_reset_password
         sign_in(rec)
-        redirect_to after_resetting_password_path_for(rec), notice: "Your password has been changed successfully. You are now signed in."
+        redirect_to after_resetting_password_path_for(rec), notice: "Your password has been changed successfully. You are now signed in.", status: devise_redirect_status
       else
-        redirect_to after_resetting_password_path_for(rec), notice: "Your password has been changed successfully."
+        redirect_to after_resetting_password_path_for(rec), notice: "Your password has been changed successfully.", status: devise_redirect_status
       end
       return
     end

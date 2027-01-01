@@ -121,10 +121,12 @@ write("test/integration/devise_flows_test.rb", <<~RUBY)
     test "a page behind authenticate_user! sends a visitor to sign in, then back" do
       get "/notes"
       assert_redirected_to "/users/sign_in"
+      assert_response :found
       assert_equal "You need to sign in or sign up before continuing.", flash[:alert]
       User.create!(email: "bob@example.com", password: "secret12", password_confirmation: "secret12")
       post "/users/sign_in", params: { user: { email: " BOB@example.com ", password: "secret12" } }
       assert_redirected_to "/notes"
+      assert_response :see_other
       assert_equal "Signed in successfully.", flash[:notice]
       get "/notes"
       assert_response :success
@@ -138,6 +140,7 @@ write("test/integration/devise_flows_test.rb", <<~RUBY)
         post "/users", params: { user: { name: "Cy", email: "cy@example.com", password: "secret12", password_confirmation: "secret12" } }
       end
       assert_redirected_to "/"
+      assert_response :see_other
       assert_equal "Welcome! You have signed up successfully.", flash[:notice]
       assert_equal "Cy", User.find_by(email: "cy@example.com").name
       delete "/users/sign_out"

@@ -239,7 +239,7 @@ module Rusp
         model = o ? o.class.name.to_s.split("::").last.to_s : ""
         t = Rusp::I18n.t(o && o.persisted? ? "helpers.submit.update" : "helpers.submit.create", model: model).strip
       end
-      Rusp.raw("<button type=\"submit\"#{extra_attrs(opts)}>#{Rusp.escape_html(t.to_s)}</button>")
+      Rusp.submit_input(t.to_s, opts)
     end
 
     def errors

@@ -15,10 +15,10 @@ class Devise::RegistrationsController < DeviseController
       yield rec if block_given?
       if rec.active_for_authentication? && !rec.confirmation_required?
         sign_in(rec)
-        redirect_to after_sign_up_path_for(rec), notice: "Welcome! You have signed up successfully."
+        redirect_to after_sign_up_path_for(rec), notice: "Welcome! You have signed up successfully.", status: devise_redirect_status
       else
         redirect_to after_inactive_sign_up_path_for(rec),
-                    notice: "A message with a confirmation link has been sent to your email address. Please follow the link to activate your account."
+                    notice: "A message with a confirmation link has been sent to your email address. Please follow the link to activate your account.", status: devise_redirect_status
       end
       return
     end
@@ -37,7 +37,7 @@ class Devise::RegistrationsController < DeviseController
     if update_resource(rec, account_update_params)
       yield rec if block_given?
       bypass_sign_in(rec)
-      redirect_to after_update_path_for(rec), notice: "Your account has been updated successfully."
+      redirect_to after_update_path_for(rec), notice: "Your account has been updated successfully.", status: devise_redirect_status
       return
     end
     rusp_devise_render("registrations/edit", :unprocessable_entity)
@@ -48,7 +48,7 @@ class Devise::RegistrationsController < DeviseController
     sign_out
     yield if block_given?
     redirect_to after_sign_out_path_for(resource_name),
-                notice: "Bye! Your account has been successfully cancelled. We hope to see you again soon.", status: :see_other
+                notice: "Bye! Your account has been successfully cancelled. We hope to see you again soon.", status: devise_redirect_status
   end
 
   def cancel
