@@ -703,7 +703,7 @@ class ModulesAppTest < Minitest::Test
 
   def test_j_mail_sent_in_development_appears_at_mail
     cmd, extra = dev_server_command
-    assert_includes File.read(File.join(APP, "build/main.rb")), "rusp/mailer/inbox"
+    assert_includes File.read(File.join(APP, "build/main.rb")), "rusp_mail/inbox"
     assert_match(/Rusp::Mailbox\.rusp_mount\(self, "\/mail"\) if Rusp\.env\.development\?/, File.read(File.join(APP, "build/routes.rb")))
     inbox = File.join(WORK, "inbox")
     serve(cmd, 7, extra.merge("RUSP_ENV" => "development", "RUSP_MAIL_INBOX_DIR" => inbox)) do |port, _log|
@@ -876,9 +876,53 @@ class ModulesNewOptionsTest < Minitest::Test
     refute_match(/mount Rusp::(Admin|Jobs|Mailbox)/, File.read(File.join(app, "config/routes.rb")))
   end
 
-  MODULE_FILES = %w[lib/rusp/admin/ lib/rusp/auth/authorization.rb lib/rusp/jobs/monitor.rb lib/rusp/mailer/inbox.rb
+  # The tools are first-party gems: rusp new names them in the Gemfile, at
+  # Rusp's version (rusp_mail in the development group); a --skip option
+  # leaves out the gem with the mount line.
+  def test_the_tools_are_gems_in_the_new_apps_gemfile
+    version = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
+    gemfile = File.read(File.join(APP, "Gemfile"))
+    %w[rusp_auth rusp_admin rusp_dashboard rusp_jobs].each { |g| assert_match(/^gem "#{g}", "#{Regexp.escape(version)}"/, gemfile, g) }
+    assert_match(/^group :development do\n(  gem .*\n)*  gem "rusp_mail", "#{Regexp.escape(version)}"/, gemfile)
+    %w[rusp_auth rusp_admin rusp_dashboard rusp_jobs rusp_mail].each do |g|
+      assert File.exist?(File.join(ROOT, "gems", g, "integration.rusp")), g
+      assert_includes File.read(File.join(ROOT, "script/release_gem.rb"))[/^RELEASED_GEMS = .*$/], g, "released with rusp"
+      assert_includes File.read(File.join(ROOT, "rusp.gemspec")), "gems/#{g}/", "carried by the rusp gem"
+    end
+    app = new_app("gemless", "--skip-dashboard", "--skip-mailbox", "--skip-auth")
+    gemfile = File.read(File.join(app, "Gemfile"))
+    %w[rusp_dashboard rusp_mail rusp_auth].each { |g| refute_includes gemfile, "\"#{g}\"", g }
+    %w[rusp_admin rusp_jobs].each { |g| assert_includes gemfile, "gem \"#{g}\"", g }
+    refute_match(/"rusp_(auth|admin|dashboard|jobs|mail)"/, File.read(File.join(new_app("gemless_api", "--api"), "Gemfile")), "--api mounts no tool")
+  end
+
+  # A mount line whose gem the Gemfile lacks stops the build with the line
+  # to add; rusp check reports it and rusp gems:check --fix adds the gem.
+  # A gem whose tool no line mounts is not compiled in.
+  def test_a_mount_line_needs_its_gem
+    app = new_app("nogem", "--skip-jobs")
+    File.write(File.join(app, "config/routes.rb"), File.read(File.join(app, "config/routes.rb")).sub("  mount Rusp::Admin", "  mount Rusp::Jobs => \"/jobs\"\n  mount Rusp::Admin"))
+    out, st = rusp("build", "--sources", dir: app)
+    refute st.success?, out
+    assert_match(%r{config/routes\.rb:\d+ mounts Rusp::Jobs, but the Gemfile has no gem "rusp_jobs": add it \(rusp gems:check --fix adds it\)}, out)
+    out, = rusp("check", dir: app)
+    assert_match(/mounts Rusp::Jobs, but the Gemfile has no gem "rusp_jobs"/, out)
+    out, = rusp("gems:check", "--fast", "--fix", dir: app)
+    assert_match(/added gem "rusp_jobs"/, out)
+    assert_match(/^gem "rusp_jobs"$/, File.read(File.join(app, "Gemfile")))
+    out, st = rusp("build", "--sources", dir: app)
+    assert st.success?, out
+    assert_includes File.read(File.join(app, "build/main.rb")), "rusp_jobs/monitor"
+    # the gem kept, the line deleted: nothing of the tool in the build
+    File.write(File.join(app, "config/routes.rb"), File.read(File.join(app, "config/routes.rb")).sub("  mount Rusp::Jobs => \"/jobs\"\n", ""))
+    out, st = rusp("build", "--sources", dir: app)
+    assert st.success?, out
+    refute_includes File.read(File.join(app, "build/main.rb")), "rusp_jobs/monitor"
+  end
+
+  MODULE_FILES = %w[gems/rusp_admin/ gems/rusp_auth/ gems/rusp_jobs/ gems/rusp_mail/ gems/rusp_dashboard/
                     lib/rusp/routing/mounts.rb lib/rusp/server/peer.rb lib/rusp/support/tool_settings.rb
-                    lib/rusp/telemetry/os_data.rb lib/rusp/telemetry/dashboard].freeze
+                    lib/rusp/telemetry/os_data.rb].freeze
 
   # The files a program loads (Spinel's load graph), relative to ROOT.
   def program_files(main)

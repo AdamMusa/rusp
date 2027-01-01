@@ -20,12 +20,14 @@
 #
 # `rusp build` compiles this in for development builds, or when
 # config/telemetry.rb says `dashboard true`.
-require_relative "report"
-require_relative "os_data"
-require_relative "../server/peer"
-require_relative "../routing/mounts"
-require_relative "../view/live_blocks"
-require_relative "../view/tool_ui"
+# (gem rusp_dashboard: Rusp's core libraries are required by name, from rusp's lib/, which
+# `rusp build` puts on the load path when it compiles a tool gem in)
+require "rusp/telemetry/report"
+require "rusp/telemetry/os_data"
+require "rusp/server/peer"
+require "rusp/routing/mounts"
+require "rusp/view/live_blocks"
+require "rusp/view/tool_ui"
 
 $rusp_dashboard_mounted = false # config/routes.rb mounts Rusp::Dashboard (`rusp build` sets it before config/app.rb runs)
 

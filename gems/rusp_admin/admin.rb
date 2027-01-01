@@ -950,4 +950,4 @@ end
 require_relative "views"
 require_relative "controller"
 require_relative "access"
-require_relative "../routing/mounts"
+require "rusp/routing/mounts" # (Rusp's core, from rusp's lib/ on the load path)

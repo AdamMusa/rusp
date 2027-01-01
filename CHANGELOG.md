@@ -2,6 +2,31 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### The tools are gems
+
+- Rusp's battery-included tools are first-party gems in `gems/`, versioned
+  and released with rusp, like rusp_console, rusp_linter and rusp_lsp:
+  `rusp_auth` (`rusp generate authentication` and `generate oauth`,
+  Rusp::TOTP, Rusp::OAuth, Rusp::Authorization), `rusp_admin` (the admin
+  panel, its build-time half, `rusp generate admin`), `rusp_dashboard`,
+  `rusp_jobs` (the job monitor) and `rusp_mail` (the development
+  mailbox). What Rails has in its core stays in Rusp's: the job API, sending
+  and receiving mail, `has_secure_password`, API tokens, policies and the
+  telemetry the dashboard reads.
+- `rusp new` puts them in the Gemfile (rusp_mail in the development group),
+  so a new app has the same tools as before; `--skip-auth`, `--skip-admin`,
+  ... leave out the gem with the mount line.
+- A tool is compiled in when config/routes.rb mounts it and the Gemfile names
+  its gem. A mount line without its gem stops the build with the line to
+  add, as a database.yml adapter without its gem does; `rusp check` and
+  `rusp gems:check` report it, and `--fix` adds the gem. An app without a
+  Gemfile is not asked. **Upgrading an app made before alpha6:** run
+  `rusp gems:check --fix` (or add the gem lines of the tools your routes
+  mount).
+- The rusp gem carries the tools' gems, and script/release_gem.rb and the
+  release workflow build and push them with every release (rusp_auth before
+  rusp_admin, which depends on it).
+
 ### Development: memory and `db:` task time
 
 - **`rusp server` holds a quarter of what it did under traffic.** On a fresh `rusp new` app with a scaffold and four migrations, the app's processes and the `rusp` command beside them hold about 74 MB when quiet and about 105 MB right after a few seconds of traffic (macOS footprint, shared pages counted once). In 0.1.0.alpha5 they held about 115 MB quiet and about 400 MB after the same traffic, which forked a worker per core next to a job runner that sat idle. Rails 8.1's development server (`bin/rails server`) on the same app holds about 100 MB quiet and about 105 MB after the same traffic. The changes:

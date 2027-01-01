@@ -1,15 +1,20 @@
 # The tools an app mounts in config/routes.rb (docs/modules.md):
 #
-#   mount Rusp::Admin => "/admin"                           # lib/rusp/admin, cli/admin.rb
-#   mount Rusp::Dashboard => "/dashboard"                   # lib/rusp/telemetry/dashboard*.rb
-#   mount Rusp::Jobs => "/jobs"                             # lib/rusp/jobs/monitor.rb
-#   mount Rusp::Mailbox => "/mail" if Rusp.env.development? # lib/rusp/mailer/inbox.rb
+#   mount Rusp::Admin => "/admin"                           # gem rusp_admin (gems/rusp_admin)
+#   mount Rusp::Dashboard => "/dashboard"                   # gem rusp_dashboard
+#   mount Rusp::Jobs => "/jobs"                             # gem rusp_jobs
+#   mount Rusp::Mailbox => "/mail" if Rusp.env.development? # gem rusp_mail
 #   mount MyAdmin => "/admin"                               # anything with self.rusp_mount(router, path)
 #
+# Each of Rusp's tools is a first-party gem, versioned with Rusp, that
+# `rusp new` puts in the Gemfile: its library, its build-time code and its
+# generators live in gems/rusp_<tool>/ (rusp_auth holds the authentication
+# generator, two-factor sign-in, OAuth and the permissions the admin reads).
 # `rusp build` reads the mount lines as text. A tool is compiled in only
-# when a line mounts it (the mailbox only in development builds), so an
-# app that deletes a line builds the binary it would have had without the
-# tool. Each mount line becomes `X.rusp_mount(self, "/path")` in
+# when a line mounts it and the Gemfile names its gem (the mailbox only in
+# development builds), so an app that deletes the line (and the gem)
+# builds the binary it would have had without the tool. A mount line
+# whose gem the Gemfile lacks stops the build with the line to add. Each mount line becomes `X.rusp_mount(self, "/path")` in
 # build/routes.rb (the routes block's router is `self`); a tool left out
 # of this build becomes `nil`, so the line numbers stay the same.
 #
@@ -26,6 +31,8 @@ $rusp_cli_admin_create = false  # build/modules.rb defines Rusp::Admin.dispatch_
 module RuspCLI
   # [constant in config/routes.rb, tool]
   MODULE_TOOLS = [["Rusp::Admin", "admin"], ["Rusp::Dashboard", "dashboard"], ["Rusp::Jobs", "jobs"], ["Rusp::Mailbox", "mailbox"]]
+  # [tool, the first-party gem that is it]
+  TOOL_GEMS = [["admin", "rusp_admin"], ["dashboard", "rusp_dashboard"], ["jobs", "rusp_jobs"], ["mailbox", "rusp_mail"]]
   MOUNT_LINE = /\A(\s*)mount\s+([A-Z][\w:]*)\s*(?:=>|,\s*at:)\s*(["'][^"']*["'])(.*)\z/
 
   # Every mount line of config/routes.rb: [constant, path, line number].
@@ -48,8 +55,125 @@ module RuspCLI
     ""
   end
 
+  # Does a line mount the tool? A mount line whose gem the Gemfile does not
+  # name stops the build (as a database.yml adapter without its gem does).
   def self.tool_mounted?(tool)
-    mount_lines.any? { |l| mount_tool(l[0].to_s) == tool }
+    line = mount_lines.find { |l| mount_tool(l[0].to_s) == tool }
+    return false if line.nil?
+    tool_gem_required(tool, line)
+    true
+  end
+
+  # The gem of a tool ("" for another).
+  #: (String) -> String
+  def self.tool_gem(tool)
+    TOOL_GEMS.each { |t| return t[1].to_s if t[0] == tool }
+    ""
+  end
+
+  $rusp_cli_tool_gems_ok = [""].first(0)   # the tool gems this command found in the Gemfile
+  $rusp_cli_tool_dirs = [["", ""]].first(0) # [gem, directory] (tool_gem_dir)
+  $rusp_cli_tool_lib = false                # a tool gem is compiled in: rusp's lib/ on Spinel's -I
+  $rusp_cli_tool_lib_line = false           # this manifest put rusp's lib/ on $LOAD_PATH (Fluxpinel)
+
+  # config/routes.rb mounts a tool: its gem must be in the Gemfile (an app
+  # without a Gemfile, from before gems, is not asked).
+  #: (String, Array[String]) -> void
+  def self.tool_gem_required(tool, line)
+    g = tool_gem(tool)
+    return if $rusp_cli_tool_gems_ok.include?(g) || !File.exist?("Gemfile")
+    die(tool_gem_problem(line)) unless gems_gemfile_names(Dir.pwd).include?(g)
+    $rusp_cli_tool_gems_ok << g
+  end
+
+  # What is wrong with a mount line [constant, path, line number] whose gem
+  # the Gemfile lacks.
+  #: (Array[String]) -> String
+  def self.tool_gem_problem(line)
+    "config/routes.rb:#{line[2]} mounts #{line[0]}, but the Gemfile has no gem \"#{tool_gem(mount_tool(line[0].to_s))}\": " \
+      "add it (rusp gems:check --fix adds it), or delete the mount line to leave the tool out"
+  end
+
+  # The tool gems the app needs and its Gemfile does not name: [gem, why]
+  # (rusp check and rusp gems:check report them; --fix adds the lines). A
+  # mount line needs its tool's gem; the app's own use of Rusp::TOTP,
+  # Rusp::OAuth or Rusp::Authorization needs rusp_auth (or rusp_admin,
+  # which depends on it). An app without a Gemfile is not asked.
+  #: () -> Array[Array[String]]
+  def self.tool_gems_missing
+    out = [[""]].first(0)
+    return out unless File.exist?("Gemfile")
+    names = gems_gemfile_names(Dir.pwd)
+    mount_lines.each do |l|
+      g = tool_gem(mount_tool(l[0].to_s))
+      out << [g, "config/routes.rb:#{l[2]} mounts #{l[0]}"] unless g.empty? || names.include?(g) || out.any? { |o| o[0] == g }
+    end
+    unless names.include?("rusp_auth") || names.include?("rusp_admin")
+      what = auth_gem_uses
+      out << ["rusp_auth", "the app uses #{what}"] unless what.empty?
+    end
+    out
+  end
+
+  # What of rusp_auth the app's own code uses ("" for nothing).
+  #: () -> String
+  def self.auth_gem_uses
+    used = services_used
+    return "Rusp::TOTP" if used.include?("totp")
+    return "Rusp::OAuth" if used.include?("oauth")
+    return "Rusp::Authorization" if authorization_used?([""].first(0))
+    ""
+  end
+
+  # A library of rusp_auth that the app's own code uses (what): the Gemfile
+  # must name rusp_auth, or rusp_admin, which depends on it.
+  #: (String, String) -> String
+  def self.auth_gem_file(f, what)
+    if File.exist?("Gemfile") && !$rusp_cli_tool_gems_ok.include?("rusp_auth")
+      names = gems_gemfile_names(Dir.pwd)
+      unless names.include?("rusp_auth") || names.include?("rusp_admin")
+        die("the app uses #{what}, but the Gemfile has no gem \"rusp_auth\": add it (rusp gems:check --fix adds it)")
+      end
+      $rusp_cli_tool_gems_ok << "rusp_auth"
+    end
+    tool_gem_file("rusp_auth", f)
+  end
+
+  # The directory of a first-party tool gem (rusp_admin, rusp_auth, ...):
+  # the app's vendor/gems copy, else the one Rusp carries (gems/) or
+  # RubyGems installed.
+  #: (String) -> String
+  def self.tool_gem_dir(g)
+    $rusp_cli_tool_dirs.each { |d| return d[1].to_s if d[0] == g }
+    it = gems_integration_named(g.delete_prefix("rusp_"), Dir.pwd)
+    die(missing_gem_message(g, "the build compiles it in")) if it.nil?
+    $rusp_cli_tool_dirs << [g, it.dir]
+    it.dir
+  end
+
+  # A file of a tool gem, as a require_relative target (no .rb).
+  #: (String, String) -> String
+  def self.tool_gem_file(g, f)
+    File.join(tool_gem_dir(g), f)
+  end
+
+  # The manifest line that requires a tool gem's file. The tools require
+  # Rusp's core by name (`require "rusp/routing/mounts"`), so rusp's lib/
+  # goes on the load path: Spinel's -I when compiled (gems_include_roots),
+  # $LOAD_PATH under Fluxpinel (tool_lib_line).
+  #: (String, String) -> String
+  def self.tool_gem_require(g, f)
+    path = tool_gem_file(g, f)
+    $rusp_cli_tool_lib = true
+    tool_lib_line + "require_relative #{path.dump}\n"
+  end
+
+  # Under Fluxpinel, rusp's lib/ on $LOAD_PATH, once per manifest ("" when compiled: -I).
+  #: () -> String
+  def self.tool_lib_line
+    return "" unless $rusp_cli_interpreted == true && !$rusp_cli_tool_lib_line
+    $rusp_cli_tool_lib_line = true
+    "$LOAD_PATH.unshift(#{File.join(RUSP_HOME, "lib").dump}) # (Rusp's tool gems require its core by name)\n"
   end
 
   # The path a tool is mounted at ("" when it is not).
@@ -144,9 +268,12 @@ module RuspCLI
   def self.tools_requires(m, lib, tools, auth)
     # (Router#authenticate, for a build that compiles none of the tools a block wraps)
     m << "require_relative #{File.join(lib, "rusp/routing/mounts").dump}\n" if routes_authenticate?
-    m << "require_relative #{File.join(lib, "rusp/auth/authorization").dump}\n" if auth
-    m << "require_relative #{File.join(lib, "rusp/jobs/monitor").dump}\n" if tools.include?("jobs")
-    m << "require_relative #{File.join(lib, "rusp/mailer/inbox").dump}\n" if tools.include?("mailbox")
+    if auth
+      f = tools.include?("admin") ? tool_gem_file("rusp_auth", "authorization") : auth_gem_file("authorization", "Rusp::Authorization")
+      m << "require_relative #{f.dump}\n"
+    end
+    m << tool_gem_require("rusp_jobs", "monitor") if tools.include?("jobs")
+    m << tool_gem_require("rusp_mail", "inbox") if tools.include?("mailbox")
     m << "$rusp_dashboard_mounted = true\n" if tools.include?("dashboard")
     nil
   end
@@ -431,6 +558,29 @@ module RuspCLI
   end
 
   # ---- rusp new ---------------------------------------------------------------------------
+
+  # The Gemfile lines of the tools a new app has (rusp new --skip-auth,
+  # --skip-admin, ... leave theirs out; --api mounts none). The
+  # development mailbox's goes in the development group
+  # (new_app_dev_tool_gems). write_skeleton adds the versions.
+  #: (bool) -> String
+  def self.new_app_tool_gems(api)
+    return "" if api
+    skipped = $rusp_new_skip_tools
+    lines = +""
+    lines << "gem \"rusp_auth\" # authentication (rusp generate authentication), two-factor, OAuth, permissions\n" unless skipped.include?("auth")
+    lines << "gem \"rusp_admin\" # the admin panel: mount Rusp::Admin\n" unless skipped.include?("admin")
+    lines << "gem \"rusp_dashboard\" # the dashboard: mount Rusp::Dashboard\n" unless skipped.include?("dashboard")
+    lines << "gem \"rusp_jobs\" # the job monitor: mount Rusp::Jobs\n" unless skipped.include?("jobs")
+    return "" if lines.empty?
+    "\n# Rusp's tools (docs/modules.md in Rusp), each mounted in config/routes.rb: delete\n# a gem and its mount line to leave the tool out of the binary.\n" + lines
+  end
+
+  #: (bool) -> String
+  def self.new_app_dev_tool_gems(api)
+    return "" if api || $rusp_new_skip_tools.include?("mailbox")
+    "  gem \"rusp_mail\" # the mail the app sends, at /mail: mount Rusp::Mailbox\n"
+  end
 
   # config/routes.rb of a new app: the health check route, the
   # tools mounted, each on one line, and how to open them in production.

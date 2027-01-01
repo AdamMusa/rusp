@@ -280,7 +280,8 @@ config/application.rb  routes.rb  importmap.rb       settings and boot code, rou
 config/credentials.yml.enc  master.key               encrypted secrets (master.key is git-ignored)
 public/400.html  404.html  422.html  500.html  icon.svg
 Gemfile                                             the database adapter gem: rusp_sqlite (--database: rusp_pg, rusp_mysql);
-                                                    the development gems: rusp_linter, rusp_console, rusp_lsp
+                                                    the tools: rusp_auth, rusp_admin, rusp_dashboard, rusp_jobs (docs/modules.md);
+                                                    the development gems: rusp_linter, rusp_console, rusp_lsp, rusp_mail
 rusp.lock                                           the Spinel the app is built with (and its gems' versions)
 README.md  Dockerfile  .dockerignore  .gitignore  .github/workflows/ci.yml
 ```
@@ -404,7 +405,8 @@ conventional layout and what `rusp new` does with it.
 `gem install rusp` installs the `rusp` command and the framework, in Ruby:
 the gem holds the launcher (`exe/rusp`), the CLI's sources (`cli/`), the
 framework (`lib/`), the first-party gems a new app's Gemfile names
-(`rusp_sqlite`, `rusp_linter`, `rusp_console`, `rusp_lsp`), the installer
+(`rusp_sqlite`, `rusp_linter`, `rusp_console`, `rusp_lsp`, and the tools:
+`rusp_auth`, `rusp_admin`, `rusp_dashboard`, `rusp_jobs`, `rusp_mail`), the installer
 (`installer/rusp_installer.rb`, a downloader and verifier) and
 `installer/toolchain.json`, about 1.1 MB. The command is plain Ruby, run
 by your own Ruby (3.1 or newer); only the apps it builds are compiled.

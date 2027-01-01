@@ -326,7 +326,7 @@ what the action's last `save` changed (`previous_changes`).
 Spinel compiles the whole program ahead of time; there is no `eval`,
 `define_method` or `send` with a computed name at run time, and the admin
 uses none of them (`test/admin_feature_test.rb` checks the sources).
-`rusp build` (`cli/admin.rb`) reads `app/admin/*.rb` as text, together
+`rusp build` (gem rusp_admin's `cli.rb`) reads `app/admin/*.rb` as text, together
 with the schema (`db/migrate`), the models (associations, enums,
 attachments, `searchable`, presence validations, scopes) and
 `app/policies`, and writes `build/admin.rb`:
@@ -374,7 +374,7 @@ Rusp.routes do
 ```
 
 At run time the class-body calls (`columns :id, ...`) are no-ops; the
-library (`lib/rusp/admin/admin.rb`, `admin_views.rb`, `admin_controller.rb`)
+library (gem rusp_admin: `admin.rb`, `views.rb`, `controller.rb`, `access.rb`)
 works only with that data and those methods, and with the public Record
 API (relations, `where`/`reorder`/`limit`/`offset`/`count`, `search`,
 `save`, `destroy`, `errors`, `changes`, `previous_changes`). Pages are

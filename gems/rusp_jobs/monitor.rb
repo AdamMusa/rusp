@@ -23,7 +23,7 @@
 # (the runner and the workers broadcast: Jobs.rusp_changed), tabs and job
 # pages open without page loads, and retry, discard and pause run in place. `rusp build` compiles this file in only when the routes
 # mount Rusp::Jobs.
-require_relative "../routing/mounts"
+require "rusp/routing/mounts" # (Rusp's core, from rusp's lib/ on the load path)
 
 $rusp_jobs_history = true # keep the newest finished jobs for the "done" tab (Jobs.record_done)
 

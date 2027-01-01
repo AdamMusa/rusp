@@ -1,0 +1,9 @@
+# rusp_admin: the admin panel for Rusp apps (mount Rusp::Admin => "/admin"), like the Django admin.
+# One of Rusp's tools, a first-party gem versioned with rusp (docs/modules.md):
+# `rusp new` puts `gem "rusp_admin"` in the Gemfile. It has no `file` lines: `rusp build`
+# (cli/modules.rb) loads it, compiled in when config/routes.rb mounts Rusp::Admin (admin.rb and the files it loads);
+# cli.rb is its build-time half (reads app/admin, writes build/admin.rb) and `rusp generate admin`.
+# Without the gem, nothing of it is compiled in.
+name admin
+summary the admin panel for Rusp apps (mount Rusp::Admin => "/admin"), like the Django admin
+database no

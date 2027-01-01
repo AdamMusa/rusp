@@ -13,8 +13,10 @@ and that each app should be able to change:
 | [Mailbox](#mailbox) | `/mail` (development only) | letter_opener_web, MailDev, Mailpit |
 | [Health check](#health-check) | `/up` | Rails 8's `/up` |
 
-Each one is a module with a small public interface: a mount line, a few
-settings, and controllers and views your app can replace. Its settings sit
+Each tool is a first-party gem, versioned with Rusp, that `rusp new` puts
+in the Gemfile ([The tools are gems](#the-tools-are-gems)), and a module
+with a small public interface: a mount line, a few settings, and
+controllers and views your app can replace. Its settings sit
 where a Rails app keeps them: the routes say where each tool is and who may
 use it, the admin's access is a controller of the app, and
 `config/application.rb` holds only the Application class. None of them
@@ -51,6 +53,7 @@ Rusp.routes do
 end
 ```
 
+- [The tools are gems](#the-tools-are-gems)
 - [For every tool](#for-every-tool)
 - [Authentication](#authentication)
 - [Authorization](#authorization)
@@ -65,6 +68,44 @@ end
 - [One look](#one-look)
 - [How it works](#how-it-works)
 - [Binary size](#binary-size)
+
+## The tools are gems
+
+| Gem | What it holds | Mounted |
+|---|---|---|
+| `rusp_auth` | `rusp generate authentication` and `generate oauth`, `Rusp::TOTP`, `Rusp::OAuth`, `Rusp::Authorization` | (code in your app) |
+| `rusp_admin` | the admin panel, its build-time half and `rusp generate admin` (depends on rusp_auth) | `mount Rusp::Admin` |
+| `rusp_dashboard` | the dashboard | `mount Rusp::Dashboard` |
+| `rusp_jobs` | the job monitor | `mount Rusp::Jobs` |
+| `rusp_mail` | the development mailbox (in the development group) | `mount Rusp::Mailbox` |
+
+What Rails has in its core stays in Rusp's: the job API (`Rusp::Job`,
+`ActiveJob::Base`, queues, retries, recurring jobs), sending and receiving
+mail (`Rusp::Mailer`, Action Mailbox), `has_secure_password`, API tokens,
+`Rusp::Policy`, the telemetry the dashboard reads, and the `mount` routing
+itself. The gems live in Rusp's `gems/` and are released with every Rusp
+version; the rusp gem carries a copy of each, so `rusp new` and the
+generators work before `bundle install`.
+
+```ruby
+# Gemfile (as rusp new writes it)
+gem "rusp_auth", "0.1.0.alpha6"
+gem "rusp_admin", "0.1.0.alpha6"
+gem "rusp_dashboard", "0.1.0.alpha6"
+gem "rusp_jobs", "0.1.0.alpha6"
+
+group :development do
+  gem "rusp_mail", "0.1.0.alpha6"
+end
+```
+
+A tool is compiled in when a line mounts it and the Gemfile names its gem.
+A mount line whose gem the Gemfile lacks stops the build, with the line to
+add (`rusp gems:check --fix` adds it; `rusp check` reports it), as a
+`config/database.yml` adapter without its gem does; so does code of the
+app that uses `Rusp::TOTP`, `Rusp::OAuth` or `Rusp::Authorization` without
+rusp_auth (or rusp_admin, which depends on it). An app without a Gemfile
+(one from before gems) is not asked.
 
 ## For every tool
 
@@ -156,13 +197,13 @@ module BackOffice
 end
 ```
 
-**Remove** it: delete its mount line. `rusp build` compiles a tool in only
+**Remove** it: delete its mount line and its gem. `rusp build` compiles a tool in only
 when a line mounts it, so the binary is the one you would have had
 without it (byte for byte: `test/modules_feature_test.rb` checks), and
 its files (`app/admin`, `config/admin.rb`, `app/controllers/admin/application_controller.rb`) are left out of the build.
 `rusp new --skip-admin`, `--skip-dashboard`, `--skip-jobs`,
-`--skip-mailbox` (or `--skip-tools` for all four) write no line;
-`--skip-auth` writes no authentication.
+`--skip-mailbox` (or `--skip-tools` for all four) write neither line nor
+gem; `--skip-auth` writes no authentication and no rusp_auth.
 
 Hooks a removed tool's code defined (`Rusp::Jobs.authenticate_with` in an
 initializer, say) go with it: the build no longer has the method.
@@ -568,10 +609,11 @@ icon (`Rusp::ToolIcons`). No icon font, no CDN.
 * writes `build/routes.rb`, your routes with each mount line compiled to
   `X.rusp_mount(self, "/path")`; a tool left out of this build becomes
   `nil` on the same line, so line numbers stay the same;
-* compiles in each mounted tool's library (`lib/rusp/admin`,
-  `lib/rusp/telemetry/dashboard*.rb`, `lib/rusp/jobs/monitor.rb`,
-  `lib/rusp/mailer/inbox.rb`) and `lib/rusp/auth/authorization.rb` with
-  the admin; the mailbox only in development builds, the dashboard and the
+* compiles in each mounted tool's library from its gem (`gems/rusp_admin`,
+  `gems/rusp_dashboard`, `gems/rusp_jobs/monitor.rb`,
+  `gems/rusp_mail/inbox.rb`; the app's `vendor/gems` copy, or the one
+  RubyGems installed, when there is one) and rusp_auth's
+  `authorization.rb` with the admin; the mailbox only in development builds, the dashboard and the
   job monitor not in test builds;
 * writes `build/modules.rb`: the controllers of the mounted dashboard,
   job monitor and mailbox (subclasses of your `ApplicationController`,

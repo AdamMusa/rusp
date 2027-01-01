@@ -27,8 +27,8 @@
 # app's own app/controllers/rusp_mailbox_controller.rb); its pages can be
 # replaced by app/views/rusp_mailbox/index.html.erb and show.html.erb
 # (@inbox_messages, @inbox_message).
-require_relative "../routing/mounts"
-require_relative "../server/peer"
+require "rusp/routing/mounts" # (Rusp's core, from rusp's lib/ on the load path)
+require "rusp/server/peer"
 
 module Rusp
   module MailInbox

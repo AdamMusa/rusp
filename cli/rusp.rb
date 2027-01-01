@@ -3766,8 +3766,9 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/telemetry/report").dump}\n" if report
     # (the OTLP exporter and Sentry are integrations: lib/rusp/integrations/otel, sentry)
     if dashboard
-      m << "require_relative #{File.join(lib, "rusp/telemetry/dashboard").dump}\n"
-      m << "require_relative #{File.join(lib, "rusp/telemetry/dashboard_db").dump}\n" if uses_db
+      # (gem rusp_dashboard)
+      m << tool_gem_require("rusp_dashboard", "dashboard")
+      m << tool_gem_require("rusp_dashboard", "dashboard_db") if uses_db
     end
   end
 
@@ -4634,6 +4635,7 @@ module RuspCLI
     $rusp_cli_tool_live = !db && tool_live_used?(mode, dev) # the admin, job monitor or mail inbox: Rusp::ToolLive
     $rusp_cli_dev = dev
     $rusp_cli_interpreted = !compile # sources for Fluxpinel (stream_loop)
+    $rusp_cli_tool_lib_line = false # (tool_lib_line: once per manifest)
     $rusp_cli_named_dbs = [["", ""]].first(0)
     nviews = compile_views
     nassets = compile_assets(dashboard)
@@ -5306,10 +5308,8 @@ module RuspCLI
     when "scheduler" then "jobs/scheduler"
     when "policy" then "controller/policy"
     when "presence" then "cable/presence"
-    when "totp" then "auth/totp"
     when "qr_code" then "view/qr_code"
     when "health", "health_db", "features" then "support/" + s
-    when "oauth" then "auth/oauth"
     when "openapi" then "support/openapi"
     when "webhooks" then "support/webhooks"
     when "batch" then "jobs/batch"
@@ -5393,7 +5393,9 @@ module RuspCLI
   def self.services_requires(m, lib, uses_db)
     services_used.each do |s|
       next unless uses_db || NO_DB_SERVICES.include?(s)
-      m << "require_relative #{File.join(lib, "rusp/" + service_path(s)).dump}\n"
+      # (two-factor sign-in and OAuth are gem rusp_auth's)
+      f = %w[totp oauth].include?(s) ? auth_gem_file(s, s == "totp" ? "Rusp::TOTP" : "Rusp::OAuth") : File.join(lib, "rusp/" + service_path(s))
+      m << "require_relative #{f.dump}\n"
     end
     return unless uses_db
     ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{File.join(Dir.pwd, f).dump}\n" }
@@ -5570,7 +5572,7 @@ module RuspCLI
     File.write("build/services.rb", code)
   end
 
-  # `rusp generate authentication` lives in cli/auth.rb.
+  # `rusp generate authentication` lives in gem rusp_auth (gems/rusp_auth/cli.rb).
 
   # ---- new app -------------------------------------------------------------------------
 
@@ -8236,8 +8238,8 @@ module RuspCLI
   end
 end
 
-require_relative "admin"
-require_relative "auth"
+require_relative "../gems/rusp_admin/cli" # the admin's build-time half and generator (gem rusp_admin)
+require_relative "../gems/rusp_auth/cli" # rusp generate authentication (gem rusp_auth)
 require_relative "features"
 require_relative "generators"
 require_relative "frontend"

@@ -849,10 +849,13 @@ module RuspCLI
     family = gems_new_database_family
     # (Rusp's own gems at this version: `bundle install` finds them, prereleases
     # included, and `rusp upgrade` moves these lines with rusp.lock)
-    write("Gemfile", "source \"https://rubygems.org\"\n\n" \
-                     "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\", \"#{RUSP_VERSION}\"\n" \
-                     "\n# Tools for development, never in the release binary: rusp lint, reload on\n# save in rusp server, rusp console, rusp lsp (editors)." +
-                     NEW_APP_DEV_GROUP.gsub(/gem "(rusp_\w+)"/) { "gem \"#{$1}\", \"#{RUSP_VERSION}\"" })
+    # (Rusp's tools are gems too, mounted in config/routes.rb: cli/modules.rb)
+    gemfile = "source \"https://rubygems.org\"\n\n" \
+              "# Gems compiled into the binary with the app: only gems Spinel can compile\n# (rusp gems:check). The database adapter (config/database.yml agrees):\ngem \"#{gems_adapter_gem(family)}\"\n" +
+              new_app_tool_gems(api) +
+              "\n# Tools for development, never in the release binary: rusp lint, reload on\n# save in rusp server, rusp console, rusp lsp (editors)." +
+              NEW_APP_DEV_GROUP.sub("end\n", new_app_dev_tool_gems(api) + "end\n")
+    write("Gemfile", gemfile.gsub(/gem "(rusp_\w+)"/) { "gem \"#{$1}\", \"#{RUSP_VERSION}\"" })
     write("config/database.yml", gems_database_yml(family, name)) unless family == "sqlite3"
     write_error_pages
     write("public/icon.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 32 32\"><rect width=\"32\" height=\"32\" rx=\"6\" fill=\"#0b5cad\"/></svg>\n") unless api

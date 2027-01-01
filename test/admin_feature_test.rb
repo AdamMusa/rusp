@@ -1,4 +1,4 @@
-# Black-box test of the admin panel (lib/rusp/admin*.rb, cli/admin.rb)
+# Black-box test of the admin panel (gem rusp_admin: gems/rusp_admin/*.rb, its cli.rb)
 # through examples/shop, compiled by Spinel: the generator's output, the
 # index (search, filters, scopes, sorting, pagination), forms (validation
 # errors, belongs_to selects, file uploads, optimistic locking), delete,
@@ -31,7 +31,7 @@ def stale_binary?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   srcs = Dir.glob(File.join(APP, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.{rb,css,js}")) +
-         [File.join(ROOT, "cli/rusp.rb"), File.join(ROOT, "cli/admin.rb")]
+         [File.join(ROOT, "cli/rusp.rb")] + Dir.glob(File.join(ROOT, "gems/rusp_{admin,auth}/*.rb"))
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
@@ -224,7 +224,7 @@ class AdminFeatureTest < Minitest::Test
   end
 
   def test_no_runtime_metaprogramming_in_the_admin
-    files = Dir.glob(File.join(ROOT, "lib/rusp/admin/*.rb"))
+    files = Dir.glob(File.join(ROOT, "gems/rusp_admin/*.rb")) - [File.join(ROOT, "gems/rusp_admin/cli.rb")]
     assert_equal 5, files.size # admin, access (login, groups), controller, views, audit_migration (the db: tasks load it alone)
     files.each do |f|
       refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f) # rusp:disable spinel/const-get spinel/define-method (a pattern asserting their absence)

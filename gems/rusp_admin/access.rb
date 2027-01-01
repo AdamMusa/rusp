@@ -3,7 +3,7 @@
 # permissions). The login goes through the app's authentication in its
 # Admin::ApplicationController (app/controllers/admin/application_controller.rb,
 # rusp new writes it): sign_in_admin, sign_out_admin, authorize_admin
-# (lib/rusp/admin/controller.rb).
+# (controller.rb).
 #
 # Older apps connect it with hooks in config/admin.rb, which still work
 # (deprecated; `rusp check --fix` moves them into that controller):
