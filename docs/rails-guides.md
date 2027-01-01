@@ -83,8 +83,11 @@ Three differences apply to every guide:
 * `class CreatePosts < ActiveRecord::Migration` (a `[8.0]` version tag is accepted and ignored).
 * Migrations are compiled into the binary: `bin/<app> db:migrate` runs
   them on a server, and `db:schema:load` loads the `db/schema.rb` of the build.
-* `t.references` defaults to `null: false` with a cascading foreign key;
-  `t.timestamps` columns are nullable.
+* `t.references`, `t.timestamps`, `add_reference`, `add_foreign_key` and
+  `create_join_table` have Rails' defaults: a reference is nullable with
+  no foreign key unless `null: false` / `foreign_key: true` say so, a
+  foreign key has no ON DELETE action unless `on_delete:` names one, and
+  timestamps are `NOT NULL`.
 * `comment:` and `scale:` are accepted and ignored on SQLite, and so is
   `precision:` except on `datetime` (`datetime(6)` by default, plain
   `datetime` with `precision: 0`); decimals are stored as REAL.

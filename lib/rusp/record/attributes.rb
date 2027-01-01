@@ -515,10 +515,13 @@ module Rusp
     end
 
     # The value to write to the database for column n.
+    # (true and false stay as they are: the drivers bind them, and the log
+    # shows TRUE and FALSE)
     def db_value(n)
       sl = @info.slot(n)
-      return Record.to_db(read_slot(sl)) if sl >= 0
-      Record.to_db(read_attribute(n))
+      v = sl >= 0 ? read_slot(sl) : read_attribute(n)
+      return v if v == true || v == false
+      Record.to_db(v)
     end
 
     def self.serialize_spec(klass, s, v)

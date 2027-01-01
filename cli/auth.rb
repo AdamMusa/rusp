@@ -62,7 +62,7 @@ module RuspCLI
     else
       write_migration(migration_version, "create_sessions", <<~RUBY)
         create_table :sessions do |t|
-          t.references :user
+          t.references :user, null: false, foreign_key: true
           t.string :token, null: false
           t.string :ip_address
           t.string :user_agent
@@ -816,7 +816,7 @@ module RuspCLI
     unless File.exist?("app/models/identity.rb")
       write_migration(migration_version, "create_identities", <<~RUBY)
         create_table :identities do |t|
-          t.references :user
+          t.references :user, null: false, foreign_key: true
           t.string :provider, null: false
           t.string :uid, null: false
           t.string :email

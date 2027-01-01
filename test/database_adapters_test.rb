@@ -370,15 +370,15 @@ class DatabaseAdaptersTest < Minitest::Test
       assert r["fk"]
 
       r = s.check("errors")
-      assert_equal "Rusp::RecordNotUnique", r["unique"]
-      assert_equal "Rusp::NotNullViolation", r["not_null"]
-      assert_equal "Rusp::InvalidForeignKey", r["foreign_key"]
-      assert_equal "Rusp::SQLError", r["statement_invalid"]
-      assert_equal "Rusp::RecordNotUnique", r["insert_all!"]
+      assert_equal "ActiveRecord::RecordNotUnique", r["unique"]
+      assert_equal "ActiveRecord::NotNullViolation", r["not_null"]
+      assert_equal "ActiveRecord::InvalidForeignKey", r["foreign_key"]
+      assert_equal "ActiveRecord::StatementInvalid", r["statement_invalid"]
+      assert_equal "ActiveRecord::RecordNotUnique", r["insert_all!"]
       assert r["still_works"]
 
       r = s.check("locking")
-      assert_equal "Rusp::StaleObjectError", r["stale"]
+      assert_equal "ActiveRecord::StaleObjectError", r["stale"]
       assert_equal 11, r["value"]
       assert_equal 2, r["lock_version"]
       assert_equal 1, r["locked"]

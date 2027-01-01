@@ -1,12 +1,22 @@
 module Rusp
   class Error < StandardError; end
+  class NotFound < Error; end
+end
+
+# A record that is not there (a 404 when it escapes a controller), defined
+# as ActiveRecord::RecordNotFound, the name error pages, logs and
+# `e.class.name` show; Rusp::RecordNotFound is the same class.
+module ActiveRecord
+  class RecordNotFound < Rusp::NotFound; end
+end
+
+module Rusp
+  RecordNotFound = ::ActiveRecord::RecordNotFound
 
   # Rusp.crash!: the process's state is broken. Not a StandardError, so no
   # request's rescue turns it into a 500: it ends the worker (or the job
   # runner, or a child), and the supervisor starts a fresh one.
   class Crash < Exception; end
-  class NotFound < Error; end
-  class RecordNotFound < NotFound; end
   class BadRequest < Error; end
   class ParameterMissing < BadRequest; end
   # Mass assignment of Params that were not `permit`ted (strong parameters).

@@ -3464,7 +3464,7 @@ module RuspCLI
       rfns.each { |fn| rel << "    when #{fn[1].dump} then #{fn[1]}(owner)\n" }
       rel << "    else super\n    end\n  end\n"
     end
-    code << "class Rusp::Relation\n" << rel << "end\n" unless rel.empty?
+    code << "class ActiveRecord::Relation\n" << rel << "end\n" unless rel.empty?
 
     # validates :email, email: true -> EmailValidator
     vsrc = (app_glob("app/validators/**/*.rb") + app_glob("app/models/**/*.rb")).sort
@@ -4702,6 +4702,16 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/compact_blank").dump}\n" if (Dir.glob("{app,lib,config,db}/**/*.rb") + Dir.glob("app/**/*.erb") + dispatch_gem_files).any? { |f| File.read(f).include?(".compact_blank") }
     m << "require_relative #{File.join(lib, "rusp/record/base").dump}\n" if uses_db
     m << "require_relative #{File.join(lib, "rusp/record/prevent_writes").dump}\n" if uses_db && $rusp_cli_prevent_writes
+    # instrument / subscribe for code that names that API (a gem's comes with lib/rusp/provided)
+    m << "require_relative #{File.join(lib, "rusp/support/as_notifications").dump}\n" if app_source_match?(/\bActiveSupport::Notifications\b/)
+    # average as a BigDecimal: only for code that calls it (Spinel's bigdecimal comes with it, as for
+    # an app's own BigDecimal: compat.rb)
+    if uses_db && (mode != "app" || app_source_match?(/\.average\b|calculate\(\s*:average\b/))
+      m << "require \"bigdecimal\"\n"
+      m << "require_relative #{File.join(lib, "rusp/record/average").dump}\n"
+    end
+    # posts[0], posts.join...: only for code that calls one on a relation (relation_records_used?)
+    m << "require_relative #{File.join(lib, "rusp/record/relation_records").dump}\n" if uses_db && (mode != "app" || relation_records_used?)
     # Model.sanitize_sql_* only for code that calls one
     m << "require_relative #{File.join(lib, "rusp/record/sanitize").dump}\n" if uses_db && (app_glob("app/**/*.rb") + Dir.glob("{lib,config}/**/*.rb") + dispatch_gem_files).any? { |f| File.read(f).include?("sanitize_sql") }
     # cli/frontend.rb: the Vite tag helpers
@@ -6471,6 +6481,45 @@ module RuspCLI
     app_source_match?(/perform_(later|now)|ApplicationJob|Rusp::Job|Jobs\.|_later\b|enqueue/)
   end
 
+  # The Array methods a relation hands to its records (lib/rusp/record/relation_records.rb).
+  RELATION_RECORD_METHODS = %w[slice join intersect? sample shuffle reverse compact rotate index rindex split
+                               in_groups_of in_groups to_sentence to_fs to_formatted_s to_xml member? index_by].freeze
+  # Calls that answer a relation (a receiver ending in one is one).
+  RELATION_QUERY_CALLS = %w[all where not order reorder limit offset includes preload eager_load joins left_joins
+                            left_outer_joins select reselect distinct group regroup having none unscoped unscope
+                            rewhere merge or and excluding without page per readonly lock strict_loading annotate
+                            in_order_of from extending references create_with only invert_where recent].freeze
+
+  # Does the app call one of the relation's Array methods (posts[0],
+  # posts.join, posts + others, ...) on something that is a relation: a
+  # query chain (Post.where(...).order(:id)[0]), a scope or a has_many
+  # (post.comments.join), or a variable or @ivar assigned one (@posts =
+  # Post.all, then @posts[0] in a view)? RUSP_RELATION_RECORDS=1 says yes,
+  # =0 no. `rusp console` has them either way.
+  def self.relation_records_used?
+    v = ENV["RUSP_RELATION_RECORDS"].to_s
+    return v == "1" unless v.empty?
+    srcs = Dir.glob("{app,config,lib,db}/**/*.{rb,erb}").reject { |f| base_only_file?(f) }.map { |f| File.read(f, encoding: "UTF-8").scrub }
+    words = RELATION_QUERY_CALLS.dup
+    Dir.glob("app/models/**/*.rb").each do |f|
+      File.read(f, encoding: "UTF-8").scrub.scan(/^\s*(?:has_many|has_and_belongs_to_many|scope)\s+:(\w+)/) { |x| words << x[0].to_s }
+    end
+    chain = /(?:[A-Z][\w:]*|@{0,2}[a-z_]\w*)(?:\.\w+[!?]?(?:\((?:[^()]|\([^()]*\))*\))?)*/
+    relation = lambda do |recv, vars|
+      last = recv[/\.(\w+[!?]?)(?:\((?:[^()]|\([^()]*\))*\))?\z/, 1].to_s
+      words.include?(last) || vars.include?(recv)
+    end
+    vars = []
+    srcs.each do |src|
+      src.scan(/(@{0,2}[a-z_]\w*)\s*\|{0,2}=(?!=|~)\s*(#{chain})\s*(?:#.*)?$/) do |x|
+        vars << x[0].to_s if relation.call(x[1].to_s, vars)
+      end
+    end
+    names = RELATION_RECORD_METHODS.map { |n| Regexp.escape(n) }.join("|")
+    use = /(#{chain})(?:\[|\.(?:#{names})(?![\w?!])|\s+[-+&|]\s+)/
+    srcs.any? { |src| src.scan(use).any? { |x| relation.call(x[0].to_s, vars) } }
+  end
+
   # The files a program loads (spinel --dump-load-graph); [] if unknown.
   def self.program_files(src)
     out = capture([spinel_bin, src, "--dump-load-graph"] + gems_include_roots)
@@ -7624,6 +7673,12 @@ module RuspCLI
       next if line.match?(/\ARusp\.run\b/) || line.match?(/\.dispatch\(ARGV\)/)
       next if line.start_with?("# Generated by")
       m << line
+    end
+    # a relation's Array methods (posts[0]), whatever the app's code calls
+    m << "require_relative #{File.join(RUSP_HOME, "lib/rusp/record/relation_records").dump}\n" if m.include?("rusp/record/base\"")
+    if m.include?("rusp/record/base\"")
+      m << "require \"bigdecimal\"\n"
+      m << "require_relative #{File.join(RUSP_HOME, "lib/rusp/record/average").dump}\n"
     end
     m << "require_relative #{File.join(gem_dir, "console").dump}\n"
     m << "Rusp::Console.start(#{sandbox})\n"

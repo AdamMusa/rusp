@@ -108,7 +108,8 @@ class RequestLogTest < Minitest::Test
                     /Started POST "\/posts" for 127\.0\.0\.1 at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d [+-]\d{4}\n/,
                     "Processing by PostsController#create as HTML\n",
                     "  Parameters: {\"post\" => {\"title\" => \"Hello\", \"body\" => \"World\"}, \"password\" => \"[FILTERED]\"}\n",
-                    /  Post Create \(\d+\.\dms\)  INSERT INTO "?posts"? .*\["title", "Hello"\].*\["password_digest", "\[FILTERED\]"\]/,
+                    # (SQLite's statements with their values written in; a filtered column's is '[FILTERED]')
+                    /  Post Create \(\d+\.\dms\)  INSERT INTO "posts" \("title", "body", "password_digest", .*VALUES \('Hello', 'World', '\[FILTERED\]'/,
                     "  ↳ app/controllers/posts_controller.rb:in 'PostsController#create'\n",
                     "Redirected to http://127.0.0.1:#{PORT}/posts/1\n",
                     /Completed 302 Found in \d+ms \(ActiveRecord: \d+\.\dms \(\d+ quer(y|ies), 0 cached\) \| GC: \d+\.\dms\)\n/)
@@ -117,7 +118,7 @@ class RequestLogTest < Minitest::Test
     assert_in_order(shown,
                     "Processing by PostsController#show as HTML\n",
                     "  Parameters: {\"id\" => \"1\"}\n",
-                    /  Post Load \(\d+\.\dms\)  SELECT .*FROM "?posts"?.*  \[\["id", 1\]/,
+                    /  Post Load \(\d+\.\dms\)  SELECT .*FROM "posts" WHERE "posts"\."id" = 1 LIMIT 1/,
                     "  ↳ app/controllers/posts_controller.rb:in 'PostsController#show'\n",
                     /  CACHE Post Load \(0\.0ms\)  SELECT /,
                     "showing post 1\n",

@@ -144,7 +144,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["normalized"], "normalizes on assignment"
     assert r["normalized_find"], "normalizes in find_by"
     assert_equal [25, 5, 15], r["in_order_of"]
-    assert_equal 'SELECT * FROM "posts" WHERE "posts"."views" = 3 ORDER BY "posts"."id" ASC LIMIT 2', r["to_sql"]
+    assert_equal 'SELECT "posts".* FROM "posts" WHERE "posts"."views" = 3 ORDER BY "posts"."id" ASC LIMIT 2', r["to_sql"]
     assert r["annotate"]
     assert_equal [[5, 15], [15, 25]], r["limit_string"], "limit/offset take a String as an Integer"
     # sanitize_sql_like: the escape character, % and _ escaped (a backslash unless given)
@@ -171,8 +171,8 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal [3], r["find_array"]
     assert_equal 3, r["sole"]
     assert_equal 4, r["find_sole_by"]
-    assert_equal "Rusp::SoleRecordExceeded", r["sole_many"]
-    assert_equal "Rusp::RecordNotFound", r["sole_none"]
+    assert_equal "ActiveRecord::SoleRecordExceeded", r["sole_many"]
+    assert_equal "ActiveRecord::RecordNotFound", r["sole_none"]
     assert_equal 5, r["find_by_string"]
     assert_equal "not found", r["find_by!"]
     assert r["find_slug"], "find(\"12-slug\")"
@@ -188,7 +188,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal 2, r["count_distinct"]
     assert_equal 50, r["calculate_sum"]
     assert_equal 20, r["calculate_max"]
-    assert_in_delta 16.67, r["average"], 0.01
+    assert_equal "16.67", r["average"], "a BigDecimal in JSON: its digits as a String, as Rails writes it"
     assert_equal({ "live" => 2, "review" => 1 }, r["group_count"], "group(:enum).count -> labels")
     assert_equal({ "10" => 10, "20" => 40 }, r["group_sum"])
     assert_equal({ "20" => 2 }, r["having"])
@@ -246,7 +246,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal 1, r["upsert_rows"]
     assert r["returning"].start_with?("c")
     assert r["timestamps"]
-    assert_equal "Rusp::RecordNotUnique", r["insert_all!"]
+    assert_equal "ActiveRecord::RecordNotUnique", r["insert_all!"]
   end
 
   def test_mixed_timestamp_precision
@@ -372,7 +372,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert r["has_one_scope"]
     assert_equal 2, r["counter_cache"]
     assert_equal 1, r["comments_count"]
-    assert_equal "Rusp::AssociationTypeMismatch", r["type_mismatch"]
+    assert_equal "ActiveRecord::AssociationTypeMismatch", r["type_mismatch"]
     assert_equal ["must exist"], r["required"], "belongs_to is required by default"
     assert_equal "has_many", r["reflect"]
   end
@@ -417,7 +417,7 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal 1, r["destroyed"], "_destroy with allow_destroy"
     assert_equal false, r["invalid_child"]
     assert_equal ["Comments body spam is not allowed"], r["child_errors"]
-    assert_equal "Rusp::TooManyRecords", r["limit"]
+    assert_equal "ActiveRecord::NestedAttributes::TooManyRecords", r["limit"]
     assert_equal 2, r["form_hash"]
   end
 
@@ -531,7 +531,7 @@ class ActiveRecordParityTest < Minitest::Test
 
   def test_locking
     r = check("locking")
-    assert_equal "Rusp::StaleObjectError", r["stale"]
+    assert_equal "ActiveRecord::StaleObjectError", r["stale"]
     assert_equal 1, r["lock_version"]
     assert_equal 1, r["with_lock"]
     assert r["lock!"]
@@ -542,17 +542,17 @@ class ActiveRecordParityTest < Minitest::Test
     assert_equal false, r["restrict_with_error"]
     assert_equal ["Cannot delete record because dependent books exist"], r["restrict_errors"]
     assert r["shelf_kept"]
-    assert_equal "Rusp::DeleteRestrictionError", r["restrict_with_exception"]
+    assert_equal "ActiveRecord::DeleteRestrictionError", r["restrict_with_exception"]
     assert_equal [false, 0, 0], r["destroy_cascade"]
   end
 
   def test_strict_loading_and_readonly
     r = check("strict_readonly")
-    assert_equal "Rusp::StrictLoadingViolationError", r["strict_lazy"]
+    assert_equal "ActiveRecord::StrictLoadingViolationError", r["strict_lazy"]
     assert_equal 1, r["strict_eager"]
-    assert_equal "Rusp::ReadOnlyRecord", r["readonly"]
+    assert_equal "ActiveRecord::ReadOnlyRecord", r["readonly"]
     assert r["readonly!"]
-    assert_equal "Rusp::ReadonlyAttributeError", r["attr_readonly"]
+    assert_equal "ActiveRecord::ReadonlyAttributeError", r["attr_readonly"]
     assert_equal 6, r["generated_column"], "t.virtual ... stored: true"
     assert_equal 6, r["created_total"], "create returns the generated column (INSERT ... RETURNING)"
     assert_equal [0, 1, 0], r["created_defaults"], "create returns the defaults"
@@ -569,7 +569,7 @@ class ActiveRecordParityTest < Minitest::Test
     r = check("schema")
     assert r["tables"]
     assert_equal false, r["scratch_reverted"], "revert do ... end"
-    assert_equal "Rusp::CheckViolation", r["check_constraint"]
+    assert_equal "ActiveRecord::CheckViolation", r["check_constraint"]
     assert r["change_table"]
     assert_equal "none", r["legacy_default"], "def up / def down migration"
     assert_equal [[1]], r["result"]
@@ -579,11 +579,11 @@ class ActiveRecordParityTest < Minitest::Test
     r = check("exceptions")
     assert_equal "Couldn't find Post with 'id'=-1", r["not_found"]
     assert_equal "Author", r["invalid"]
-    assert_equal "Rusp::RecordNotSaved", r["not_saved"], "throw :abort in before_save -> save! raises"
+    assert_equal "ActiveRecord::RecordNotSaved", r["not_saved"], "throw :abort in before_save -> save! raises"
     assert_equal false, r["save_false"]
-    assert_equal "Rusp::RecordNotUnique", r["not_unique"]
+    assert_equal "ActiveRecord::RecordNotUnique", r["not_unique"]
     assert_equal "unknown attribute 'nope' for Post.", r["unknown_attribute"]
-    assert_equal "Rusp::SQLError", r["statement_invalid"]
+    assert_equal "ActiveRecord::StatementInvalid", r["statement_invalid"]
     assert r["base_is_record"]
   end
 

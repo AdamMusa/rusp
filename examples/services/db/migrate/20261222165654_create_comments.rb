@@ -1,8 +1,8 @@
 Rusp.migration 20261222165654, "create comments" do
   create_table :comments do |t|
     t.text :body
-    t.references :post
-    t.references :user
+    t.references :post, null: false, foreign_key: { on_delete: :cascade }
+    t.references :user, null: false, foreign_key: { on_delete: :cascade }
     t.timestamps
   end
 end

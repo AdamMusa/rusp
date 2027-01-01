@@ -10,8 +10,8 @@ Rusp.migration 20261222000001, "create campfire" do
     t.timestamps
   end
   create_table :messages do |t|
-    t.references :room, null: false
-    t.references :user, null: false
+    t.references :room, null: false, foreign_key: { on_delete: :cascade }
+    t.references :user, null: false, foreign_key: { on_delete: :cascade }
     t.text :body, null: false
     t.timestamps
   end

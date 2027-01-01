@@ -461,7 +461,7 @@ module RuspCLI
   def self.field_column_line(f)
     n = f[0].to_s
     case f[1].to_s
-    when "references", "belongs_to" then "    t.references :#{n}#{field_mod?(f, "polymorphic") ? ", polymorphic: true" : ""}\n"
+    when "references", "belongs_to" then "    t.references :#{n}, #{field_mod?(f, "polymorphic") ? "polymorphic: true, null: false" : "null: false, foreign_key: true"}\n"
     when "digest" then "    t.string :#{n}_digest\n"
     when "token" then "    t.string :#{n}\n"
     when "attachment", "attachments" then ""
@@ -486,7 +486,7 @@ module RuspCLI
     n = f[0].to_s
     case f[1].to_s
     when "references", "belongs_to"
-      return "  add_column :#{table}, :#{n}_id, :integer\n  add_index :#{table}, :#{n}_id\n"
+      return "  add_reference :#{table}, :#{n}, #{field_mod?(f, "polymorphic") ? "polymorphic: true, null: false" : "null: false, foreign_key: true"}\n"
     when "attachment", "attachments"
       return "" # attachments live in Rusp's storage tables
     end

@@ -216,7 +216,42 @@ module Rusp
         return DB.remote_execute(sql, binds)
       end
       DB.end_read if @@read_txn # (it may write)
-      synchronize { conn.execute(sql, binds) }
+      begin
+        synchronize { conn.execute(sql, binds) }
+      rescue SQLError => e
+        raise DB.statement_error(e, sql, binds, 0)
+      end
+    end
+
+    # A statement SQLite refused, reported with what it needs to be fixed: an unknown column or a
+    # syntax error as "SQLite3::SQLException: no such column: posts.nope:",
+    # the statement with its values and a caret under where SQLite stopped;
+    # a constraint as "SQLite3::ConstraintException: NOT NULL constraint
+    # failed: posts.created_at" (its class kept: NotNullViolation, ...). The
+    # statement is in the log and the events, as one that ran. (A busy
+    # database is left as it is: the caller parks and runs it again.)
+    #: (ActiveRecord::StatementInvalid, String, Array[untyped], Integer) -> ActiveRecord::StatementInvalid
+    def self.statement_error(e, sql, binds, t0)
+      return e if DB.kind > 0 || e.message.start_with?("SQLite3::")
+      prim = e.code & 0xff
+      return e if prim == 5 || prim == 6
+      msg = e.message
+      if prim == 1
+        msg = "SQLite3::SQLException: " + msg + ":\n" + RequestLog.inline_sql(sql, binds)
+        off = e.sql_offset
+        if off >= 0 && off <= sql.bytesize
+          col = RequestLog.inline_sql(sql.byteslice(0, off).to_s, binds).length
+          msg += "\n" + " " * col + "^"
+        end
+      elsif prim == 19
+        msg = "SQLite3::ConstraintException: " + msg
+      else
+        msg = "SQLite3::Exception: " + msg
+      end
+      out = SQLite.error_for(e.code, msg)
+      out.sql_offset = e.sql_offset
+      RequestLog.sql(sql, binds, t0 > 0 ? t0 : Native.rusp_now_us) if $rusp_rl_sqlon
+      out
     end
 
     # ---- one read snapshot per request, or per event-loop pass ---------
@@ -522,11 +557,17 @@ module Rusp
             @@read_txn = true
             $rusp_read_open = true
           end
-          st = c.prepare(sql)
+          st = begin
+                 c.prepare(sql)
+               rescue SQLError => e
+                 raise DB.statement_error(e, sql, binds, t0)
+               end
           st.busy = true
           begin
             st.bind_all(binds) unless binds.empty?
             yield st
+          rescue SQLError => e
+            raise DB.statement_error(e, sql, binds, t0)
           ensure
             c.release(st)
           end
@@ -618,7 +659,11 @@ module Rusp
       @@queries += 1
       t0 = $rusp_sql_watched ? Native.rusp_now_us : 0
       DB.turn_note(sql) if DB.kind > 0
-      v = DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
+      v = begin
+            DB.kind > 0 ? DB.remote_value(sql, binds) : synchronize { conn.get_first_value(sql, binds) }
+          rescue SQLError => e
+            raise DB.statement_error(e, sql, binds, t0)
+          end
       if $rusp_sql_watched
         DB.sql_done(sql, t0)
         RequestLog.sql(sql, binds, t0) if $rusp_rl_sqlon
@@ -662,6 +707,28 @@ module Rusp
     # ROLLBACK; a lone write is its statement's own and not counted).
     def self.transaction_count
       @@txns
+    end
+
+    # The rows as Arrays of their values by position (columns that share a
+    # name stay apart): pluck's and grouped calculations' rows.
+    #: (String, Array[untyped]) -> Array[Array[untyped]]
+    def self.value_rows(sql, binds)
+      out = [[nil]]
+      out.clear
+      DB.query(sql, binds) do |st|
+        n = st.column_count
+        while st.step
+          row = [nil]
+          row.clear
+          i = 0
+          while i < n
+            row << st.value(i)
+            i += 1
+          end
+          out << row
+        end
+      end
+      out
     end
 
     # The database's version (SQLite), read now: it changes
@@ -709,7 +776,7 @@ module Rusp
 
     # Runs the block in a transaction: committed when it returns, rolled
     # back when it raises (the exception propagates, except
-    # Rusp::Rollback, which only rolls back). Nested calls use
+    # ActiveRecord::Rollback, which only rolls back). Nested calls use
     # savepoints, so an inner failure undoes only the inner block. (This
     # is the framework's own form; Record.transaction / Rusp.transaction
     # differ: a nested call joins the outer transaction
@@ -845,7 +912,9 @@ module Rusp
           @@batch_locked = DB.write_queue? && DB.park_turn(park)
           c.busy_wait_ms(park < 0 ? 0 : park)
           begin
+            t0 = $rusp_rl_sqlon ? Native.rusp_now_us : 0
             c.exec_cached("BEGIN IMMEDIATE")
+            DB.tx_seen("BEGIN IMMEDIATE", t0) if $rusp_rl_sqlon
           rescue BusyError => e
             SQLite.rusp_sq_wlock(lock, 0) if @@batch_locked
             @@batch_locked = false
@@ -901,7 +970,7 @@ module Rusp
       rescue StandardError => e
         Rusp.log_error(e, "group commit: the batch was rolled back")
         begin
-          c.exec("ROLLBACK") unless c.autocommit?
+          DB.tx_rollback(c)
         rescue StandardError
           nil
         end
@@ -928,7 +997,7 @@ module Rusp
         Rusp.log_error(e, "group commit failed: the connections it answered are closed")
         ok = false
         begin
-          c.exec("ROLLBACK") unless c.autocommit?
+          DB.tx_rollback(c)
         rescue StandardError
           nil
         end
@@ -965,7 +1034,9 @@ module Rusp
         if depth == 0 && park != -1
           c.busy_wait_ms(park < 0 ? 0 : park)
           begin
+            t0 = $rusp_rl_sqlon ? Native.rusp_now_us : 0
             c.exec_cached("BEGIN IMMEDIATE")
+            DB.tx_seen("BEGIN IMMEDIATE", t0) if $rusp_rl_sqlon
           rescue BusyError => e
             raise e if park < 0 # (the loop's last attempt)
             raise WriteBusy.new("the database is locked: park this request")
@@ -975,7 +1046,7 @@ module Rusp
         elsif depth == 0
           DB.exec_on(c, "BEGIN IMMEDIATE")
         else
-          DB.exec_on(c, "SAVEPOINT rusp_sp_" + depth.to_s)
+          DB.exec_on(c, "SAVEPOINT active_record_" + depth.to_s)
         end
         @@depth = depth + 1
         result = nil
@@ -999,7 +1070,7 @@ module Rusp
           @@wrote = true
           run_commit_callbacks if callbacks
         else
-          DB.exec_on(c, "RELEASE SAVEPOINT rusp_sp_" + depth.to_s)
+          DB.exec_on(c, "RELEASE SAVEPOINT active_record_" + depth.to_s)
         end
         result
     end
@@ -1007,14 +1078,14 @@ module Rusp
     def self.rollback_level(c, depth)
       if depth == 0
         if c
-          c.exec("ROLLBACK") unless c.autocommit?
+          DB.tx_rollback(c)
         else
           DB.remote_rollback
         end
         run_rollback_callbacks
       else
-        DB.exec_on(c, "ROLLBACK TO SAVEPOINT rusp_sp_" + depth.to_s)
-        DB.exec_on(c, "RELEASE SAVEPOINT rusp_sp_" + depth.to_s)
+        DB.exec_on(c, "ROLLBACK TO SAVEPOINT active_record_" + depth.to_s)
+        DB.exec_on(c, "RELEASE SAVEPOINT active_record_" + depth.to_s)
       end
     end
 
@@ -1109,7 +1180,7 @@ module Rusp
   end
 
   # The model-level transaction: a nested call joins the enclosing
-  # transaction (raising Rusp::Rollback in it is swallowed there and
+  # transaction (raising ActiveRecord::Rollback in it is swallowed there and
   # rolls nothing back), unless requires_new: true makes it a savepoint.
   def self.transaction(requires_new: false, joinable: true, isolation: nil, &block)
     DB.route_tx if $rusp_multi_db
@@ -1195,6 +1266,8 @@ module Rusp
       @insr_names = nil
       @insr_sql = ""
       @db_computed = false
+      @expr_defaults = [""] # columns whose default is an expression (CURRENT_TIMESTAMP, ...)
+      @expr_defaults.clear
       @upd_names = nil
       @upd_sql = ""
       @del_sql = ""
@@ -1221,7 +1294,10 @@ module Rusp
           @bool_at[s] = true
         end
         d = TableInfo.parse_default(r["dflt_value"])
-        @db_computed = true if d.nil? && !r["dflt_value"].nil? # (CURRENT_TIMESTAMP, an expression)
+        if d.nil? && !r["dflt_value"].nil? # (CURRENT_TIMESTAMP, an expression)
+          @db_computed = true
+          @expr_defaults << n
+        end
         d = Record.truthy?(d) if t == "BOOLEAN" && !d.nil?
         @defaults[s] = d
       end
@@ -1234,7 +1310,7 @@ module Rusp
       @@serials += 1
       @serial = @@serials
       q = DB.quote_name(table)
-      @find_sql = "SELECT * FROM " + q + " WHERE \"id\" = ? LIMIT 1"
+      @find_sql = "SELECT " + q + ".* FROM " + q + " WHERE " + q + ".\"id\" = ? LIMIT 1"
       @by_ids_sql = case DB.kind
                     when 1 then "SELECT " + q + ".* FROM " + q + " WHERE " + q + ".\"id\" IN (SELECT (jsonb_array_elements_text(?::jsonb))::bigint)"
                     when 2 then "SELECT " + q + ".* FROM JSON_TABLE(?, '$[*]' COLUMNS (value BIGINT PATH '$')) AS rusp_ids JOIN " + q + " ON " + q + ".\"id\" = rusp_ids.value"
@@ -1279,7 +1355,7 @@ module Rusp
     def delete_sql(qtable)
       d = @del_sql
       return d unless d.empty?
-      d = "DELETE FROM " + qtable + " WHERE id = ?"
+      d = "DELETE FROM " + qtable + " WHERE " + qtable + ".\"id\" = ?"
       @del_sql = d
       d
     end
@@ -1302,7 +1378,13 @@ module Rusp
     def insert_returning_sql(qtable, names)
       l = @insr_names
       return @insr_sql if !l.nil? && l == names
-      sql = names.empty? ? "INSERT INTO " + qtable + " DEFAULT VALUES RETURNING *" : insert_sql(qtable, names) + " RETURNING *"
+      # RETURNING the id and what the database fills in: the generated
+      # columns and those whose default is an expression the INSERT left out
+      ret = [DB.quote_name("id")]
+      @generated.each { |c| ret << DB.quote_name(c) }
+      @expr_defaults.each { |c| ret << DB.quote_name(c) unless names.include?(c) }
+      r = " RETURNING " + ret.join(", ")
+      sql = names.empty? ? "INSERT INTO " + qtable + " DEFAULT VALUES" + r : insert_sql(qtable, names) + r
       @insr_names = names
       @insr_sql = sql
       sql
@@ -1312,6 +1394,12 @@ module Rusp
     # column, a default that is an expression)?
     def db_computed?
       @db_computed
+    end
+
+    # Is the column's default an expression the database works out?
+    #: (String) -> bool
+    def expr_default?(c)
+      @expr_defaults.include?(c)
     end
 
     # "UPDATE ... SET a = ?, b = ?" for these columns (the last one kept).
@@ -1748,7 +1836,7 @@ module Rusp
     end
 
     # default_scope { where(deleted_at: nil) } (rusp build passes the
-    # block as rusp_fn:, a method of Rusp::Relation).
+    # block as rusp_fn:, a method of ActiveRecord::Relation).
     def self.default_scope(scope = nil, rusp_fn: nil, all_queries: nil, &blk)
       fn = rusp_fn.nil? ? scope : rusp_fn
       raise Error, "#{name}.default_scope needs `rusp build` (its block becomes a method)" unless fn.is_a?(FnRef)
@@ -1890,7 +1978,7 @@ module Rusp
     end
 
     # A fresh relation with the default scope applied (no scoping block).
-    #: (singleton(Rusp::Record)) -> Rusp::Relation
+    #: (singleton(Rusp::Record)) -> ActiveRecord::Relation
     def self.scoped_relation(klass)
       info = klass.table_info
       r = info.type_slot < 0 ? Relation.new(klass) : Record.base_relation(klass)
@@ -1929,9 +2017,9 @@ module Rusp
     def self.left_joins(*a, **kw);        all.left_joins(*a, **kw); end
     def self.left_outer_joins(*a, **kw);  all.left_joins(*a, **kw); end
     def self.includes(*a, **kw);          all.includes(*a, **kw); end
-    def self.preload(*a, **kw);           all.includes(*a, **kw); end
-    def self.eager_load(*a, **kw);        all.includes(*a, **kw); end
-    def self.references(*_a);             all; end
+    def self.preload(*a, **kw);           all.preload(*a, **kw); end
+    def self.eager_load(*a, **kw);        all.eager_load(*a, **kw); end
+    def self.references(*a);              all.references(*a); end
     def self.group(*cols);                all.group(*cols); end
     def self.regroup(*cols);              all.group(*cols); end
     def self.having(cond, *b);            all.having(cond, *b); end
@@ -2177,7 +2265,7 @@ module Rusp
 
     # Relation.new, plus the type condition of an STI subclass
     # (Car.all: WHERE type IN ('Car', 'SportsCar')).
-    #: (singleton(Rusp::Record)) -> Rusp::Relation
+    #: (singleton(Rusp::Record)) -> ActiveRecord::Relation
     def self.base_relation(klass)
       r = Relation.new(klass)
       return r if klass.table_info.type_slot < 0 || klass.base_class.name.to_s == klass.name.to_s
@@ -2361,7 +2449,8 @@ module Rusp
 
     #: (untyped, untyped, Hash[String, Integer], untyped) -> Integer
     def self.apply_counters(klass, id, counters, touch)
-      sets = counters.map { |k, v| DB.quote_name(k) + " = COALESCE(" + DB.quote_name(k) + ", 0) + " + v.to_s }
+      qt = klass.quoted_table
+      sets = counters.map { |k, v| DB.quote_name(k) + " = COALESCE(" + qt + "." + DB.quote_name(k) + ", 0) " + (v < 0 ? "- " + (-v).to_s : "+ " + v.to_s) }
       binds = []
       if touch
         cols = touch == true ? [""].first(0) : Record.names_of(touch)
@@ -2372,7 +2461,8 @@ module Rusp
         end
       end
       ids = id.is_a?(Array) ? id : [id]
-      DB.execute("UPDATE " + klass.quoted_table + " SET " + sets.join(", ") + " WHERE id IN (" + ids.map { "?" }.join(", ") + ")", binds + ids)
+      cond = ids.size == 1 ? " = ?" : " IN (" + ids.map { "?" }.join(", ") + ")"
+      DB.execute("UPDATE " + qt + " SET " + sets.join(", ") + " WHERE " + qt + ".\"id\"" + cond, binds + ids)
       DB.changes
     end
 
@@ -2407,7 +2497,7 @@ module Rusp
       Record.bulk_insert(self, rows, "skip", returning, unique_by, record_timestamps, nil)
     end
 
-    # Raises Rusp::RecordNotUnique on a duplicate instead of skipping it.
+    # Raises ActiveRecord::RecordNotUnique on a duplicate instead of skipping it.
     def self.insert_all!(rows, returning: nil, record_timestamps: true)
       Record.bulk_insert(self, rows, "raise", returning, nil, record_timestamps, nil)
     end
@@ -2466,11 +2556,11 @@ module Rusp
         ts.each { binds << stamp }
         groups << "(" + all_cols.map { "?" }.join(", ") + ")"
       end
-      sql = +"INSERT INTO " + klass.quoted_table + " (" + all_cols.map { |c| DB.quote_name(c) }.join(", ") + ") VALUES " + groups.join(", ")
+      sql = +"INSERT INTO " + klass.quoted_table + " (" + all_cols.map { |c| DB.quote_name(c) }.join(",") + ") VALUES " + groups.join(", ")
       target = unique_by.nil? ? [""].first(0) : Record.names_of(unique_by)
       case mode
       when "skip"
-        sql << " ON CONFLICT DO NOTHING"
+        sql << " ON CONFLICT  DO NOTHING"
       when "update"
         target = ["id"] if target.empty?
         upd = update_only.nil? ? cols.reject { |c| target.include?(c) || c == "created_at" } : Record.names_of(update_only)
@@ -2486,7 +2576,7 @@ module Rusp
 
     # ---- scoping (used by generated scope methods) -------------------------------
 
-    #: (singleton(Rusp::Record)) -> Rusp::Relation?
+    #: (singleton(Rusp::Record)) -> ActiveRecord::Relation?
     def self.current_scope(klass)
       return nil if SCOPE_STACK.empty?
       i = SCOPE_STACK.size - 1
@@ -2498,7 +2588,7 @@ module Rusp
       nil
     end
 
-    #: (Rusp::Relation) -> void
+    #: (ActiveRecord::Relation) -> void
     def self.push_scope(rel)
       SCOPE_STACK << rel
       nil
@@ -2714,7 +2804,7 @@ module Rusp
     # A model's own writer (`password=`, a virtual attribute, an association
     # writer, nested attributes) wins (rusp build generates
     # rusp_assign_virtual with a `case` over them); a key that is neither
-    # raises Rusp::UnknownAttributeError.
+    # raises ActiveModel::UnknownAttributeError.
     def assign_attributes(attrs)
       return self if attrs.nil?
       if attrs.is_a?(Params) && !attrs.permitted?
@@ -2904,6 +2994,8 @@ module Rusp
       e.each { |k, v| h[k] = v } if e
       m = @rusp_more
       m.typed_names.each { |k| h[k] = m.typed_get(k) if h.key?(k) } unless m.nil?
+      # (a record of select(:title) still has its id, nil)
+      h["id"] = nil if !h.key?("id") && info.slot("id") >= 0
       h
     end
 
@@ -3329,7 +3421,7 @@ module Rusp
           # one statement: its own transaction (see Record.lone_writes?)
           ok = create_or_update(creating)
         else
-          DB.transaction do
+          Rusp.transaction do
             ok = create_or_update(creating)
             raise Rollback unless ok
           end
@@ -3400,7 +3492,7 @@ module Rusp
         o = @original
         o.delete(k) if o
       end
-      DB.execute("UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE id = ?", vals + [id])
+      DB.execute("UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE " + self.class.quoted_table + ".\"id\" = ?", vals + [id])
       true
     end
 
@@ -3465,10 +3557,12 @@ module Rusp
         ch = @changed
         ch.delete(c) if ch
       end
-      DB.execute("UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE id = ?",
-                 names.map { now } + [id])
-      touch_parents
-      run_callbacks("after_touch", "touch")
+      Rusp.transaction do
+        DB.execute("UPDATE " + self.class.quoted_table + " SET " + names.map { |c| DB.quote_name(c) + " = ?" }.join(", ") + " WHERE " + self.class.quoted_table + ".\"id\" = ?",
+                   names.map { now } + [id])
+        touch_parents
+        run_callbacks("after_touch", "touch")
+      end
       true
     end
 
@@ -3479,7 +3573,7 @@ module Rusp
         if rusp_lone_write? && Record.lone_destroys?(self.class)
           ok = destroy_row
         else
-          DB.transaction do
+          Rusp.transaction do
             ok = destroy_row
             raise Rollback unless ok
           end
@@ -3503,7 +3597,7 @@ module Rusp
     # DELETE without callbacks or dependents.
     def delete
       raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
-      DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ?", [id]) if persisted?
+      DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE " + self.class.quoted_table + ".\"id\" = ?", [id]) if persisted?
       @destroyed = true
       rusp_set_flag(F_FROZEN, true)
       self
@@ -3713,8 +3807,30 @@ module Rusp
       h
     end
 
+    # #<Post id: 1, title: "Hello", created_at: "2026-12-29 22:41:32.368044000 +0000">,
+    # each attribute as the console shows it: a time to the nanosecond
+    # with its zone, a String past 50 characters cut with "...".
     def inspect
-      "#<#{self.class.name} " + attributes.map { |k, v| "#{k}: #{v.inspect}" }.join(", ") + ">"
+      info = @info
+      parts = attributes.map do |k, v|
+        sl = info.slot(k)
+        if !v.nil? && sl >= 0 && info.time_at?(sl)
+          k + ": " + Record.inspect_time(read_slot(sl))
+        elsif v.is_a?(String) && v.length > 50
+          k + ": " + (v[0, 50].to_s + "...").inspect
+        else
+          k + ": " + v.inspect
+        end
+      end
+      "#<#{self.class.name} " + parts.join(", ") + ">"
+    end
+
+    # A stored time as inspect shows it: "2026-12-29 22:41:32.368044000 +0000".
+    def self.inspect_time(raw)
+      s = raw.to_s
+      return s.inspect unless Record.db_time?(s) # (db_time?: digits after the ".", nothing else)
+      frac = s.bytesize > 20 ? s.byteslice(20, 9).to_s : ""
+      "\"" + s.byteslice(0, 10).to_s + " " + s.byteslice(11, 8).to_s + "." + frac + "000000000".byteslice(0, 9 - frac.bytesize).to_s + " +0000\""
     end
 
     # ---- internals ---------------------------------------------------------------
@@ -3835,10 +3951,12 @@ module Rusp
       end
       write_attribute("lock_version", 0) if info.lock && read_attribute("lock_version").nil?
       gen = info.generated
-      names = info.columns.select { |c| c != "id" && attribute_changed?(c) && !gen.include?(c) }
+      # every column (each holds its value or its default): one statement
+      # per model, whatever was set; one whose default is an expression only when assigned
+      names = info.columns.select { |c| c != "id" && !gen.include?(c) && (attribute_changed?(c) || !info.expr_default?(c)) }
       names << "id" if attribute_changed?("id") && !read_attribute("id").nil?
-      # One statement: the row comes back from the INSERT (RETURNING *) with
-      # what the database filled in -- the id, defaults, generated columns.
+      # One statement: the row comes back from the INSERT (RETURNING) with
+      # what the database filled in -- the id, expression defaults, generated columns.
       # MySQL has no RETURNING: the id is last_insert_id, and the row is read
       # back only when the database computes values the record lacks.
       found = false
@@ -3919,7 +4037,7 @@ module Rusp
         # Optimistic locking: the row must still have the version this
         # record was read with (or the one assigned, as a form sends it).
         expected = read_attribute("lock_version").to_i
-        sql += ", \"lock_version\" = ? WHERE id = ? AND \"lock_version\" = ?"
+        sql += ", \"lock_version\" = ? WHERE " + self.class.quoted_table + ".\"id\" = ? AND \"lock_version\" = ?"
         DB.execute(sql, vals + [expected + 1, id, expected])
         raise StaleObjectError.new("Attempted to update a stale object: #{self.class.name}.", self, "update") if DB.changes == 0
         unless attribute_changed?("lock_version")
@@ -3929,14 +4047,14 @@ module Rusp
         set_loaded_value("lock_version", expected + 1)
       else
         vals << id
-        DB.write(sql + " WHERE id = ?", vals)
+        DB.write(sql + " WHERE " + self.class.quoted_table + ".\"id\" = ?", vals)
       end
       gen.each { |g| reload_generated(g) } unless gen.empty?
     end
 
     # A stored generated column after an update.
     def reload_generated(col)
-      set_loaded_value(col, DB.value("SELECT " + DB.quote_name(col) + " FROM " + self.class.quoted_table + " WHERE id = ?", [id]))
+      set_loaded_value(col, DB.value("SELECT " + DB.quote_name(col) + " FROM " + self.class.quoted_table + " WHERE " + self.class.quoted_table + ".\"id\" = ?", [id]))
     end
 
     def destroy_row
@@ -3946,7 +4064,7 @@ module Rusp
         else
           info = @info
           if info.lock
-            DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE id = ? AND \"lock_version\" = ?", [id, read_attribute("lock_version").to_i])
+            DB.execute("DELETE FROM " + self.class.quoted_table + " WHERE " + self.class.quoted_table + ".\"id\" = ? AND \"lock_version\" = ?", [id, read_attribute("lock_version").to_i])
             raise StaleObjectError.new("Attempted to destroy a stale object: #{self.class.name}.", self, "destroy") if DB.changes == 0
           else
             DB.write(info.delete_sql(self.class.quoted_table), [id])

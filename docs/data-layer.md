@@ -338,13 +338,22 @@ this.
 
 ## Eager loading
 
-`includes` (`preload` and `eager_load` are aliases) loads a plain
-`belongs_to` (not polymorphic, no scope, no default scope or STI) in the
-records' own query by `LEFT OUTER JOIN`, when every condition and ordering
-of the relation names its columns with their table (the hash forms do); a
-string fragment, `select`, `group`, `joins` or `from` keeps a separate
-query. Every other association costs one query whatever the number of
-records. `Rusp::DB.query_count` counts statements, for tests that guard
+`includes` loads a plain `belongs_to` (not polymorphic, no scope, no
+default scope or STI) in the records' own query by `LEFT OUTER JOIN`, when
+every condition and ordering of the relation names its columns with their
+table (the hash forms do); a string fragment, `select`, `group`, `joins` or
+`from` keeps a separate query. Every other association costs one query
+whatever the number of records. When a `where` (`where(authors: { name:
+"Ann" })`) or `references(:authors)` names an included table, that
+association comes in the records' own query instead, as in Rails.
+
+`preload` always loads with separate queries, one per association and
+level. `eager_load` always loads in the records' own query, one LEFT OUTER
+JOIN per association (`belongs_to`, `has_one`, `has_many`), its columns
+named `t0_r0`, `t1_r0`... as Rails names them; a has_many's rows fold into
+one record each, and with `limit`/`offset` the records' ids are read first
+so the limit counts records, not joined rows. A polymorphic, `through:`
+or habtm association is preloaded. `Rusp::DB.query_count` counts statements, for tests that guard
 against N+1.
 
 ## Query additions
@@ -638,7 +647,7 @@ Rusp also has a block form, compiled the same way:
 Rusp.migration 20261222120000, "create books" do      # reversible: db:rollback undoes it
   create_table :books do |t|
     t.string :title, null: false
-    t.references :author                       # author_id, NOT NULL, FK ON DELETE CASCADE, indexed
+    t.references :author, null: false, foreign_key: true   # author_id NOT NULL REFERENCES authors, indexed
     t.timestamps
   end
 end
@@ -673,6 +682,38 @@ without `Rusp.seed` is the body of one).
 The Rails Guides apply, with these differences (and the limits below).
 `test/active_record_parity_test.rb` checks the API against `examples/parity`.
 
+* A relation answers the Array methods Rails delegates to its records
+  (`posts[0]`, `posts[-1]`, `posts[1..2]`, `slice`, `join`, `+`, `-`,
+  `&`, `|`, `intersect?`, `sample`, `shuffle`, `reverse`, `rotate`,
+  `compact`, `index`, `rindex`, `split`, `in_groups`, `in_groups_of`,
+  `to_sentence`, `to_fs`/`to_formatted_s`, `as_json`, `to_xml`) and
+  Enumerable's with a block (`map`, `select`, `reject`, `find`,
+  `each_with_index`, `each_slice`, `group_by`, `index_by`, `sum`,
+  `sort_by`, `min_by`, `partition`, ...): the first loads the records with
+  one query, the rest reuse them. Without a block `count`, `sum(:col)`,
+  `first(n)`, `select(:col)` and `find(id)` stay SQL, and `include?` on a
+  relation not loaded is one `EXISTS` query. `to_xml` writes what the
+  `activemodel-serializers-xml` gem does (an empty relation's root is the
+  model's plural); there is no `encode_with` (no YAML of records). A
+  column name on a relation (`Post.all.title`) is Rails 8.1's NoMethodError,
+  word for word: `undefined method 'title' for an instance of
+  ActiveRecord::Relation`.
+  The Array methods (`[]`, `join`, `+`, `index`, ...; not Enumerable's)
+  are compiled only into an app whose code calls one on a relation: on a
+  query chain (`Post.where(...).order(:id)[0]`), a scope or a has_many
+  (`post.comments.join(", ")`), or a variable or `@ivar` assigned one
+  (`@posts = Post.published`, then `@posts[0]` in a view). Their names are
+  on every Array and String, and the relation having them too costs every
+  other app's binary (the CRUD benchmark's by 82 KB). A relation that
+  reaches such a call another way (a method's parameter) needs
+  `RUSP_RELATION_RECORDS=1` at build time, or a `.to_a` first; `rusp
+  console` always has them.
+  `inspect` is Rails' (`#<ActiveRecord::Relation [#<Post id: 1, ...>,
+  ...]>`, an association's `ActiveRecord::Associations::CollectionProxy`):
+  ten records at most, then `...`; a relation not loaded reads them with
+  one `LIMIT 11` query and stays not
+  loaded. A `where` on an association also shows as a CollectionProxy
+  (Rails: `ActiveRecord::AssociationRelation`).
 * `insert_all`/`upsert_all` return an `ActiveRecord::Result`; `on_duplicate:` with raw SQL is not supported.
 * Enum `changes` report the stored values, not the labels.
 * `serialize` coders: JSON only (no YAML in the binary).
@@ -698,6 +739,72 @@ The Rails Guides apply, with these differences (and the limits below).
   `tables`, `table_exists?`, `transaction`.
 * The core extensions (`blank?`, `present?`, `presence`, `squish`,
   `5.minutes`) are loaded only when app code uses them.
+
+## Side by side with Rails 8.1
+
+`examples/rails_parity` runs one script of everyday ActiveRecord usage
+(`app/models/parity_script.rb`, 140 cases) unchanged in a real Rails 8.1.4
+app and in Rusp, with the same models (Author, Post, Comment: has_many,
+belongs_to, `dependent: :destroy`, a scope with an argument, a class
+method), migrations and seeds. `test/rails_parity_test.rb` runs it
+compiled and under `rusp db:seed` and compares each case's result (its
+`inspect`, or the error's class and message) and its SQL statements with
+Rails' output (`test/fixtures/rails_parity/rails.txt`; `regen.sh` there
+writes it again from a scratch Rails app). Both apps collect the SQL with
+the same `ActiveSupport::Notifications.subscribe("sql.active_record")`
+(`app/models/parity_sql.rb`).
+
+| Area | Cases | Same as Rails 8.1 | Differs |
+|---|---|---|---|
+| Finders: `find`, `find([ids])`, `find_by`, `find_by!`, `where` with a hash, array (one value, with `nil`), range (closed, exclusive, endless), nil, `not` (one and two keys), `or`, a string; `first`/`last`/`take` with and without n, `find_each`, `find_or_create_by` | 28 | 28 | |
+| Chaining: `order`, `limit`/`offset`, `select`, `pluck`, `pick`, `ids`, `distinct`, `group`/`having` counts, `joins`, `includes` (with and without `references`), `preload`, `eager_load`, `left_joins`, `merge`, `none`, `unscope`, `reorder`, `rewhere` | 22 | 22 | |
+| Scopes and class methods on a relation (`Post.where(...).published`, `Post.all.popular(12)`, `Post.where(...).titles`) | 4 | 4 | |
+| Calculations: `count`, `count(:col)`, `count` with `limit`, `sum`, `average` (grouped too), `minimum`, `maximum`, `exists?`, `any?`, `many?`, `empty?`, `size` (loaded and not), `length`, grouped `sum` | 18 | 18 | |
+| Enumerable on a relation: `each`, `map`, `select` with a block, `[0]`, `[1..2]`, `to_a`, `group_by`, `index_by`, `sum` with a block | 9 | 9 | |
+| `inspect` of a record, a relation, `none`, an association | 4 | 4 | |
+| Writes: `save`/`save!`, `errors`, `create`/`create!`, `update`/`update!`, `update_all`, `delete_all`, `destroy`, `destroy_all`, `touch`, `increment!`, `reload`, a new record's `attributes` | 17 | 17 | |
+| Associations: `create`, `build`, `<<`, `count`, the loaded association, `belongs_to`, `dependent: :destroy` | 7 | 7 | |
+| Errors: a column on a relation, a missing method, an unknown attribute, an unknown column (SQLite's message, the SQL and a caret), `find(nil)` | 5 | 5 | |
+| Transactions: nested (joined), `requires_new:` (a savepoint), an exception that rolls back | 3 | 3 | |
+| Schema defaults: a foreign key restricts deleting a parent, timestamps are `NOT NULL` | 2 | 2 | |
+| `ActiveSupport::Notifications.instrument` / `subscribe` in the app's code | 1 | 1 | |
+| Times: the class, zone, `inspect`, `to_s`, `iso8601`, `as_json`, parts, `strftime`, arithmetic, comparisons, `in_time_zone`, `Time.zone` | 20 | 0 | a datetime reads as a String (below) |
+| **All** | **140** | **120** | **20** |
+
+Found by this comparison and fixed: `Post.preload(:author)` raised
+ArgumentError; a loaded `post.comments` ran a COUNT for `size` (each call
+built a new relation); every `update` loaded its `belongs_to` parent to
+check it exists (Rails 7.1+ checks only when the key is nil or changed);
+error and relation classes were Rusp's names (`Rusp::RecordNotFound`,
+`Rusp::Relation` in a NoMethodError), not Rails'; `find_by!` did not say
+what it looked for; `select(:title)` records had no `"id" => nil`;
+`inspect` showed times to the second and did not cut long strings;
+`preload` and `eager_load` were `includes` (now: separate queries, and
+one LEFT OUTER JOIN query with Rails' `t0_r0` column names, has_many
+included); `average` was a Float; an unknown column's error had SQLite's
+message alone and was not in the `sql.active_record` events; the
+migration DSL's defaults were Rusp's (`t.references` NOT NULL with a
+cascading foreign key, nullable timestamps, foreign keys in
+`create_join_table`).
+
+What still differs, and why:
+
+* **Times are Strings.** `post.created_at` is `"2026-12-29 22:41:32"` (a
+  String, to the second; the column keeps microseconds and `inspect`
+  and comparisons in SQL use them), where Rails gives an
+  `ActiveSupport::TimeWithZone`; `Time.zone` is not there yet.
+* **`includes` of a plain `belongs_to`** comes in the records' own query
+  (a LEFT OUTER JOIN) when nothing in the relation reads differently with
+  the table joined; Rails runs a second query. The records are the same,
+  in one statement. `preload` always runs separate queries, as in Rails.
+* **Transactions.** A save or destroy that writes one row and nothing
+  else (no callbacks, counter caches, touches or dependents) runs
+  without BEGIN/COMMIT: SQLite commits the statement on its own, and the
+  write lock is held for that statement alone. The test counts
+  transaction statements apart.
+* **The SQL text** of the same queries is Rails' for the cases above,
+  with values written in on SQLite as its Rails driver logs them; a
+  server database's statements keep their binds.
 
 ## Limits of the data layer
 
@@ -776,13 +883,13 @@ Works differently:
   class form are both compiled into the binary; there is no `db/migrate`
   directory read at run time. `db:schema:load` loads the `db/schema.rb` of
   the build.
-* **`t.references`** defaults to `null: false` with a cascading foreign
-  key, and `t.timestamps` to nullable columns (Rusp's defaults).
 * **Encryption and token formats** are Rusp's own (AES-256-GCM,
   HMAC-SHA256 keyed by SECRET_KEY_BASE): values encrypted in another
   format cannot be read, and other software cannot read Rusp's.
-* **`includes`** always preloads with separate queries (`eager_load`
-  with conditions on the included table needs `joins` for the conditions);
+* **`includes`** preloads with separate queries (a plain `belongs_to` may
+  come in the records' own query), or joins the included
+  table when a `where` or `references` names it (`eager_load` always
+  joins; a polymorphic, `through:` or habtm association is preloaded);
   `joins` does not alias tables (joining a table twice needs a string join).
 * **A scope body that returns `nil`** returns `nil` (not `all`).
 
