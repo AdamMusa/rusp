@@ -438,7 +438,7 @@ class RecordFeatureTest < Minitest::Test
   def test_queries_and_calculations
     r = check("queries")
     assert_equal 600, r["sum"]
-    assert_in_delta 20.0, r["average"]
+    assert_equal "20.0", r["average"], "a BigDecimal in JSON: its digits as a String, as Rails writes it"
     assert_equal 100, r["minimum"]
     assert_equal 300, r["maximum"]
     assert_equal 3, r["count_col"]

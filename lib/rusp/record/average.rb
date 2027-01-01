@@ -11,3 +11,16 @@ module Rusp
     end
   end
 end
+
+# In JSON a BigDecimal is its digits as a String, as Rails writes it
+# ({"average":"9.25"}; null when it is not finite): a Float would lose
+# the precision.
+class BigDecimal
+  def as_json(*_o)
+    finite? ? to_s("F") : nil
+  end
+
+  def to_json(*_o)
+    finite? ? "\"" + to_s("F") + "\"" : "null"
+  end
+end
