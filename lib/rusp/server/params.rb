@@ -48,11 +48,11 @@ module Rusp
       static _Thread_local pa_buf pa_out, pa_path, pa_keys;
       static _Thread_local pa_mem *pa_mems;
       static _Thread_local size_t pa_nmem, pa_memcap;
-      static _Thread_local long pa_status;
+      static _Thread_local intptr_t pa_status;
 
       typedef struct {
-        const unsigned char *s; long n;
-        long entries, max_entries, max_obj, keys_left;
+        const unsigned char *s; intptr_t n;
+        intptr_t entries, max_entries, max_obj, keys_left;
       } pa_st;
 
       static int pa_room(pa_buf *b, size_t more) {
@@ -79,10 +79,10 @@ module Rusp
 
       /* A new entry with the current key path: answers the offset of its
          header (the value is appended after it), or -1. */
-      static long pa_entry(pa_st *st, int type) {
+      static intptr_t pa_entry(pa_st *st, int type) {
         if (++st->entries > st->max_entries) return -1;
         if (!pa_room(&pa_out, PA_HDR + pa_path.len)) return -1;
-        long at = (long)pa_out.len;
+        intptr_t at = (intptr_t)pa_out.len;
         char *h = pa_out.p + at;
         pa_put32(h, (uint32_t)pa_path.len);
         pa_put32(h + 4, 0);
@@ -91,7 +91,7 @@ module Rusp
         pa_out.len += PA_HDR + pa_path.len;
         return at;
       }
-      static int pa_value_bytes(long at, const char *v, size_t n) {
+      static int pa_value_bytes(intptr_t at, const char *v, size_t n) {
         if (!pa_room(&pa_out, n)) return 0;
         memcpy(pa_out.p + pa_out.len, v, n);
         pa_out.len += n;
@@ -101,15 +101,15 @@ module Rusp
 
       /* ---- JSON, as JSON::Parser reads it (comments included) ---------- */
 
-      static long pa_ws(pa_st *st, long i) {
-        const unsigned char *s = st->s; long n = st->n;
+      static intptr_t pa_ws(pa_st *st, intptr_t i) {
+        const unsigned char *s = st->s; intptr_t n = st->n;
         while (i < n) {
           unsigned char c = s[i];
           if (c == 32 || c == 10 || c == 13 || c == 9) { i++; continue; }
           if (c != '/') break;
           if (i + 1 >= n) return -1;
           if (s[i + 1] == '*') {
-            long k = i + 2;
+            intptr_t k = i + 2;
             for (;;) {
               if (k + 1 >= n) return -1; /* unterminated comment */
               if (s[k] == '*' && s[k + 1] == '/') break;
@@ -117,7 +117,7 @@ module Rusp
             }
             i = k + 2;
           } else if (s[i + 1] == '/') {
-            long k = i + 2;
+            intptr_t k = i + 2;
             while (k < n && s[k] != 10) k++;
             i = k;
           } else {
@@ -127,9 +127,9 @@ module Rusp
         return i;
       }
 
-      static int pa_hex4(pa_st *st, long i, long *v) {
+      static int pa_hex4(pa_st *st, intptr_t i, intptr_t *v) {
         if (i < 0 || i + 4 > st->n) return 0;
-        long x = 0;
+        intptr_t x = 0;
         for (int k = 0; k < 4; k++) {
           unsigned char c = st->s[i + k];
           int d = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 87 : c >= 'A' && c <= 'F' ? c - 55 : -1;
@@ -148,9 +148,9 @@ module Rusp
          decode to UTF-8 as well: Params keeps an array as what
          JSON.generate writes for it, and JSON.generate refuses anything
          else. Answers the index past its closing quote, or -1. */
-      static long pa_string(pa_st *st, long i, pa_buf *out) {
-        const unsigned char *s = st->s; long n = st->n;
-        long j = i + 1;
+      static intptr_t pa_string(pa_st *st, intptr_t i, pa_buf *out) {
+        const unsigned char *s = st->s; intptr_t n = st->n;
+        intptr_t j = i + 1;
         while (j < n) { /* the end: a decoded string is never longer than its literal */
           unsigned char c = s[j];
           if (c == '"') break;
@@ -161,7 +161,7 @@ module Rusp
         if (out && !pa_room(out, (size_t)(j - i - 1))) return -1;
         char *o = out ? out->p + out->len : NULL;
         size_t w = 0;
-        long k = i + 1, run = k;
+        intptr_t k = i + 1, run = k;
         while (k < j) {
           unsigned char c = s[k];
           if (c != '\\') { if (o) o[w] = (char)c; w++; k++; continue; }
@@ -179,7 +179,7 @@ module Rusp
             case 'b': r = 8; break;
             case 'f': r = 12; break;
             case 'u': {
-              long cp, lo;
+              intptr_t cp, lo;
               if (!pa_hex4(st, k + 2, &cp)) return -1;
               k += 6;
               if (cp >= 0xD800 && cp <= 0xDBFF) {
@@ -216,27 +216,27 @@ module Rusp
 
       /* -?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)? at i: the index past it, -1;
          *flt says whether it has a fraction or an exponent. */
-      static long pa_number(pa_st *st, long i, int *flt) {
-        const unsigned char *s = st->s; long n = st->n;
-        long start = i;
+      static intptr_t pa_number(pa_st *st, intptr_t i, int *flt) {
+        const unsigned char *s = st->s; intptr_t n = st->n;
+        intptr_t start = i;
         if (i < n && s[i] == '-') i++;
-        long ds = i;
+        intptr_t ds = i;
         while (i < n && s[i] >= '0' && s[i] <= '9') i++;
-        long nd = i - ds;
+        intptr_t nd = i - ds;
         if (nd == 0 || (nd > 1 && s[ds] == '0') || nd > PA_MAX_NUMBER) return -1;
         *flt = 0;
         if (i < n && (s[i] == '.' || s[i] == 'e' || s[i] == 'E')) {
           *flt = 1;
           if (s[i] == '.') {
             i++;
-            long fs = i;
+            intptr_t fs = i;
             while (i < n && s[i] >= '0' && s[i] <= '9') i++;
             if (i == fs) return -1;
           }
           if (i < n && (s[i] == 'e' || s[i] == 'E')) {
             i++;
             if (i < n && (s[i] == '+' || s[i] == '-')) i++;
-            long es = i;
+            intptr_t es = i;
             while (i < n && s[i] >= '0' && s[i] <= '9') i++;
             if (i == es) return -1;
           }
@@ -245,15 +245,15 @@ module Rusp
         return i;
       }
 
-      static int pa_word(pa_st *st, long i, const char *w, long k) {
+      static int pa_word(pa_st *st, intptr_t i, const char *w, intptr_t k) {
         return i + k <= st->n && memcmp(st->s + i, w, (size_t)k) == 0;
       }
 
-      static long pa_object(pa_st *st, long i, long depth, int emit);
-      static long pa_array(pa_st *st, long i, long depth);
+      static intptr_t pa_object(pa_st *st, intptr_t i, intptr_t depth, int emit);
+      static intptr_t pa_array(pa_st *st, intptr_t i, intptr_t depth);
 
       /* Any value at i, checked and skipped (inside arrays). */
-      static long pa_skip(pa_st *st, long i, long depth) {
+      static intptr_t pa_skip(pa_st *st, intptr_t i, intptr_t depth) {
         if (i >= st->n) return -1;
         unsigned char c = st->s[i];
         int flt;
@@ -261,7 +261,7 @@ module Rusp
         if (c == '{') return pa_object(st, i, depth + 1, 0);
         if (c == '[') return pa_array(st, i, depth + 1);
         if (c == '-' || (c >= '0' && c <= '9')) {
-          long e = pa_number(st, i, &flt);
+          intptr_t e = pa_number(st, i, &flt);
           if (e < 0 || !flt) return e;
           /* JSON.generate refuses a Float that is not finite (1e999), so an
              array holding one is left to Ruby, which refuses it too */
@@ -276,7 +276,7 @@ module Rusp
         return -1;
       }
 
-      static long pa_array(pa_st *st, long i, long depth) {
+      static intptr_t pa_array(pa_st *st, intptr_t i, intptr_t depth) {
         if (depth > PA_MAX_NESTING) return -1;
         i = pa_ws(st, i + 1);
         if (i < 0) return -1;
@@ -304,10 +304,10 @@ module Rusp
 
       /* A member value of an object being flattened (the key path is set):
          an entry, or the members of a nested object under the path. */
-      static long pa_member(pa_st *st, long i, long depth) {
+      static intptr_t pa_member(pa_st *st, intptr_t i, intptr_t depth) {
         const unsigned char *s = st->s;
         unsigned char c = s[i];
-        long at, e;
+        intptr_t at, e;
         int flt;
         if (c == '"') {
           if ((at = pa_entry(st, PA_STR)) < 0) return -1;
@@ -352,13 +352,13 @@ module Rusp
 
       /* The object at i: checked (emit 0), or flattened into entries under
          the current key path as Params.flatten_json does ("a[b][c]"). */
-      static long pa_object(pa_st *st, long i, long depth, int emit) {
+      static intptr_t pa_object(pa_st *st, intptr_t i, intptr_t depth, int emit) {
         if (depth > PA_MAX_NESTING) return -1;
-        const unsigned char *s = st->s; long n = st->n;
+        const unsigned char *s = st->s; intptr_t n = st->n;
         i = pa_ws(st, i + 1);
         if (i < 0) return -1;
         if (i < n && s[i] == '}') return i + 1;
-        long members = 0;
+        intptr_t members = 0;
         size_t mem0 = pa_nmem, keys0 = pa_keys.len, path0 = pa_path.len;
         for (;;) {
           if (i >= n || s[i] != '"') return -1;
@@ -366,7 +366,7 @@ module Rusp
             if (++members > st->max_obj) return -1;
             if (--st->keys_left == 0) return -1;
           }
-          long e;
+          intptr_t e;
           if (emit) {
             /* the path: "key" at the top (an empty path), else "path[key]" */
             int top = path0 == 0;
@@ -435,10 +435,10 @@ module Rusp
         return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 87 : c >= 'A' && c <= 'F' ? c - 55 : -1;
       }
       /* Params.unescape of s[0, n), onto the end of out. */
-      static int pa_unescape(const unsigned char *s, long n, pa_buf *out) {
+      static int pa_unescape(const unsigned char *s, intptr_t n, pa_buf *out) {
         if (!pa_room(out, (size_t)n)) return 0;
         char *o = out->p + out->len;
-        long i = 0; size_t w = 0;
+        intptr_t i = 0; size_t w = 0;
         while (i < n) {
           unsigned char c = s[i];
           if (c == '+') { o[w++] = ' '; i++; }
@@ -471,18 +471,18 @@ module Rusp
         }
         return 1;
       }
-      static int pa_form(pa_st *st, const unsigned char *q, long n) {
-        long i = 0;
+      static int pa_form(pa_st *st, const unsigned char *q, intptr_t n) {
+        intptr_t i = 0;
         while (i < n) {
           const unsigned char *amp = memchr(q + i, '&', (size_t)(n - i));
-          long j = amp ? (long)(amp - q) : n;
+          intptr_t j = amp ? (intptr_t)(amp - q) : n;
           if (j > i) {
             const unsigned char *eq = memchr(q + i, '=', (size_t)(j - i));
-            long ke = eq ? (long)(eq - q) : j;
+            intptr_t ke = eq ? (intptr_t)(eq - q) : j;
             pa_path.len = 0;
             if (!pa_unescape(q + i, ke - i, &pa_path)) return 0;
             if (!pa_utf8((const unsigned char *)pa_path.p, pa_path.len)) return 0; /* (Ruby answers 400) */
-            long at = pa_entry(st, PA_STR);
+            intptr_t at = pa_entry(st, PA_STR);
             if (at < 0) return 0;
             if (eq) {
               size_t v0 = pa_out.len;
@@ -512,15 +512,15 @@ module Rusp
 
       /* 0: the last rusp_pa_build gave the arena; -1: it declined (decode
          in Ruby). */
-      long rusp_pa_res(void) { return pa_status; }
+      intptr_t rusp_pa_res(void) { return pa_status; }
 
       /* The arena for a request: the body (kind 1 urlencoded, 2 JSON, 0
          none) and then the query string, as Params#table merges them.
          max_obj and max_keys are JSON.parse_untrusted's member limits;
          max_entries the most entries Params takes without asking Ruby
          (Params::MAX_PARAMS - 1). */
-      const char *rusp_pa_build(const char *body, long blen, long kind, const char *qs, long qlen,
-                                long max_obj, long max_keys, long max_entries) {
+      const char *rusp_pa_build(const char *body, intptr_t blen, intptr_t kind, const char *qs, intptr_t qlen,
+                                intptr_t max_obj, intptr_t max_keys, intptr_t max_entries) {
         pa_shrink(&pa_out); pa_shrink(&pa_path); pa_shrink(&pa_keys);
         pa_nmem = 0;
         if (blen < 0 || qlen < 0 || max_entries < 0) return pa_fail();
@@ -530,7 +530,7 @@ module Rusp
         if (kind == 2 && blen > 0) {
           if (max_obj <= 0) return pa_fail(); /* (no member limit: the Ruby decoder) */
           st.s = (const unsigned char *)body; st.n = blen;
-          long i = pa_ws(&st, 0);
+          intptr_t i = pa_ws(&st, 0);
           if (i < 0 || i >= blen || st.s[i] != '{') return pa_fail();
           i = pa_object(&st, i, 1, 1);
           if (i < 0) return pa_fail();
@@ -550,23 +550,23 @@ module Rusp
 
       /* The entry at off: its key and value spans, checked against alen.
          Answers the next entry's offset, or -1. */
-      static long pa_at(const unsigned char *a, long alen, long off, long *ko, long *kn, long *vo, long *vn, int *ty) {
+      static intptr_t pa_at(const unsigned char *a, intptr_t alen, intptr_t off, intptr_t *ko, intptr_t *kn, intptr_t *vo, intptr_t *vn, int *ty) {
         if (off < 0 || off > alen - PA_HDR) return -1;
         int64_t k = pa_get32(a + off), v = pa_get32(a + off + 4);
         if (k > (int64_t)alen - off - PA_HDR || v > (int64_t)alen - off - PA_HDR - k || a[off + 8] > PA_ARRAY) return -1;
-        *ko = off + PA_HDR; *kn = (long)k; *vo = off + PA_HDR + (long)k; *vn = (long)v; *ty = a[off + 8];
-        return off + PA_HDR + (long)(k + v);
+        *ko = off + PA_HDR; *kn = (intptr_t)k; *vo = off + PA_HDR + (intptr_t)k; *vn = (intptr_t)v; *ty = a[off + 8];
+        return off + PA_HDR + (intptr_t)(k + v);
       }
-      static long pa_pack(long vo, long vn, int ty) { return vo | (vn << 30) | ((long)ty << 60); }
+      static intptr_t pa_pack(intptr_t vo, intptr_t vn, int ty) { return vo | (vn << 30) | ((intptr_t)ty << 60); }
 
       /* The value of key k (the last entry with that key): its offset, bits
          0-29, its length, bits 30-59, and its type, bits 60-61; -1 none. */
-      long rusp_pa_find(const char *arena, long alen, const char *k, long klen) {
+      intptr_t rusp_pa_find(const char *arena, intptr_t alen, const char *k, intptr_t klen) {
         const unsigned char *a = (const unsigned char *)arena;
-        long off = 0, found = -1, ko, kn, vo, vn; int ty;
+        intptr_t off = 0, found = -1, ko, kn, vo, vn; int ty;
         if (alen < 0 || alen > 0x3FFFFFFF || klen < 0) return -1;
         while (off < alen) {
-          long next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+          intptr_t next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
           if (next < 0) return -1;
           if (kn == klen && memcmp(a + ko, k, (size_t)klen) == 0) found = pa_pack(vo, vn, ty);
           off = next;
@@ -578,17 +578,17 @@ module Rusp
          with "]", and the first "]" after the prefix is not right after
          it)? *cut is then the index of that "]" (the sub-key is the key
          after the prefix without it). */
-      static int pa_under(const unsigned char *a, long ko, long kn, const char *p, long plen, long *cut) {
+      static int pa_under(const unsigned char *a, intptr_t ko, intptr_t kn, const char *p, intptr_t plen, intptr_t *cut) {
         if (kn < plen + 2 || memcmp(a + ko, p, (size_t)plen) != 0 || a[ko + plen] != '[' || a[ko + kn - 1] != ']') return 0;
         const unsigned char *r = a + ko + plen + 1;
         const unsigned char *c = memchr(r, ']', (size_t)(kn - plen - 1));
         if (!c || c == r) return 0;
-        *cut = (long)(c - r);
+        *cut = (intptr_t)(c - r);
         return 1;
       }
-      static int pa_sub_is(const unsigned char *a, long ko, long kn, long plen, long cut, const char *r, long rlen) {
+      static int pa_sub_is(const unsigned char *a, intptr_t ko, intptr_t kn, intptr_t plen, intptr_t cut, const char *r, intptr_t rlen) {
         const unsigned char *rest = a + ko + plen + 1;
-        long restn = kn - plen - 1;
+        intptr_t restn = kn - plen - 1;
         if (restn - 1 != rlen) return 0;
         return memcmp(rest, r, (size_t)cut) == 0 && memcmp(rest + cut + 1, r + cut, (size_t)(rlen - cut)) == 0;
       }
@@ -598,18 +598,18 @@ module Rusp
          order the full keys were first assigned, so among the full keys
          that give r, the one first assigned last wins, with its last value.
          Packed as rusp_pa_find; -1 none. */
-      long rusp_pa_sub_find(const char *arena, long alen, const char *p, long plen, const char *r, long rlen) {
+      intptr_t rusp_pa_sub_find(const char *arena, intptr_t alen, const char *p, intptr_t plen, const char *r, intptr_t rlen) {
         const unsigned char *a = (const unsigned char *)arena;
-        long off = 0, found = -1, best = -1, ko, kn, vo, vn, cut; int ty;
+        intptr_t off = 0, found = -1, best = -1, ko, kn, vo, vn, cut; int ty;
         if (alen < 0 || alen > 0x3FFFFFFF || plen < 0 || rlen < 0) return -1;
         while (off < alen) {
-          long next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+          intptr_t next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
           if (next < 0) return -1;
           if (pa_under(a, ko, kn, p, plen, &cut) && pa_sub_is(a, ko, kn, plen, cut, r, rlen)) {
             /* where this full key was first assigned */
-            long f = 0, o2 = 0, ko2, kn2, vo2, vn2; int ty2;
+            intptr_t f = 0, o2 = 0, ko2, kn2, vo2, vn2; int ty2;
             while (o2 <= off) {
-              long nx = pa_at(a, alen, o2, &ko2, &kn2, &vo2, &vn2, &ty2);
+              intptr_t nx = pa_at(a, alen, o2, &ko2, &kn2, &vo2, &vn2, &ty2);
               if (nx < 0) return -1;
               if (kn2 == kn && memcmp(a + ko2, a + ko, (size_t)kn) == 0) { f = o2; break; }
               o2 = nx;
@@ -623,12 +623,12 @@ module Rusp
 
       /* 1 when some key lies under prefix p (params.require(p) is not
          empty), else 0. */
-      long rusp_pa_sub_any(const char *arena, long alen, const char *p, long plen) {
+      intptr_t rusp_pa_sub_any(const char *arena, intptr_t alen, const char *p, intptr_t plen) {
         const unsigned char *a = (const unsigned char *)arena;
-        long off = 0, ko, kn, vo, vn, cut; int ty;
+        intptr_t off = 0, ko, kn, vo, vn, cut; int ty;
         if (alen < 0 || alen > 0x3FFFFFFF || plen < 0) return 0;
         while (off < alen) {
-          long next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
+          intptr_t next = pa_at(a, alen, off, &ko, &kn, &vo, &vn, &ty);
           if (next < 0) return 0;
           if (pa_under(a, ko, kn, p, plen, &cut)) return 1;
           off = next;
@@ -641,7 +641,7 @@ module Rusp
          application/x-www-form-urlencoded, 2 application/json, 3
          multipart/form-data, 0 another; -1 bytes this does not judge
          (non-ASCII, control bytes other than HTAB): ask Ruby. */
-      long rusp_pa_ctype(const char *s, long off, long len) {
+      intptr_t rusp_pa_ctype(const char *s, intptr_t off, intptr_t len) {
         if (off < 0 || len < 0) return -1;
         const unsigned char *p = (const unsigned char *)s + off, *e = p + len;
         for (const unsigned char *q = p; q < e; q++) if (*q >= 0x80 || (*q < 32 && *q != 9) || *q == 127) return -1;
@@ -1239,8 +1239,18 @@ module Rusp
       permit(*keys)
     end
 
+    # The permitted entries as a Hash. Unpermitted params refuse
+    # (ForbiddenAttributesError, a 400): `Model.new(params.require(:user).to_h)`
+    # used to hand every field the client sent -- admin, id, type -- to
+    # mass assignment, which checks only Params. to_unsafe_h says it is meant.
     #: () -> Hash[String, String]
     def to_h
+      raise ForbiddenAttributesError, "unable to convert unpermitted parameters to a Hash: use permit(...) or to_unsafe_h" unless @permitted
+      table
+    end
+
+    #: () -> Hash[String, String]
+    def to_unsafe_h
       table
     end
 

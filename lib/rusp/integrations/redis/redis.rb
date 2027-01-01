@@ -704,7 +704,7 @@ module Rusp
       #include <poll.h>
       #include <errno.h>
       /* 1 when fd has input waiting (or was closed: a read will say so). */
-      long rusp_redis_readable(long fd) {
+      intptr_t rusp_redis_readable(intptr_t fd) {
         struct pollfd p; p.fd = (int)fd; p.events = POLLIN; p.revents = 0;
         for (;;) {
           int r = poll(&p, 1, 0);

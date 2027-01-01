@@ -154,9 +154,10 @@ write("app/controllers/boom_controller.rb", <<~'RUBY')
     end
   end
 RUBY
-write("config/routes.rb", <<~'RUBY')
+# (added to the routes rusp new wrote, its tools' mounts among them: the
+# app differs from the baseline by the integrations only)
+write("config/routes.rb", File.read(File.join(APP, "config/routes.rb")).sub("Rusp.routes do\n", <<~'RUBY'))
   Rusp.routes do
-    root "pages#home"
     post "/mails", to: "mails#create"
     get "/notes/count", to: "notes#count"
     post "/hooks/stripe", to: "hooks#stripe"
@@ -165,7 +166,6 @@ write("config/routes.rb", <<~'RUBY')
     post "/hooks/shopify", to: "hooks#shopify"
     get "/boom", to: "boom#show"
     get "/reset/:token/edit", to: "boom#reset"
-  end
 RUBY
 sh!(RUSP, "build", chdir: APP, log: File.join(WORK, "build.log"))
 BIN = File.join(APP, "bin/intapp")

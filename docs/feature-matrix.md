@@ -28,7 +28,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Redirect routes | `redirect("/x")` | `Route::redirect` | no | present | `to: redirect("/new/%{id}", status:)` |
 | Named route helpers | `posts_path` | `route('posts.index')` | `~p` | present | generated methods |
 | Route listing | `bin/rails routes` | `route:list` | `mix phx.routes` | present | `rusp routes` |
-| Health check route | `/up` | `/up` | no | present | `Rusp.health_check` renames or removes it |
+| Health check route | `/up` | `/up` | no | present | Rails' `get "up" => "rusp/health#show"` line in config/routes.rb |
 
 ## Controllers
 
@@ -202,7 +202,7 @@ then are marked *new*); rows changed since carry the feature in the note.
 | Telemetry and live dashboard | no (gems) | Pulse/Telescope | LiveDashboard | present | metrics, traces, Prometheus, OTLP; LiveDashboard's pages (home/OS, metrics, request log, traces, database, sockets, cache, logs, errors, jobs) |
 | Error reporting (Sentry DSN) *new* | `Rails.error` + sentry-ruby (gem) | package (sentry-laravel) | lib (sentry) | present | `Rusp.error_reporter :sentry` (the sentry integration): grouped errors (requests, channels, jobs) to the DSN's envelope endpoint from the job runner; no request secrets |
 | Logging (levels, JSON, request ids) | yes | yes | Logger | present | |
-| Health checks | `/up` | `/up` | no | present | `/up`; `database: true` and `Rusp.health_probe` checks, 503 + JSON details |
+| Health checks | `/up` | `/up` | no | present | `/up`; `health_probe :database` and custom probes next to the route, 503 + JSON details |
 | Maintenance mode | no | `artisan down` | no | present | `bin/<app> down/up`: 503 page, Retry-After, bypass secret, allowed paths |
 | Feature flags | no (gem flipper) | Pennant | lib (FunWithFlags) | present | `Rusp.feature`, actor/global/percentage overrides, `features` command |
 

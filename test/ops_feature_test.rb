@@ -96,6 +96,19 @@ class OpsTest < Minitest::Test
     assert_equal "abc-123", JSON.parse(lines[1])["request_id"]
     boot = File.readlines(log).find { |l| l.include?("listening on") }
     assert_equal "info", JSON.parse(boot)["level"], "every line is JSON"
+    # Escaping, and pipelined requests: every line, in order.
+    s = TCPSocket.new("127.0.0.1", port)
+    ua = "q\"uote \\ back\ttab caf\u00e9".b
+    s.write((1..20).map { |i| "GET /up?n=#{i} HTTP/1.1\r\nHost: x\r\nUser-Agent: ".b + ua + "\r\nX-Request-Id: p-#{i}\r\n\r\n".b }.join)
+    got = "".b
+    Timeout.timeout(5) { got << s.readpartial(65_536) until got.scan("HTTP/1.1 200").size == 20 }
+    s.close
+    piped = []
+    Timeout.timeout(5) { sleep 0.05 until (piped = File.readlines(log, encoding: "UTF-8").select { |l| l.include?("\"p-") }).size == 20 }
+    rows = piped.map { |l| JSON.parse(l) }
+    assert_equal (1..20).map { |i| "p-#{i}" }, rows.map { |r| r["request_id"] }
+    assert_equal "q\"uote \\ back\ttab caf\u00e9", rows[0]["user_agent"]
+    assert_equal "n=1", rows[0]["query"]
   end
 
   def test_request_ids_off_without_logging
@@ -123,14 +136,14 @@ class OpsTest < Minitest::Test
     wait_port(port)
     assert_equal "200", get(port, "/up").code
     # production ignores .env: it would listen on the default port instead
-    prod = Process.spawn(env.merge("RUSP_ENV" => "production", "PORT" => (port + 1).to_s), [BIN, BIN],
+    prod = Process.spawn(env.merge("RUSP_ENV" => "production", "PORT" => (port + 1).to_s, "SECRET_KEY_BASE" => "s" * 64), [BIN, BIN],
                          out: File::NULL, err: File::NULL, chdir: @dir)
     @pids << prod
     wait_port(port + 1)
   end
 
   def test_check_boots_without_listening
-    out = IO.popen([BIN, "--check"], err: [:child, :out], &:read)
+    out = IO.popen({ "SECRET_KEY_BASE" => "s" * 64 }, [BIN, "--check"], err: [:child, :out], &:read)
     assert $?.success?, out
   end
 
@@ -139,8 +152,10 @@ class OpsTest < Minitest::Test
     bin = File.join(@dir, "app")
     deploy(bin)
     master, log = start({ "RUSP_WORKERS" => "2" }, port, bin: bin)
-    sleep 0.3
-    before = `pgrep -P #{master}`.split.map(&:to_i).sort
+    before = []
+    Timeout.timeout(10) do # (each boots on its own: on a loaded machine not within a fixed 0.3 s)
+      sleep 0.1 until (before = `pgrep -P #{master}`.split.map(&:to_i).sort).size >= 3
+    end
     assert_equal 3, before.size, "2 workers + the job runner"
     stop = false
     errors = []
@@ -178,6 +193,68 @@ class OpsTest < Minitest::Test
     assert_equal 0, Process.waitpid(master, Process::WNOHANG).to_i, "the master (same PID) is still running"
     assert_equal "200", get(port, "/up").code
     assert_match "SIGHUP: reloading", File.read(log)
+  end
+
+  # RUSP_DRAIN_DELAY_MS: after SIGTERM the server keeps serving for the
+  # delay, the health check answers 503 (out of rotation) and responses
+  # close their connections; then it drains and exits.
+  def test_sigterm_drain_delay
+    port = BASE + 7
+    master, log = start({ "RUSP_WORKERS" => "2", "RUSP_DRAIN_DELAY_MS" => "1500" }, port)
+    assert_equal "200", get(port, "/up").code
+    t0 = Time.now
+    Process.kill("TERM", master)
+    Timeout.timeout(5) { sleep 0.05 until File.read(log).include?("RUSP_DRAIN_DELAY_MS") }
+    sleep 0.2
+    up = get(port, "/up")
+    assert_equal "503", up.code
+    assert_equal "DRAINING", up.body
+    page = get(port, "/notes")
+    assert_equal "200", page.code # still serving
+    assert_equal "close", page["connection"]
+    Timeout.timeout(15) { Process.wait(master) }
+    @pids.delete(master)
+    assert_operator Time.now - t0, :>=, 1.4
+    assert_raises(Errno::ECONNREFUSED) { TCPSocket.new("127.0.0.1", port).close }
+  end
+
+  # A setting that does not parse stops the boot with its name, instead of
+  # reading as 0 (RUSP_WORKERS=four used to mean "no supervisor").
+  def test_unparseable_settings_refuse_to_start
+    log = File.join(@dir, "bad.log")
+    env = { "PORT" => (BASE + 8).to_s, "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "RUSP_ENV" => "production",
+            "SECRET_KEY_BASE" => "s" * 64, "RUSP_WORKERS" => "four", "RUSP_SHUTDOWN_GRACE_MS" => "10s" }
+    pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: @dir)
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    assert_equal 78, st.exitstatus # EX_CONFIG (systemd: RestartPreventExitStatus=78)
+    out = File.read(log)
+    assert_match(/cannot start: RUSP_WORKERS="four" is not a whole number/, out)
+    assert_match(/cannot start: RUSP_SHUTDOWN_GRACE_MS="10s" is not a whole number/, out)
+    pid = Process.spawn(env.merge("RUSP_WORKERS" => "1", "RUSP_SHUTDOWN_GRACE_MS" => "", "PORT" => "70000"), [BIN, BIN], out: log, err: log, chdir: @dir)
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    refute st.success?
+    assert_match(/PORT=70000 is not a TCP port/, File.read(log))
+  end
+
+  # Production without SECRET_KEY_BASE (nor credentials' secret_key_base)
+  # refuses to start; development makes a local one, and
+  # SECRET_KEY_BASE_DUMMY=1 asks for a random one per boot.
+  def test_production_refuses_to_start_without_a_secret
+    log = File.join(@dir, "nosecret.log")
+    env = { "PORT" => (BASE + 9).to_s, "DATABASE_PATH" => File.join(@dir, "db.sqlite3"), "RUSP_ENV" => "production",
+            "SECRET_KEY_BASE" => nil, "RUSP_SECRET" => nil, "SECRET_KEY_BASE_DUMMY" => nil, "RUSP_WORKERS" => "1" }
+    pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: @dir)
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    assert_equal 78, st.exitstatus, File.read(log)
+    assert_match(/cannot start: SECRET_KEY_BASE is not set for the production environment/, File.read(log))
+    pid = Process.spawn(env.merge("RUSP_ENV" => nil), [BIN, BIN], out: log, err: log, chdir: @dir) # a release binary's default: production
+    _, st = Timeout.timeout(15) { Process.wait2(pid) }
+    assert_equal 78, st.exitstatus
+    # db: commands still run (they sign nothing that outlives them)
+    out = IO.popen(env.merge("PORT" => nil), [BIN, "db:migrate"], chdir: @dir, err: [:child, :out], &:read)
+    assert $?.success?, out
+    _pid, = start({ "SECRET_KEY_BASE" => nil, "SECRET_KEY_BASE_DUMMY" => "1" }, BASE + 9)
+    assert_equal "200", get(BASE + 9, "/up").code
   end
 
   def test_sighup_with_a_broken_binary_keeps_serving

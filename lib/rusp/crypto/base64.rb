@@ -55,7 +55,7 @@ module Rusp
          back when a large result is followed by a small one. */
       static _Thread_local char *rusp_b64_buf;
       static _Thread_local size_t rusp_b64_cap;
-      static _Thread_local long rusp_b64_status;
+      static _Thread_local intptr_t rusp_b64_status;
       static char *rusp_b64_room(size_t n) {
         n += 1;
         if (rusp_b64_cap > (1u << 20) && n <= 4096) {
@@ -73,29 +73,29 @@ module Rusp
         }
         return rusp_b64_buf;
       }
-      static const char *rusp_b64_fail(long st) {
+      static const char *rusp_b64_fail(intptr_t st) {
         rusp_b64_status = st;
         sp_ffi_bin_len = 0;
         return "";
       }
 
       /* 0: the last call succeeded; -1: malformed input; -2: out of memory. */
-      long rusp_b64_res(void) { return rusp_b64_status; }
+      intptr_t rusp_b64_res(void) { return rusp_b64_status; }
 
       /* n bytes of src in Base64 (url: the -_ alphabet; pad: '=' padding). */
-      const char *rusp_b64_encode(const char *src, long n, long url, long pad) {
+      const char *rusp_b64_encode(const char *src, intptr_t n, intptr_t url, intptr_t pad) {
         const unsigned char *s = (const unsigned char *)src;
         const char *a = url ? rusp_b64_url : rusp_b64_std;
         if (n < 0) n = 0;
         char *o = rusp_b64_room((size_t)(n + 2) / 3 * 4);
         if (!o) return rusp_b64_fail(-2);
-        long i = 0, k = 0, full = n - n % 3;
+        intptr_t i = 0, k = 0, full = n - n % 3;
         for (; i < full; i += 3) {
           uint32_t v = (uint32_t)s[i] << 16 | (uint32_t)s[i + 1] << 8 | s[i + 2];
           o[k++] = a[v >> 18 & 63]; o[k++] = a[v >> 12 & 63];
           o[k++] = a[v >> 6 & 63];  o[k++] = a[v & 63];
         }
-        long rest = n - full;
+        intptr_t rest = n - full;
         if (rest == 1) {
           uint32_t v = (uint32_t)s[i] << 16;
           o[k++] = a[v >> 18 & 63]; o[k++] = a[v >> 12 & 63];
@@ -116,14 +116,14 @@ module Rusp
          length must then be a multiple of 4), unused trailing bits zero.
          url 1: the -_ alphabet, 2: -_ and +/ both (urlsafe_decode64's
          second try). rusp_b64_res() is -1 when malformed. */
-      const char *rusp_b64_decode(const char *src, long n, long url, long need_pad) {
+      const char *rusp_b64_decode(const char *src, intptr_t n, intptr_t url, intptr_t need_pad) {
         const unsigned char *s = (const unsigned char *)src;
         if (n < 0) n = 0;
-        long e = n, pads = 0;
+        intptr_t e = n, pads = 0;
         while (e > 0 && s[e - 1] == '=' && pads < 2) { e--; pads++; }
         if (need_pad && n % 4 != 0) return rusp_b64_fail(-1);
         if (pads > 0 && n % 4 != 0) return rusp_b64_fail(-1);
-        long rem = e % 4;
+        intptr_t rem = e % 4;
         if (rem == 1) return rusp_b64_fail(-1);
         if (pads > 0 && (4 - rem) % 4 != pads) return rusp_b64_fail(-1);
         const signed char *d = url ? rusp_b64_dec_url : rusp_b64_dec_std;
@@ -136,7 +136,7 @@ module Rusp
         }
         char *o = rusp_b64_room((size_t)e / 4 * 3 + 3);
         if (!o) return rusp_b64_fail(-2);
-        long i = 0, k = 0, full = e - rem;
+        intptr_t i = 0, k = 0, full = e - rem;
         for (; i < full; i += 4) {
           int a = d[s[i]], b = d[s[i + 1]], c = d[s[i + 2]], x = d[s[i + 3]];
           if ((a | b | c | x) < 0) return rusp_b64_fail(-1);
@@ -161,14 +161,14 @@ module Rusp
 
       /* Lenient (the gem's decode64, i.e. unpack("m")): bytes outside the
          standard alphabet are skipped, decoding stops at the first '='. */
-      const char *rusp_b64_decode_lenient(const char *src, long n) {
+      const char *rusp_b64_decode_lenient(const char *src, intptr_t n) {
         const unsigned char *s = (const unsigned char *)src;
         if (n < 0) n = 0;
         char *o = rusp_b64_room((size_t)n / 4 * 3 + 3);
         if (!o) return rusp_b64_fail(-2);
         uint32_t v = 0;
-        long k = 0, q = 0;
-        for (long i = 0; i < n; i++) {
+        intptr_t k = 0, q = 0;
+        for (intptr_t i = 0; i < n; i++) {
           int c = s[i];
           if (c == '=') break;
           int x = rusp_b64_dec_std[c];

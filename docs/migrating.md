@@ -18,8 +18,11 @@ rusp convert PATH/TO/RAILS_APP PATH/TO/NEW_APP [--force] [--no-check]
 ```
 
 (`rusp migrate-from-rails` is the same command.) It writes a new Rusp app
-in `NEW_APP` and never changes `RAILS_APP`. `NEW_APP` must be missing or
-empty; `--force` writes over the files of a directory that has some.
+in `NEW_APP` and never changes `RAILS_APP`. A missing or empty `NEW_APP`
+becomes the app. An existing directory with files in it is where the app
+goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
+`~/code/<the app's name>` (`<name>-rusp` when that is the app itself).
+`--force` writes over the files of `NEW_APP` itself instead.
 
 1. **A fresh app.** `NEW_APP` starts as what `rusp new` writes (named
    after the directory), so `bin/rusp`, the credentials, the error pages
@@ -45,9 +48,10 @@ empty; `--force` writes over the files of a directory that has some.
    Jbuilder templates, `app/views/pwa`, `public/assets` (precompiled),
    `node_modules`, `vendor/bundle`, and the contents of `tmp/`, `log/`
    and `storage/` (copy `storage/` yourself to keep the data). The
-   credentials file is left out too: Rails encrypts it with a 128-bit key
-   and Marshal, Rusp with a 256-bit key and YAML, so the values move by
-   hand (`bin/rails credentials:show`, then `rusp credentials:edit`).
+   credentials are copied as they are (`config/credentials.yml.enc`,
+   `config/master.key`, `config/credentials/*`): Rusp reads Rails' format,
+   so `rusp credentials:show` prints them in the new app. Without a
+   `config/master.key` in the old app, put the key in `RAILS_MASTER_KEY`.
 4. **Mechanical rewrites, never application logic:**
 
    | File | Rewrite |
@@ -55,7 +59,6 @@ empty; `--force` writes over the files of a directory that has some.
    | `config/application.rb` | `require` lines (boot, `rails/all`, `Bundler.require`) removed; `< Rails::Application` becomes `< Rusp::Application`; settings Rusp has kept, the others removed (with the comment lines above them) and listed |
    | `config/environments/*.rb` | `Rails.application.configure do` becomes `Rusp.configure do \|config\|`; same filtering (the `tmp/caching-dev.txt` toggle goes too); where `rusp new` wrote the environment's file, its settings are added for those the app's file does not make |
    | `config/initializers/*.rb` | same filtering; an initializer is left out (and named under "Needs a human") when nothing is left, when it uses a hook Rusp has no counterpart for (`ActiveSupport.on_load`, `to_prepare`, `after_initialize`, `Dir[...]` requires), configures Active Storage's or Action Text's classes, or configures a gem the Gemfile no longer has |
-   | `db/migrate/*.rb`, `db/schema.rb` | `ActiveRecord::Migration[x.y]` / `Schema[x.y]` lose the version tag |
    | `config/routes.rb` | the `rails/health#show` route is commented out (`GET /up` is built in) |
    | `config/database.yml` | the databases of Solid Cache, Queue and Cable are removed |
    | `config/importmap.rb` | a pin to a file that is not in `app/javascript` or `vendor/javascript` is vendored from the gem of the local install that ships it (stimulus, turbo, actioncable); otherwise the pin is commented out and listed |
@@ -80,7 +83,10 @@ empty; `--force` writes over the files of a directory that has some.
    Spinel probe: kept when Spinel compiles it, commented out with the
    reason otherwise (not installed, a C extension, a plugin that depends
    on a part of Rails, a `git:` source, a Spinel refusal). Group blocks
-   left empty go, and so do `ruby` and `git_source` lines.
+   left empty go, and so do `ruby` and `git_source` lines. Rusp's
+   development gems (`rusp_linter`, `rusp_console`, `rusp_lsp`: `rusp lint`,
+   `rusp console`, `rusp lsp`) go in the `group :development` block, which
+   is added when none is left, as `rusp new` writes it.
 6. **The check.** `rusp build` runs on the result (`--no-check` skips it).
    Its problems, and what the conversion found in the code (calls into the
    gems that were commented out, `.haml` / `.slim` templates, scripts that
@@ -239,7 +245,7 @@ end
 
 Also: `Rails.application.config` and `Rails.application.credentials`
 (Rusp's settings object and encrypted credentials: `config/credentials.yml.enc`
-and `config/master.key` in Rusp's format, see step 3 above), `Rails.env`
+and `config/master.key` as Rails writes them, see step 3 above), `Rails.env`
 (`Rails.env.production?`), `Rails.root` (`Rails.root.join("storage")` is
 a path String), `Rails.logger`; `ActiveRecord::Migration[8.0]`
 migrations and `db/schema.rb`; `ActiveRecord::RecordNotFound` and the

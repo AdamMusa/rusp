@@ -220,31 +220,135 @@ class SupervisionTest < Minitest::Test
     5.times { assert_equal "200", get(port, "/pid").code }
   end
 
-  def test_a_worker_past_its_error_budget_is_retired_and_replaced
-    _pid, dir, port = start("budget", BASE + 15, "RUSP_WORKER_ERROR_BUDGET" => "5", "RUSP_ELASTIC" => "0")
+  def test_failing_requests_do_not_spend_the_error_budget
+    _pid, dir, port = start("budget500", BASE + 15, "RUSP_WORKER_ERROR_BUDGET" => "5", "RUSP_ELASTIC" => "0")
     before = [running(dir, "worker.0"), running(dir, "worker.1")]
     codes = []
-    begin
-      Net::HTTP.start("127.0.0.1", port) { |h| 8.times { codes << h.request(Net::HTTP::Get.new("/boom")).code } }
-    rescue StandardError
-      nil
+    t0 = Time.now
+    # 200 handled 500s in a few seconds, on keep-alive connections and new
+    # ones: each is the client's answer, none retires a worker.
+    4.times do
+      Net::HTTP.start("127.0.0.1", port) { |h| 25.times { codes << h.request(Net::HTTP::Get.new("/boom")).code } }
     end
-    assert_equal ["500"] * codes.size, codes, "each failing request is still its own 500"
-    # (two workers: the errors may land on either; one of them passes 5
-    # within one window)
+    100.times { codes << get(port, "/boom").code }
+    assert_equal ["500"] * 200, codes, "each failing request is its own 500"
+    assert_operator Time.now - t0, :<, 30
+    sleep 2.5 # (the budget is checked once a second)
+    refute_match(/retiring: .*RUSP_WORKER_ERROR_BUDGET/, log(dir), "no worker retired for requests' 500s")
+    assert_equal before, [running(dir, "worker.0"), running(dir, "worker.1")], "the same workers serve"
+    assert_equal "200", get(port, "/pid").code
+  end
+
+  def test_a_worker_past_its_error_budget_is_retired_and_replaced
+    _pid, dir, port = start("budget", BASE + 20, "RUSP_WORKER_ERROR_BUDGET" => "5", "RUSP_ELASTIC" => "0")
+    before = [running(dir, "worker.0"), running(dir, "worker.1")]
+    # A body that fails after its head went out escapes the request's
+    # rescue: the connection closes and the worker counts it. (Two workers:
+    # the escapes may land on either; one of them passes 5 within one
+    # window.)
     30.times do
       begin
-        get(port, "/boom")
+        get(port, "/escape")
       rescue StandardError
         nil
       end
     end
-    wait_for(dir, "a retirement") { log(dir).match?(/worker (\d) retiring: \d+ errors within 10s \(RUSP_WORKER_ERROR_BUDGET=5\): assumed poisoned/) }
+    wait_for(dir, "a retirement") { log(dir).match?(/worker (\d) retiring: \d+ escaped errors within 10s \(RUSP_WORKER_ERROR_BUDGET=5\): assumed poisoned/) }
     n = log(dir)[/worker (\d) retiring/, 1]
     wait_for(dir, "its replacement") { (p = running(dir, "worker.#{n}")) && !before.include?(p) }
     assert_match(/worker #{n} \(pid \d+\) retired \(error budget\); replacing it/, log(dir))
     assert_equal 0, tree(dir)["worker.#{n}"][:restarts], "a retirement is not a crash"
     assert_equal "running", group(dir, "web")[:status]
+    assert_equal "200", get(port, "/pid").code
+  end
+
+  # A worker short of descriptors: its limit lowered to what it has open
+  # plus 100, so it can take only a few of the connections the other
+  # worker passes it when the two even out (el_move). The room it
+  # publishes caps what it is sent, and nothing is lost on the way: every
+  # connection answers every request, and the kernel never drops a passed
+  # descriptor.
+  def test_a_worker_short_of_descriptors_is_passed_only_what_it_can_take
+    _pid, dir, port = start("nofile", BASE + 21, "RUSP_WORKERS" => "2", "RUSP_ELASTIC_ACTIVE" => "2")
+    short = nil
+    Net::HTTP.start("127.0.0.1", port) { |h| short = h.request(Net::HTTP::Get.new("/nofile?room=100")).body.to_i }
+    assert_operator short, :>, 0
+    sleep 0.3 # (its room is published at its next tick)
+    socks = Array.new(240) { TCPSocket.new("127.0.0.1", port) }
+    by = Hash.new(0)
+    6.times do |round|
+      by.clear
+      socks.each_with_index do |s, i|
+        s.write("GET /pid HTTP/1.1\r\nHost: x\r\n\r\n")
+        head = +""
+        Timeout.timeout(10) { head << s.readpartial(1) until head.end_with?("\r\n\r\n") }
+        len = head[/content-length: *(\d+)/i, 1].to_i
+        body = +""
+        Timeout.timeout(10) { body << s.readpartial(len - body.bytesize) while body.bytesize < len }
+        assert_equal "200", head[9, 3], "connection #{i}, round #{round}"
+        by[body.to_i] += 1
+      rescue EOFError, Errno::ECONNRESET, Timeout::Error => e
+        flunk "connection #{i} lost in round #{round} (#{e.class}); log:\n#{log(dir)}"
+      end
+      sleep 0.3 # (idle between rounds: the workers even out)
+    end
+    assert_operator by[short], :<=, 100, "the short worker holds no more than its room: #{by}"
+    refute_match(/lost descriptors passed to it/, log(dir))
+    socks.each(&:close)
+  end
+
+  # A worker that does not take the connections passed to it in time: the
+  # sender takes them back after 200 ms and serves them itself, and the
+  # receiver drops that datagram unread when it reads it. Forced here with
+  # the descriptor limit: the receiver is full (no room, the other takes
+  # every new connection), then is given room and, before it can read
+  # what that room brings, is held inside one long request. Every request
+  # is answered, exactly once; no client waits on a datagram nobody reads.
+  def test_connections_a_worker_never_takes_are_taken_back
+    _pid, dir, port = start("takeback", BASE + 22, "RUSP_WORKERS" => "2", "RUSP_ELASTIC_ACTIVE" => "2", "RUSP_ELASTIC_LOG" => "1",
+                               # (a request answered by the worker that owns its connection)
+                               "RUSP_SHARED_CONNECTIONS" => "0")
+    once = lambda do |c, why, path = "/pid"|
+      st, body = Timeout.timeout(5) { c.get(path) }
+      assert_equal "200", st, why
+      sock = c.instance_variable_get(:@s)
+      assert_nil IO.select([sock], nil, nil, 0.02), "#{why}: one answer"
+      body.to_i
+    end
+    took = false
+    5.times do |attempt|
+      break if took
+      seen = {}
+      probes = []
+      20.times do
+        c = KeepAlive.new(port)
+        seen[once.call(c, "probe")] ||= c
+        probes << c
+        break if seen.size == 2
+      end
+      skip "only one worker answered" if seen.size < 2
+      full = seen.values.last
+      once.call(full, "no room", "/nofile?room=0") # (its next tick: off the listener, no room on the board)
+      sleep 0.3
+      fresh = Array.new(40) { KeepAlive.new(port) } # all to the other worker
+      fresh.each_with_index { |c, i| once.call(c, "attempt #{attempt}, connection #{i}") }
+      # Room again, on the board at once; and straight away its loop inside
+      # one request, so what that room brings waits unread.
+      once.call(full, "room again", "/nofile?room=200&publish=60")
+      t0 = Time.now
+      full.send_only("/stall?ms=2500")
+      while Time.now - t0 < 1.2
+        fresh.each_with_index { |c, i| once.call(c, "attempt #{attempt}, connection #{i}, while it is held") }
+      end
+      sock = full.instance_variable_get(:@s)
+      Timeout.timeout(5) { sock.readpartial(4096) } # (the long request answered too)
+      sleep 0.3
+      fresh.each_with_index { |c, i| once.call(c, "attempt #{attempt}, connection #{i}, once it is free") }
+      (fresh + probes).each(&:close)
+      took = log(dir).match?(/took back \d+ connection/)
+    end
+    assert took, "a connection passed to the held worker was taken back; log:\n#{log(dir)}"
+    assert_match(/dropped \d+ datagram\(s\) unread/, log(dir), "the held worker dropped what was taken back")
   end
 
   def test_a_worker_past_its_memory_cap_is_replaced

@@ -80,7 +80,7 @@ public/icon.svg	kept	the icon the layout links
 public/robots.txt	left-out	empty (only a comment) in a fresh app
 script/.keep	left-out	empty folder
 storage/.keep	left-out	Rusp creates storage/ when it first stores a file
-test/controllers/.keep	left-out	the folder holds the generated pages_controller_test.rb
+test/controllers/.keep	left-out	empty folder; rusp generate scaffold writes the first controller test
 test/fixtures/files/.keep	left-out	empty folder
 test/helpers/.keep	left-out	empty folder
 test/integration/.keep	left-out	empty folder
@@ -93,7 +93,7 @@ tmp/storage/.keep	left-out	Rusp creates the folders it stores into
 vendor/.keep	left-out	empty folder
 app/javascript/application.js	kept	installer; the import map's entry module
 app/javascript/controllers/application.js	kept	installer; starts Stimulus (vendored with Rusp)
-app/javascript/controllers/hello_controller.js	kept	installer; the Stimulus controller the start page uses
+app/javascript/controllers/hello_controller.js	left-out	installer; an example controller no page of a fresh app uses (the welcome page at / is Rusp's own, in development)
 app/javascript/controllers/index.js	kept	installer; registers the controllers
 config/importmap.rb	kept	installer; the import map rusp build compiles in
 vendor/javascript/.keep	left-out	installer; empty folder (Turbo and Stimulus are vendored with Rusp)
@@ -110,6 +110,29 @@ test/system/.keep	left-out	installer; empty folder
 .dockerignore	rusp	with the Dockerfile
 Dockerfile	rusp	builds the binary and a small image to deploy it
 rusp.lock	rusp	the Spinel revision the app is built with (and its gems' versions), committed like a lockfile
-app/controllers/pages_controller.rb	rusp	the start page
-app/views/pages/home.html.erb	rusp	the start page
-test/controllers/pages_controller_test.rb	rusp	a first test for rusp test
+app/models/user.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/models/session.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/controllers/concerns/authentication.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/controllers/sessions_controller.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/controllers/registrations_controller.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/controllers/passwords_controller.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/controllers/confirmations_controller.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/controllers/two_factor_controller.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/controllers/magic_links_controller.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/mailers/authentication_mailer.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/sessions/new.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/registrations/new.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/passwords/new.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/passwords/edit.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/confirmations/new.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/two_factor/show.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/two_factor/recovery_codes.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/two_factor/challenge.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/magic_links/new.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/views/magic_links/show.html.erb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+db/migrate/TIMESTAMP_create_users.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+db/migrate/TIMESTAMP_create_sessions.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+test/integration/authentication_test.rb	rusp	the authentication rusp new generates (rusp generate authentication; --skip-auth leaves it out)
+app/admin/user_admin.rb	rusp	the admin's resource for users (rusp generate admin; --skip-admin leaves it out)
+config/admin.rb	rusp	the admin panel's settings: its brand, its dashboard's widgets (docs/admin.md)
+app/controllers/admin/application_controller.rb	rusp	who may use the admin panel and how its login signs in, over the authentication (docs/admin.md; --skip-auth leaves it out)

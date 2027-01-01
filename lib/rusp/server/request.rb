@@ -93,7 +93,7 @@ module Rusp
     def self.seg_value(path, packed)
       s = path.byteslice(packed & 0xFFFFFF, (packed >> 24) & 0xFFFFFF).to_s
       return s if (packed >> 48) & 1 == 1
-      s.include?("%") || s.include?("+") ? Params.unescape(s) : s.force_encoding(Encoding::UTF_8)
+      s.include?("%") || s.include?("+") ? Router.segment_value(s) : s.force_encoding(Encoding::UTF_8)
     end
 
     # The path params, as a Hash made on first use; nil for a route
@@ -155,7 +155,8 @@ module Rusp
 
     # The format the client asked for: the path suffix (/posts/1.json) if
     # the router stripped one, else the Accept header's first known type.
-    # :html, :json, :xml, :text, :csv, :js (a browser's */* is :html).
+    # :html, :json, :xml, :text, :csv, :js, :turbo_stream (a Turbo form
+    # submission) (a browser's */* is :html).
     #: () -> Symbol
     def format
       f = @format
@@ -233,6 +234,7 @@ module Rusp
       when "text/plain" then :text
       when "text/csv" then :csv
       when "text/javascript", "application/javascript" then :js
+      when "text/vnd.turbo-stream.html" then :turbo_stream
       when "*/*" then :any
       end
     end
@@ -508,6 +510,16 @@ module Rusp
     def host;        header("host"); end
     def json?;       content_type == "application/json"; end
     def xhr?;        header("x-requested-with") == "XMLHttpRequest"; end
+
+    # A page fetched ahead of a click: Turbo's hover prefetch sends
+    # X-Sec-Purpose: prefetch, browsers' speculation rules Sec-Purpose.
+    # The click may never come, so an action with side effects on GET can
+    # skip them here (or its links can carry data-turbo-prefetch="false").
+    #: () -> bool
+    def prefetch?
+      header("x-sec-purpose").to_s.include?("prefetch") || header("sec-purpose").to_s.include?("prefetch") ||
+        header("purpose").to_s == "prefetch"
+    end
     #: () -> Hash[String, String]
     def query_params
       h = Params.table
@@ -519,6 +531,8 @@ module Rusp
   # answers a Request, or nil with `status` saying why:
   #   1  the request is not complete yet (wait for more bytes)
   #   4xx/5xx  the bytes are not an acceptable request (answer and close)
+  $rusp_require_host = ENV["RUSP_REQUIRE_HOST"] != "0"
+
   class Parser
     VERBS = ["GET", "POST", "HEAD", "PUT", "PATCH", "DELETE", "OPTIONS"]
     MAX_CHUNK_LINE = 4096
@@ -577,6 +591,7 @@ module Rusp
       # header loop below is skipped entirely.
       info = HttpGuard.rusp_head_info
       framing = true
+      hosts = 1 # Host fields: 0 none, 1 one, 2 more (unknown for a head too large to encode)
       if info >= 0
         le = off + (info & 0xFFFFF)
         r1 = (info >> 20) & 0xFFFFF
@@ -585,6 +600,7 @@ module Rusp
         sp1 = off + r1
         sp2 = off + r2
         framing = (info >> 60) & 1 == 1
+        hosts = (info >> 61) & 3
       else
         le = data.byteindex("\r\n", off).to_i
         s1 = data.byteindex(" ", off)
@@ -607,6 +623,11 @@ module Rusp
       minor = data.getbyte(sp2 + 8)
       return refuse(505) unless minor == 49 || minor == 48
       version = minor == 49 ? "HTTP/1.1" : "HTTP/1.0"
+      # RFC 9112 3.2: an HTTP/1.1 request without a Host field, and any
+      # request with more than one, is answered 400 (RUSP_REQUIRE_HOST=0
+      # accepts a missing one).
+      # (a second Host field is refused in C already: HttpGuard.rusp_head_parse)
+      return refuse(400) if hosts == 0 && minor == 49 && $rusp_require_host
 
       # Scan header lines only for the framing fields; everything else is
       # left raw for Request#headers.
@@ -645,6 +666,10 @@ module Rusp
             elsif name == "transfer-encoding"
               v = data.byteslice(colon + 1, nl - colon - 1).strip.downcase
               return refuse(501) unless v == "chunked"
+              # A second Transfer-Encoding field ("chunked, chunked"), or one
+              # in an HTTP/1.0 request, is faulty framing (RFC 9112 6.1):
+              # what a proxy in front made of it is anyone's guess.
+              return refuse(400) if chunked || minor == 48
               chunked = true
             end
           end
@@ -732,6 +757,42 @@ module Rusp
       true
     end
 
+    # The size on the chunk line data[pos, nl) (RFC 9112 7.1): hex digits
+    # first (no leading whitespace), then optional BWS and `;` chunk
+    # extensions without control bytes. -1 malformed, -2 more digits than
+    # any body limit. Leniency here is a smuggling vector: " 5", or an
+    # extension holding a bare LF ("5;\nX"), reads differently to a proxy
+    # that ends lines at LF or skips leading spaces.
+    #: (String, Integer, Integer) -> Integer
+    def self.chunk_size(data, pos, nl)
+      i = pos
+      size = 0
+      sig = 0
+      while i < nl
+        c = data.getbyte(i)
+        v = if c >= 48 && c <= 57 then c - 48
+            elsif c >= 97 && c <= 102 then c - 87
+            elsif c >= 65 && c <= 70 then c - 55
+            else -1
+            end
+        break if v < 0
+        sig += 1 if sig > 0 || v > 0
+        return -2 if sig > 15
+        size = size * 16 + v
+        i += 1
+      end
+      return -1 if i == pos
+      i += 1 while i < nl && (data.getbyte(i) == 32 || data.getbyte(i) == 9)
+      return size if i == nl
+      return -1 unless data.getbyte(i) == 59 # ';'
+      while i < nl
+        c = data.getbyte(i)
+        return -1 if (c < 32 && c != 9) || c == 127
+        i += 1
+      end
+      size
+    end
+
     # Digits after the leading zeros.
     #: (String) -> Integer
     def self.significant_digits(v)
@@ -787,20 +848,11 @@ module Rusp
           @status = 1
           return dechunk_pause(data, start, line, out)
         end
-        size_s = data.byteslice(pos, nl - pos)
-        semi = size_s.index(";")
-        size_s = size_s[0, semi] if semi
-        size_s = size_s.strip
-        unless size_s.match?(/\A[0-9a-fA-F]+\z/)
-          @status = 400
+        size = Parser.chunk_size(data, pos, nl)
+        if size < 0
+          @status = size == -2 ? 413 : 400
           return nil
         end
-        # More hex digits than any body limit: too large (and no Bignum).
-        if size_s.bytesize > 15 && size_s.sub(/\A0+/, "").bytesize > 15
-          @status = 413
-          return nil
-        end
-        size = size_s.to_i(16)
         pos = nl + 2
         if size == 0
           t = data.byteindex("\r\n\r\n", pos - 2)
@@ -812,6 +864,18 @@ module Rusp
           unless t
             @status = 1
             return dechunk_pause(data, start, line, out)
+          end
+          # Trailer fields are checked as strictly as the head (a bare LF
+          # there let a LF-tolerant proxy end the message where Rusp did
+          # not: "0\r\nX: y\n\nGET /admin ..." was one request to Rusp).
+          if t > pos - 2
+            mf = HttpGuard::MAX_FIELDS
+            from = pos - 2
+            tv = HttpGuard.rusp_head_valid(data, from, t, mf)
+            if tv != 1
+              @status = tv < 0 ? 431 : 400
+              return nil
+            end
           end
           @next_off = t + 4
           return out

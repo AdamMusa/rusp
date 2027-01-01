@@ -51,9 +51,11 @@ File.write(File.join(APP, "app/controllers/dashboard_controller.rb"), <<~RUBY)
 RUBY
 FileUtils.mkdir_p(File.join(APP, "app/views/dashboard"))
 File.write(File.join(APP, "app/views/dashboard/show.html.erb"), "<h1>Dashboard of <%= current_user.email %></h1>\n")
+File.write(File.join(APP, "app/controllers/pages_controller.rb"), "class PagesController < ApplicationController\n  def home\n  end\nend\n")
+FileUtils.mkdir_p(File.join(APP, "app/views/pages"))
 File.write(File.join(APP, "app/views/pages/home.html.erb"),
            "<h1>Welcome to Authapp</h1>\n<% if authenticated? %><p>Signed in as <%= current_user.email %></p><% else %><p>Guest</p><% end %>\n")
-routes = File.read(File.join(APP, "config/routes.rb")).sub("Rusp.routes do\n", "Rusp.routes do\n  get \"/dashboard\", to: \"dashboard#show\"\n")
+routes = File.read(File.join(APP, "config/routes.rb")).sub("Rusp.routes do\n", "Rusp.routes do\n  root \"pages#home\"\n  get \"/dashboard\", to: \"dashboard#show\"\n")
 File.write(File.join(APP, "config/routes.rb"), routes)
 abort "rusp build failed" unless system(RUSP, "build", chdir: APP, out: File.join(WORK, "build.log"), err: File.join(WORK, "build.log"))
 BIN = File.join(APP, "bin/authapp")

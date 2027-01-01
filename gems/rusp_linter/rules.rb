@@ -101,7 +101,6 @@ module RuspLint
     "security/open-redirect" => ["error", "redirect_to a request parameter with allow_other_host: anyone can send users to another site with your URL; drop allow_other_host (other hosts are refused), or check the host against a list"],
     "security/mass-assignment" => ["error", "a record built from params without permit: a request can set any column (admin, user_id); use params.require(:x).permit(:a, :b)"],
     "rusp/rails-command" => ["warning", "a rails or rake command: Rusp's is rusp (bin/rusp); rusp lint --fix rewrites it"],
-    "rusp/migration-version" => ["warning", "a Migration[x.y] version tag: Rusp ignores it (migrations run the same way in every version); rusp lint --fix drops it"],
     "rusp/ignored-file" => ["warning", "a file Rusp does not read"]
   }.freeze
 
@@ -195,8 +194,6 @@ module RuspLint
     COMMAND_REWRITES.reduce(line) { |l, (re, to)| l.gsub(re, to) }
   end
 
-  MIGRATION_TAG = /\b(ActiveRecord::Migration|Rusp::Migration)\[\d+(\.\d+)?\]/
-
   # A line's `# rusp:disable rule, rule` (or `all`): the rules not checked on it.
   def self.disabled(raw)
     m = raw.match(/rusp:disable\s+([\w\/, -]+)/)
@@ -227,9 +224,6 @@ module RuspLint
     fs[:ruby].each do |f|
       src = File.read(File.join(root, f), encoding: "UTF-8")
       ruby_file(f, src, add)
-      if f.start_with?("db/migrate/")
-        src.each_line.with_index(1) { |l, n| add.call(f, n, "rusp/migration-version", l) if l.match?(MIGRATION_TAG) }
-      end
     end
     fs[:erb].each do |f|
       File.read(File.join(root, f), encoding: "UTF-8").each_line.with_index(1) do |l, n|
@@ -246,7 +240,73 @@ module RuspLint
       next unless paths.empty? || paths.any? { |p| f == p || f.start_with?(p.chomp("/") + "/") }
       add.call(f, 1, "rusp/ignored-file", nil, why)
     end
+    app_checks(root, paths).each do |x|
+      raw = File.file?(File.join(root, x.file)) ? File.readlines(File.join(root, x.file), encoding: "UTF-8")[x.line - 1] : nil
+      out << x unless raw && (disabled(raw) & [x.rule, "all"]).any?
+    end
     out.sort_by { |x| [x.file, x.line, x.rule] }
+  end
+
+  # ---- the language server's checks ---------------------------------------------------
+
+  # rusp_lsp's index and checks (gems/rusp_lsp/lsp: plain Ruby that Spinel
+  # also compiles), or "" when that gem isn't beside this one.
+  def self.lsp_dir
+    [ENV["RUSP_HOME"].to_s.empty? ? nil : File.join(ENV["RUSP_HOME"], "gems/rusp_lsp"), File.expand_path("../rusp_lsp", __dir__)].compact.each do |d|
+      return d if File.file?(File.join(d, "lsp/calls.rb"))
+    end
+    ""
+  end
+
+  LSP_FILES = %w[text outline routes schema locales index spans checks calls features].freeze
+
+  # `rusp lint --format`: the app's Ruby and views written in the omakase
+  # style by rusp_lsp's formatter (Format Document in the editor); the
+  # files it changed.
+  def self.format(root, paths)
+    dir = lsp_dir
+    abort "rusp lint --format needs the rusp_lsp gem beside rusp_linter" if dir.empty?
+    LSP_FILES.each { |f| require File.join(dir, "lsp", f) }
+    fs = files(root, paths)
+    done = []
+    (fs[:ruby] + fs[:erb]).each do |f|
+      next if f.start_with?("db/schema") || f.start_with?("vendor/")
+      p = File.join(root, f)
+      text = File.read(p, encoding: "UTF-8")
+      out = RuspLsp::Features.formatted(f, text)
+      next if out == text
+      File.write(p, out)
+      done << "#{f}: formatted"
+    end
+    done
+  end
+
+  # In an app (config/routes.rb or app.rb): what `rusp lsp` underlines while
+  # typing -- undefined methods and constants (`Blog.ne`), wrong argument
+  # counts, unknown columns, routes, helpers, templates and translations --
+  # as findings named by the diagnostic's code (rusp/undefined-method...).
+  def self.app_checks(root, paths)
+    out = []
+    return out unless File.exist?(File.join(root, "config/routes.rb")) || File.exist?(File.join(root, "app.rb"))
+    dir = lsp_dir
+    return out if dir.empty?
+    LSP_FILES.each { |f| require File.join(dir, "lsp", f) }
+    Encoding.default_external = Encoding::UTF_8 # (the index reads files with File.read)
+    home = File.expand_path("../..", dir)
+    index = RuspLsp::AppIndex.new(File.expand_path(root), home)
+    index.load_all
+    files = index.ruby_files + index.view_files
+    files << index.routes_file unless files.include?(index.routes_file)
+    files.each do |f|
+      next unless paths.empty? || paths.any? { |p| f == p || f.start_with?(p.chomp("/") + "/") }
+      RuspLsp::Checks.run(index, f, index.text(f)).each do |d|
+        next if d.severity > RuspLsp::Diag::WARNING
+        msg = d.message
+        msg += " (fix: #{d.fix_title})" unless d.fix_title.empty? || msg.include?("did you mean")
+        out << Finding.new(f, d.line + 1, d.code, d.severity == RuspLsp::Diag::ERROR ? "error" : "warning", msg)
+      end
+    end
+    out
   end
 
   # The per-line rules of one Ruby file, and the definitions of query or
@@ -271,8 +331,8 @@ module RuspLint
     end
   end
 
-  # --fix: the safe mechanical rewrites (migration version tags, rails and
-  # rake commands). Answers the files it changed.
+  # --fix: the safe mechanical rewrites (rails and rake commands). Answers
+  # the files it changed.
   def self.fix(root, paths = [])
     changed = []
     fs = files(root, paths)
@@ -284,9 +344,6 @@ module RuspLint
       next if new == src
       File.write(path, new)
       changed << f
-    end
-    fs[:ruby].select { |f| f.start_with?("db/migrate/") }.each do |f|
-      rewrite.call(f) { |_f, l| (disabled(l) & ["rusp/migration-version"]).any? ? l : l.gsub(MIGRATION_TAG) { $1 } }
     end
     fs[:command].each do |f|
       rewrite.call(f) { |_f, l| (disabled(l) & ["rusp/rails-command"]).any? ? l : rewrite_commands(l) }

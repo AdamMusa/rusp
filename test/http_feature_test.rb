@@ -53,6 +53,7 @@ end
 
 # A small HTTP server for the outbound client: redirects, chunked bodies, stalls.
 MOCK = TCPServer.new("127.0.0.1", MOCK_PORT)
+MOCK_FLAKY = [0]
 MOCK_THREAD = Thread.new do
   loop do
     c = begin
@@ -74,6 +75,9 @@ MOCK_THREAD = Thread.new do
         sleep 2
       when "/truncated"
         s.write("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n")
+      when "/flaky" # 503 twice, then 200 (retries:)
+        n = (MOCK_FLAKY[0] += 1)
+        s.write(n <= 2 ? "HTTP/1.1 503 Busy\r\nRetry-After: 0\r\nContent-Length: 0\r\n\r\n" : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
       when "/slow"
         sleep 3
         s.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") rescue nil
@@ -1070,6 +1074,24 @@ class HttpFeatureTest < Minitest::Test
     r = Client.new.get("/fetch?public_only=1&url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/final")}")
     assert_equal "502", r.code
     assert_match(/private or loopback/, JSON.parse(r.body)["message"])
+  end
+
+  # retries: a GET answered 503 twice is tried again (Retry-After: 0) and
+  # gets the 200; without retries the 503 comes back; a refused connection
+  # is tried retries + 1 times, with backoff.
+  def test_http_client_retries
+    MOCK_FLAKY[0] = 0
+    j = JSON.parse(Client.new.get("/fetch?retries=3&url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/flaky")}").body)
+    assert_equal 200, j["status"]
+    assert_equal 3, MOCK_FLAKY[0]
+    MOCK_FLAKY[0] = 0
+    j = JSON.parse(Client.new.get("/fetch?url=#{CGI.escape("http://127.0.0.1:#{MOCK_PORT}/flaky")}").body)
+    assert_equal 503, j["status"]
+    assert_equal 1, MOCK_FLAKY[0]
+    t = Time.now
+    r = Client.new.get("/fetch?retries=2&url=#{CGI.escape("http://127.0.0.1:1/")}")
+    assert_equal "502", r.code
+    assert_operator Time.now - t, :>=, 0.3 # 0.125-0.25 s, then 0.25-0.5 s
   end
 
   def test_http_client_timeout

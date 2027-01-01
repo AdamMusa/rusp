@@ -7,6 +7,7 @@ tmp/
 cli/config.rb
 bin/
 !test/fixtures/rails_app/bin/
+!test/fixtures/rails_inertia_app/bin/
 .claude/
 # Build output of the benchmark baselines (rebuilt by bench/build.sh)
 bench/*/target/
@@ -26,6 +27,7 @@ bench/page-phoenix/
 bench/crud-phoenix/
 bench/ws-phoenix/
 bench/phoenix-hello/
+bench/live-phoenix/
 bench/ws-rust/
 bench/ws-node/
 bench/ws-go/
@@ -50,6 +52,16 @@ bench/bun-hello/
 bench/loadgen/
 bench/wsload/
 bench/crudload/
+# the supervision/concurrency rivals and their load generator (bench/sup_run.rb)
+bench/conc-go/
+bench/conc-rust/
+bench/conc-elixir/
+bench/conc-c/
+bench/fault-go/
+bench/fault-rust/
+bench/fault-phoenix/
+bench/fault-c/
+bench/supload/
 
 # Local tools, not published: the Facet->Rusp rename and the comment cleanup (their tables quote the old text).
 script/strip_framework_comparisons.rb
@@ -66,3 +78,9 @@ test/fixtures/**/rusp.lock
 # what rusp build and rusp server write in an example app (log/build.log, the
 # development log)
 examples/**/log/
+test/fixtures/**/log/
+# what a rusp build run from the checkout writes (log/build.log)
+/log/
+# the same for the benchmark apps
+bench/**/rusp.lock
+bench/**/log/

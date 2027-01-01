@@ -74,17 +74,26 @@ if ! ruby -e 'require "prism"' 2>/dev/null; then
   fi
 fi
 mkdir -p "$ROOT"
-TMP="$ROOT/.build-$$"
-trap 'rm -rf "$TMP"' EXIT INT TERM
+STAGE="$ROOT/.build-$$" # (not TMP: an exported TMP is where the compiler writes its own temporary files)
+trap 'rm -rf "$STAGE"' EXIT INT TERM
 stage clone
 echo "rusp: fetching Spinel $REV from $REPO" >&2
-if [ -n "$RUSP_STAGES" ]; then
-  git clone --progress "$REPO" "$TMP"
+# git's progress when someone watches (the launcher's stages, a terminal):
+# the repository's whole history is large, so a quiet clone looked hung
+PROGRESS=--quiet
+if [ -n "$RUSP_STAGES" ] || [ -t 2 ]; then PROGRESS=--progress; fi
+# a full commit hash: that commit alone (no history; it is all the build
+# needs); else, or where the server refuses it, the whole repository
+mkdir -p "$STAGE"
+if [ "${#REV}" -eq 40 ] && git -C "$STAGE" init --quiet && git -C "$STAGE" remote add origin "$REPO" &&
+   git -C "$STAGE" fetch $PROGRESS --depth 1 origin "$REV" >&2; then
+  git -C "$STAGE" -c advice.detachedHead=false checkout --quiet FETCH_HEAD
 else
-  git clone --quiet "$REPO" "$TMP"
+  rm -rf "$STAGE"
+  git clone $PROGRESS "$REPO" "$STAGE"
+  git -C "$STAGE" -c advice.detachedHead=false checkout --quiet "$REV"
 fi
-cd "$TMP"
-git -c advice.detachedHead=false checkout --quiet "$REV"
+cd "$STAGE"
 FULL="$(git rev-parse HEAD)"
 if [ -f "$REPO/Makefile" ]; then
   for dep in prism rbs; do
@@ -103,15 +112,15 @@ stage deps
 make deps >&2
 stage spinel
 make >&2
-[ -x "$TMP/spinel" ] || { echo "rusp: the build finished without $TMP/spinel" >&2; exit 1; }
+[ -x "$STAGE/spinel" ] || { echo "rusp: the build finished without $STAGE/spinel" >&2; exit 1; }
 cd "$ROOT"
 if [ -x "$ROOT/$FULL/spinel" ]; then
   echo "$ROOT/$FULL/spinel" # another install finished first
   exit 0
 fi
-printf '%s\n' "$IDENTITY" > "$TMP/.rusp-repository"
+printf '%s\n' "$IDENTITY" > "$STAGE/.rusp-repository"
 rm -rf "$ROOT/$FULL"
-mv "$TMP" "$ROOT/$FULL"
+mv "$STAGE" "$ROOT/$FULL"
 if [ "$FLUX" = "fluxpinel" ]; then
   fluxpinel "$ROOT/$FULL" # in place: the interpreter is built where it runs
 fi

@@ -40,6 +40,32 @@ module Rusp
   CONFIG_OWNED = [""]
   CONFIG_OWNED.pop
 
+  # config.filter_parameters, added to in place: `+=`, `<<` and concat.
+  class FilterList
+    def initialize(c)
+      @c = c
+    end
+
+    def +(list)
+      list.each { |x| @c.add_filter(x) }
+      self
+    end
+
+    def <<(x)
+      @c.add_filter(x)
+      self
+    end
+
+    def concat(list)
+      self + list
+    end
+
+    # The names, in order.
+    def names
+      @c.filters.dup
+    end
+  end
+
   # The object Rusp.configure yields. Each writer maps to an existing knob.
   class Configuration
     # config.action_mailer
@@ -138,6 +164,8 @@ module Rusp
       @public_file_server = PublicFiles.new(self)
       @hosts = [""]
       @hosts.pop
+      @filters = [""]
+      @filters.pop
     end
 
     # Sets the variable unless the environment already has it, and records
@@ -191,6 +219,37 @@ module Rusp
       knob("log_sql", "RUSP_LOG_SQL", v ? "1" : "0")
     end
 
+    # SQL lines in color on a terminal (default; NO_COLOR turns it off too)
+    def colorize_logging=(v)
+      knob("colorize_logging", "RUSP_LOG_COLOR", v ? "1" : "0")
+    end
+
+    # Request parameters (and the columns bound in logged SQL) whose name
+    # contains one of these are logged as [FILTERED]:
+    #   config.filter_parameters += [:passw, :email, :secret, :token, :_key]
+    # (A generated app's filter_parameter_logging.rb list is the default
+    # while none is set.)
+    def filter_parameters
+      FilterList.new(self)
+    end
+
+    def filter_parameters=(v)
+      return unless v.is_a?(Array) # (a FilterList: `+=` added to the list already)
+      @filters.clear
+      v.each { |x| add_filter(x) }
+    end
+
+    #: (untyped) -> void
+    def add_filter(x)
+      s = x.is_a?(Regexp) ? x.source : x.to_s
+      @filters << s unless s.empty? || @filters.include?(s)
+      knob("filter_parameters", "RUSP_FILTER_PARAMETERS", @filters.join(","))
+    end
+
+    def filters
+      @filters
+    end
+
     # exception, message and backtrace in error pages (on in development)
     def show_exceptions=(v)
       knob("show_exceptions", "RUSP_SHOW_EXCEPTIONS", v ? "1" : "0")
@@ -219,6 +278,16 @@ module Rusp
     # Strict-Transport-Security and Secure cookies (TLS ends at your proxy)
     def force_ssl=(v)
       knob("force_ssl", "RUSP_FORCE_SSL", v ? "1" : "0")
+    end
+
+    # TLS terminated by the server itself (a build with it: RUSP_TLS=1, or
+    # this setting in a config file): the certificate chain and key, PEM
+    def tls_certificate=(path)
+      knob("tls_certificate", "RUSP_TLS_CERT", path.to_s)
+    end
+
+    def tls_key=(path)
+      knob("tls_key", "RUSP_TLS_KEY", path.to_s)
     end
 
     # trust X-Forwarded-For / -Proto from the proxy in front
@@ -310,6 +379,11 @@ module Rusp
 
     def cable_origins=(list)
       knob("cable_origins", "RUSP_CABLE_ORIGINS", list.map(&:to_s).join(","))
+    end
+
+    # no boot without the credentials' key (config/master.key or the variable)
+    def require_master_key=(v)
+      knob("require_master_key", "RUSP_REQUIRE_MASTER_KEY", v ? "1" : "0")
     end
   end
 

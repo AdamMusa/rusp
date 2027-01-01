@@ -12,5 +12,6 @@ needs crypto/digest
 needs record/adapters/remote
 needs crypto/secure_random
 needs crypto/base64
+needs net/db_tls
 file mysql.rb
 file mysql_rsa.rb

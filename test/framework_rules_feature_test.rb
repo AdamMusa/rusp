@@ -140,6 +140,31 @@ class FrameworkRulesTest < Minitest::Test
     assert_none missing, "require_relative of something that is not a file of lib/"
   end
 
+  # `rusp build` leaves templates, sessions and uploads out of an app that
+  # uses none (cli/rusp.rb, request_layers_used), unless the program loads
+  # a framework file outside the core every app loads (LAYER_CORE) and the
+  # quiet parts (LAYER_QUIET): then it keeps them all. A file the core
+  # itself requires must be in one of the two, or every app gets them (a
+  # plain hello grew by a fifth when lib/rusp/view/live_diff.rb was not).
+  def test_every_file_the_core_loads_counts_as_core
+    cli = File.read(File.join(ROOT, "cli/rusp.rb"), encoding: "UTF-8")
+    core = cli[/LAYER_CORE = %w\[(.*?)\]/m, 1].split
+    quiet = Regexp.new(cli[/LAYER_QUIET = %r\{(.*?)\}/, 1])
+    seen = {}
+    todo = [File.join(ROOT, "lib/rusp.rb")]
+    until todo.empty?
+      f = todo.shift
+      next if seen[f] || !File.file?(f)
+      seen[f] = true
+      File.read(f, encoding: "UTF-8").scrub.scan(/^\s*require_relative\s+["']([^"']+)["']/).each { |(r)| todo << File.expand_path(r + ".rb", File.dirname(f)) }
+    end
+    lib = File.join(ROOT, "lib/rusp") + "/"
+    outside = seen.keys.select { |f| f.start_with?(lib) }.reject do |f|
+      core.include?(f[lib.length..].sub(/\.rb\z/, "")) || f.match?(quiet)
+    end
+    assert_empty outside.map { |f| f.delete_prefix(ROOT + "/") }, "loaded by every app but not in cli/rusp.rb's LAYER_CORE (or LAYER_QUIET)"
+  end
+
   def test_only_the_vendored_sqlite_is_linked
     sqlite_ok = ->(l) { l[0] == "lib/rusp/record/adapters/sqlite.rb" && l[2].strip == 'ffi_lib "rusp_sqlite3"' }
     assert_none FrameworkSource.offenders(/\b(ffi_lib|ffi_cflags|ffi_ldflags|native_obj|native_func)\b/, allow: [sqlite_ok]),
@@ -234,7 +259,7 @@ class FrameworkRulesTest < Minitest::Test
                     mailer/mailer.rb:size net/x509.rb:size net/x509.rb:count net/x509.rb:include?
                     server/params.rb:empty? server/params.rb:size server/server.rb:size server/server.rb:empty?
                     server/stream.rb:length storage/image.rb:self.size storage/mirror.rb:exists? storage/storage.rb:exists? storage/storage.rb:self.exists?
-                    view/i18n.rb:self.exists? view/qr_code.rb:size],
+                    view/i18n.rb:self.exists? view/qr_code.rb:size stdlib/digest.rb:length stdlib/digest.rb:size],
     WRAPPER => %w[storage/storage.rb:count storage/storage.rb:size storage/storage.rb:empty? storage/storage.rb:first
                   storage/storage.rb:to_a storage/storage.rb:each storage/storage.rb:map
                   support/notifications.rb:limit support/notifications.rb:find support/notifications.rb:to_a
@@ -246,7 +271,7 @@ class FrameworkRulesTest < Minitest::Test
                     server/rack.rb:each server/rack.rb:include?],
     RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
                     cable/cable.rb:reject],
-    ARITY => %w[controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
+    ARITY => %w[stdlib/digest.rb:update stdlib/digest/sha2.rb:update controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
                 jobs/scheduler.rb:offset mailer/mailer.rb:from mailer/mailbox.rb:from
                 cable/presence.rb:self.update cable/presence.rb:self.count jobs/jobs.rb:self.lock],
     CLASS_LEVEL => %w[admin/admin.rb:self.sort admin/admin.rb:self.readonly auth/oauth.rb:self.find

@@ -174,6 +174,21 @@ module Rusp
     # lib/rusp/controller/app.rb's call as it is; keep the two in step.)
     #: (Rusp::Request) -> Rusp::Response
     def call(request)
+      return rusp_rack_call(request) unless $rusp_rl_on
+      RequestLog.start(request)
+      response = rusp_rack_call(request)
+      unless $rusp_rl.nil?
+        if response.equal?(PARKED)
+          $rusp_rl = nil # (run again later, and logged then)
+        else
+          RequestLog.finish(request, response, "") # (requests not logged in text: the events)
+        end
+      end
+      response
+    end
+
+    #: (Rusp::Request) -> Rusp::Response
+    def rusp_rack_call(request)
       t0 = @log_requests ? Native.rusp_now_ms : 0
       Telemetry.request_start(request) if $rusp_telemetry # telemetry hook
       ah = @allowed_hosts
@@ -191,7 +206,11 @@ module Rusp
       if @log_requests
         rid = Logging.request_id(request)
         response.headers["X-Request-Id"] = rid
-        Logging.request(request, response, Native.rusp_now_ms - t0, rid)
+        if $rusp_rlog && !$rusp_rl.nil?
+          RequestLog.finish(request, response, rid)
+        else
+          Logging.request(request, response, Native.rusp_now_ms - t0, rid)
+        end
       end
       Telemetry.request_stop(request, response) if $rusp_telemetry # telemetry hook
       response

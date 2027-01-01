@@ -26,6 +26,9 @@
 # it is retried or discarded (see the /rusp/jobs dashboard). The same
 # process runs the scheduler (rusp/scheduler), queued event listeners
 # and the presence sweeper: they register RUNNER_HOOKS.
+require_relative "../server/peer" # development's /rusp/jobs: clients on this machine only
+$rusp_jobs_history = false # finished jobs kept for the job monitor (rusp/jobs/monitor sets it)
+
 module Rusp
   JOB_CLASSES = []
   JOB_RETRIES = {}
@@ -261,7 +264,7 @@ module Rusp
   module Jobs
     COLUMNS = [["queue", "TEXT NOT NULL DEFAULT 'default'"], ["priority", "INTEGER NOT NULL DEFAULT 0"],
                ["unique_key", "TEXT"], ["failed_at", "INTEGER"], ["started_at", "INTEGER"], ["backtrace", "TEXT"]]
-    # Finished jobs kept for the dashboard (while telemetry is on).
+    # Finished jobs kept for the dashboard (while telemetry is on) and the job monitor.
     DONE_KEEP = 1000
 
     def self.setup!
@@ -281,7 +284,7 @@ module Rusp
       # older Rusp get them here.
       have = DB.columns("rusp_jobs")
       COLUMNS.each do |c|
-        DB.execute("ALTER TABLE rusp_jobs ADD COLUMN #{c[0]} #{c[1]}") unless have.include?(c[0])
+        DB.execute("ALTER TABLE rusp_jobs ADD COLUMN #{c[0]} #{c[1]}") unless have.include?(c[0]) # rusp:disable security/sql-interpolation (column names from COLUMNS, no input)
       end
       DB.execute("CREATE INDEX IF NOT EXISTS index_rusp_jobs_ready ON rusp_jobs (status, run_at)")
       DB.execute("CREATE TABLE IF NOT EXISTS rusp_job_locks (key TEXT PRIMARY KEY, job_id INTEGER, expires_at INTEGER NOT NULL)")
@@ -345,7 +348,20 @@ module Rusp
       DB.execute("UPDATE rusp_job_locks SET job_id = ? WHERE key = ?", [id, key]) if key
       JobsNative.rusp_jobs_wake if $rusp_jobs_lazy # a lazily started runner: ask the master for it
       Telemetry.job_enqueued(class_name, queue.to_s) if $rusp_telemetry # telemetry hook
+      RequestLog.enqueued(class_name, id, queue.to_s, json) if $rusp_rl_on
+      Jobs.rusp_changed if $rusp_jobs_history # open job monitors show it (rusp/jobs/monitor)
       id
+    end
+
+    # A job was enqueued, started, finished or failed: rusp/jobs/monitor
+    # redefines these (its live view renders again); no-ops without it.
+    def self.rusp_changed
+      nil
+    end
+
+    # (the runner's loop: a change held back by the monitor's throttle)
+    def self.rusp_changed_flush
+      nil
     end
 
     # Takes a named lock until `expires_at` (or until released). Answers
@@ -369,6 +385,26 @@ module Rusp
 
     # Runs `job.perform(args)` between its callbacks.
     def self.execute(job, args, id, queue, executions)
+      return execute_logged(job, args, id, queue, executions) if $rusp_rl_on
+      execute_unlogged(job, args, id, queue, executions)
+    end
+
+    # The same, with the request log's Performing / Performed lines (and
+    # the perform.active_job event).
+    def self.execute_logged(job, args, id, queue, executions)
+      cname = job.rusp_lineage[0].to_s
+      t0 = RequestLog.performing(cname, id, queue, args)
+      begin
+        result = execute_unlogged(job, args, id, queue, executions)
+      rescue => e
+        RequestLog.performed(cname, id, queue, t0, "#{e.class.name} (#{e.message})")
+        raise e
+      end
+      RequestLog.performed(cname, id, queue, t0, "")
+      result
+    end
+
+    def self.execute_unlogged(job, args, id, queue, executions)
       job.arguments = args
       job.job_id = id
       job.queue_name = queue
@@ -435,6 +471,7 @@ module Rusp
       Jobs.locked_write("UPDATE rusp_jobs SET status = 'running', started_at = ? WHERE id = ? AND status = 'ready'", [started, id])
       claimed = DB.changes
       return true if claimed == 0
+      Jobs.rusp_changed if $rusp_jobs_history
       cname = row["class_name"].to_s
       queue = row["queue"].to_s
       ukey = row["unique_key"].to_s
@@ -456,14 +493,14 @@ module Rusp
         end
         Jobs.batch_progress(row["args"].to_s, true) # rusp/jobs/batch
         Jobs.chain_progress(row["args"].to_s, true, cname) # rusp/jobs/chain
-        if $rusp_telemetry
+        if $rusp_telemetry || $rusp_jobs_history # the dashboard's or the job monitor's "done" list
           begin
             record_done(id, cname, queue, row["args"].to_s, attempts, row["created_at"].to_i, started)
           rescue => e2
             Rusp.log_error(e2, "job history")
           end
-          Telemetry.job_stop(cname, queue, attempts, 0) # telemetry hook
         end
+        Telemetry.job_stop(cname, queue, attempts, 0) if $rusp_telemetry # telemetry hook
       rescue => e
         $rusp_tm_quiet = true
         rule = job.nil? ? ["retry", 1, 0] : job.rusp_rule_for(e)
@@ -493,6 +530,7 @@ module Rusp
           Telemetry.job_failed(e, cname, queue, attempts, 1, delay) if $rusp_telemetry # telemetry hook
         end
       end
+      Jobs.rusp_changed if $rusp_jobs_history
       true
     ensure
       $rusp_tm_quiet = false
@@ -591,6 +629,7 @@ module Rusp
       until Rusp.stopping?
         did = false
         run_hooks
+        Jobs.rusp_changed_flush if $rusp_jobs_history
         begin
           did = work_one
           Jobs.flush_done unless did
@@ -872,7 +911,7 @@ module Rusp
   # retry, discard) needs HTTP Basic with RUSP_JOBS_PASSWORD; without one
   # set it answers 403. (RUSP_JOBS_DASHBOARD=1 used to open it to anyone.)
   def self.jobs_api_basic_ok?(controller)
-    return true if ENV["RUSP_ENV"] == "development"
+    return true if ENV["RUSP_ENV"] == "development" && Rusp.dev_client?(controller.request) # (a client on this machine)
     pw = ENV["RUSP_JOBS_PASSWORD"].to_s
     if pw.empty?
       controller.render json: { "error" => "the job monitor needs RUSP_JOBS_PASSWORD outside development" }, status: 403
@@ -925,10 +964,14 @@ module Rusp
 
       static volatile sig_atomic_t rusp_jobs_asked;
       static void rusp_jobs_on_signal(int sig) { (void)sig; rusp_jobs_asked = 1; }
+      /* the master that listens, recorded before it forks: its workers
+         inherit it */
+      static pid_t rusp_jobs_master;
 
       /* Master: SIGUSR2 (from a worker that queued a job) asks for the
          job runner. 0, or -1 if the handler could not be installed. */
-      long rusp_jobs_listen(void) {
+      intptr_t rusp_jobs_listen(void) {
+        rusp_jobs_master = getpid();
         struct sigaction sa;
         memset(&sa, 0, sizeof sa);
         sa.sa_handler = rusp_jobs_on_signal;
@@ -937,17 +980,29 @@ module Rusp
         return sigaction(SIGUSR2, &sa, NULL) == 0 ? 0 : -1;
       }
 
-      long rusp_jobs_asked_p(void) { return rusp_jobs_asked ? 1 : 0; }
+      intptr_t rusp_jobs_asked_p(void) { return rusp_jobs_asked ? 1 : 0; }
 
       /* Before exec (reload): a caught signal reverts to its default
          action across exec, which for SIGUSR2 is to terminate; ignored,
          it stays ignored until the new program installs its handler. */
-      long rusp_jobs_ignore(void) { return signal(SIGUSR2, SIG_IGN) == SIG_ERR ? -1 : 0; }
+      intptr_t rusp_jobs_ignore(void) { return signal(SIGUSR2, SIG_IGN) == SIG_ERR ? -1 : 0; }
 
-      /* Worker: wake the master (its parent) after queueing a job. */
-      long rusp_jobs_wake(void) {
-        pid_t p = getppid();
-        return p > 1 ? (long)kill(p, SIGUSR2) : -1;
+      /* Worker: wake the master after queueing a job -- the one recorded
+         at listen, and only while it is still this process's parent: a
+         worker whose master died was reparented, and the process that
+         adopted it (init, a service manager) must not get the signal. */
+      intptr_t rusp_jobs_wake(void) {
+        pid_t m = rusp_jobs_master;
+        if (m <= 1 || getppid() != m) return -1;
+        return (intptr_t)kill(m, SIGUSR2);
+      }
+
+      /* A process of the lean master (lib/rusp/server/lean_master.rb): its
+         master is its parent, the C process that starts the runner on
+         SIGUSR2, not the process that listened during the set-up. */
+      intptr_t rusp_jobs_master_parent(void) {
+        rusp_jobs_master = getppid();
+        return 0;
       }
     C
 
@@ -955,6 +1010,7 @@ module Rusp
     ffi_func :rusp_jobs_asked_p, [], :long
     ffi_func :rusp_jobs_ignore, [], :long
     ffi_func :rusp_jobs_wake, [], :long
+    ffi_func :rusp_jobs_master_parent, [], :long
   end
 
   def self.jobs_listen
@@ -973,6 +1029,21 @@ module Rusp
     JOB_CLASSES.each { |c| return true unless FRAMEWORK_JOBS.include?(c) }
     $rusp_jobs_lazy = true
     false
+  end
+
+  def self.jobs_lazy?
+    $rusp_jobs_lazy
+  end
+
+  #: (bool) -> void
+  def self.jobs_lazy!(on)
+    $rusp_jobs_lazy = on
+    JobsNative.rusp_jobs_master_parent if on # (an enqueue wakes the lean master, this process's parent)
+    nil
+  end
+
+  def self.jobs_listening?
+    $rusp_jobs_listening
   end
 
   def self.jobs_runner_requested?

@@ -7,7 +7,7 @@
 # its require lines and settings Rusp has no knob for, an environment file
 # in the `Rails.application.configure do` form, an initializer, and
 # storage.yml / cache.yml / queue.yml. The build warns about what it does
-# not use; the binary applies the rest; `rusp test` runs the new app's tests.
+# not use; the binary applies the rest; `rusp test` runs the app's tests.
 #
 #   RUSP_TEST_PORT=9500 ruby test/layout_feature_test.rb
 require "minitest/autorun"
@@ -42,11 +42,13 @@ if SKIP_REASON.nil?
   out, st = rusp("new", "shop", dir: WORK)
   raise "rusp new failed:\n#{out}" unless st.success?
   NEW_FILES = Dir.glob("**/*", File::FNM_DOTMATCH, base: APP).reject { |f| f.end_with?("/.") || f == "." }
-                 .select { |f| File.file?(File.join(APP, f)) }.sort.freeze
-  NEW_HOME = File.read(File.join(APP, "app/views/pages/home.html.erb")).freeze
+                 .select { |f| File.file?(File.join(APP, f)) }.map { |f| f.sub(%r{\Adb/migrate/\d+_}, "db/migrate/TIMESTAMP_") }.sort.freeze
+  NEW_ROUTES = File.read(File.join(APP, "config/routes.rb")).freeze
   # an existing app's config files over the generated ones
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/existing_app/."), APP)
-  File.write(File.join(APP, "config/routes.rb"), "Rusp.routes do\n  root \"pages#home\"\n  get \"/settings\", to: \"pages#settings\"\nend\n")
+  # (the generated routes keep their authentication and tools: rusp test runs the authentication's tests)
+  routes = File.join(APP, "config/routes.rb")
+  File.write(routes, File.read(routes).sub("  # root \"posts#index\"\n", "  root \"pages#home\"\n  get \"/settings\", to: \"pages#settings\"\n"))
   File.write(File.join(APP, "app/controllers/pages_controller.rb"), <<~RUBY)
     class PagesController < ApplicationController
       def home
@@ -60,7 +62,23 @@ if SKIP_REASON.nil?
   RUBY
   FileUtils.mkdir_p(File.join(APP, "app/assets/images"))
   File.write(File.join(APP, "app/assets/images/logo.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n")
+  FileUtils.mkdir_p(File.join(APP, "app/views/pages"))
   File.write(File.join(APP, "app/views/pages/home.html.erb"), "<h1>Welcome to Shop</h1>\n<%= image_tag \"logo.svg\", alt: \"logo\" %>\n")
+  FileUtils.mkdir_p(File.join(APP, "test/controllers"))
+  File.write(File.join(APP, "test/controllers/pages_controller_test.rb"), <<~RUBY)
+    class PagesControllerTest < Rusp::IntegrationTest
+      def test_home
+        get "/"
+        assert_response :success
+        assert_select_text "Welcome to Shop"
+      end
+
+      def test_health_check
+        get "/up"
+        assert_response :success
+      end
+    end
+  RUBY
   out, st = rusp("build")
   raise "rusp build failed:\n#{out}" unless st.success?
   BUILD_OUTPUT = out
@@ -81,12 +99,17 @@ class LayoutTest < Minitest::Test
     refute NEW_FILES.any? { |f| f.end_with?(".keep") }, "no empty folders"
     NEW_FILES.each do |f|
       next if f.end_with?(".key", ".enc", ".png")
-      text = File.read(File.join(APP, f))
+      text = File.read(f.include?("TIMESTAMP_") ? Dir.glob(File.join(APP, f.sub("TIMESTAMP", "*"))).first.to_s : File.join(APP, f))
       refute text.lines.all? { |l| l.strip.empty? || l.lstrip.start_with?("#") }, "#{f} has content"
     end
-    # the start page uses the vendored Stimulus through the import map
+    # the vendored Stimulus through the import map
     assert_match "pin \"@hotwired/stimulus\", to: \"stimulus.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
-    assert_match "data-controller=\"hello\"", NEW_HOME
+    # and Turbo (Drive, Frames, Streams, hover prefetch), imported by every page
+    assert_match "pin \"@hotwired/turbo-rails\", to: \"turbo.min.js\"", File.read(File.join(APP, "config/importmap.rb"))
+    assert_match(/^import "@hotwired\/turbo-rails"$/, File.read(File.join(APP, "app/javascript/application.js")))
+    # no start page of its own: development shows Rusp's welcome page until a root route
+    refute_match(/^\s*root\b/, NEW_ROUTES)
+    assert_match "# root \"posts#index\"", NEW_ROUTES
   end
 
   def test_b_the_guide_says_what_rusp_leaves_out
@@ -97,11 +120,11 @@ class LayoutTest < Minitest::Test
 
   def test_c_the_build_warns_about_settings_it_does_not_use
     %w[config.load_defaults config.autoload_lib config.generators config.enable_reloading config.eager_load
-       config.active_job.queue_adapter config.action_mailer.raise_delivery_errors config.filter_parameters].each do |s|
+       config.active_job.queue_adapter config.action_mailer.raise_delivery_errors].each do |s|
       assert_match s, BUILD_OUTPUT
     end
     warned = BUILD_OUTPUT.lines.grep(/settings Rusp does not use/).join
-    %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage].each { |s| refute_match s, warned }
+    %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage config.filter_parameters].each { |s| refute_match s, warned }
     built = File.read(File.join(APP, "build/application.rb"))
     assert_match "# (rusp build) require \"rails/all\"", built
     assert_equal File.read(File.join(APP, "config/application.rb")).lines.size, built.lines.size, "line for line"
@@ -140,9 +163,13 @@ class LayoutTest < Minitest::Test
       assert_equal "booted=production init=yes cache=sqlite queues=critical,default,mailers storage=disk:uploads tz=UTC0", res.body
       refute_equal "200", get("/settings", "evil.example.com").code, "config.hosts"
       home = get("/").body
-      assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css">}, home, "app/assets/stylesheets"
+      assert_match %r{<link rel="stylesheet" href="/assets/application-\h{16}\.css" data-turbo-track="reload">}, home, "app/assets/stylesheets"
       assert_match %r{<img src="/assets/logo-\h{16}\.svg" alt="logo">}, home, "app/assets/images"
       assert_match %r{"@hotwired/stimulus":\s*"/stimulus\.min[\w-]*\.js"}, home, "the import map pins the vendored Stimulus"
+      assert_match %r{"@hotwired/turbo-rails":\s*"/turbo\.min-\h{16}\.js"}, home, "the import map pins the vendored Turbo"
+      turbo = get(home[%r{/turbo\.min-\h{16}\.js}])
+      assert_equal "200", turbo.code
+      assert_match "export{", turbo.body
       stim = get(home[%r{/stimulus\.min[\w-]*\.js}])
       assert_equal "200", stim.code
       assert_match "class", stim.body
@@ -151,13 +178,14 @@ class LayoutTest < Minitest::Test
       assert_equal "public, max-age=31556952", css["cache-control"], "config.public_file_server.headers"
       missing = get("/nowhere")
       assert_equal "404", missing.code
-      assert_match "The page you were looking for doesn't exist", missing.body, "public/404.html"
+      assert_match "Page not found", missing.body, "public/404.html"
     end
   end
 
-  def test_e_rusp_test_runs_the_new_apps_tests
+  def test_e_rusp_test_runs_the_apps_tests
     out, st = rusp("test")
     assert st.success?, out
-    assert_match(/2 runs, \d+ assertions, 0 failures, 0 errors/, out)
+    # the start page's two tests and the authentication's three
+    assert_match(/5 runs, \d+ assertions, 0 failures, 0 errors/, out)
   end
 end

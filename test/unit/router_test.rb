@@ -1,4 +1,15 @@
 # Rusp::Router: the DSL, static table, segment trie, params, helpers.
+
+# A tool as `mount RouterTestTool => "/dashboard"` compiles (cli/modules.rb):
+# its routes drawn where the mount line is.
+module RouterTestTool
+  #: (Rusp::Router, String) -> void
+  def self.rusp_mount(r, at)
+    r.get at, to: "tool#index"
+    r.get at + "/:id", to: "tool#show"
+  end
+end
+
 class RouterTest < Rusp::TestCase
   def router
     r = Rusp::Router.new
@@ -104,6 +115,25 @@ class RouterTest < Rusp::TestCase
     r2 = Rusp::Router.new
     r2.draw { get "/up", to: "mine#up" }
     assert_equal "mine#up", find(r2, "GET", "/up")[0], "an app's own /up wins"
+  end
+
+  # Rusp's own libraries draw their routes before the app's, and each draw
+  # adds the implicit /up: the app's /up, drawn later, takes its place, so
+  # the path is listed (and answered) once.
+  def test_an_apps_health_route_after_an_earlier_draw_is_listed_once
+    r = Rusp::Router.new
+    r.draw { get "/rusp/thing", to: "rusp/thing#index" }
+    r.draw do
+      get "/up", to: "mine#up"
+      get "/about", to: "pages#about"
+    end
+    ups = r.routes.select { |x| x.verb == "GET" && x.pattern == "/up" }
+    assert_equal 1, ups.size, "GET /up once"
+    assert_equal "mine#up", ups[0].controller_path + "#" + ups[0].action
+    assert_equal "mine#up", find(r, "GET", "/up")[0]
+    assert_equal "pages#about", find(r, "GET", "/about")[0], "the routes after it keep their places"
+    assert_equal "rusp/thing#index", find(r, "GET", "/rusp/thing")[0]
+    assert_equal 3, r.routes.size
   end
 
   def test_route_table_lists_every_route
@@ -242,5 +272,27 @@ class RouterTest < Rusp::TestCase
     st = r.recognize("GET", "/stories/x", Rusp::Params.table)
     assert_equal 302, st.redirect_status
     assert_match "redirect(302) /articles/%{name}", st.to_s
+  end
+
+  # The same verb and path drawn twice: the first declared wins, mounted
+  # tools included, so config/routes.rb's order decides.
+  def test_the_first_declared_route_wins_mounts_included
+    app_first = Rusp::Router.new
+    app_first.draw do
+      get "/dashboard", to: "dashboard#show"
+      get "/dashboard/:id", to: "dashboard#item"
+      RouterTestTool.rusp_mount(self, "/dashboard")
+    end
+    assert_equal "dashboard#show", find(app_first, "GET", "/dashboard")[0], "the app's route, above the mount"
+    assert_equal "dashboard#item", find(app_first, "GET", "/dashboard/7")[0], "the app's dynamic route, above the mount"
+    mount_first = Rusp::Router.new
+    mount_first.draw do
+      RouterTestTool.rusp_mount(self, "/dashboard")
+      get "/dashboard", to: "dashboard#show"
+      get "/dashboard/:id", to: "dashboard#item"
+    end
+    assert_equal "tool#index", find(mount_first, "GET", "/dashboard")[0], "the mount, above the app's route"
+    assert_equal "tool#show", find(mount_first, "GET", "/dashboard/7")[0]
+    assert_equal "tool#show", find(mount_first, "HEAD", "/dashboard/7")[0]
   end
 end

@@ -54,6 +54,8 @@ module RuspLsp
     attr_accessor :defs #: Array[String]
     attr_accessor :class_defs #: Array[String]
     attr_accessor :rusp_modules #: bool
+    attr_accessor :enum_words #: Array[String]
+    attr_accessor :rusp_mixins #: Array[String]
 
     #: (String, ClassInfo) -> void
     def initialize(name, klass)
@@ -67,6 +69,8 @@ module RuspLsp
       @defs = Text.strs
       @class_defs = Text.strs
       @rusp_modules = false
+      @enum_words = Text.strs
+      @rusp_mixins = Text.strs
     end
 
     #: (String) -> AssocInfo?
@@ -118,11 +122,23 @@ module RuspLsp
     attr_reader :locale_keys #: Hash[String, String]
     attr_reader :local_keys #: Hash[String, bool]
     attr_reader :view_helpers #: Array[String]
+    attr_reader :rusp_singletons #: Hash[String, Hash[String, bool]]
+    attr_reader :rusp_instance #: Hash[String, Hash[String, bool]]
+    attr_reader :rusp_parents #: Hash[String, String]
+    attr_reader :rusp_mixins #: Hash[String, Array[String]]
+    attr_reader :rusp_consts #: Hash[String, bool]
+    attr_reader :app_consts #: Hash[String, String]
+    attr_reader :rusp_aliases #: Hash[String, String]
+    attr_accessor :rusp_cache #: String
 
     #: (String, String) -> void
     def initialize(root, rusp_home)
       @root = root
       @rusp_home = rusp_home
+      @rusp_cache = "" # a folder for what load_rusp read (load_rusp_cached); "" for none
+      @ruby_list = Text.strs # ruby_files and view_files, as refresh_files last saw the disk
+      @view_list = Text.strs
+      @listed = false
       @texts = { "" => "" } # open documents: rel -> unsaved text
       @texts.delete("")
       @file_classes = { "" => [ClassInfo.new("", "", true, "", 0, 0)] }
@@ -162,6 +178,28 @@ module RuspLsp
       @local_keys = { "" => true }
       @local_keys.delete("")
       @view_helpers = Text.strs
+      @rusp_singletons = { "" => { "" => true } } # Rusp class -> its class methods
+      @rusp_singletons.delete("")
+      @rusp_instance = { "" => { "" => true } } # Rusp class -> its instance methods
+      @rusp_instance.delete("")
+      @rusp_parents = { "" => "" } # Rusp class -> its superclass, resolved
+      @rusp_parents.delete("")
+      @rusp_mixins = { "" => Text.strs } # Rusp class -> "include X" / "extend X"
+      @rusp_mixins.delete("")
+      @rusp_consts = { "" => true } # Rusp's classes, modules and constants (full and last names)
+      @rusp_consts.delete("")
+      @app_consts = { "" => "" } # constants the app assigns (NAME = ...) -> file:line:col
+      @app_consts.delete("")
+      @rusp_aliases = { "" => "" } # ActiveRecord::Base -> Rusp::Record
+      @rusp_aliases.delete("")
+      @api_cache = { "" => { "" => true } }
+      @api_cache.delete("")
+      @file_consts = { "" => Text.strs } # rel -> "NAME\tline\tcol" of each NAME = ... it assigns
+      @file_consts.delete("")
+      @file_summaries = { "" => "" } # rel -> what other files see of it (summary_of)
+      @file_summaries.delete("")
+      @file_local_keys = { "" => Text.strs } # rel -> the keys its render / locals: lines pass
+      @file_local_keys.delete("")
     end
 
     # ---- reading ----------------------------------------------------------------
@@ -195,13 +233,26 @@ module RuspLsp
       @texts.delete(rel)
     end
 
+    # The app's Ruby files (app/, lib/, a one-file app.rb), as of the last
+    # look at the disk (refresh_files).
     #: () -> Array[String]
     def ruby_files
-      out = Text.strs
-      Dir.glob(File.join(@root, "app/**/*.rb")).sort.each { |f| out << rel(f) }
-      Dir.glob(File.join(@root, "lib/**/*.rb")).sort.each { |f| out << rel(f) }
-      out << "app.rb" if single_file?
-      out
+      refresh_files unless @listed
+      @ruby_list.dup
+    end
+
+    # Looks at the disk again for the app's files: at startup, when a file
+    # the lists don't know changes (created) or one they know is gone, and
+    # on each save.
+    #: () -> void
+    def refresh_files
+      @ruby_list.clear
+      Dir.glob(File.join(@root, "app/**/*.rb")).sort.each { |f| @ruby_list << rel(f) }
+      Dir.glob(File.join(@root, "lib/**/*.rb")).sort.each { |f| @ruby_list << rel(f) }
+      @ruby_list << "app.rb" if single_file?
+      @view_list.clear
+      Dir.glob(File.join(@root, "app/views/**/*.erb")).sort.each { |f| @view_list << rel(f) }
+      @listed = true
     end
 
     # A one-file app (examples/blog): its routes, models and controllers in app.rb.
@@ -212,17 +263,20 @@ module RuspLsp
 
     #: () -> Array[String]
     def view_files
-      out = Text.strs
-      Dir.glob(File.join(@root, "app/views/**/*.erb")).sort.each { |f| out << rel(f) }
-      out
+      refresh_files unless @listed
+      @view_list.dup
     end
 
     # Everything, from scratch.
     #: () -> void
     def load_all
-      load_rusp if @rusp_defs.empty?
+      load_rusp_cached if @rusp_defs.empty?
+      refresh_files
       @file_classes.clear
+      @file_consts.clear
+      @file_summaries.clear
       ruby_files.each { |f| read_ruby(f) }
+      load_config_consts
       load_routes
       load_schema
       load_views
@@ -230,35 +284,130 @@ module RuspLsp
       derive
     end
 
-    # A file changed (saved, created, deleted or edited in the editor).
-    #: (String) -> void
+    # What a change to one file can alter in other files' checks.
+    SCOPE_FILE = "file"   # nothing: only the file's own checks
+    SCOPE_VIEWS = "views" # what reads a controller's text: the templates and the routes file
+    SCOPE_ALL = "all"     # the index changed: every file
+
+    # A file changed (saved, created, deleted or edited in the editor): the
+    # index takes what it says, and answers which other files' checks may
+    # differ now (a SCOPE_ constant). Only the changed file is read again.
+    #: (String) -> String
     def changed(rel)
       if rel == @routes_file
         load_routes
+        return SCOPE_ALL unless rel == "app.rb"
       elsif rel.start_with?("db/")
         load_schema
-        return
+        return SCOPE_ALL
       elsif rel.start_with?("config/locales/")
         load_locales
-        return
+        return SCOPE_ALL
       end
       if rel.end_with?(".rb") && (rel.start_with?("app/") || rel.start_with?("lib/") || rel == "app.rb")
+        refresh_files if @listed && @ruby_list.include?(rel) != File.file?(abs(rel))
+        moved = true
         if File.file?(abs(rel)) || @texts.key?(rel)
-          read_ruby(rel)
+          moved = read_ruby(rel)
         else
           @file_classes.delete(rel)
+          @file_consts.delete(rel)
+          @file_summaries.delete(rel)
         end
-        load_routes if rel == "app.rb"
-        derive
+        keys = update_local_keys(rel)
+        if rel == "app.rb"
+          load_routes
+          moved = true
+        end
+        derive if moved
+        return SCOPE_ALL if moved || keys
+        return controller_file?(rel) ? SCOPE_VIEWS : SCOPE_FILE
       elsif rel.start_with?("app/views/")
-        load_views
-        derive
+        listed = @views.values.any? { |v| v.file == rel } || @partials.values.any? { |v| v.file == rel } || @layouts.values.any? { |v| v.file == rel }
+        there = File.file?(abs(rel)) || @texts.key?(rel)
+        refresh_files if @listed && @view_list.include?(rel) != File.file?(abs(rel))
+        if listed != there
+          load_views
+          derive
+          return SCOPE_ALL
+        end
+        return update_local_keys(rel) ? SCOPE_ALL : SCOPE_FILE
       end
+      SCOPE_ALL
     end
 
-    #: (String) -> void
+    # Reads a Ruby file into the index; true when what other files see of it
+    # (its summary) changed.
+    #: (String) -> bool
     def read_ruby(rel)
-      @file_classes[rel] = Outline.scan(rel, Text.lines(text(rel)))
+      lines = Text.lines(text(rel))
+      classes = Outline.scan(rel, lines)
+      consts = consts_of(lines)
+      sum = summary_of(classes, consts, lines)
+      return false if @file_summaries[rel] == sum && @file_classes.key?(rel)
+      @file_summaries[rel] = sum
+      @file_classes[rel] = classes
+      @file_consts[rel] = consts
+      true
+    end
+
+    # What other files' checks see of a Ruby file: its outline (classes,
+    # methods, class-body calls, with their positions), the constants it
+    # assigns and its table_name / abstract_class lines. An edit that keeps
+    # it changes no other file's diagnostics, save what reads the text of a
+    # controller (controller_file?).
+    #: (Array[ClassInfo], Array[String], Array[String]) -> String
+    def summary_of(classes, consts, lines)
+      s = +""
+      classes.each do |c|
+        s << "C " << c.name << " < " << c.parent << (c.is_module ? " m " : " c ") << c.line.to_s << " " << c.col.to_s << " " << c.end_line.to_s << " " << c.indent.to_s << "\n"
+        c.methods_list.each do |m|
+          s << " D " << m.name << " " << m.line.to_s << " " << m.col.to_s << " " << m.end_line.to_s << " " << m.visibility << (m.singleton ? " s " : " i ")
+          s << m.params << "|" << m.ivars.join(",") << "|" << m.calls.join(",") << "\n"
+        end
+        c.macros.each { |mc| s << " M " << mc.name << " " << mc.line.to_s << " " << mc.col.to_s << " " << mc.args_col.to_s << " " << mc.args << "\n" }
+      end
+      consts.each { |x| s << "K " << x << "\n" }
+      lines.each { |l| s << "T " << l << "\n" if l.include?("self.") && l.match?(/self\.(table_name|abstract_class)\b/) }
+      s
+    end
+
+    # Does the file define a controller, or a class or module in a
+    # controller's chain (its ancestors and concerns)? The checks of
+    # templates and of the routes read such a file's text.
+    #: (String) -> bool
+    def controller_file?(rel)
+      return true if rel.start_with?("app/controllers/")
+      list = @file_classes[rel]
+      return false if list.nil? || list.empty?
+      names = Text.strs
+      list.each { |c| names << c.name }
+      @controllers.each_key do |n|
+        chain(n).each { |k| return true if names.include?(k.name) }
+      end
+      false
+    end
+
+    # The constants a file assigns (`NAME = ...`, `Name = Struct.new(...)`).
+    #: (Array[String]) -> Array[String]
+    def consts_of(lines)
+      out = Text.strs
+      lines.each_with_index do |l, i|
+        next unless l.include?("=")
+        if (m = l.match(/\A\s*(?:[A-Z]\w*::)*([A-Z]\w*)\s*(?:\|\|)?=(?![=~>])/))
+          out << m[1].to_s + "\t" + i.to_s + "\t" + l.index(m[1].to_s).to_i.to_s
+        end
+      end
+      out
+    end
+
+    # Constants assigned in config/ (initializers, environments).
+    #: () -> void
+    def load_config_consts
+      Dir.glob(File.join(@root, "config/**/*.rb")).sort.each do |f|
+        r = rel(f)
+        @file_consts[r] = consts_of(Text.lines(text(r)))
+      end
     end
 
     #: () -> void
@@ -306,14 +455,40 @@ module RuspLsp
         end
       end
       # every key a render, locals: or broadcast passes: partials read them as locals
-      @local_keys.clear
-      (view_files + ruby_files).each do |f|
-        text(f).each_line do |line|
-          next unless line.match?(/\brender\b|locals:|turbo_stream\.|broadcast_\w+|\bcomponent\b/)
-          line.scan(/(?<![:\w])([a-z_]\w*):(?!:)/).each { |k| @local_keys[k[0].to_s] = true }
-          line.scan(/\bas:\s*:(\w+)/).each { |k| @local_keys[k[0].to_s] = true }
-        end
+      @file_local_keys.clear
+      (view_files + ruby_files).each { |f| @file_local_keys[f] = local_keys_of(text(f)) }
+      merge_local_keys
+    end
+
+    # The keys a file's render, locals: and broadcast lines pass.
+    #: (String) -> Array[String]
+    def local_keys_of(text)
+      out = Text.strs
+      text.each_line do |line|
+        next unless line.match?(/\brender\b|locals:|turbo_stream\.|broadcast_\w+|\bcomponent\b/)
+        line.scan(/(?<![:\w])([a-z_]\w*):(?!:)/).each { |k| out << k[0].to_s unless out.include?(k[0].to_s) }
+        line.scan(/\bas:\s*:(\w+)/).each { |k| out << k[0].to_s unless out.include?(k[0].to_s) }
       end
+      out
+    end
+
+    # One file's keys read again; true when the app's set changed.
+    #: (String) -> bool
+    def update_local_keys(rel)
+      keys = File.file?(abs(rel)) || @texts.key?(rel) ? local_keys_of(text(rel)) : Text.strs
+      old = @file_local_keys[rel]
+      return false if (old.nil? && keys.empty?) || old == keys
+      @file_local_keys[rel] = keys
+      before = Text.strs
+      @local_keys.each_key { |k| before << k }
+      merge_local_keys
+      before.size != @local_keys.size || before.any? { |k| !@local_keys.key?(k) }
+    end
+
+    #: () -> void
+    def merge_local_keys
+      @local_keys.clear
+      @file_local_keys.each_value { |list| list.each { |k| @local_keys[k] = true } }
     end
 
     #: () -> void
@@ -324,23 +499,149 @@ module RuspLsp
       end
     end
 
+    # Rusp's own API (load_rusp) from the cache folder's rusp-api.txt when
+    # that was written from the same framework files (their sizes and
+    # times), else read from them and written there: reading a few thousand
+    # lines instead of the framework's sources makes the server's first
+    # diagnostics come several times sooner.
+    #: () -> void
+    def load_rusp_cached
+      if @rusp_cache.empty?
+        load_rusp
+        return
+      end
+      path = File.join(@rusp_cache, "rusp-api.txt")
+      stamp = rusp_stamp
+      if File.file?(path)
+        lines = File.read(path).split("\n")
+        if !lines.empty? && lines[0] == stamp
+          read_rusp_api(lines)
+          return
+        end
+      end
+      load_rusp
+      write_rusp_api(path, stamp)
+    end
+
+    # The framework files load_rusp reads: names, sizes and times.
+    #: () -> String
+    def rusp_stamp
+      s = +"rusp-api 1 #{@rusp_home}"
+      Dir.glob(File.join(@rusp_home, "lib/rusp/**/*.rb")).sort.each do |f|
+        s << ";" << f.delete_prefix(@rusp_home) << ":" << File.size(f).to_s << ":" << File.mtime(f).to_f.to_s
+      end
+      s
+    end
+
+    #: (String, String) -> void
+    def write_rusp_api(path, stamp)
+      out = +""
+      out << stamp << "\n"
+      @rusp_defs.each { |k, v| out << "D\t" << k << "\t" << v << "\n" }
+      @rusp_singletons.each { |k, h| h.each_key { |m| out << "S\t" << k << "\t" << m << "\n" } }
+      @rusp_instance.each { |k, h| h.each_key { |m| out << "I\t" << k << "\t" << m << "\n" } }
+      @rusp_parents.each { |k, v| out << "P\t" << k << "\t" << v << "\n" }
+      @rusp_mixins.each { |k, list| list.each { |v| out << "M\t" << k << "\t" << v << "\n" } }
+      @rusp_consts.each_key { |k| out << "C\t" << k << "\n" }
+      @rusp_aliases.each { |k, v| out << "A\t" << k << "\t" << v << "\n" }
+      @rusp_ivars.each_key { |k| out << "V\t" << k << "\n" }
+      @view_helpers.each { |n| out << "H\t" << n << "\n" }
+      Dir.mkdir(@rusp_cache) unless Dir.exist?(@rusp_cache)
+      tmp = path + ".tmp-" + (Process.clock_gettime(Process::CLOCK_MONOTONIC) * 1_000_000).to_i.to_s
+      File.write(tmp, out)
+      File.rename(tmp, path)
+    rescue StandardError
+      nil
+    end
+
+    #: (Array[String]) -> void
+    def read_rusp_api(lines)
+      lines.each_with_index do |l, i|
+        next if i == 0
+        parts = l.split("\t")
+        k = parts[1].to_s
+        v = parts[2].to_s
+        case parts[0].to_s
+        when "D" then @rusp_defs[k] = v
+        when "S" then (@rusp_singletons[k] ||= { v => true })[v] = true
+        when "I" then (@rusp_instance[k] ||= { v => true })[v] = true
+        when "P" then @rusp_parents[k] = v
+        when "M" then (@rusp_mixins[k] ||= Text.strs) << v
+        when "C" then @rusp_consts[k] = true
+        when "A" then @rusp_aliases[k] = v
+        when "V" then @rusp_ivars[k] = true
+        when "H" then @view_helpers << k
+        end
+      end
+    end
+
     # Rusp's own methods (any class: the framework's controller, view helpers,
     # records, Kernel extensions) and the instance variables its controller
     # and views set: names an app may call or read without defining them.
     #: () -> void
     def load_rusp
       lib = File.join(@rusp_home, "lib/rusp")
+      parents_as_written = { "" => "" }
+      parents_as_written.delete("")
       Dir.glob(File.join(lib, "**/*.rb")).sort.each do |f|
         r = f.delete_prefix(@rusp_home + "/")
         view = r.start_with?("lib/rusp/view/") || r.start_with?("lib/rusp/controller/")
+        # the open classes (name, column) and a `class << self` column, by indentation
+        names = Text.strs
+        cols = [0]
+        cols.pop
+        sing = -1
         File.read(f).each_line.with_index do |line, ln|
-          if (m = line.match(/\A\s*def\s+(?:self\.)?([a-z_]\w*[?!=]?)/))
-            n = m[1].to_s
+          s = line.lstrip
+          ind = line.length - s.length
+          c0 = s[0].to_s
+          if (c0 == "c" || c0 == "m") && (m = s.match(/\A(class|module)\s+([A-Z][\w:]*)(?:\s*<\s*([A-Z][\w:]*))?/))
+            w = m[2].to_s
+            full = names.empty? || w.start_with?("::") ? w.delete_prefix("::") : names.last + "::" + w
+            @rusp_consts[full] = true
+            @rusp_consts[full.split("::").last.to_s] = true
+            parents_as_written[full] = m[3].to_s + "\t" + (names.empty? ? "" : names.last) if !m[3].to_s.empty? && !parents_as_written.key?(full)
+            unless s.match?(/;\s*end\s*\z/)
+              names << full
+              cols << ind
+            end
+          elsif c0 == "c" && s.match?(/\Aclass\s*<<\s*self\b/)
+            sing = ind
+          elsif c0 == "e" && s.match?(/\Aend\b/)
+            if sing == ind
+              sing = -1
+            elsif !cols.empty? && cols.last == ind
+              cols.pop
+              names.pop
+            end
+          elsif (c0 == "i" || c0 == "e") && !names.empty? && (m = s.match(/\A(include|extend)\s+([A-Z][\w:]*)\s*\z/))
+            (@rusp_mixins[names.last] ||= Text.strs) << m[1].to_s + " " + m[2].to_s
+          elsif c0.match?(/[A-Z]/) && (m = s.match(/\A([A-Z]\w*)\s*=[^=~]/))
+            @rusp_consts[m[1].to_s] = true
+            @rusp_consts[names.last + "::" + m[1].to_s] = true unless names.empty?
+            if !names.empty? && (a = s.match(/\A[A-Z]\w*\s*=\s*(Rusp::[A-Z][\w:]*)\s*\z/))
+              @rusp_aliases[names.last + "::" + m[1].to_s] = a[1].to_s
+            end
+          end
+          if (m = line.match(/\A\s*def\s+(self\.)?([a-z_]\w*[?!=]?|\[\]=?|==|<=>)/))
+            n = m[2].to_s
             unless @rusp_defs.key?(n)
               @rusp_defs[n] = r + ":" + ln.to_s + ":" + line.index(n).to_i.to_s
             end
-          elsif (m = line.match(/\A\s*attr_(?:reader|accessor)\s+(.*)\z/))
-            m[1].to_s.scan(/:(\w+)/).each { |x| @rusp_defs[x[0].to_s] = r + ":" + ln.to_s + ":0" unless @rusp_defs.key?(x[0].to_s) }
+            unless names.empty?
+              table = !m[1].to_s.empty? || sing >= 0 ? @rusp_singletons : @rusp_instance
+              (table[names.last] ||= { n => true })[n] = true
+            end
+          elsif (m = line.match(/\A\s*attr_(reader|accessor|writer)\s+(.*)\z/))
+            m[2].to_s.scan(/:(\w+)/).each do |x|
+              n = x[0].to_s
+              @rusp_defs[n] = r + ":" + ln.to_s + ":0" unless @rusp_defs.key?(n)
+              next if names.empty?
+              table = sing >= 0 ? @rusp_singletons : @rusp_instance
+              h = (table[names.last] ||= { n => true })
+              h[n] = true unless m[1].to_s == "writer"
+              h[n + "="] = true unless m[1].to_s == "reader"
+            end
           end
           next unless view
           line.scan(/@(\w+)\s*(?:\|\|)?=(?!=)/).each { |x| @rusp_ivars[x[0].to_s] = true }
@@ -356,6 +657,21 @@ module RuspLsp
           end
         end
       end
+      # superclasses as written, resolved in the namespace they were written in
+      parents_as_written.each do |full, v|
+        w = v.split("\t")[0].to_s
+        ns = v.split("\t")[1].to_s
+        resolved = w
+        while !ns.empty?
+          if @rusp_consts.key?(ns + "::" + w) && (@rusp_singletons.key?(ns + "::" + w) || @rusp_instance.key?(ns + "::" + w))
+            resolved = ns + "::" + w
+            break
+          end
+          i = ns.rindex("::")
+          ns = i ? ns[0, i].to_s : ""
+        end
+        @rusp_parents[full] = resolved
+      end
     end
 
     # ---- what the files say, together -----------------------------------------
@@ -363,6 +679,14 @@ module RuspLsp
     #: () -> void
     def derive
       @classes.clear
+      @api_cache.clear
+      @app_consts.clear
+      @file_consts.each do |file, list|
+        list.each do |e|
+          parts = e.split("\t")
+          @app_consts[parts[0].to_s] = file + ":" + parts[1].to_s + ":" + parts[2].to_s unless @app_consts.key?(parts[0].to_s)
+        end
+      end
       @app_defs.clear
       @helper_defs.clear
       @helper_ivars.clear
@@ -560,6 +884,13 @@ module RuspLsp
           a.polymorphic = true
           mi.assocs << a
           mi.attrs << n[0] + "_type" << n[0] + "_id"
+          mi.defs << n[0] + "_class" << n[0] + "_name"
+          mi.class_defs << n[0] + "_types"
+          Text.literal_names(kwarg_raw(args, "types")).each do |t|
+            sn = Text.underscore(t.split("::").last.to_s)
+            mi.defs << sn << sn + "?" << sn + "_id"
+            mi.class_defs << Text.pluralize(sn)
+          end
         end
       elsif mc.name == "include" || mc.name == "extend"
         mi.rusp_modules = true if mc.args.include?("Rusp::")
@@ -569,19 +900,40 @@ module RuspLsp
         mi.attrs << base
         mi.attrs << base + "_confirmation"
         mi.attrs << base + "_challenge"
+        mi.defs << "authenticate_" + base << base + "_salt"
+        if base == "password"
+          mi.defs << "authenticate" << "password_reset_token"
+          mi.class_defs << "find_by_password_reset_token" << "find_by_password_reset_token!"
+        end
       elsif mc.name == "has_secure_token"
         n = Text.literal_names(first)
         mi.attrs << (n.empty? ? "token" : n[0])
+        mi.defs << "regenerate_" + (n.empty? ? "token" : n[0])
+      elsif mc.name == "soft_deletes"
+        %w[with_deleted only_deleted with_trashed only_trashed restore_all].each { |k| mi.class_defs << k }
+        mi.rusp_mixins << "Rusp::SoftDeletes"
       elsif mc.name == "store"
         mc.args.scan(/accessors:\s*\[([^\]]*)\]/).each { |x| x[0].to_s.scan(/:(\w+)/).each { |y| mi.attrs << y[0].to_s } }
       elsif mc.name == "enum"
         n = Text.literal_names(first)
         mi.attrs << n[0] unless n.empty?
         mc.args.scan(/(\w+):\s*\d+/).each { |x| mi.defs << x[0].to_s + "?" }
+        mc.args.scan(/([a-z_]\w*)/).each { |x| mi.enum_words << x[0].to_s if x[0].to_s.length > 1 }
+        n.each { |w| mi.class_defs << (w.end_with?("us") || w.end_with?("ss") ? w + "es" : Text.pluralize(w)) }
       elsif mc.name == "scope"
         n = Text.literal_names(first)
         mi.class_defs << n[0] unless n.empty?
       end
+    end
+
+    # A keyword argument's value as written ("" when absent).
+    #: (Array[String], String) -> String
+    def kwarg_raw(args, k)
+      args.each do |a|
+        m = a.match(/\A(\w+):\s*(.*)\z/m)
+        return m[2].to_s if !m.nil? && m[1].to_s == k
+      end
+      ""
     end
 
     #: (Array[String], String) -> String
@@ -724,6 +1076,184 @@ module RuspLsp
       return true if @locale_keys.key?(key)
       pre = key + "."
       @locale_keys.each_key { |k| return true if k.start_with?(pre) }
+      false
+    end
+
+    # ---- what a class answers (undefined-method checks) ------------------------------
+
+    # A Rusp class or module's methods (its own, its superclass's and its
+    # mixins'): the class methods when singleton, else the instance methods.
+    #: (String, bool, Hash[String, bool], Integer) -> void
+    def rusp_api(name, singleton, out, depth)
+      return if depth > 12
+      n = @rusp_aliases[name] || name
+      table = singleton ? @rusp_singletons : @rusp_instance
+      t = table[n]
+      t.each_key { |k| out[k] = true } unless t.nil?
+      (@rusp_mixins[n] || Text.strs).each do |mx|
+        kind = mx.split(" ")[0].to_s
+        mod = resolve_rusp(mx.split(" ")[1].to_s, n)
+        if singleton
+          rusp_api(mod, false, out, depth + 1) if kind == "extend"
+          rusp_api(mod, true, out, depth + 1) if kind == "include" # (a `self.included` hook may add class methods)
+        elsif kind == "include"
+          rusp_api(mod, false, out, depth + 1)
+        end
+      end
+      p = @rusp_parents[n]
+      rusp_api(p, singleton, out, depth + 1) unless p.nil? || p.empty?
+    end
+
+    # A constant written in a Rusp class or module, resolved against its namespaces.
+    #: (String, String) -> String
+    def resolve_rusp(name, scope)
+      s = scope
+      while !s.empty?
+        full = s + "::" + name
+        return full if @rusp_singletons.key?(full) || @rusp_instance.key?(full) || @rusp_aliases.key?(full)
+        i = s.rindex("::")
+        s = i ? s[0, i].to_s : ""
+      end
+      name
+    end
+
+    # Is name a Rusp class or module whose methods the index knows?
+    #: (String) -> bool
+    def rusp_class?(name)
+      n = @rusp_aliases[name] || name
+      @rusp_singletons.key?(n) || @rusp_instance.key?(n) || @rusp_parents.key?(n)
+    end
+
+    # The class methods an app class or module answers; empty when the index
+    # can't tell (a superclass or mixin from a gem, a reopened core class).
+    #: (String) -> Hash[String, bool]
+    def class_api(name)
+      key = "c:" + name
+      cached = @api_cache[key]
+      return cached unless cached.nil?
+      h = build_api(name, true)
+      @api_cache[key] = h
+      h
+    end
+
+    # The instance methods a model's records answer (empty: can't tell).
+    #: (String) -> Hash[String, bool]
+    def instance_api(name)
+      key = "i:" + name
+      cached = @api_cache[key]
+      return cached unless cached.nil?
+      h = build_api(name, false)
+      @api_cache[key] = h
+      h
+    end
+
+    #: (String, bool) -> Hash[String, bool]
+    def build_api(name, singleton)
+      out = { "" => true }
+      out.delete("")
+      unknown = out.dup
+      list = @classes[name]
+      return unknown if list.nil? || list.empty?
+      return unknown if Calls::CORE_CONSTS.include?(name) || rusp_class?(name) || @rusp_consts.key?(name)
+      target = list[0]
+      both = false # a mailer-like class: its instance methods are called on the class
+      all_methods = target.is_module && singleton && module_function?(name)
+      ancestors = chain(name)
+      ancestors.each do |c|
+        mixin = c.is_module && c.name != name
+        c.methods_list.each do |m|
+          out[m.name] = true if mixin || all_methods || m.singleton == singleton
+        end
+        c.macros.each do |mc|
+          if %w[attr_accessor attr_reader attr_writer cattr_accessor cattr_reader cattr_writer mattr_accessor mattr_reader mattr_writer class_attribute thread_mattr_accessor delegate].include?(mc.name)
+            mc.args.sub(/\b(to|default|instance_writer|instance_reader|instance_accessor|prefix|allow_nil):.*\z/, "").scan(/:(\w+[?!]?)/).each do |x|
+              out[x[0].to_s] = true
+              out[x[0].to_s + "="] = true
+            end
+          end
+          if mc.name == "include" || mc.name == "extend" || mc.name == "prepend"
+            mc.args.scan(/([A-Z][\w:]*)/).each do |x|
+              mod = resolve_const(x[0].to_s, c.name)
+              next if @classes.key?(mod) # an app module: in the chain already
+              return unknown unless rusp_class?(mod) || mod == "Comparable" || mod == "Enumerable" || mod == "Singleton"
+              rusp_api(mod, mc.name == "extend" ? false : singleton, out, 0)
+              rusp_api(mod, true, out, 0) if singleton && mc.name != "extend"
+            end
+          end
+        end
+        next if c.is_module || c.parent.empty?
+        p = resolve_const(c.parent, c.name)
+        next if @classes.key?(p)
+        # the superclass the app doesn't define: Rusp's, Ruby's, or a gem's
+        if p == "Rusp::Model"
+          return unknown
+        elsif RECORD_BASES.include?(p) || rusp_class?(p)
+          base = RECORD_BASES.include?(p) ? "Rusp::Record" : p
+          rusp_api(base, singleton, out, 0)
+          if singleton && base != "Rusp::Record" && !(@rusp_aliases[base] || base).end_with?("Job")
+            both = true
+            rusp_api(base, false, out, 0)
+          end
+        elsif p == "Object" || p == "BasicObject" || p.end_with?("Error") || p.end_with?("Exception")
+          out["exception"] = true
+        else
+          return unknown
+        end
+      end
+      if both
+        ancestors.each { |c| c.methods_list.each { |m| out[m.name] = true } }
+      end
+      m = @models[name]
+      unless m.nil?
+        if singleton
+          m.class_defs.each { |k| out[k] = true }
+          m.assocs.each { |a| out[a.name + "_types"] = true if a.polymorphic }
+        else
+          schema.column_names(m.table).each { |k| out[k] = true; out[k + "="] = true; out[k + "?"] = true }
+          m.attrs.each { |k| out[k] = true; out[k + "="] = true; out[k + "?"] = true }
+          m.defs.each { |k| out[k] = true }
+          m.assocs.each { |a| out[a.name] = true; out[a.name + "="] = true }
+          m.rusp_mixins.each { |x| rusp_api(x, false, out, 0) }
+        end
+      end
+      (singleton ? Calls::CLASS_BASICS : Calls::OBJECT_BASICS).each { |k| out[k] = true }
+      Checks::KERNEL.each { |k| out[k] = true }
+      rusp_api("Object", false, out, 0)
+      rusp_api("Kernel", false, out, 0)
+      out
+    end
+
+    # A module whose methods are all callable on it (`module_function`, `extend self`).
+    #: (String) -> bool
+    def module_function?(name)
+      (@classes[name] || [ClassInfo.new("", "", true, "", 0, 0)].first(0)).each do |c|
+        c.macros.each do |mc|
+          return true if mc.name == "module_function" || (mc.name == "extend" && mc.args.strip == "self")
+        end
+      end
+      false
+    end
+
+    # A record's derived method (title_changed?, saved_change_to_title?,
+    # build_author, comment_ids...) of a column, attribute or association.
+    #: (String, String) -> bool
+    def derived_record_method?(model, n)
+      m = @models[model]
+      return false if m.nil?
+      bases = Text.strs
+      %w[saved_change_to_ will_save_change_to_ restore_ clear_ reset_ build_ create_ reload_ regenerate_ authenticate_].each do |pre|
+        bases << n.delete_prefix(pre).delete_suffix("!").delete_suffix("?") if n.start_with?(pre)
+      end
+      %w[_changed? _was _change _before_last_save _previously_changed? _previously_was _in_database _will_change! _before_type_cast
+         _came_from_user? _for_database _ids _ids= _attributes= _attachment _attachments _blob _blobs _type _id].each do |suf|
+        bases << n.delete_suffix(suf) if n.end_with?(suf)
+      end
+      cols = schema.column_names(m.table)
+      bases.each do |b|
+        next if b.empty?
+        return true if cols.include?(b) || m.attrs.include?(b) || !m.assoc(b).nil? || !m.assoc(Text.pluralize(b)).nil?
+      end
+      m.enum_words.each { |w| return true if n.include?(w) }
       false
     end
 

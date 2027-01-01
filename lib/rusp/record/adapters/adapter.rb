@@ -365,6 +365,7 @@ module Rusp
   module DB
     @@kind = -1
     @@config = nil
+    @@local = -1
     @@remote = nil
     @@remote_pid = 0
     @@remote_used = 0
@@ -402,6 +403,28 @@ module Rusp
     #: (String) -> Rusp::DBConfig
     def self.compiled_config(env)
       DBConfig.new
+    end
+
+    # The server database runs on this machine (RUSP_DB_LOCAL=1/0 says so
+    # when its address cannot: a local proxy in front of a remote one);
+    # asked once a process. Decides the worker count (default_workers)
+    # and whether queries park (park_requests?).
+    #: () -> bool
+    def self.on_this_machine?
+      v = @@local
+      return v == 1 if v >= 0
+      w = ENV["RUSP_DB_LOCAL"].to_s
+      l = w.empty? ? DB.server_local? : w == "1"
+      @@local = l ? 1 : 0
+      l
+    end
+
+    # Does the server database run on this machine? (remote.rb answers for
+    # PostgreSQL/MySQL: a Unix socket, localhost, a loopback address or one
+    # of this machine's interfaces.)
+    #: () -> bool
+    def self.server_local?
+      true
     end
 
     # 0 SQLite, 1 PostgreSQL, 2 MySQL.
@@ -567,6 +590,77 @@ module Rusp
         return x
       end
       best
+    end
+
+    # Model loads outside a transaction while queries block (no parking;
+    # counts and raw SQL stay on the first): the worker's turn_size
+    # connections in turn, so each server backend runs a
+    # share of the worker's queries. On this machine the backends share the
+    # cores with the workers, and the scheduler likely leaves a busy thread
+    # less of them once the machine is full: one backend per worker, busy with
+    # all its queries, made the slowest 0.1% wait for it (p99.9 245 ms
+    # against 198 with three, the room page under load 135-215,
+    # docs/performance-http.md Part 10). Writes, transactions and
+    # everything else stay on DB.remote.
+    @@turn = 0
+    TURN_LOCAL = 3
+    @@turn_n = -1
+
+    # RUSP_DB_POOL when set; else TURN_LOCAL on a database on this
+    # machine, 1 on a remote one (asked once a process); 1 from the moment
+    # raw SQL changed the first connection's session (turn_note).
+    #: () -> Integer
+    def self.turn_size
+      n = @@turn_n
+      return n if n >= 0
+      w = ENV["RUSP_DB_POOL"].to_s
+      n = !w.empty? ? w.to_i : (DB.on_this_machine? ? TURN_LOCAL : 1)
+      n = 1 if n < 1
+      @@turn_n = n
+      n
+    end
+    #: () -> Rusp::RemoteDB
+    def self.remote_turn
+      r = DB.remote
+      size = DB.turn_size
+      return r if size <= 1
+      pid = Native.rusp_getpid
+      if @@pool_pid != pid
+        @@pool.each { |x| x.abandon }
+        @@pool.clear
+        @@pool_pid = pid
+      end
+      if @@pool.size < size - 1
+        c = DB.config
+        x = c.kind == 1 ? DB.open_postgresql(c) : DB.open_mysql(c)
+        @@pool << x
+        return x
+      end
+      @@turn = (@@turn + 1) % size
+      return r if @@turn == 0 || @@turn > @@pool.size
+      x = @@pool[@@turn - 1]
+      x.usable? ? x : r
+    end
+
+    # Raw SQL (connection.execute, select_value, ...) runs on the first
+    # connection. One that leaves state in its session -- SET (search_path,
+    # time zone, ...), RESET, a temporary table, a cursor, a prepared
+    # statement, LISTEN, USE, set_config() -- would not be seen by reads on
+    # the others, so from then on this process's reads stay on the first
+    # (the others' connect-time settings, database.yml's variables and
+    # schema_search_path, are the same on every connection). Advisory
+    # locks, currval() and LAST_INSERT_ID() are raw SQL too: they stay on
+    # the first connection whatever this says.
+    #: (String) -> void
+    def self.turn_note(sql)
+      return nil if @@turn_n == 1
+      head = sql.lstrip[0, 32].to_s.upcase
+      sticky = head.start_with?("SET ") || head.start_with?("RESET") || head.start_with?("DECLARE") ||
+               head.start_with?("PREPARE") || head.start_with?("LISTEN") || head.start_with?("USE ") ||
+               head.start_with?("DISCARD") || head.start_with?("LOCK") ||
+               (head.start_with?("CREATE") && head.include?("TEMP")) || sql.downcase.include?("set_config")
+      @@turn_n = 1 if sticky
+      nil
     end
 
     # A pooled connection failed: forgotten (the next read opens another).
@@ -821,32 +915,53 @@ module Rusp
 end
 
 module Rusp
+  # Do a server database's queries park and pipeline? RUSP_DB_PARK=1 / =0,
+  # else where the database is (on another machine: yes). Decided once;
+  # the adapters' pipelining reads it per query (RemoteBase#run).
+  #: () -> bool
+  def self.db_park?
+    return $rusp_db_park if $rusp_db_park_known
+    v = ENV["RUSP_DB_PARK"].to_s
+    $rusp_db_park = v.empty? ? !DB.on_this_machine? : v == "1"
+    $rusp_db_park_known = true
+    $rusp_db_park
+  end
+
   # Parked requests (lib/rusp/server/park.rb): with a PostgreSQL or MySQL
   # database every request runs parkable -- a query waits for its answer
   # parked, so the worker serves its other connections meanwhile, and
   # several requests' queries share the worker's one connection
-  # (RemoteBase#run_pipelined). On by default with PostgreSQL
-  # (RUSP_DB_PARK=0 turns it off), opt-in with MySQL (RUSP_DB_PARK=1): with
-  # the default 24 workers each has few connections to serve, and the
-  # parked path cost MySQL about a quarter more CPU per request than the
-  # blocking one, which outweighed what overlapping the waits gained;
-  # PostgreSQL gains. With one worker and many connections parking doubles
-  # MySQL's rate too (docs/performance-data.md).
+  # (RemoteBase#run_pipelined). By default where the database is
+  # (DB.on_this_machine?): on this machine queries block -- its backends
+  # need the cores the parked requests would wait for, and a parked request
+  # can neither move to another worker nor make its worker look held up,
+  # so the requests parked behind one connection shared its tail (a quarter
+  # of the p99 blocking); on another machine they park and pipeline, one
+  # connection overlapping the round trips of many requests (3.3 times
+  # Go's rate at a third of its p99 through a 1 ms proxy). RUSP_DB_PARK=1 /
+  # =0 decides instead (performance-http.md, Part 9). RUSP_PARK=1 runs
+  # every request on a coroutine for its other waits (long polls,
+  # Rusp.sleep_ms, tasks).
   #: () -> bool
   #
   # With SQLite, a request that may write (not GET/HEAD) is parked by
   # retrying when its first write meets another worker's lock or waits
   # for its turn on the writers' queue (Rusp::DB.park_wait, park_turn,
   # Rusp::WriteBusy); RUSP_PARK_WRITES=0 turns it off.
+  #: () -> bool
+  def self.db_blocks?
+    DB.kind > 0 && !Rusp.park_requests?
+  end
+
   def self.park_requests?
-    return ENV["RUSP_DB_PARK"] == "1" if DB.mysql?
-    return ENV["RUSP_DB_PARK"] != "0" if DB.kind > 0
+    return true if $rusp_park_all
+    return Rusp.db_park? if DB.kind > 0
     !DB.readonly? && ENV["RUSP_PARK_WRITES"] != "0"
   end
 
   #: (bool) -> bool
   def self.park_request?(get)
-    DB.kind > 0 || !get
+    DB.kind > 0 || !get || $rusp_park_all
   end
 
   #: () -> bool

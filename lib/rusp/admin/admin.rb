@@ -79,10 +79,28 @@ module Rusp
     def rusp_admin_policy(user, query)
       true
     end
+
+    # A committed write: its after_commit callbacks, then the open admin
+    # pages hear of it (Admin.record_changed). Redefined here, so an app
+    # without the admin compiles the record layer unchanged.
+    def run_commit_callbacks(kind)
+      run_callbacks("after_commit", kind)
+      Admin.record_changed(kind)
+    end
   end
 
   module Admin
-    RESERVED_SLUGS = %w[audit search assets]
+    # A record was created, updated or destroyed: every open admin page
+    # renders again (Rusp::ToolLive), in every worker. Nothing is sent when
+    # no admin page is open, nor for what a page's own render wrote
+    # ($rusp_tool_quiet_writes: a session touched while it loads), nor in
+    # a program without the live tools (the db: tasks load the admin for its
+    # tables only).
+    def self.record_changed(kind)
+      return nil if $rusp_tool_live_loaded != true || $rusp_tool_quiet_writes || !ToolLive.heard?("admin")
+      ToolLive.changed("admin", kind)
+    end
+    RESERVED_SLUGS = %w[audit search assets groups login logout]
     BUILTIN_ACTIONS = %w[index show new edit destroy export]
 
     class Config
@@ -266,7 +284,7 @@ module Rusp
       end
     end
 
-    SENSITIVE = /password|digest|token|secret|otp|api_key/
+    SENSITIVE = /password|digest|token|secret|otp|api_key|nonce/
 
     def self.sensitive?(name)
       name.match?(SENSITIVE)
@@ -948,3 +966,5 @@ end
 
 require_relative "views"
 require_relative "controller"
+require_relative "access"
+require_relative "../routing/mounts"

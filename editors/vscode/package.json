@@ -2,12 +2,18 @@
   "name": "rusp",
   "displayName": "Rusp",
   "description": "Rusp language server client: diagnostics while you type, completion, go to definition, hover and outlines for Rusp apps (rusp lsp).",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "rusp",
   "private": true,
   "license": "MIT",
   "engines": { "vscode": "^1.82.0" },
   "categories": ["Programming Languages", "Linters"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "Rusp runs the app's bin/rusp lsp, so it needs a trusted folder."
+    }
+  },
   "main": "./extension.js",
   "activationEvents": [
     "workspaceContains:config/routes.rb",
@@ -16,6 +22,9 @@
     "onLanguage:erb"
   ],
   "contributes": {
+    "commands": [
+      { "command": "rusp.runTest", "title": "Rusp: Run test" }
+    ],
     "languages": [
       {
         "id": "erb",
@@ -38,7 +47,7 @@
         "rusp.path": {
           "type": "string",
           "default": "rusp",
-          "description": "The rusp command (a path, or a name on PATH). The extension runs `<rusp.path> lsp`."
+          "description": "The rusp command (a path, or a name on PATH). The extension runs `<rusp.path> lsp`; left at `rusp`, it runs the app's own bin/rusp when there is one."
         },
         "rusp.spinelAnalysis": {
           "type": "boolean",
@@ -59,7 +68,13 @@
       }
     }
   },
+  "scripts": {
+    "package": "vsce package --out rusp.vsix"
+  },
   "dependencies": {
     "vscode-languageclient": "^9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/vsce": "^3.2.1"
   }
 }

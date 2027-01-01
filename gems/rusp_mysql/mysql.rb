@@ -17,7 +17,7 @@
 # The session runs with sql_mode ANSI_QUOTES (double-quoted identifiers,
 # as SQLite and PostgreSQL), PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and
 # strict mode, time_zone +00:00 and utf8mb4, so the ORM's SQL is the same
-# on all three databases. Not done: TLS, compression, LOCAL INFILE.
+# on all three databases. TLS: rusp/db_tls (ssl_mode). Not done: compression, LOCAL INFILE.
 # (its core libraries come first: the `needs` lines of integration.rusp)
 
 module Rusp
@@ -33,27 +33,27 @@ module Rusp
       #include <stdint.h>
       #include <string.h>
       #include <stdio.h>
-      extern char *rusp_rr_bytes(long h, long len, int t);
-      extern long rusp_rr_add_int(long h, long v);
-      extern long rusp_rr_add_dbl(long h, double d);
-      extern long rusp_rr_add_null(long h);
-      extern long rusp_rr_row_done(long h);
-      extern long rusp_rr_set_kind(long h, long i, long k, long aux);
-      extern const int64_t *rusp_rr_kinds(long h, long *n);
-      extern const int64_t *rusp_rr_auxs(long h);
-      extern long rusp_rr_names_begin(long h);
-      extern long rusp_rr_names_push(long h, const char *s, long len);
-      extern long rusp_rr_names_end(long h);
+      extern char *rusp_rr_bytes(intptr_t h, intptr_t len, int t);
+      extern intptr_t rusp_rr_add_int(intptr_t h, intptr_t v);
+      extern intptr_t rusp_rr_add_dbl(intptr_t h, double d);
+      extern intptr_t rusp_rr_add_null(intptr_t h);
+      extern intptr_t rusp_rr_row_done(intptr_t h);
+      extern intptr_t rusp_rr_set_kind(intptr_t h, intptr_t i, intptr_t k, intptr_t aux);
+      extern const int64_t *rusp_rr_kinds(intptr_t h, intptr_t *n);
+      extern const int64_t *rusp_rr_auxs(intptr_t h);
+      extern intptr_t rusp_rr_names_begin(intptr_t h);
+      extern intptr_t rusp_rr_names_push(intptr_t h, const char *s, intptr_t len);
+      extern intptr_t rusp_rr_names_end(intptr_t h);
       /* Why a parser stopped: 1 needs more input (rusp_my_need bytes from
          the read position), 3 malformed, 4 a packet for Ruby (not
          consumed), 5 a value only Ruby decodes (not consumed), 6 out of
          memory. rusp_my_seq: the sequence id of the last packet read. */
-      static long rusp_my_stop_v, rusp_my_need_v, rusp_my_seq_v, rusp_my_same_v;
+      static intptr_t rusp_my_stop_v, rusp_my_need_v, rusp_my_seq_v, rusp_my_same_v;
       /* The packet that ended the rows (stop 2): 0 nothing in it, 1 an EOF
          (status), 2 an OK (status, affected rows, insert id). */
-      static long rusp_my_eofkind_v, rusp_my_status_v, rusp_my_changes_v, rusp_my_lastid_v;
-      static long rusp_my_u16(const unsigned char *p) { return (long)p[0] | ((long)p[1] << 8); }
-      static long rusp_my_u24(const unsigned char *p) { return (long)p[0] | ((long)p[1] << 8) | ((long)p[2] << 16); }
+      static intptr_t rusp_my_eofkind_v, rusp_my_status_v, rusp_my_changes_v, rusp_my_lastid_v;
+      static intptr_t rusp_my_u16(const unsigned char *p) { return (intptr_t)p[0] | ((intptr_t)p[1] << 8); }
+      static intptr_t rusp_my_u24(const unsigned char *p) { return (intptr_t)p[0] | ((intptr_t)p[1] << 8) | ((intptr_t)p[2] << 16); }
       static uint32_t rusp_my_u32(const unsigned char *p) {
         return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
       }
@@ -68,7 +68,7 @@ module Rusp
          pass: a hostile server's 0x7fff... length made memchr and the name
          copy read far past the packet; such a value is never a length, and
          an OK's counts that large are read in Ruby). */
-      static int rusp_my_lenenc(const unsigned char *m, long n, long *p, long *out) {
+      static int rusp_my_lenenc(const unsigned char *m, intptr_t n, intptr_t *p, intptr_t *out) {
         if (*p >= n) return 0;
         unsigned c = m[*p];
         if (c < 251) { *out = c; *p += 1; return 1; }
@@ -78,11 +78,11 @@ module Rusp
           if (*p + 9 > n) return 0;
           int64_t v = rusp_my_i64(m + *p + 1);
           if (v < 0 || v > ((int64_t)1 << 62)) return 0;
-          *out = (long)v; *p += 9; return 1;
+          *out = (intptr_t)v; *p += 9; return 1;
         }
         return 0;
       }
-      static int rusp_my_text(long h, const char *s, long l, int t) {
+      static int rusp_my_text(intptr_t h, const char *s, intptr_t l, int t) {
         char *w = rusp_rr_bytes(h, l, t);
         if (!w) return 0;
         if (l > 0) memcpy(w, s, (size_t)l);
@@ -92,25 +92,25 @@ module Rusp
          them unless eof is 0) into store h: types and charsets as the
          per-column kinds, names compared with the last execution's
          (rusp_my_same). Nothing is consumed unless all of them are there. */
-      long rusp_my_cols(long h, const char *buf, long pos, long end, long n, long eof) {
+      intptr_t rusp_my_cols(intptr_t h, const char *buf, intptr_t pos, intptr_t end, intptr_t n, intptr_t eof) {
         const unsigned char *b = (const unsigned char *)buf;
-        long q = pos, seq = rusp_my_seq_v;
-        long total = n + (eof ? 1 : 0);
-        for (long i = 0; i < total; i++) {
+        intptr_t q = pos, seq = rusp_my_seq_v;
+        intptr_t total = n + (eof ? 1 : 0);
+        for (intptr_t i = 0; i < total; i++) {
           if (end - q < 4) { rusp_my_need_v = q - pos + 4; rusp_my_stop_v = 1; return pos; }
-          long len = rusp_my_u24(b + q);
+          intptr_t len = rusp_my_u24(b + q);
           if (len >= 0xffffff) { rusp_my_stop_v = 5; return pos; }
           if (end - q < 4 + len) { rusp_my_need_v = q - pos + 4 + len; rusp_my_stop_v = 1; return pos; }
           q += 4 + len;
         }
         rusp_rr_names_begin(h);
         q = pos;
-        for (long i = 0; i < total; i++) {
-          long len = rusp_my_u24(b + q);
+        for (intptr_t i = 0; i < total; i++) {
+          intptr_t len = rusp_my_u24(b + q);
           seq = b[q + 3];
           const unsigned char *m = b + q + 4;
           if (i < n) {
-            long p = 0, l = 0;
+            intptr_t p = 0, l = 0;
             for (int k = 0; k < 4; k++) {
               if (!rusp_my_lenenc(m, len, &p, &l) || p + l > len) { rusp_my_stop_v = 3; return pos; }
               p += l;
@@ -120,12 +120,12 @@ module Rusp
             p += l;
             if (!rusp_my_lenenc(m, len, &p, &l) || p + l > len) { rusp_my_stop_v = 3; return pos; }
             p += l;
-            long fixed = 0;
+            intptr_t fixed = 0;
             if (!rusp_my_lenenc(m, len, &p, &fixed)) p += 1;
             if (p + 9 > len) { rusp_my_stop_v = 3; return pos; }
-            long cs = rusp_my_u16(m + p);
-            long t = m[p + 6];
-            long flags = rusp_my_u16(m + p + 7);
+            intptr_t cs = rusp_my_u16(m + p);
+            intptr_t t = m[p + 6];
+            intptr_t flags = rusp_my_u16(m + p + 7);
             if (rusp_rr_set_kind(h, i, t | (flags << 8), cs) != 0) { rusp_my_stop_v = 6; return pos; }
           }
           q += 4 + len;
@@ -136,7 +136,7 @@ module Rusp
         return q;
       }
       /* A DATE/DATETIME/TIMESTAMP value (len bytes at v) as text. */
-      static int rusp_my_date(long h, const unsigned char *v, long len, int date_only) {
+      static int rusp_my_date(intptr_t h, const unsigned char *v, intptr_t len, int date_only) {
         char tmp[48];
         int k;
         if (len == 0) {
@@ -155,14 +155,14 @@ module Rusp
         }
         return rusp_my_text(h, tmp, k, 3) ? 1 : 0;
       }
-      static int rusp_my_time(long h, const unsigned char *v, long len) {
+      static int rusp_my_time(intptr_t h, const unsigned char *v, intptr_t len) {
         char tmp[64];
         int k;
         if (len == 0) {
           k = snprintf(tmp, sizeof tmp, "00:00:00");
         } else {
           if (len != 8 && len != 12) return -1;
-          long hh = (long)rusp_my_u32(v + 1) * 24 + v[5];
+          intptr_t hh = (intptr_t)rusp_my_u32(v + 1) * 24 + v[5];
           k = snprintf(tmp, sizeof tmp, "%s%02ld:%02u:%02u", v[0] == 1 ? "-" : "", hh, v[6], v[7]);
           if (len >= 12) {
             uint32_t us = rusp_my_u32(v + 8);
@@ -173,46 +173,46 @@ module Rusp
       }
       /* One binary row (packet payload m, len bytes, n columns): 1 added,
          0 malformed, -1 out of memory, -2 a value for Ruby. */
-      static int rusp_my_row(long h, const unsigned char *m, long len, long n) {
-        long nk = 0;
+      static int rusp_my_row(intptr_t h, const unsigned char *m, intptr_t len, intptr_t n) {
+        intptr_t nk = 0;
         const int64_t *kinds = rusp_rr_kinds(h, &nk);
         const int64_t *aux = rusp_rr_auxs(h);
         if (nk < n) return -2;
-        long nb = (n + 7 + 2) / 8;
+        intptr_t nb = (n + 7 + 2) / 8;
         if (1 + nb > len) return 0;
-        for (long i = 0; i < n; i++) {
-          if ((long)kinds[i] == 4) return -2; /* T_FLOAT: Ruby's rounding */
+        for (intptr_t i = 0; i < n; i++) {
+          if ((intptr_t)kinds[i] == 4) return -2; /* T_FLOAT: Ruby's rounding */
         }
-        long p = 1 + nb;
-        for (long i = 0; i < n; i++) {
-          long bit = i + 2;
+        intptr_t p = 1 + nb;
+        for (intptr_t i = 0; i < n; i++) {
+          intptr_t bit = i + 2;
           if (m[1 + bit / 8] & (1 << (bit % 8))) {
             if (rusp_rr_add_null(h) != 0) return -1;
             continue;
           }
-          long tf = (long)kinds[i];
-          long t = tf & 255;
+          intptr_t tf = (intptr_t)kinds[i];
+          intptr_t t = tf & 255;
           int uns = ((tf >> 8) & 0x20) != 0;
-          long r = 0;
+          intptr_t r = 0;
           switch (t) {
             case 8: /* LONGLONG */
               if (p + 8 > len) return 0;
-              r = rusp_rr_add_int(h, (long)rusp_my_i64(m + p)); p += 8; break;
+              r = rusp_rr_add_int(h, (intptr_t)rusp_my_i64(m + p)); p += 8; break;
             case 3: case 9: { /* LONG, INT24 */
               if (p + 4 > len) return 0;
-              long v = (long)rusp_my_u32(m + p);
+              intptr_t v = (intptr_t)rusp_my_u32(m + p);
               if (!uns && v >= 0x80000000L) v -= 0x100000000L;
               r = rusp_rr_add_int(h, v); p += 4; break;
             }
             case 2: case 13: { /* SHORT, YEAR */
               if (p + 2 > len) return 0;
-              long v = rusp_my_u16(m + p);
+              intptr_t v = rusp_my_u16(m + p);
               if (!uns && v >= 0x8000 && t == 2) v -= 0x10000;
               r = rusp_rr_add_int(h, v); p += 2; break;
             }
             case 1: { /* TINY */
               if (p + 1 > len) return 0;
-              long v = m[p];
+              intptr_t v = m[p];
               if (!uns && v >= 128) v -= 256;
               r = rusp_rr_add_int(h, v); p += 1; break;
             }
@@ -224,7 +224,7 @@ module Rusp
             }
             case 10: case 12: case 7: { /* DATE, DATETIME, TIMESTAMP */
               if (p + 1 > len) return 0;
-              long dl = m[p];
+              intptr_t dl = m[p];
               if (p + 1 + dl > len) return 0;
               int ok = rusp_my_date(h, m + p + 1, dl, t == 10);
               if (ok < 0) return 0;
@@ -233,7 +233,7 @@ module Rusp
             }
             case 11: { /* TIME */
               if (p + 1 > len) return 0;
-              long dl = m[p];
+              intptr_t dl = m[p];
               if (p + 1 + dl > len) return 0;
               int ok = rusp_my_time(h, m + p + 1, dl);
               if (ok < 0) return 0;
@@ -241,7 +241,7 @@ module Rusp
               p += 1 + dl; break;
             }
             default: {
-              long l = 0;
+              intptr_t l = 0;
               if (!rusp_my_lenenc(m, len, &p, &l) || p + l > len) return 0;
               const char *v = (const char *)m + p;
               int k = 3;
@@ -263,11 +263,11 @@ module Rusp
       }
       /* Binary rows in buf[pos, end) into store h, up to the packet that
          ends them; answers the position after the last packet consumed. */
-      long rusp_my_rows(long h, const char *buf, long pos, long end, long n) {
+      intptr_t rusp_my_rows(intptr_t h, const char *buf, intptr_t pos, intptr_t end, intptr_t n) {
         const unsigned char *b = (const unsigned char *)buf;
         for (;;) {
           if (end - pos < 4) { rusp_my_need_v = 4; rusp_my_stop_v = 1; return pos; }
-          long len = rusp_my_u24(b + pos);
+          intptr_t len = rusp_my_u24(b + pos);
           if (len >= 0xffffff) { rusp_my_stop_v = 4; return pos; }
           if (end - pos < 4 + len) { rusp_my_need_v = 4 + len; rusp_my_stop_v = 1; return pos; }
           const unsigned char *m = b + pos + 4;
@@ -276,7 +276,7 @@ module Rusp
                rows: its status (and an OK's counts), as eof_status reads it */
             rusp_my_eofkind_v = 0;
             if (len >= 7 && len != 5) {
-              long p = 1, ch = 0, id = 0;
+              intptr_t p = 1, ch = 0, id = 0;
               if (!rusp_my_lenenc(m, len, &p, &ch) || !rusp_my_lenenc(m, len, &p, &id) || p + 2 > len) {
                 rusp_my_stop_v = 4; return pos;
               }
@@ -298,14 +298,14 @@ module Rusp
           pos += 4 + len;
         }
       }
-      long rusp_my_stop(void) { return rusp_my_stop_v; }
-      long rusp_my_need(void) { return rusp_my_need_v; }
-      long rusp_my_seq(void) { return rusp_my_seq_v; }
-      long rusp_my_same(void) { return rusp_my_same_v; }
-      long rusp_my_eofkind(void) { return rusp_my_eofkind_v; }
-      long rusp_my_status(void) { return rusp_my_status_v; }
-      long rusp_my_changes(void) { return rusp_my_changes_v; }
-      long rusp_my_lastid(void) { return rusp_my_lastid_v; }
+      intptr_t rusp_my_stop(void) { return rusp_my_stop_v; }
+      intptr_t rusp_my_need(void) { return rusp_my_need_v; }
+      intptr_t rusp_my_seq(void) { return rusp_my_seq_v; }
+      intptr_t rusp_my_same(void) { return rusp_my_same_v; }
+      intptr_t rusp_my_eofkind(void) { return rusp_my_eofkind_v; }
+      intptr_t rusp_my_status(void) { return rusp_my_status_v; }
+      intptr_t rusp_my_changes(void) { return rusp_my_changes_v; }
+      intptr_t rusp_my_lastid(void) { return rusp_my_lastid_v; }
     C
 
     ffi_func :rusp_my_cols, [:long, :str, :long, :long, :long, :long], :long
@@ -327,6 +327,7 @@ module Rusp
     CLIENT_LONG_FLAG = 0x4
     CLIENT_CONNECT_WITH_DB = 0x8
     CLIENT_PROTOCOL_41 = 0x200
+    CLIENT_SSL = 0x800
     CLIENT_TRANSACTIONS = 0x2000
     CLIENT_SECURE_CONNECTION = 0x8000
     CLIENT_MULTI_STATEMENTS = 0x10000
@@ -494,6 +495,7 @@ module Rusp
         @status = 0
         @thread_id = 0
         @unix = false
+        @tls = false
         @sock = DBSocket.new(-1, 1000)
         # parked requests' executions in flight at once (RemoteBase#run_pipelined;
         # see pipe_ok? for why more than one is allowed)
@@ -661,12 +663,6 @@ module Rusp
             host = "127.0.0.1"
           end
         end
-        mode = c.sslmode.downcase
-        # Fail closed: any mode that asks for TLS (required, verify_ca,
-        # verify_identity, in any case) is refused, never downgraded.
-        unless mode.empty? || mode == "disabled" || mode == "preferred"
-          raise ConnectionNotEstablished, "ssl_mode=#{mode}: Rusp's MySQL client does not speak TLS (use a local socket or a tunnel)"
-        end
         @unix = !unix.empty?
         @sock = DBSocket.open_to(host, port, unix, c.connect_timeout * 1000)
         handshake(c)
@@ -680,6 +676,7 @@ module Rusp
         set_multi(false) # see $rusp_sql_multi
         c.variables.each do |k, v|
           next if k == "get_server_public_key"
+          next if k == "sslca" || k == "ssl_ca" || k == "sslrootcert" || k == "sslcert" || k == "sslkey" || k == "sslverify" # (client-side TLS settings)
           next if k == "sql_mode" || k == "pool" || k == "timeout" || k == "reconnect" || k == "prepared_statements" || k == "flags" || k == "collation"
           exec("SET SESSION " + k + " = " + (v.match?(/\A-?\d+\z/) ? v : "'" + v.gsub("'", "''") + "'"))
         end
@@ -721,6 +718,26 @@ module Rusp
                 CLIENT_PLUGIN_AUTH | CLIENT_PLUGIN_AUTH_LENENC
         flags |= CLIENT_DEPRECATE_EOF if (caps & CLIENT_DEPRECATE_EOF) != 0
         flags |= CLIENT_CONNECT_WITH_DB unless c.database.empty?
+        # ssl_mode PREFERRED, REQUIRED, VERIFY_CA, VERIFY_IDENTITY: an
+        # SSLRequest, then the handshake, then the login over TLS
+        # (rusp/db_tls; never over a Unix socket). A mode that asks for TLS
+        # from a server without it fails; only PREFERRED goes on in clear.
+        mode = c.sslmode.downcase
+        if !@unix && !mode.empty? && mode != "disabled" && mode != "disable"
+          rootcert = (c.variables["sslca"] || c.variables["ssl_ca"] || c.variables["sslrootcert"]).to_s
+          verify = Rusp.db_tls_verify(mode, rootcert)
+          if (caps & CLIENT_SSL) != 0
+            flags |= CLIENT_SSL
+            write_packet(Wire.le(flags, 4) + Wire.le(16777216, 4) + 255.chr + ("\0" * 23).b)
+            name = c.host.empty? ? "localhost" : c.host
+            @sock = Rusp.db_tls_wrap(@sock, name, verify, rootcert, c.connect_timeout * 1000, "")
+            @tls = @sock.tls?
+            @pipe_max = 0 if @tls # (see rusp/db_tls: no pipelining over TLS)
+          elsif mode != "preferred" && mode != "prefer"
+            @sock.shut
+            raise ConnectionNotEstablished, "ssl_mode=#{mode}: the MySQL server does not accept TLS connections"
+          end
+        end
         @deprecate_eof = (flags & CLIENT_DEPRECATE_EOF) != 0
         @get_key = c.variables["get_server_public_key"] == "true"
         user = c.username.empty? ? "root" : c.username
@@ -760,7 +777,7 @@ module Rusp
             when "mysql_native_password" then write_packet(MySQL.native_auth(c.password, scramble))
             when "caching_sha2_password" then write_packet(MySQL.sha2_auth(c.password, scramble))
             when "mysql_clear_password"
-              raise ConnectionNotEstablished, "MySQL: refusing to send a cleartext password over TCP" unless @unix
+              raise ConnectionNotEstablished, "MySQL: refusing to send a cleartext password over TCP" unless @unix || @tls
               write_packet(c.password.b + 0.chr)
             else
               raise ConnectionNotEstablished, "MySQL: unsupported authentication plugin #{plugin}"
@@ -781,10 +798,11 @@ module Rusp
       end
 
       # caching_sha2_password's full authentication: the password in clear
-      # over a Unix socket; over TCP, encrypted with the server's RSA key.
+      # over a Unix socket or TLS; over plain TCP, encrypted with the
+      # server's RSA key.
       #: (String, String) -> void
       def full_auth(password, scramble)
-        if @unix
+        if @unix || @tls
           write_packet(password.b + 0.chr)
           return nil
         end

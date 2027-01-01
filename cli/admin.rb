@@ -145,10 +145,13 @@ module RuspCLI
   end
 
   def self.admin_sensitive?(name)
-    name.match?(/password|digest|token|secret|otp|api_key/)
+    name.match?(/password|digest|token|secret|otp|api_key|nonce/)
   end
 
+  # The admin is compiled in when config/routes.rb mounts it; an app that
+  # mounts no tool (cli/modules.rb) has it whenever app/admin has resources.
   def self.admin_used?
+    return tool_mounted?("admin") if tools_app?
     !Dir.glob("app/admin/**/*.rb").empty?
   end
 
@@ -819,6 +822,11 @@ module RuspCLI
     end
     code << "      nil\n    end\n  end\nend\n\n"
     code << "Rusp::Admin.rusp_register_resources\n\n"
+    if admin_routes_from_mount? # custom actions are permissions too ("products.publish")
+      resources.each do |r|
+        r.actions.each { |a| code << "Rusp::Authorization.permission #{(r.slug + "." + a[0].to_s).dump}, #{("Can " + a[1].to_s.downcase + " " + r.label.downcase).dump}\n" }
+      end
+    end
     # the controller
     ctrl_src = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
     has_user = ctrl_src.include?("def current_user") || ctrl_src.include?("include Authentication")
@@ -829,10 +837,18 @@ module RuspCLI
       elsif users.column?("name") then label_expr = "u.name.to_s"
       end
     end
-    parent = File.exist?("app/controllers/application_controller.rb") ? "ApplicationController" : "Rusp::Controller"
-    code << "class RuspAdminController < #{parent}\n"
-    code << "  include Rusp::Admin::Views\n  include Rusp::Admin::Actions\n  protect_from_forgery\n"
-    code << "  before_action :rusp_admin_guard\n\n"
+    if admin_app_controller? # app/controllers/admin/application_controller.rb decides who may use it
+      code << "class RuspAdminController < Admin::ApplicationController\n"
+      code << "  def rusp_admin_session_check?\n    true\n  end\n\n" if has_user
+    else
+      parent = File.exist?("app/controllers/application_controller.rb") ? "ApplicationController" : "Rusp::Controller"
+      code << "class RuspAdminController < #{parent}\n"
+      code << "  include Rusp::Admin::Views\n  include Rusp::Admin::Actions\n  protect_from_forgery\n"
+      code << "  before_action :rusp_admin_guard\n\n"
+      # (a sign_in_with hook that starts the app's session: a login that started none is refused)
+      hooks_src = File.exist?("config/admin.rb") ? File.read("config/admin.rb") : ""
+      code << "  def rusp_admin_session_check?\n    true\n  end\n\n" if has_user && hooks_src.include?("start_new_session_for")
+    end
     if has_user
       code << "  def rusp_admin_user\n    current_user\n  end\n\n"
       code << "  def rusp_admin_user_id\n    u = rusp_admin_user\n    u.nil? ? @rusp_admin_basic.to_s : u.id.to_s\n  end\n\n"
@@ -847,7 +863,14 @@ module RuspCLI
      %w[confirm_destroy confirm_destroy], %w[destroy destroy], %w[run_action member_action], %w[toggle toggle]].each do |pair|
       code << "  def #{pair[0]}\n    admin_#{pair[1]}\n  end\n\n"
     end
+    mounted = admin_routes_from_mount?
+    if mounted
+      code << "  rate_limit to: 10, within: 180, only: [:login_create]\n\n" if has_user
+      code << admin_mount_code(true, has_user) # login, logout, groups, permissions (cli/modules.rb)
+    end
     code << "end\n\n"
+    # the app's Admin::ApplicationController has the login form's sign-in
+    code << "Rusp::Admin.controller_login!\n" if admin_app_controller? && File.read(ADMIN_APP_CONTROLLER).match?(/^\s*def\s+sign_in_admin\b/)
     routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
     if routes.include?("\"/sign_in\"")
       code << "Rusp::Admin.sign_in_path \"/sign_in\" if Rusp::Admin.config.sign_in.empty?\n"
@@ -855,18 +878,45 @@ module RuspCLI
     if routes.match?(/delete\s+"\/sign_out"/)
       code << "Rusp::Admin.sign_out_path \"/sign_out\" if Rusp::Admin.config.sign_out.empty?\n"
     end
-    code << "\nRusp.routes do\n"
-    [["get", "", "home"], ["get", "/search", "search"], ["get", "/audit", "audit"], ["get", "/audit/:id", "audit_entry"],
-     ["get", "/:resource", "index"], ["post", "/:resource", "create"], ["get", "/:resource/new", "new"],
-     ["get", "/:resource/export", "export"], ["get", "/:resource/lookup", "lookup"], ["post", "/:resource/bulk", "bulk"],
-     ["get", "/:resource/:id", "show"], ["get", "/:resource/:id/edit", "edit"], ["get", "/:resource/:id/delete", "confirm_destroy"],
-     ["patch", "/:resource/:id", "update"], ["put", "/:resource/:id", "update"], ["delete", "/:resource/:id", "destroy"],
-     ["post", "/:resource/:id/actions/:name", "run_action"], ["patch", "/:resource/:id/toggle/:field", "toggle"]].each do |rt|
-      code << "  #{rt[0]} Rusp::Admin.path + #{rt[1].to_s.dump}, to: \"rusp_admin##{rt[2]}\"\n"
+    unless mounted # (mounted: Rusp::Admin.rusp_mount draws them where config/routes.rb says)
+      code << "\nRusp.routes do\n  cable Rusp::Admin.path + \"/cable\"\n" # the panel's live view (Rusp::ToolLive)
+      [["get", "", "home"], ["get", "/search", "search"], ["get", "/audit", "audit"], ["get", "/audit/:id", "audit_entry"],
+       ["get", "/:resource", "index"], ["post", "/:resource", "create"], ["get", "/:resource/new", "new"],
+       ["get", "/:resource/export", "export"], ["get", "/:resource/lookup", "lookup"], ["post", "/:resource/bulk", "bulk"],
+       ["get", "/:resource/:id", "show"], ["get", "/:resource/:id/edit", "edit"], ["get", "/:resource/:id/delete", "confirm_destroy"],
+       ["patch", "/:resource/:id", "update"], ["put", "/:resource/:id", "update"], ["delete", "/:resource/:id", "destroy"],
+       ["post", "/:resource/:id/actions/:name", "run_action"], ["patch", "/:resource/:id/toggle/:field", "toggle"]].each do |rt|
+        code << "  #{rt[0]} Rusp::Admin.path + #{rt[1].to_s.dump}, to: \"rusp_admin##{rt[2]}\"\n"
+      end
+      code << "end\n"
     end
-    code << "end\n"
     File.write("build/admin.rb", code)
     resources.size
+  end
+
+  # The admin's access, as a controller of the app (rusp new writes it):
+  # `class Admin::ApplicationController < Rusp::Admin::Controller`.
+  ADMIN_APP_CONTROLLER = "app/controllers/admin/application_controller.rb"
+
+  def self.admin_app_controller?
+    File.exist?(ADMIN_APP_CONTROLLER) && admin_used?
+  end
+
+  # The app's controllers in load order. With the admin's controller,
+  # build/admin_controller.rb (Rusp::Admin::Controller, a subclass of the
+  # app's ApplicationController) comes after ApplicationController and
+  # before it; without the admin in this build, it is left out.
+  #: (Array[String], bool) -> Array[String]
+  def self.admin_controller_order(files, uses_db)
+    return files.reject { |f| f == ADMIN_APP_CONTROLLER } unless uses_db && admin_app_controller?
+    app = "app/controllers/application_controller.rb"
+    parent = files.include?(app) ? "ApplicationController" : "Rusp::Controller"
+    mkdir_p("build")
+    File.write("build/admin_controller.rb", "# Generated by `rusp build`: the admin panel's base controller (lib/rusp/admin/controller.rb). Do not edit.\n" \
+                                            "class Rusp::Admin::Controller < #{parent}\n  include Rusp::Admin::Views\n  include Rusp::Admin::Actions\n" \
+                                            "  protect_from_forgery\n  before_action :rusp_admin_mark\nend\n")
+    rest = files.reject { |f| f == ADMIN_APP_CONTROLLER || f == app }
+    (files.include?(app) ? [app] : []) + ["build/admin_controller.rb", ADMIN_APP_CONTROLLER] + rest
   end
 
   # Manifest lines: the library before config/app.rb ...
@@ -878,6 +928,7 @@ module RuspCLI
   # ... and, after the models and controllers, app/admin, config/admin.rb
   # and the generated build/admin.rb.
   def self.admin_app(m, lib, root)
+    File.delete("build/admin.rb") if !admin_used? && File.exist?("build/admin.rb") # (no trace of a removed admin)
     return unless admin_used?
     ruby_files("app/admin").each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
     m << "require_relative #{File.join(root, "config/admin").dump}\n" if File.exist?("config/admin.rb")
@@ -892,7 +943,7 @@ module RuspCLI
   end
 
   def self.gen_admin(name)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     models = admin_models
     die("no models in app/models (rusp generate model Post title:string first)") if models.empty?
     picked = models
@@ -906,6 +957,13 @@ module RuspCLI
     end
     picked.each do |info|
       file = "app/admin/#{underscore(info.cls.split("::").last.to_s)}_admin.rb"
+      # (every model: one that has its resource already keeps it -- rusp new
+      # writes app/admin/user_admin.rb -- rather than stopping as a conflict;
+      # `rusp generate admin User` asks for that file, so it is one)
+      if name.empty? && File.exist?(file) && !$rusp_gen_force
+        status("skip", "#{file} (exists)")
+        next
+      end
       res = AdminResource.new(info.cls + "Admin", file)
       admin_resolve(res, models, [res])
       targets = models.map { |x| x.cls }
@@ -942,26 +1000,34 @@ module RuspCLI
       users = admin_find_model(models, "User")
       auth = File.exist?("app/controllers/concerns/authentication.rb") ||
              Dir.glob("app/controllers/**/*.rb").any? { |f| File.read(f).include?("def current_user") }
-      rule = if auth && users && (users.column?("admin") || users.column?("is_admin"))
-               col = users.column?("admin") ? "admin" : "is_admin"
-               "Rusp::Admin.authorize { |request, user| !user.nil? && user.#{col}? }\n"
-             elsif auth && users && users.column?("email")
-               "# Admins by email address (RUSP_ADMIN_EMAILS=ann@example.com,bob@example.com).\n" \
-               "Rusp::Admin.authorize do |request, user|\n" \
-               "  !user.nil? && ENV[\"RUSP_ADMIN_EMAILS\"].to_s.split(\",\").map(&:strip).include?(user.email.to_s)\nend\n"
-             else
-               "# HTTP Basic until the app has users (rusp generate authentication).\n" \
-               "# Without RUSP_ADMIN_PASSWORD the panel stays locked.\n" \
-               "Rusp::Admin.http_basic ENV[\"RUSP_ADMIN_USER\"] || \"admin\", ENV[\"RUSP_ADMIN_PASSWORD\"].to_s\n"
-             end
-      write("config/admin.rb", "# The admin panel (docs/admin.md in Rusp). Without an authorize rule or\n" \
-                               "# http_basic credentials it refuses everyone.\n" \
-                               "Rusp::Admin.brand #{(camelize(app_name.tr("-", "_")) + " admin").dump}\n" \
-                               "# Rusp::Admin.mount \"/admin\"\n#{rule}\n" \
+      access = ""
+      if auth && users && !File.exist?(ADMIN_APP_CONTROLLER)
+        # who may use it: a controller of the app (its sign-in over the app's authentication)
+        concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
+        model_src = Dir.glob("app/models/user.rb").map { |f| File.read(f) }.join
+        sign_in = concern.include?("def start_new_session_for") && concern.include?("def terminate_session") && users.column?("email") ? admin_sign_in_code(model_src.include?("def two_factor_enabled?")) : nil
+        rule = if users.column?("admin") || users.column?("is_admin")
+                 col = users.column?("admin") ? "admin" : "is_admin"
+                 "  # Who may use the panel: users whose #{col} column is true.\n  def authorize_admin(user)\n    user.#{col}?\n  end\n"
+               elsif users.column?("email")
+                 "  # Admins by email address (RUSP_ADMIN_EMAILS=ann@example.com,bob@example.com).\n  def authorize_admin(user)\n" \
+                   "    ENV[\"RUSP_ADMIN_EMAILS\"].to_s.split(\",\").map(&:strip).include?(user.email.to_s)\n  end\n"
+               else
+                 "  # Who may use the panel (no admin column yet: nobody).\n  def authorize_admin(user)\n    false\n  end\n"
+               end
+        write(ADMIN_APP_CONTROLLER, admin_controller_source(sign_in, rule, "/sign_in"))
+        access = "# Who may use it, and its login: app/controllers/admin/application_controller.rb.\n"
+      elsif !auth || users.nil?
+        access = "# HTTP Basic until the app has users (rusp generate authentication).\n" \
+                 "# Without RUSP_ADMIN_PASSWORD the panel stays locked.\n" \
+                 "Rusp::Admin.http_basic ENV[\"RUSP_ADMIN_USER\"] || \"admin\", ENV[\"RUSP_ADMIN_PASSWORD\"].to_s\n"
+      end
+      write("config/admin.rb", "# The admin panel's settings (docs/admin.md in Rusp).\n#{access}" \
+                               "Rusp::Admin.brand #{(camelize(app_name.tr("-", "_")) + " admin").dump}\n\n" \
                                "# Dashboard widgets:\n# Rusp::Admin.metric(\"#{admin_label(example.table)} today\") { #{example.cls}.where(\"created_at >= ?\", Time.now.utc.strftime(\"%Y-%m-%d\")).count }\n" \
                                "# Rusp::Admin.list(\"Newest\") { #{example.cls}.order(id: :desc).limit(5).map { |r| [r.id.to_s, \"/admin/#{example.table}/\#{r.id}\"] } }\n")
     end
-    say "\nAdmin resources are in app/admin. `rusp build`, then open /admin." unless picked.empty?
+    say "\nAdmin resources are in app/admin. `rusp build`, then open /admin." unless picked.empty? || $rusp_auth_quiet
   end
 
   def self.destroy_admin(name)
@@ -979,10 +1045,12 @@ module RuspCLI
     conf = File.exist?("config/admin.rb") ? File.read("config/admin.rb") : ""
     conf += File.exist?(app_config_file) ? File.read(app_config_file) : ""
     active = conf.lines.reject { |l| l.strip.start_with?("#") }.join
-    if active.match?(/Rusp::Admin\.(authorize|http_basic)\b/)
+    if File.exist?(ADMIN_APP_CONTROLLER)
+      check(true, "admin access", ADMIN_APP_CONTROLLER)
+    elsif active.match?(/Rusp::Admin\.(authorize|http_basic|authenticate_with)\b/)
       check(true, "admin access", "Rusp::Admin.authorize/http_basic configured")
     else
-      warn_line("admin access", "no Rusp::Admin.authorize or http_basic in config/admin.rb: the panel refuses everyone")
+      warn_line("admin access", "no #{ADMIN_APP_CONTROLLER} (and no Rusp::Admin.http_basic in config/admin.rb): the panel refuses everyone")
     end
     models = admin_models.map { |x| x.cls }
     files.each do |f|

@@ -14,11 +14,37 @@
 module Rusp
   module Console
     def self.start(sandbox)
+      irb!
       APP.boot!
       env = ENV["RUSP_ENV"] || "development"
       puts "Loading #{env} environment (Rusp #{VERSION})"
       Console.sandbox! if sandbox
+      Console.say_ready
       nil
+    end
+
+    # "ready in 1.2s" on standard error: since `rusp console` started
+    # (RUSP_STARTED_AT, which the rusp command sets).
+    def self.say_ready
+      t = ENV["RUSP_STARTED_AT"].to_s
+      return if t.empty?
+      s = Time.now.to_f - t.to_f
+      text = s < 1 ? "ready in #{(s * 1000).round}ms" : "ready in #{s.round(1)}s"
+      color = $stderr.tty? && ENV["NO_COLOR"].to_s.empty? && ENV["RUSP_NO_COLOR"].to_s.empty?
+      $stderr.puts(color ? "\e[2m#{text}\e[0m" : text)
+    end
+
+    # IRB, before the app boots: the irb, reline, prism and rdoc that ship
+    # with Fluxpinel in the toolchain (never a Ruby's installed gems). When
+    # it does not load, one line says what failed and how to fix it.
+    def self.irb!
+      require "irb"
+    rescue LoadError, StandardError => e
+      why = e.message.to_s.lines.first.to_s.strip
+      why = why[0, 157] + "..." if why.size > 160
+      warn "rusp console: IRB does not load on Fluxpinel (#{why}); its copy ships with the toolchain, " \
+           "beside Fluxpinel: update Rusp (gem update rusp) and run `rusp check --fix`"
+      exit 1
     end
 
     # --sandbox: one transaction around the session, rolled back on exit.
@@ -104,8 +130,14 @@ def app
   $rusp_console_app ||= Rusp::ConsoleSession.new
 end
 
-# Writes the sources again and restarts the console on them.
+# Writes the sources again and restarts the console on them, with the
+# environment `rusp console` changed for this process put back
+# (RUSP_CONSOLE_ENV: GEM_HOME, GEM_PATH, IRB_COMPLETOR).
 def reload!
   puts "Reloading..."
+  ENV["RUSP_CONSOLE_ENV"].to_s.split("\u0001").each do |kv|
+    k, v = kv.split("=", 2)
+    v.nil? ? ENV.delete(k) : ENV[k] = v
+  end
   exec(*ENV["RUSP_CONSOLE_ARGV"].to_s.split("\u0001"))
 end

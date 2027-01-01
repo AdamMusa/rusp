@@ -20,10 +20,11 @@ of the work most web applications share, such as:
 - [Models, migrations and queries](docs/data-layer.md) on SQLite, PostgreSQL or MySQL.
 - [Views, components and live updates](docs/views-and-frontend.md).
 - [WebSocket channels and presence](docs/views-and-frontend.md#websocket-channels).
+- [Offline support](docs/offline.md): apps that keep working without the network and sync when it is back.
 - [Background jobs, mail and scheduling](docs/app-services.md).
 - [Authentication, authorization and secure defaults](docs/security.md).
 - [An admin panel](docs/admin.md) and [a telemetry dashboard](docs/telemetry-and-dashboard.md).
-- [Zero-downtime deploys of one file](docs/deploy.md).
+- [Zero-downtime deploys of one file](docs/deploy.md), and [what running in production takes](docs/production.md).
 - [Fault tolerance](docs/fault-tolerance.md): a supervision tree that replaces whatever crashes with a fresh process.
 
 Every worker runs a non-blocking event loop, a supervisor replaces any worker
@@ -31,18 +32,18 @@ that crashes, and the server keeps answering while you deploy.
 
 ## Getting Started
 
-Rusp 0.1.0.alpha2 is an alpha, for testing: please report what you find at
+Rusp 0.1.0.alpha5.1 is an alpha, for testing: please report what you find at
 [GitHub issues](https://github.com/AdamMusa/rusp/issues).
 
-You need macOS or Linux, Ruby (to install the gem) and a C compiler
-(`xcode-select --install` on macOS, `build-essential` on Debian and Ubuntu).
+You need macOS, Linux or Windows with WSL2 ([Windows](docs/installation.md#windows)),
+Ruby (to install the gem) and a C compiler (`xcode-select --install` on
+macOS, `build-essential` on Debian and Ubuntu, and in WSL2's Ubuntu).
 
 ```sh
 gem install rusp --pre  # an alpha: --pre installs prereleases
-rusp check --fix        # downloads and verifies Spinel and Rusp's toolchain, once
-rusp new myapp
+rusp new myapp          # downloads the app's database adapter (SQLite by default), once
 cd myapp
-rusp server             # or: rusp s -- http://localhost:3000, reloads on save
+rusp server             # downloads Spinel the first time; or: rusp s -- http://localhost:3000, reloads on save
 ```
 
 When you're ready to deploy:

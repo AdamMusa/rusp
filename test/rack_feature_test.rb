@@ -30,9 +30,10 @@ class RackTest < Minitest::Test
     skip "bin/rusp is not built (cli/build.sh)" unless File.executable?(RUSP)
   end
 
-  # A new app without a database, its one page.
+  # A new app without a database (nor the authentication and tools that
+  # keep their data in one), its one page.
   def new_app(name)
-    out, st = rusp("new", name, dir: WORK)
+    out, st = rusp("new", name, "--skip-auth", "--skip-tools", dir: WORK)
     raise "rusp new failed:\n#{out}" unless st.success?
     dir = File.join(WORK, name)
     FileUtils.rm_rf(File.join(dir, "app/models"))

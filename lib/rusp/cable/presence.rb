@@ -338,5 +338,16 @@ module Rusp
         $rusp_presence_channel = nil
       end
     end
+
+    # (the same for an action run on a message's view)
+    #: (String, Rusp::CableData) -> bool
+    def rusp_run_view(action, data)
+      $rusp_presence_channel = self
+      begin
+        rusp_perform_view(action, data)
+      ensure
+        $rusp_presence_channel = nil
+      end
+    end
   end
 end

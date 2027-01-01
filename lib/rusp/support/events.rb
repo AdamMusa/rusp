@@ -15,9 +15,13 @@
 #   Rusp.instrument("payment.charge", amount: 5) { gateway.charge }   # timed
 #
 # Built in: "http.request" (method, path, status, duration_ms) and
-# "sql.query" (sql, duration_ms), published only while someone listens.
-# Rusp::LogSubscriber.attach logs them; in development SQL is logged by
-# default (RUSP_LOG_SQL=0 turns it off, RUSP_LOG_SQL=1 on anywhere).
+# "sql.query" (sql, duration_ms), published only while someone listens,
+# and the instrumentation events of rusp/support/request_log
+# (process_action.action_controller, sql.active_record, ...).
+# Rusp::LogSubscriber.attach logs them a line each; in development SQL is
+# logged in the request log by default (RUSP_LOG_SQL=0 turns it off,
+# RUSP_LOG_SQL=1 on anywhere: where requests are not logged in text, a
+# line per statement from the log subscriber).
 #
 # Sync listeners and subscribers run inside `emit` (their errors
 # propagate). Queued listeners get the payload through JSON,
@@ -117,8 +121,9 @@ module Rusp
     def refresh
       @watched = {}
       $rusp_sql_events = listening?("sql.query")
-      $rusp_sql_watched = $rusp_sql_events || $rusp_telemetry # telemetry hook: it times the ORM's SQL too
-      $rusp_request_watched = listening?("http.request")
+      $rusp_rl_bus_events = RequestLog::EVENT_NAMES.any? { |n| listening?(n) }
+      $rusp_http_events = listening?("http.request")
+      RequestLog.refresh_flags # (what the hooks read: $rusp_sql_watched, $rusp_request_watched, ...)
     end
 
     #: (String) -> bool
@@ -163,6 +168,7 @@ module Rusp
   $rusp_sql_watched = false
   $rusp_sql_events = false
   $rusp_request_watched = false
+  $rusp_http_events = false
   $rusp_instrumenting = false
 
   def self.events
@@ -258,6 +264,29 @@ module Rusp
     end
   end
 
+  # The request log's events (rusp/support/request_log) reach Rusp.subscribe.
+  module RequestLog
+    #: (String) -> bool
+    def self.bus_listening?(name)
+      EVENTS.listening?(name)
+    end
+
+    #: () -> void
+    def self.sql_lines_alone
+      LogSubscriber.attach(sql: true)
+      nil
+    end
+
+    #: (String, Hash[String, untyped], Integer) -> void
+    def self.bus_publish(name, payload, d)
+      ev = Event.new(name, payload)
+      ev.duration_ms = (d / 1000.0).round(3)
+      ev.payload["duration_ms"] = ev.duration_ms
+      EVENTS.publish_safely(ev)
+      nil
+    end
+  end
+
   class App
     # A request has been answered (App#call, when $rusp_request_watched).
     #: (Rusp::Request, Rusp::Response, Float) -> void
@@ -271,7 +300,4 @@ module Rusp
     end
   end
 
-  if ENV["RUSP_LOG_SQL"] == "1" || (ENV["RUSP_ENV"] == "development" && ENV["RUSP_LOG_SQL"] != "0")
-    LogSubscriber.attach(sql: true)
-  end
 end

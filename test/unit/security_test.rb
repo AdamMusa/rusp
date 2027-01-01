@@ -1,9 +1,17 @@
 # Security regressions at unit level (docs/security.md); the black-box
 # ones are in test/security_feature_test.rb.
 class SecurityTest < Rusp::TestCase
+  # Every HTTP/1.1 request carries one Host field (a request without it
+  # is a 400): added to each head that has none.
+  def with_host(head)
+    b = head.b
+    return b if b.downcase.include?("\r\nhost:") || !b.include?(" HTTP/1.1\r\n".b)
+    b.sub(" HTTP/1.1\r\n".b, " HTTP/1.1\r\nHost: t\r\n".b)
+  end
+
   def parse_status(head)
     pr = Rusp::Parser.new(8192, 1024)
-    r = pr.parse(head.b, 0)
+    r = pr.parse(with_host(head).b, 0)
     r.nil? ? pr.status : 200
   end
 
@@ -42,6 +50,14 @@ class SecurityTest < Rusp::TestCase
     assert_equal 400, parse_status("GET / HTTP/1.1\r\nX Y: z\r\n\r\n")
     assert_equal 400, parse_status("GET / HTTP/1.1\r\nHost : a\r\n\r\n")
     assert_equal 400, parse_status("GET / HTTP/1.1\r\nX(y): z\r\n\r\n")
+  end
+
+  # Two Host fields: a proxy routes by the first, Request#host read the
+  # last (an absolute URL the app built -- a reset link -- could name the
+  # client's choice of host). RFC 9112 3.2: 400.
+  def test_a_second_host_field_is_400
+    assert_equal 400, parse_status("GET / HTTP/1.1\r\nHost: app.example\r\nhOsT: evil.example\r\n\r\n")
+    assert_equal 200, parse_status("GET / HTTP/1.1\r\nHost: app.example\r\nX-Host: b\r\nHosts: c\r\n\r\n")
   end
 
   # The response field checks are one C pass each now: the same fields are
@@ -121,7 +137,7 @@ class SecurityTest < Rusp::TestCase
 
   def test_remote_ip_takes_the_entry_the_trusted_proxy_appended
     ENV["RUSP_TRUST_PROXY"] = "1"
-    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nX-Forwarded-For: 6.6.6.6, 203.0.113.9\r\n\r\n".b, 0)
+    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nHost: t\r\nX-Forwarded-For: 6.6.6.6, 203.0.113.9\r\n\r\n".b, 0)
     # the client wrote "6.6.6.6"; the proxy appended the address it saw
     assert_equal "203.0.113.9", r.remote_ip
     ENV["RUSP_PROXY_HOPS"] = "2"
@@ -154,11 +170,11 @@ class SecurityTest < Rusp::TestCase
   end
 
   def test_a_form_value_never_reads_as_json_null
-    r = Rusp::Parser.new(8192, 1024).parse("GET /?t=%00null&u=x HTTP/1.1\r\n\r\n".b, 0)
+    r = Rusp::Parser.new(8192, 1024).parse("GET /?t=%00null&u=x HTTP/1.1\r\nHost: t\r\n\r\n".b, 0)
     pr = Rusp::Params.new(r, nil)
     refute_nil pr[:t]
     assert_equal "x", pr[:u]
-    j = Rusp::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
+    j = Rusp::Parser.new(8192, 1024).parse("POST / HTTP/1.1\r\nHost: t\r\nContent-Type: application/json\r\nContent-Length: 10\r\n\r\n{\"t\":null}".b, 0)
     assert_nil Rusp::Params.new(j, nil)[:t] # JSON null still is nil
   end
 
@@ -168,14 +184,14 @@ class SecurityTest < Rusp::TestCase
   # buffer is resumed, not re-walked (and still decodes exactly).
   def test_chunked_body_grown_in_place_resumes
     pr = Rusp::Parser.new(8192, 1_000_000)
-    full = +"POST /u HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n"
+    full = +"POST /u HTTP/1.1\r\nHost: t\r\nTransfer-Encoding: chunked\r\n\r\n"
     want = +""
     200.times do |i|
       piece = "p#{i};"
       want << piece
       full << piece.bytesize.to_s(16) << ";ext=1\r\n" << piece << "\r\n"
     end
-    full << "0\r\nTrailer: x\r\n\r\nGET /next HTTP/1.1\r\n\r\n"
+    full << "0\r\nTrailer: x\r\n\r\nGET /next HTTP/1.1\r\nHost: t\r\n\r\n"
     buf = "".b
     got = nil
     i = 0
@@ -291,7 +307,8 @@ class SecurityTest < Rusp::TestCase
   end
 
   def test_multipart_temp_files_are_private_and_removed_on_errors
-    dir = "/private/tmp/rusp-unit-uploads-" + SecureRandom.hex(4)
+    base = RUBY_PLATFORM.include?("mingw") ? ENV["TEMP"].to_s.tr("\\", "/") : "/tmp" # (/private/tmp is macOS only)
+    dir = base.chomp("/") + "/rusp-unit-uploads-" + SecureRandom.hex(4)
     Dir.mkdir(dir)
     old = ENV["TMPDIR"]
     ENV["TMPDIR"] = dir
@@ -301,7 +318,7 @@ class SecurityTest < Rusp::TestCase
     m = Rusp::Multipart.parse(ok, "B")
     files = Dir.children(dir)
     assert_equal 1, files.size
-    assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8)
+    assert_equal "100600", File.stat(dir + "/" + files[0]).mode.to_s(8) unless RUBY_PLATFORM.include?("mingw") # (Windows: no POSIX modes)
     m.cleanup
     bad = "--B\r\nContent-Disposition: form-data; name=\"f\"; filename=\"a.bin\"\r\n\r\n#{big}\r\n--B\r\nX: y\r\n\r\nno name\r\n--B--\r\n"
     assert_raises(Rusp::BadRequest) { Rusp::Multipart.parse(bad, "B") }
@@ -333,9 +350,9 @@ class SecurityTest < Rusp::TestCase
   # ---- found by the parser fuzzer -------------------------------------------------
 
   def test_absurd_accept_q_values_do_not_raise
-    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=3e300, application/json;q=-1e400, text/plain;q=nan\r\n\r\n".b, 0)
+    r = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nHost: t\r\nAccept: text/html;q=3e300, application/json;q=-1e400, text/plain;q=nan\r\n\r\n".b, 0)
     assert_equal :html, r.format
-    r2 = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nAccept: text/html;q=0.1, application/json;q=33333333333333333333333333\r\n\r\n".b, 0)
+    r2 = Rusp::Parser.new(8192, 1024).parse("GET / HTTP/1.1\r\nHost: t\r\nAccept: text/html;q=0.1, application/json;q=33333333333333333333333333\r\n\r\n".b, 0)
     assert_equal :json, r2.format
   end
 
@@ -381,5 +398,42 @@ class SecurityTest < Rusp::TestCase
     assert_nil Rusp::Image.resize(empty_scan_jpeg(2), 64, 64, "png")
     Rusp::Image.max_memory = old
     assert_equal old, Rusp::Image.max_memory
+  end
+
+  # The public_only SSRF guard judged IPv6 forms that carry an IPv4
+  # address as public: 64:ff9b::10.0.0.1 reaches 10.0.0.1 through NAT64
+  # (an IPv6-only subnet with DNS64), ::10.0.0.1 and 6to4 likewise.
+  def test_ssrf_guard_sees_ipv4_inside_ipv6
+    v6 = lambda do |s|
+      out = "".b
+      s.split(":", -1).each { |g| out << [g.to_i(16)].pack("n") }
+      out
+    end
+    ip = lambda { |b| Rusp::HTTPNative.rusp_ip_public(b, b.bytesize) }
+    assert_equal 1, ip.call([93, 184, 216, 34].pack("C*"))
+    [[10, 0, 0, 1], [127, 0, 0, 1], [169, 254, 169, 254], [198, 18, 0, 1], [192, 0, 0, 8], [203, 0, 113, 5]].each do |a|
+      assert_equal 0, ip.call(a.pack("C*")), a.join(".")
+    end
+    assert_equal 1, ip.call(v6.call("2606:2800:220:1:248:1893:25c8:1946"))
+    assert_equal 0, ip.call(v6.call("64:ff9b:0:0:0:0:a00:1")), "NAT64 of 10.0.0.1"
+    assert_equal 1, ip.call(v6.call("64:ff9b:0:0:0:0:5db8:d822")), "NAT64 of a public address"
+    assert_equal 0, ip.call(v6.call("0:0:0:0:0:0:a00:1")), "::10.0.0.1"
+    assert_equal 0, ip.call(v6.call("0:0:0:0:0:ffff:7f00:1")), "::ffff:127.0.0.1"
+    assert_equal 0, ip.call(v6.call("2002:a9fe:a9fe:0:0:0:0:1")), "6to4 of 169.254.169.254"
+    assert_equal 0, ip.call(v6.call("64:ff9b:1:0:0:0:0:1")), "local-use NAT64"
+    assert_equal 0, ip.call(v6.call("0:0:0:0:0:0:0:1"))
+    assert_equal 0, ip.call(v6.call("fd00:0:0:0:0:0:0:1"))
+    assert_equal 0, ip.call(v6.call("fec0:0:0:0:0:0:0:1"))
+  end
+
+  # Found by test/fuzz/parsers.rb: a filename* whose "%" is followed by a
+  # digit and the first byte of a UTF-8 character made pct_decode match a
+  # regexp on a split character -- ArgumentError, a 500 for any client.
+  def test_filename_star_with_a_split_character_is_not_an_error
+    body = "--XB\r\nContent-Disposition: form-data; name=\"f\"; filename*=UTF-8''a%9\u0328%41.txt\r\n\r\nv\r\n--XB--\r\n"
+    m = Rusp::Multipart.parse(body.b, "XB")
+    assert_equal 1, m.files.size + m.fields.size
+    assert_equal "a%9\u0328A.txt", Rusp::Multipart.pct_decode("a%9\u0328%41.txt")
+    m.cleanup
   end
 end

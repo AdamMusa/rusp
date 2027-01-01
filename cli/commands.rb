@@ -11,7 +11,7 @@
 #   - commands done here: about, notes, stats, secret, log:clear,
 #     tmp:clear, middleware, initializers, time:zones, boot,
 #     unused_routes, test:<folder>, db:migrate:reset, db:seed:replant,
-#     db:system:change, credentials:fetch, credentials:keys;
+#     db:system:change (credentials:* are cli/credentials.rb);
 #   - commands with nothing to do in a Rusp app answer with one line
 #     saying what to use instead, and exit 0 (POINTERS).
 module RuspCLI
@@ -61,7 +61,6 @@ module RuspCLI
     ["db:schema:cache:dump", "the schema is compiled into the binary from db/migrate, so there is no schema cache file"],
     ["db:schema:cache:clear", "the schema is compiled into the binary from db/migrate, so there is no schema cache file"],
     ["db:test:prepare", "rusp test builds a fresh database from the migrations on every run"],
-    ["credentials:diff", "config/credentials.yml.enc stays encrypted in git; rusp credentials:show prints it decrypted"],
     ["encrypted:edit", "Rusp keeps secrets in one encrypted file: rusp credentials:edit"],
     ["encrypted:show", "Rusp keeps secrets in one encrypted file: rusp credentials:show"],
     ["test:generators", "an app has no generators of its own: Rusp's are built into the rusp command"]
@@ -89,6 +88,58 @@ module RuspCLI
     ""
   end
 
+  # ---- generator names --------------------------------------------------------------
+
+  RUBY_KEYWORDS = %w[alias and begin break case class def defined do else elsif end ensure false for if in module next nil
+                     not or redo rescue retry return self super then true undef unless until when while yield
+                     __file__ __line__ __encoding__ begin_ end_]
+  # Names a generated class would take from Ruby or from the framework (and
+  # the classes every app has already).
+  GEN_TAKEN_NAMES = %w[Object BasicObject Module Class Kernel Comparable Enumerable String Symbol Integer Float Numeric
+                       Rational Complex Array Hash Range Regexp Struct Proc Method Exception StandardError Thread Fiber
+                       Mutex Queue Process Signal GC Math Random File Dir IO Time Date DateTime Set Marshal ObjectSpace
+                       Encoding Data Binding Warning Rusp Rails JSON Base64 Digest SecureRandom ActiveRecord ActiveModel
+                       ActiveSupport ActiveJob ActionController ActionDispatch ActionView ActionMailer ActionCable
+                       ActiveStorage Minitest Application ApplicationRecord ApplicationController ApplicationJob
+                       ApplicationMailer ApplicationCable]
+  # How each generator is called (the error of a bad name shows it).
+  GEN_EXAMPLES = { "model" => "Article title:string body:text", "scaffold" => "Article title:string body:text",
+                   "api" => "Article title:string body:text", "resource" => "Article title:string body:text",
+                   "controller" => "Articles index show", "migration" => "AddSkuToProducts sku:string",
+                   "mailer" => "Orders confirmation", "job" => "Restock", "channel" => "Chat speak",
+                   "task" => "shop count", "admin" => "Article", "listener" => "Signups", "component" => "Badge label",
+                   "serializer" => "Article id title" }
+
+  # Why NAME cannot name what `rusp generate KIND` writes ("" when it can):
+  # a constant or path name (Article, admin/post, Admin::Post,
+  # add_sku_to_products), not a field (title:string), a setting (a=b), a
+  # Ruby keyword or a class Ruby or the framework already has.
+  #: (String) -> String
+  def self.gen_name_problem(name)
+    return "a name cannot be empty" if name.empty?
+    return "it looks like a field (NAME:TYPE); the name comes first, then the fields" if name.match?(/\A\w+:\w/) && !name.include?("::")
+    return "a name has no '='" if name.include?("=")
+    segs = name.split(%r{/|::}, -1)
+    bad = segs.find { |p| !p.match?(/\A[A-Za-z_][A-Za-z0-9_]*\z/) }
+    return "#{bad.empty? ? "an empty part" : "`#{bad}`"} is not a Ruby name (letters, digits and _, not starting with a digit)" unless bad.nil?
+    kw = segs.find { |p| RUBY_KEYWORDS.include?(p.downcase) }
+    return "`#{kw}` is a Ruby keyword" unless kw.nil?
+    cls = camelize(underscore(name))
+    return "#{cls} is a class Ruby or Rusp already has" if GEN_TAKEN_NAMES.include?(cls)
+    ""
+  end
+
+  # Stops `rusp generate KIND NAME` (and `rusp destroy`) on a NAME that
+  # cannot be one, before anything is written: what is wrong, and the
+  # command's form.
+  #: (String, String, String) -> void
+  def self.gen_check_name!(verb, kind, name)
+    why = gen_name_problem(name)
+    return if why.empty?
+    die("#{verb} #{kind}: `#{name}` is not a valid name: #{why}\n" \
+        "  rusp #{verb} #{kind} #{verb == "destroy" ? GEN_EXAMPLES.fetch(kind, "Name").split.first : GEN_EXAMPLES.fetch(kind, "Name")}")
+  end
+
   # ---- dispatch ------------------------------------------------------------------
 
   # The commands main has no arm for; false for a name nobody knows.
@@ -106,7 +157,7 @@ module RuspCLI
     when "about" then cmd_about
     when "notes" then cmd_notes(rest)
     when "stats" then cmd_stats
-    when "secret" then say(Rusp::Credentials.generate_key + Rusp::Credentials.generate_key)
+    when "secret" then say(Rusp::Credentials.generate_secret)
     when "log:clear" then cmd_log_clear
     when "tmp:clear" then cmd_tmp_clear
     when "middleware" then cmd_middleware
@@ -122,8 +173,6 @@ module RuspCLI
     when "db:migrate:reset" then cmd_db_steps(["db:drop", "db:create", "db:migrate"])
     when "db:seed:replant" then cmd_db_steps(["db:reset"])
     when "db:system:change" then cmd_db_system_change(rest)
-    when "credentials:fetch" then cmd_credentials_fetch(rest)
-    when "credentials:keys" then cmd_credentials_keys
     else
       line = pointer_line(base)
       return false if line.empty?
@@ -147,14 +196,18 @@ module RuspCLI
   $rusp_gen_skip = [""].first(0)     # path prefixes write leaves alone (rusp new --skip-*, rusp generate --skip-*)
   $rusp_gen_skip_routes = false
   $rusp_gen_force = false
+  $rusp_gen_keep = false              # rusp generate --skip: a file that exists with other content is kept, quietly
+  $rusp_gen_conflicts = [""].first(0) # ...without it: the files kept, which fail the command (gen_conflicts_report)
   $rusp_gen_no_model = false
   $rusp_gen_parent = ""
   $rusp_new_skip_js = false
+  $rusp_new_skip_hotwire = false   # rusp new --skip-hotwire: no Turbo, no Stimulus
+  $rusp_new_skip_tools = [""].first(0) # rusp new --skip-auth, --skip-admin, --skip-dashboard, --skip-jobs, --skip-mailbox (cli/modules.rb)
 
   # Files of a new app that nothing in Rusp needs to skip: they are never
   # written (each part is compiled in only when the app uses it).
   NEW_NOTHING_TO_SKIP = %w[--skip-keeps --skip-action-mailer -M --skip-action-mailbox --skip-action-text --skip-active-job
-                           --skip-active-storage --skip-action-cable -C --skip-asset-pipeline -A --skip-hotwire --skip-jbuilder
+                           --skip-active-storage --skip-action-cable -C --skip-asset-pipeline -A --skip-jbuilder
                            --skip-system-test --skip-bootsnap --skip-dev-gems --skip-thruster --skip-rubocop --skip-brakeman
                            --skip-bundler-audit --skip-kamal --skip-solid --skip-bundle -B --skip-decrypted-diffs --minimal
                            --no-minimal --skip-devcontainer --no-devcontainer --no-api --skip-api -q --quiet -s --skip --no-rc]
@@ -205,8 +258,16 @@ module RuspCLI
       when "-J", "--skip-js", "--skip-javascript"
         $rusp_gen_skip << "app/javascript/" << "config/importmap.rb"
         $rusp_new_skip_js = true
+      when "--skip-hotwire" then $rusp_new_skip_hotwire = true
       when "-O", "--skip-active-record"
         $rusp_gen_skip << "app/models/" << "config/database.yml" << "Gemfile"
+        $rusp_new_skip_tools << "auth" << "admin" << "jobs" << "mailbox" # (they keep their data in the database)
+      when "--skip-auth", "--skip-authentication" then $rusp_new_skip_tools << "auth"
+      when "--skip-admin" then $rusp_new_skip_tools << "admin"
+      when "--skip-dashboard" then $rusp_new_skip_tools << "dashboard"
+      when "--skip-jobs", "--skip-jobs-monitor" then $rusp_new_skip_tools << "jobs"
+      when "--skip-mailbox", "--skip-mail-inbox" then $rusp_new_skip_tools << "mailbox"
+      when "--skip-tools" then $rusp_new_skip_tools << "admin" << "dashboard" << "jobs" << "mailbox"
       when "-m", "--template"
         status("note", "--template: templates are Ruby run with eval, which the compiled rusp command has not; script the changes instead")
       when "--dev", "--edge", "--main", "--master", "--no-dev", "--no-edge", "--no-main"
@@ -227,15 +288,35 @@ module RuspCLI
       status("note", "nothing to skip for #{nothing.join(", ")}: a fresh Rusp app has none of those files (each part is compiled in when the app uses it)")
     end
     return ["new"] if name.empty?
+    why = new_app_name_problem(name)
+    die("rusp new: #{name.inspect} is not a valid app name: #{why}\nusage: rusp new NAME [--api] [--database=sqlite3|postgresql|mysql]") unless why.empty?
     ["new", name] + out
   end
 
-  # After rusp new: --skip-javascript also takes the import map tag and the
-  # Stimulus greeting out of the layout and the start page.
+  # Names rusp new refuses: they are commands, or the app's module
+  # (config/application.rb) would be a constant Ruby or Rusp defines.
+  NEW_RESERVED_NAMES = %w[application destroy plugin runner test rusp rails active_record active_model active_support
+                          active_job action_controller action_dispatch action_view action_mailer action_cable
+                          abstract_controller rack turbo i18n minitest zeitwerk]
+
+  # Why NAME cannot be an app's name ("" when it can): letters, digits, _
+  # and -, starting with a letter, and not a reserved name.
+  #: (String) -> String
+  def self.new_app_name_problem(name)
+    return "use only letters, digits, _ and - (options go after the name, as separate words)" unless name.match?(/\A[A-Za-z0-9_-]+\z/)
+    return "it must start with a letter" unless name.match?(/\A[A-Za-z]/)
+    mod = camelize(name.tr("-", "_").downcase)
+    return "it is a reserved name" if NEW_RESERVED_NAMES.include?(name.tr("-", "_").downcase)
+    return "its module, #{mod}, is a constant Ruby already defines" if Object.const_defined?(mod, false) && Object.const_get(mod).is_a?(Module)
+    ""
+  end
+
+  # After rusp new: --skip-javascript also takes the import map tag out of
+  # the layout.
   #: () -> void
   def self.new_finish
     return unless $rusp_new_skip_js
-    [["app/views/layouts/application.html.erb", "javascript_importmap_tags"], ["app/views/pages/home.html.erb", "data-controller=\"hello\""]].each do |f|
+    [["app/views/layouts/application.html.erb", "javascript_importmap_tags"]].each do |f|
       next unless File.exist?(f[0].to_s)
       src = File.read(f[0].to_s)
       kept = src.lines.reject { |l| l.include?(f[1].to_s) }.join
@@ -287,10 +368,11 @@ module RuspCLI
       when "-p", "--pretend"
         say "rusp generate: --pretend is not supported; nothing was generated (rusp destroy KIND NAME undoes a generator)"
         exit(0)
-      when "-s", "--skip", "-q", "--quiet", "--skip-collision-check", "--skip-helper", "--no-helper", "--skip-assets", "--no-assets",
+      when "-s", "--skip" then $rusp_gen_keep = true
+      when "-q", "--quiet", "--skip-collision-check", "--skip-helper", "--no-helper", "--skip-assets", "--no-assets",
            "--skip-jbuilder", "--no-jbuilder", "--skip-namespace", "--skip-resource-route", "--skip-stylesheets", "--no-stylesheets",
            "--skip-javascripts", "--no-javascripts", "--skip-timestamps", "--no-skip-routes"
-        # write never overwrites (-s is the default); Rusp's generators write no helpers, assets or jbuilder files
+        # Rusp's generators write no helpers, assets or jbuilder files
         nil
       else
         die("rusp generate: unknown option #{a} (rusp generate --help)")
@@ -537,7 +619,7 @@ module RuspCLI
   # (or -P FILE). `kill <pid>` stops it and the app.
   #: (Array[String]) -> void
   def self.server_daemon(args)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     pidfile = $rusp_server_pidfile.empty? ? "tmp/pids/server.pid" : $rusp_server_pidfile
     if File.exist?(pidfile)
       old = File.read(pidfile).strip.to_i
@@ -562,7 +644,10 @@ module RuspCLI
     mkdir_p("log")
     mkdir_p(File.dirname(pidfile))
     out = File.open(log, "a")
-    pid = Process.spawn(RUSP_CLI, "server", *child, in: File::NULL, out: out, err: out, pgroup: true)
+    # (its own process group, which the terminal's Ctrl-C does not reach;
+    # Windows: a new console process group)
+    group = windows_host? ? { new_pgroup: true } : { pgroup: true }
+    pid = Process.spawn(*self_command, "server", *child, in: File::NULL, out: out, err: out, **group)
     out.close
     File.write(pidfile, "#{pid}\n")
     status("server", "running in the background (pid #{pid}); output in #{log}; stop it with kill #{pid}")
@@ -660,7 +745,7 @@ module RuspCLI
     !File.read(file).match?(/^\s*def\s+#{action}\b/)
   end
 
-  # ---- runner, dbconsole, credentials options --------------------------------------
+  # ---- runner and dbconsole options ---------------------------------------------
 
   # rusp runner [-e ENV] CODE | FILE | - : -e sets RUSP_ENV, "-" reads the
   # code from standard input.
@@ -726,38 +811,13 @@ module RuspCLI
     out
   end
 
-  # credentials:edit / credentials:show -e ENV: one file serves every environment.
-  #: (Array[String]) -> void
-  def self.credentials_options(argv)
-    argv.each_with_index do |a, i|
-      next unless a == "-e" || a == "--environment" || a.start_with?("--environment=")
-      env = a.include?("=") ? a.split("=")[1].to_s : argv[i + 1].to_s
-      status("note", "one encrypted file, config/credentials.yml.enc, serves every environment; settings for #{env} alone go in config/environments/#{env}.rb")
-    end
-  end
-
-  #: (Array[String]) -> void
-  def self.cmd_credentials_fetch(args)
-    path = args[0].to_s
-    die("usage: rusp credentials:fetch PATH (e.g. aws.access_key_id)") if path.empty?
-    die("no config/credentials.yml.enc (rusp credentials:edit creates it)") unless File.exist?("config/credentials.yml.enc")
-    data = Rusp::Credentials.parse(credentials_plain(credentials_key(false)))
-    die("no #{path} in the credentials (rusp credentials:keys lists them)") unless data.key?(path)
-    say data[path].to_s
-  end
-
-  #: () -> void
-  def self.cmd_credentials_keys
-    die("no config/credentials.yml.enc (rusp credentials:edit creates it)") unless File.exist?("config/credentials.yml.enc")
-    Rusp::Credentials.parse(credentials_plain(credentials_key(false))).keys.sort.each { |k| say k }
-  end
-
   # ---- db -------------------------------------------------------------------------
 
   # Several db: tasks in a row on one build (stops at the first that fails).
   #: (Array[String]) -> void
   def self.cmd_db_steps(tasks)
-    prog = dev_program("app")
+    prog = dev_program("db") # (the db: tasks' sources: no gems, cli/rusp.rb build)
+    ENV["RUSP_CLI_REPORT"] = "1" # (an app error: Rusp::CliReport)
     tasks.each { |t| exit(1) unless system(*(prog + [t])) }
   end
 
@@ -771,7 +831,7 @@ module RuspCLI
       to = args[i + 1].to_s if a == "--to"
     end
     die("usage: rusp db:system:change --to=postgresql|mysql|sqlite3") if to.empty?
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     to = "mysql" if to.start_with?("mariadb")
     family = %w[sqlite sqlite3].include?(to) ? "sqlite3" : db_adapter_family(to)
     die("rusp db:system:change: --to=#{to}: postgresql, mysql or sqlite3") if family == "sqlite3" && !%w[sqlite sqlite3].include?(to)
@@ -1078,7 +1138,7 @@ module RuspCLI
   # pass them, then the routes.
   #: () -> void
   def self.cmd_middleware
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     found = [["", ""]].first(0)
     ([app_config_file] + Dir.glob("config/initializers/*.rb").sort).each do |f|
       next unless File.exist?(f)
@@ -1098,7 +1158,7 @@ module RuspCLI
   # loads them (after config/application.rb).
   #: () -> void
   def self.cmd_initializers
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     say app_config_file
     Dir.glob("config/environments/*.rb").sort.each { |f| say "#{f}   # when RUSP_ENV=#{File.basename(f, ".rb")}" }
     Dir.glob("config/initializers/*.rb").sort.each { |f| say f }
@@ -1183,8 +1243,9 @@ module RuspCLI
     "db:migrate:redo" => "rusp db:migrate:redo [STEP=n]\n\nRolls back the last n migrations (default 1) and applies them again.",
     "db:migrate:up" => "rusp db:migrate:up VERSION=x\n\nApplies one migration.",
     "db:migrate:down" => "rusp db:migrate:down VERSION=x\n\nUndoes one migration.",
-    "credentials:fetch" => "rusp credentials:fetch PATH\n\nPrints one value of the decrypted credentials (aws.access_key_id for a nested key).",
-    "credentials:keys" => "rusp credentials:keys\n\nLists the paths of the keys in the decrypted credentials.",
+    "credentials:fetch" => "rusp credentials:fetch PATH [-e ENV]\n\nPrints one value of the decrypted credentials (aws.access_key_id for a nested key).",
+    "credentials:keys" => "rusp credentials:keys [-e ENV]\n\nLists the paths of the keys in the decrypted credentials.",
+    "credentials:diff" => "rusp credentials:diff --enroll | --disenroll | PATH\n\n--enroll adds the credentials files to .gitattributes (diff=rails_credentials), and\nrusp credentials:edit then sets up the git diff driver, so `git diff` shows them\ndecrypted; --disenroll takes them out. With PATH, prints the file decrypted (what git runs).",
     "help" => "rusp help [COMMAND]   (also: rusp COMMAND --help, -h)\n\nThe list of commands, or one command's details."
   }
 

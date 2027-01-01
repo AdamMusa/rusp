@@ -10,7 +10,9 @@
 # methods (SCRAM-SHA-256, md5 and cleartext on PostgreSQL;
 # caching_sha2_password over TCP with the RSA exchange, over a Unix
 # socket and from the server's cache, and mysql_native_password on MySQL)
-# and reconnecting after the database server restarts. Then the whole
+# reconnecting after the database server restarts, and reads that take
+# a worker's connections in turn against session state (SET, an
+# advisory lock, a write on another connection). Then the whole
 # data-layer parity suite (test/active_record_parity_test.rb) runs
 # against both servers.
 #
@@ -19,7 +21,8 @@
 # PostgreSQL and MySQL are optional: without initdb/pg_ctl or mysqld the
 # corresponding tests skip with a message. RUSP_PG_BIN / RUSP_MYSQL_BIN
 # name the directories holding them; RUSP_ADAPTERS_PARITY=0 skips the
-# parity runs.
+# parity runs; RUSP_TEST_PG_PORT / RUSP_TEST_MYSQL_PORT choose the servers'
+# ports (default 54000 / 53000 + RUSP_TEST_PORT % 1000).
 require "minitest/autorun"
 require "net/http"
 require "json"
@@ -33,8 +36,8 @@ RUSP = File.join(ROOT, "bin/rusp")
 APP = File.join(ROOT, "examples/adapters")
 BIN = File.join(APP, "bin/adapters")
 BASE = (ENV["RUSP_TEST_PORT"] || "7960").to_i
-PG_PORT = 54_000 + BASE % 1000
-MY_PORT = 53_000 + BASE % 1000
+PG_PORT = (ENV["RUSP_TEST_PG_PORT"] || (54_000 + BASE % 1000)).to_i
+MY_PORT = (ENV["RUSP_TEST_MYSQL_PORT"] || (53_000 + BASE % 1000)).to_i
 WORK = File.join(ROOT, "tmp", "adapters-test-#{Process.pid}")
 SOCK = "/tmp/rusp-adt-#{Process.pid}" # short: Unix socket paths are limited to ~100 bytes
 SECRET = "s" * 64
@@ -469,6 +472,199 @@ class DatabaseAdaptersTest < Minitest::Test
     assert File.exist?(File.join(WORK, "db/schema.sql"))
   end
 
+  # Migrating beside live traffic: servers booting together migrate one at
+  # a time (the migration lock), and a DDL statement stuck behind another
+  # session's table lock gives up after RUSP_MIGRATION_LOCK_TIMEOUT_MS
+  # instead of queueing every query on the table behind it.
+  def run_migration_locks(kind)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    app_cmd(kind, "db:rollback")
+    holder = spawn_locker(kind, kind == :pg ? "SELECT pg_advisory_lock(7365412906183512); SELECT pg_sleep(3)" :
+                                             "SELECT GET_LOCK(CONCAT('rusp_migrations:', DATABASE()), 0); SELECT SLEEP(3)")
+    begin
+      sleep 0.8 # the locker holds the migration lock
+      out, ok = app_cmd(kind, "db:migrate", env: { "RUSP_MIGRATION_LOCK_WAIT_S" => "1" }, ok: false)
+      refute ok, out
+      assert_match(/another server held the migration lock for 1 s/, out)
+      t0 = Time.now
+      out, = app_cmd(kind, "db:migrate") # waits for the locker, then migrates
+      assert_operator Time.now - t0, :>, 0.5
+      assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out) # (the one left)
+    ensure
+      Process.wait(holder) rescue nil
+    end
+    return unless kind == :pg
+    app_cmd(kind, "db:rollback")
+    holder = spawn_locker(kind, "BEGIN; LOCK TABLE books IN ACCESS SHARE MODE; SELECT pg_sleep(4); COMMIT")
+    begin
+      sleep 0.8
+      t0 = Time.now
+      out, ok = app_cmd(kind, "db:migrate", env: { "RUSP_MIGRATION_LOCK_TIMEOUT_MS" => "200", "RUSP_MIGRATION_LOCK_RETRIES" => "1" }, ok: false)
+      refute ok, out
+      assert_operator Time.now - t0, :<, 3.5 # gave up, did not wait for the holder's 4 s
+      assert_match(/waited too long for a lock.*retrying in 1 s/, out)
+      assert_match(/lock timeout/, out)
+      status, = app_cmd(kind, "db:migrate:status")
+      assert_match(/down\s+20261223000300/, status) # rolled back whole
+    ensure
+      Process.wait(holder) rescue nil
+    end
+    out, = app_cmd(kind, "db:migrate")
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
+  end
+
+  def spawn_locker(kind, sql)
+    if kind == :pg
+      Process.spawn(LOCALE.merge("PGPASSWORD" => "pgpw"), File.join(PG_BIN, "psql"), "-h", "127.0.0.1", "-p", PG_PORT.to_s, "-U", "rusp",
+                    "-d", "rusp_adapters", "-qAtc", sql, out: File::NULL, err: File::NULL)
+    else
+      Process.spawn(File.join(MY_BIN, "mysql"), "--no-defaults", "-uroot", "--socket=#{MyServer::SOCKET}", "-N", "rusp_adapters", "-e", sql,
+                    out: File::NULL, err: File::NULL)
+    end
+  end
+
+  # sslmode: TLS to PostgreSQL with Rusp's own client. The server gets a
+  # certificate from a throwaway CA (for "localhost" only), and a role
+  # that pg_hba.conf lets in over TLS alone, so a login proves encryption.
+  def test_postgresql_tls
+    need(:pg)
+    openssl = ["/opt/homebrew/opt/openssl@3/bin/openssl", "/usr/bin/openssl"].find { |x| File.executable?(x) }
+    skip "openssl not found" if openssl.nil?
+    dir = File.join(WORK, "pgtls")
+    FileUtils.mkdir_p(dir)
+    ca = File.join(dir, "ca.pem")
+    sh!({}, openssl, "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", File.join(dir, "ca.key"),
+        "-out", ca, "-days", "2", "-subj", "/CN=rusp-test-ca", "-addext", "basicConstraints=critical,CA:TRUE", "-addext", "keyUsage=critical,keyCertSign")
+    sh!({}, openssl, "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", File.join(dir, "server.key"),
+        "-out", File.join(dir, "server.csr"), "-subj", "/CN=localhost")
+    File.write(File.join(dir, "ext"), "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nkeyUsage=critical,digitalSignature\n")
+    sh!({}, openssl, "x509", "-req", "-in", File.join(dir, "server.csr"), "-CA", ca, "-CAkey", File.join(dir, "ca.key"), "-CAcreateserial",
+        "-out", File.join(dir, "server.crt"), "-days", "2", "-extfile", File.join(dir, "ext"))
+    File.chmod(0o600, File.join(dir, "server.key"))
+    hba = File.join(PGServer::DATA, "pg_hba.conf")
+    File.write(hba, "hostssl all rusp_tls 127.0.0.1/32 scram-sha-256\nhostnossl all rusp_tls all reject\nhost all rusp_tls ::1/128 reject\n" + File.read(hba))
+    PGServer.psql("ALTER SYSTEM SET ssl_cert_file = '#{File.join(dir, "server.crt")}'")
+    PGServer.psql("ALTER SYSTEM SET ssl_key_file = '#{File.join(dir, "server.key")}'")
+    PGServer.psql("ALTER SYSTEM SET ssl = on")
+    PGServer.psql("DO $$BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rusp_tls') THEN CREATE ROLE rusp_tls LOGIN SUPERUSER PASSWORD 'tlspw'; END IF; END$$")
+    PGServer.psql("SELECT pg_reload_conf()")
+    sleep 0.5
+    fresh_db(:pg)
+    url = ->(host, q) { "postgres://rusp_tls:tlspw@#{host}:#{PG_PORT}/rusp_adapters?#{q}" }
+    # plain TCP is refused for this role: the logins below went over TLS
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=disable") }, ok: false)
+    refute ok, out
+    out, = app_cmd(:pg, "db:migrate", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=require") })
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=prefer") })
+    assert_match(/up\s+20261223000300/, out)
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full&sslrootcert=#{ca}") })
+    assert_match(/up\s+20261223000300/, out)
+    # the chain without the name: verify-ca passes where verify-full refuses
+    out, = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=verify-ca&sslrootcert=#{ca}") })
+    assert_match(/up\s+20261223000300/, out)
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("127.0.0.1", "sslmode=verify-full&sslrootcert=#{ca}") }, ok: false)
+    refute ok, out
+    assert_match(/certificate is for localhost, not 127\.0\.0\.1/, out)
+    # not signed by a root the client trusts (the system's roots)
+    out, ok = app_cmd(:pg, "db:migrate:status", env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full") }, ok: false)
+    refute ok, out
+    assert_match(/TLS with the database at localhost failed: certificate verify failed/, out)
+    # a server running the app's queries over TLS (no pipelining there)
+    s = AppServer.new(:pg, BASE + 9, env: { "DATABASE_URL" => url.call("localhost", "sslmode=verify-full&sslrootcert=#{ca}") })
+    begin
+      assert_equal "PostgreSQL", s.check("info")["adapter"]
+    ensure
+      s.stop
+    end
+  ensure
+    if PG_READY
+      PGServer.psql("ALTER SYSTEM SET ssl = off") rescue nil
+      PGServer.psql("SELECT pg_reload_conf()") rescue nil
+    end
+  end
+
+  # ssl_mode on MySQL: the server's auto-generated certificates (made by
+  # --initialize in its data directory), and a user that must use TLS and
+  # has never logged in, so caching_sha2_password asks for the password
+  # itself, which the client sends over TLS (no RSA key exchange).
+  def test_mysql_tls
+    need(:mysql)
+    ca = File.join(MyServer::DATA, "ca.pem")
+    skip "this mysqld made no certificates" unless File.exist?(ca)
+    MyServer.sql("DROP USER IF EXISTS 'rusp_tls'@'%'; CREATE USER 'rusp_tls'@'%' IDENTIFIED WITH caching_sha2_password BY 'tlspw' REQUIRE SSL; " \
+                 "GRANT ALL ON *.* TO 'rusp_tls'@'%'")
+    fresh_db(:mysql)
+    url = ->(q) { "mysql2://rusp_tls:tlspw@127.0.0.1:#{MY_PORT}/rusp_adapters?#{q}" }
+    out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=DISABLED") }, ok: false)
+    refute ok, out
+    out, = app_cmd(:mysql, "db:migrate", env: { "DATABASE_URL" => url.call("ssl_mode=REQUIRED") })
+    assert_match(/== 20261223000300 AddIsbnToBooks: migrated/, out)
+    out, = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_CA&sslca=#{ca}") })
+    assert_match(/up\s+20261223000300/, out)
+    # the auto-generated certificate names no host
+    out, ok = app_cmd(:mysql, "db:migrate:status", env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_IDENTITY&sslca=#{ca}") }, ok: false)
+    refute ok, out
+    assert_match(/TLS with the database at 127\.0\.0\.1 failed: certificate verify failed: certificate is for/, out)
+    s = AppServer.new(:mysql, BASE + 8, env: { "DATABASE_URL" => url.call("ssl_mode=VERIFY_CA&sslca=#{ca}") })
+    begin
+      assert_equal "Mysql2", s.check("info")["adapter"]
+    ensure
+      s.stop
+    end
+  end
+
+  # disable_ddl_transaction! and online index builds: CONCURRENTLY on
+  # PostgreSQL (refused inside a transaction), ALGORITHM=INPLACE LOCK=NONE
+  # on MySQL; rolled back the same way.
+  def run_online_index(kind, port)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    has_index = lambda do
+      if kind == :pg
+        PGServer.psql("SELECT i.indisvalid FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid WHERE c.relname = 'index_books_on_title'",
+                      db: "rusp_adapters").strip
+      else
+        MyServer.sql("SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = 'rusp_adapters' AND index_name = 'index_books_on_title'").strip
+      end
+    end
+    assert_equal(kind == :pg ? "t" : "1", has_index.call)
+    out, = app_cmd(kind, "db:migrate:down", env: { "VERSION" => "20261223000250" })
+    assert_match(/== 20261223000250 AddTitleIndexOnline: reverted/, out)
+    assert_equal(kind == :pg ? "" : "0", has_index.call)
+    app_cmd(kind, "db:migrate")
+    assert_equal(kind == :pg ? "t" : "1", has_index.call)
+    return unless kind == :pg
+    s = AppServer.new(kind, port)
+    begin
+      msg = s.check("index_in_transaction")["message"]
+      assert_match(/add_index with algorithm: :concurrently cannot run inside a transaction: call disable_ddl_transaction! in the migration's class/, msg)
+    ensure
+      s.stop
+    end
+  end
+
+  def test_postgresql_online_index
+    need(:pg)
+    run_online_index(:pg, BASE + 13)
+  end
+
+  def test_mysql_online_index
+    need(:mysql)
+    run_online_index(:mysql, BASE + 14)
+  end
+
+  def test_postgresql_migration_locks
+    need(:pg)
+    run_migration_locks(:pg)
+  end
+
+  def test_mysql_migration_locks
+    need(:mysql)
+    run_migration_locks(:mysql)
+  end
+
   def test_sqlite
     run_checks(:sqlite, BASE + 1)
     run_migrations(:sqlite)
@@ -569,7 +765,7 @@ class DatabaseAdaptersTest < Minitest::Test
   def run_parking(kind, port)
     fresh_db(kind)
     app_cmd(kind, "db:migrate")
-    s = AppServer.new(kind, port, workers: 1, env: { "RUSP_DB_PARK" => "1" }) # (opt-in with MySQL)
+    s = AppServer.new(kind, port, workers: 1, env: { "RUSP_DB_PARK" => "1" }) # (opt-in)
     begin
       s.check("crud")
       t0 = Time.now
@@ -601,6 +797,37 @@ class DatabaseAdaptersTest < Minitest::Test
   def test_mysql_parking
     need(:mysql)
     run_parking(:mysql, BASE + 5)
+  end
+
+  # Reads taking the worker's connections in turn (a database on this
+  # machine, queries blocking) against what lives in one session.
+  def run_turn(kind, port)
+    fresh_db(kind)
+    app_cmd(kind, "db:migrate")
+    s = AppServer.new(kind, port, workers: 1)
+    begin
+      r = s.check("turn")
+      assert_equal 3, r["size"], "three connections per worker on a database on this machine"
+      assert_equal [1] * 6, r["model"], "a model's committed write, read on every connection"
+      assert_equal [1] * 6, r["autocommit"], "a raw autocommitted INSERT, read on every connection"
+      assert_equal(kind == :pg ? %w[true true] : %w[1 1], r["lock"], "an advisory lock released on the connection that took it")
+      assert_operator r["before"], :>, 0
+      assert_equal [kind == :pg ? 0 : 1] * 6, r["hidden"], "session state set by raw SQL, seen by every read after it"
+      assert_equal [r["before"]] * 6, r["after"]
+      assert_equal 1, r["size_after"], "reads stay on the first connection once raw SQL changed its session"
+    ensure
+      s.stop
+    end
+  end
+
+  def test_postgresql_session_state
+    need(:pg)
+    run_turn(:pg, BASE + 8)
+  end
+
+  def test_mysql_session_state
+    need(:mysql)
+    run_turn(:mysql, BASE + 9)
   end
 
   def test_postgresql_reconnect

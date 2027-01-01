@@ -315,7 +315,13 @@ Three differences apply to every guide:
 
 * `config/application.rb` (`class Application < Rusp::Application`),
   `config/environments/<env>.rb` and `config/initializers/*.rb` work as in
-  Rails. `config.*` settings Rusp has (`hosts`, `force_ssl`, `time_zone`,
+  Rails: a new app's `config/application.rb` is the module and its
+  Application class, code that sets things up goes in
+  `config/initializers/*.rb`, the health check is Rails' `get "up" =>
+  "rusp/health#show", as: :rusp_health_check` line in `config/routes.rb`,
+  and who may use the built-in tools is said in the routes (`authenticate
+  :user, ->(u) { u.admin? } do mount Rusp::Jobs => "/jobs" end`,
+  [modules.md](modules.md)). `config.*` settings Rusp has (`hosts`, `force_ssl`, `time_zone`,
   `log_level`, `action_mailer.delivery_method`, `active_storage.service`
   and more) take effect; others are commented out by the build, with a
   warning. Environment variables override both; `rusp config [ENV]` shows
@@ -342,7 +348,7 @@ line saying what to use instead, and exits 0). The full list is
 | `rails new NAME` | `rusp new NAME` | same |
 | `rails new --database=X` / `-d X` | `rusp new NAME -d postgresql` (`mysql`, `sqlite3`; `mariadb-*` is mysql) | alias |
 | `rails new --api` | `rusp new NAME --api` | same |
-| `rails new --skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-active-record` (`-O`) | the same options: those files are left out | added |
+| `rails new --skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-hotwire`, `--skip-active-record` (`-O`) | the same options: those files are left out | added |
 | `rails new` other `--skip-*`, `--minimal` | accepted; a note says a fresh Rusp app has none of those files | pointer |
 | `rails new -j esbuild` (`--javascript`) | import maps; a note: a Vite frontend goes in `frontend/` | pointer |
 | `rails new -m`, `--dev`/`--edge`/`--main`, `-n`, `-r`, `--devcontainer`, `--package-manager` | a note each | pointer |
@@ -367,10 +373,12 @@ line saying what to use instead, and exits 0). The full list is
 | `rails routes -g`, `-c`, `-E`, `-u`; `rails unused_routes` | the same options; `rusp unused_routes` | added |
 | `rails runner` | `rusp runner` (`r`) | same |
 | `rails runner -e ENV`, `rails runner -` | the same | added |
-| `rails credentials:edit`, `credentials:show` | the same names | same |
-| `rails credentials:fetch PATH`, `credentials:keys` | the same names | added |
-| `rails credentials:edit --environment X` | one file serves every environment (a note) | pointer |
-| `rails credentials:diff`, `encrypted:edit`, `encrypted:show` | one line each | pointer |
+| `rails credentials:edit`, `credentials:show` | the same names, the same files (`config/credentials.yml.enc`, `config/master.key`, `RAILS_MASTER_KEY`) | same |
+| `rails credentials:edit --environment X` (`-e X`), `credentials:show -e X` | the same: `config/credentials/X.yml.enc` with `config/credentials/X.key` | same |
+| `rails credentials:diff --enroll`, `--disenroll` | the same (`.gitattributes`, the `rails_credentials` git diff driver) | same |
+| `rails credentials:fetch PATH` | the same | same |
+| `rusp credentials:keys` | every value's path | added |
+| `rails encrypted:edit`, `encrypted:show` | one line each | pointer |
 | `rails dbconsole` (`db`) | `rusp dbconsole` | same |
 | `rails dbconsole -e`, `--mode`, `--header` | the same | added |
 | `rails test` (`t`) `FILE:LINE`, `-n` | `rusp test` (runs system tests too) | same |
@@ -442,15 +450,30 @@ And commands Rails does not have:
 
 ## Credentials
 
-[Rails guide: Custom Credentials](https://guides.rubyonrails.org/security.html#custom-credentials). **Same, with differences.**
+[Rails guide: Custom Credentials](https://guides.rubyonrails.org/security.html#custom-credentials). **Same.**
 
-* `rusp credentials:edit` writes `config/credentials.yml.enc` in Rails'
-  file format; read values with `Rails.application.credentials`,
-  `Rusp.credentials[:key]` and
-  `Rusp.credentials.dig(:smtp, :password)`.
-* One level of nesting; no per-environment credential files.
-* The key comes from `RUSP_MASTER_KEY` or `config/master.key`
-  ([tooling.md](tooling.md#encrypted-credentials)).
+* The files are Rails' own: `config/credentials.yml.enc` with
+  `config/master.key`, and per environment
+  `config/credentials/production.yml.enc` with
+  `config/credentials/production.key`, in ActiveSupport::EncryptedFile's
+  format (AES-128-GCM, a Marshal-serialized YAML string). A file
+  `bin/rails credentials:edit` wrote opens in `rusp credentials:edit`, and
+  the other way round; an existing app's files work as they are.
+* `RAILS_MASTER_KEY` (or `RUSP_MASTER_KEY`) wins over any key file; the
+  environment's own file wins over the main one in that environment.
+* `rusp credentials:edit [-e ENV]` opens `$VISUAL` or `$EDITOR`, creates
+  the key (git-ignored) and the file on first use; `credentials:show`,
+  `credentials:fetch`, `credentials:diff --enroll` as in Rails.
+* `Rails.application.credentials` and `Rusp.credentials`: `[:key]`,
+  `credentials[:aws][:access_key_id]`, `dig(:aws, :access_key_id)`,
+  `fetch`, `keys`, `to_h`, `aws.access_key_id`, `api_key!`, `api_key?`;
+  `config.require_master_key = true` stops the boot without the key.
+* Values have their YAML types, as `YAML.unsafe_load` gives them
+  (`port: 5432` is an Integer, `yes` is true, `:fast` a Symbol, a list an
+  Array, a nested mapping indexes like a Hash). Timestamps and dates stay
+  Strings. Method access (`credentials.aws`) is generated by `rusp build`
+  for the names the app's code calls, typed from the decrypted files.
+* [tooling.md](tooling.md#encrypted-credentials).
 
 ## Deploying
 
@@ -501,17 +524,23 @@ add their own supervised children (`Rusp.supervise`), and `rusp supervisor`
 shows the running tree.
 [fault-tolerance.md](fault-tolerance.md), [deploy.md](deploy.md#zero-downtime-deploys-sighup)
 
-### Live components
+### Live views
 
-Components that keep their state on the server, re-render when an event
-arrives over the WebSocket and update the page in place.
-[views-and-frontend.md](views-and-frontend.md#live-components-rusplive)
+Views and components that keep their state on the server, like Phoenix
+LiveView: an event arrives over the WebSocket, the server sends only the
+slots of the template that changed, the page updates in place; live
+navigation, streams, forms, JS commands and hooks.
+[views-and-frontend.md](views-and-frontend.md#live-views-rusplive)
 
 ### The dashboard and the admin panel
 
 A telemetry dashboard (requests, traces, database, sockets, cache, logs,
-errors, jobs) at `/rusp/dashboard`, and an admin panel for your models
-(`rusp generate admin`). [telemetry-and-dashboard.md](telemetry-and-dashboard.md),
+errors, jobs) at `/dashboard`, a job monitor at `/jobs`, a mail inbox at
+`/mail` (development) and an admin panel for your models at `/admin`, each
+a mount line in `config/routes.rb`; the admin's access is
+`app/controllers/admin/application_controller.rb`, as an
+`Admin::ApplicationController` is in a Rails app.
+[modules.md](modules.md), [telemetry-and-dashboard.md](telemetry-and-dashboard.md),
 [admin.md](admin.md)
 
 ### Presence

@@ -30,7 +30,8 @@ Minitest.after_run { FileUtils.rm_rf(WORK) }
 
 def rusp(*args, env: {}, dir: APP)
   out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_ENV" => nil }.merge(env), RUSP, *args, chdir: dir)
-  [out.lines.reject { |l| l.include?("define_method") }.join, st]
+  # (without the time every command ends with on standard error)
+  [out.lines.reject { |l| l.include?("define_method") || l.match?(/\A(done in|failed after) \d[\dms. ]*\n\z/) }.join, st]
 end
 
 def rusp!(*args, env: {}, dir: APP)
@@ -42,7 +43,8 @@ end
 # [command, status, note] of each line.
 ENTRIES = File.readlines(LIST).map(&:strip).reject { |l| l.empty? || l.start_with?("#") }.map { |l| l.split(" | ", 3) }
 
-rusp!("new", "shop", dir: WORK)
+# (authentication and the mounted tools have their own suites: auth_feature_test, modules_feature_test)
+rusp!("new", "shop", "--skip-auth", "--skip-tools", dir: WORK)
 rusp!("generate", "scaffold", "Post", "title:string:index", "body:text", "published:boolean")
 USAGE_START = rusp("help", "no-such-command")[0].lines.first.to_s
 
@@ -118,6 +120,16 @@ class RailsCommandsTest < Minitest::Test
     assert_match "--javascript=esbuild", out
     assert_match(/nothing to skip for --skip-kamal, -M/, out)
     assert File.exist?(File.join(lean, "app/javascript/application.js"))
+    # Turbo by default: the pin and the import
+    assert_match 'pin "@hotwired/turbo-rails", to: "turbo.min.js"', read("config/importmap.rb", dir: lean)
+    assert_match 'import "@hotwired/turbo-rails"', read("app/javascript/application.js", dir: lean)
+
+    rusp!("new", "plain", "--skip-hotwire", dir: WORK)
+    plain = File.join(WORK, "plain")
+    refute_match(/^pin "@hotwired/, read("config/importmap.rb", dir: plain))
+    refute_match(/^import/, read("app/javascript/application.js", dir: plain))
+    refute File.exist?(File.join(plain, "app/javascript/controllers"))
+    assert_match "javascript_importmap_tags", read("app/views/layouts/application.html.erb", dir: plain)
 
     rusp!("new", "--database", "mariadb-trilogy", "mdb", "-J", dir: WORK)
     mdb = File.join(WORK, "mdb")
@@ -125,7 +137,6 @@ class RailsCommandsTest < Minitest::Test
     refute File.exist?(File.join(mdb, "app/javascript"))
     refute File.exist?(File.join(mdb, "config/importmap.rb"))
     refute_match "javascript_importmap_tags", read("app/views/layouts/application.html.erb", dir: mdb)
-    refute_match "data-controller", read("app/views/pages/home.html.erb", dir: mdb)
 
     rusp!("new", "nodb", "-O", dir: WORK)
     nodb = File.join(WORK, "nodb")
@@ -135,6 +146,20 @@ class RailsCommandsTest < Minitest::Test
     refute st.success?
     assert_match "unknown option --frobnicate", out
     refute File.exist?(File.join(WORK, "bad"))
+
+    # app names: letters, digits, _ and -, starting with a letter, not a
+    # reserved name nor a constant Ruby defines
+    { "pgapp --database postgresql" => "use only letters, digits, _ and -", "my app" => "use only letters, digits, _ and -",
+      "1app" => "it must start with a letter", "test" => "it is a reserved name", "rusp" => "it is a reserved name",
+      "string" => "its module, String, is a constant Ruby already defines" }.each do |name, why|
+      out, st = rusp("new", name, dir: WORK)
+      refute st.success?, name
+      assert_match "#{name.inspect} is not a valid app name: #{why}", out
+      assert_match "usage: rusp new NAME", out
+      refute File.exist?(File.join(WORK, name)), name
+    end
+    rusp!("new", "my-shop_2", "--skip-tools", dir: WORK)
+    assert_match "module MyShop2", read("config/application.rb", dir: File.join(WORK, "my-shop_2"))
   end
 
   def test_e_field_syntax
@@ -196,7 +221,13 @@ class RailsCommandsTest < Minitest::Test
     rusp!("generate", "helper", "Formatting")
     assert_match "module FormattingHelper", read("app/helpers/formatting_helper.rb")
     File.write(File.join(APP, "app/helpers/formatting_helper.rb"), "changed\n")
-    assert_match "skip", rusp!("generate", "helper", "Formatting")
+    # a file that exists with other content: a conflict, kept, and the
+    # command fails; --skip keeps it without failing, --force replaces it
+    out, st = rusp("generate", "helper", "Formatting")
+    refute st.success?
+    assert_match "conflict  app/helpers/formatting_helper.rb", out
+    assert_equal "changed\n", read("app/helpers/formatting_helper.rb")
+    assert_match "skip", rusp!("generate", "helper", "Formatting", "--skip")
     assert_equal "changed\n", read("app/helpers/formatting_helper.rb")
     rusp!("generate", "helper", "Formatting", "--force")
     assert_match "module FormattingHelper", read("app/helpers/formatting_helper.rb")
@@ -293,7 +324,13 @@ class RailsCommandsTest < Minitest::Test
     assert_match(/^secret_key_base$/, rusp!("credentials:keys"))
     out, st = rusp("credentials:fetch", "no.such.key")
     refute st.success?
-    assert_match "one encrypted file", rusp!("credentials:show", "-e", "production")
+    assert_match "secret_key_base: ", rusp!("credentials:show", "-e", "production"), "no file of its own: the main one"
+    rusp!("credentials:edit", "-e", "production", env: { "EDITOR" => "true", "VISUAL" => nil })
+    assert File.exist?(File.join(APP, "config/credentials/production.yml.enc"))
+    assert File.exist?(File.join(APP, "config/credentials/production.key"))
+    refute_equal rusp!("credentials:show"), rusp!("credentials:show", "-e", "production"), "now its own file"
+    assert_match "Enrolled", rusp!("credentials:diff", "--enroll")
+    assert_match "Disenrolled", rusp!("credentials:diff", "--disenroll")
 
     rusp!("db:system:change", "--to=postgresql")
     assert_match 'gem "rusp_pg"', read("Gemfile")
@@ -346,10 +383,17 @@ class RailsCommandsTest < Minitest::Test
   def test_j_db_tasks_on_sqlite
     env = { "DATABASE_PATH" => File.join(WORK, "dev.sqlite3"), "RUSP_SKIP_SPINEL_CHECK" => "1" }
     bin = ->(*a) { rusp(*a, env: env)[0] }
+    # rusp new writes no db/seeds.rb: db:seed says what to write, and succeeds
+    refute File.exist?(File.join(APP, "db/seeds.rb"))
+    assert_match "nothing to seed: write db/seeds.rb", rusp!("db:seed", env: env)
     File.write(File.join(APP, "db/seeds.rb"), "Post.create!(title: \"Seeded\", body: \"b\")\nputs \"seeded \#{Post.count}\"\n")
     out = rusp!("db:migrate:reset", env: env)
     assert_match "dropped", out
     assert_match(/^== \d+ CreatePosts: migrated \(\d+\.\d{4}s\) =+$/, out)
+    # the banner, then the operation, then its statements' log lines
+    sql = out.index("CREATE TABLE IF NOT EXISTS \"posts\"")
+    assert_operator out.index("CreatePosts: migrating"), :<, sql if sql
+    assert_operator out.index("-- create_table(:posts)"), :<, sql if sql
     refute_match(/^seeded/, out) # (a Spinel warning of the build may say "seeded signature")
     assert_match(/up\s+\d+\s+create posts/, bin.call("db:migrate:status"))
     assert_match(/^== \d+ CreatePosts: reverting =+\n-- drop_table\(:posts\)\n   -> /, bin.call("db:rollback"))
@@ -381,7 +425,7 @@ class RailsCommandsTest < Minitest::Test
   # rusp new -d, then db:migrate:reset through rusp (drop, create, migrate),
   # and db:migrate:status, db:drop, db:create, db:migrate.
   def server_db_tasks(name, adapter, url)
-    rusp!("new", name, "-d", adapter, dir: WORK)
+    rusp!("new", name, "-d", adapter, "--skip-auth", "--skip-tools", dir: WORK)
     dir = File.join(WORK, name)
     rusp!("generate", "model", "Note", "title:string:index", dir: dir)
     env = { "DATABASE_URL" => url }
@@ -457,8 +501,10 @@ class RailsCommandsTest < Minitest::Test
   # development commands run the Fluxpinel beside it, each with its own
   # cache of the framework's C.
   def test_z_an_explicit_spinel_wins_for_every_stage
-    real = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s
-    skip "no Spinel (cli/config.rb)" unless File.executable?(real)
+    # (the Spinel the suite runs with, whose revision its apps are locked to; else cli/config.rb's)
+    real = ENV["SPINEL"].to_s
+    real = File.read(File.join(ROOT, "cli/config.rb"))[/SPINEL = "(.*)"/, 1].to_s if real.empty?
+    skip "no Spinel (SPINEL, cli/config.rb)" unless File.executable?(real)
     fakes = %w[a b].map do |n|
       dir = File.join(WORK, "spinel-#{n}")
       FileUtils.mkdir_p(File.join(dir, "bin"))

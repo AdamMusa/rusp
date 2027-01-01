@@ -92,7 +92,7 @@ end
 class WsPlacementTest < Minitest::Test
   def start(port, env)
     log = File.join(DIR, "server-#{port}.log")
-    pid = Process.spawn({ "PORT" => port.to_s }.merge(env), [BIN, BIN], out: log, err: log, chdir: DIR, pgroup: true)
+    pid = Process.spawn({ "PORT" => port.to_s, "SECRET_KEY_BASE" => "w" * 64 }.merge(env), [BIN, BIN], out: log, err: log, chdir: DIR, pgroup: true)
     Timeout.timeout(20) do
       begin
         TCPSocket.new("127.0.0.1", port).close

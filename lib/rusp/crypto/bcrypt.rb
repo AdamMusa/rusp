@@ -247,7 +247,7 @@ module Rusp
 
       /* setting: "$2a$NN$" + 22 salt chars (minor a, b or y). Writes the
          60-character hash into out; returns 60, or -1 for a bad setting. */
-      long rusp_bcrypt(const char *pw, long pwlen, const char *setting, void *out) {
+      intptr_t rusp_bcrypt(const char *pw, intptr_t pwlen, const char *setting, void *out) {
         if (strlen(setting) < 29 || setting[0] != '$' || setting[1] != '2' || setting[3] != '$' || setting[6] != '$')
           return -1;
         char minor = setting[2];
@@ -264,17 +264,16 @@ module Rusp
         memcpy(key, pw, (size_t)keylen);
         if (keylen < 72) key[keylen++] = 0;
 
-        static rusp_bf_ctx init_done; static int have_init = 0;
+        /* (the initial tables copied from the constants on every call, no
+           shared state: a lazily filled static, flagged before its stores
+           were visible to another thread, could start a hash from zeroed
+           boxes; this runs on the event loops' and the CPU pool's threads) */
         rusp_bf_ctx c;
-        if (!have_init) {
-          memcpy(init_done.P, rusp_bf_P, sizeof rusp_bf_P);
-          memcpy(init_done.S[0], rusp_bf_S0, sizeof rusp_bf_S0);
-          memcpy(init_done.S[1], rusp_bf_S1, sizeof rusp_bf_S1);
-          memcpy(init_done.S[2], rusp_bf_S2, sizeof rusp_bf_S2);
-          memcpy(init_done.S[3], rusp_bf_S3, sizeof rusp_bf_S3);
-          have_init = 1;
-        }
-        c = init_done;
+        memcpy(c.P, rusp_bf_P, sizeof rusp_bf_P);
+        memcpy(c.S[0], rusp_bf_S0, sizeof rusp_bf_S0);
+        memcpy(c.S[1], rusp_bf_S1, sizeof rusp_bf_S1);
+        memcpy(c.S[2], rusp_bf_S2, sizeof rusp_bf_S2);
+        memcpy(c.S[3], rusp_bf_S3, sizeof rusp_bf_S3);
         rusp_bf_expand(&c, salt, 16, key, keylen);
         uint64_t rounds = (uint64_t)1 << cost;
         for (uint64_t i = 0; i < rounds; i++) {
@@ -349,7 +348,7 @@ module Rusp
         for (int i = 0; i < 8; i++) { out[4*i] = (uint8_t)(s->h[i] >> 24); out[4*i+1] = (uint8_t)(s->h[i] >> 16); out[4*i+2] = (uint8_t)(s->h[i] >> 8); out[4*i+3] = (uint8_t)s->h[i]; }
       }
       /* PBKDF2-HMAC-SHA256 for one 32-byte block (dklen <= 32). */
-      long rusp_pbkdf2_sha256(const char *pw, long pwlen, const char *salt, long saltlen, long iters, void *out, long dklen) {
+      intptr_t rusp_pbkdf2_sha256(const char *pw, intptr_t pwlen, const char *salt, intptr_t saltlen, intptr_t iters, void *out, intptr_t dklen) {
         uint8_t k[64], ip[64], op[64], u[32], t[32], hk[32];
         rusp_sha256 s, si, so;
         if (dklen > 32 || iters < 1) return -1;
@@ -363,7 +362,7 @@ module Rusp
         s = si; rusp_sha256_update(&s, (const uint8_t *)salt, (size_t)saltlen); rusp_sha256_update(&s, one, 4); rusp_sha256_final(&s, u);
         s = so; rusp_sha256_update(&s, u, 32); rusp_sha256_final(&s, u);
         memcpy(t, u, 32);
-        for (long i = 1; i < iters; i++) {
+        for (intptr_t i = 1; i < iters; i++) {
           s = si; rusp_sha256_update(&s, u, 32); rusp_sha256_final(&s, u);
           s = so; rusp_sha256_update(&s, u, 32); rusp_sha256_final(&s, u);
           for (int j = 0; j < 32; j++) t[j] ^= u[j];
@@ -376,18 +375,120 @@ module Rusp
          passes no buffer to C: results come back as :binstr, and
          rusp_bc_res says what the call returned. */
       static _Thread_local char rusp_bc_out[64];
-      static _Thread_local long rusp_bc_last;
-      const char *rusp_bcrypt_bin(const char *pw, long pwlen, const char *setting) {
+      static _Thread_local intptr_t rusp_bc_last;
+      const char *rusp_bcrypt_bin(const char *pw, intptr_t pwlen, const char *setting) {
         rusp_bc_last = rusp_bcrypt(pw, pwlen, setting, rusp_bc_out);
         sp_ffi_bin_len = rusp_bc_last < 0 ? 0 : 60;
         return rusp_bc_out;
       }
-      const char *rusp_pbkdf2_sha256_bin(const char *pw, long pwlen, const char *salt, long saltlen, long iters) {
+      const char *rusp_pbkdf2_sha256_bin(const char *pw, intptr_t pwlen, const char *salt, intptr_t saltlen, intptr_t iters) {
         rusp_bc_last = rusp_pbkdf2_sha256(pw, pwlen, salt, saltlen, iters, rusp_bc_out, 32);
         sp_ffi_bin_len = rusp_bc_last < 0 ? 0 : 32;
         return rusp_bc_out;
       }
-      long rusp_bc_res(void) { return rusp_bc_last; }
+      intptr_t rusp_bc_res(void) { return rusp_bc_last; }
+
+      /* ---- the CPU pool ------------------------------------------------------
+         A bcrypt costs ~250 ms of CPU at cost 12. On the event loop it holds
+         every connection of the worker for that long, so a request that
+         runs on a coroutine hands it to a small pool of threads instead and
+         parks; the thread wakes it through the coroutines' notify pipe
+         (rusp_co_notify, lib/rusp/server/coroutine.rb). The threads touch
+         no Ruby object: a job carries copies of its inputs and its output
+         buffer. RUSP_CPU_THREADS sets the pool's size (default: half the
+         cores, at least 1, at most 4); started at the first job, in the
+         worker that needs it. */
+      #include <pthread.h>
+      intptr_t rusp_co_notify(intptr_t h);
+      typedef struct rusp_bcj {
+        char pw[73]; intptr_t pwlen; char setting[30]; char out[64];
+        intptr_t res; intptr_t co; int done; int abandoned; struct rusp_bcj *next;
+      } rusp_bcj;
+      static pthread_mutex_t rusp_bcp_mu = PTHREAD_MUTEX_INITIALIZER;
+      static pthread_cond_t rusp_bcp_cv = PTHREAD_COND_INITIALIZER;
+      static rusp_bcj *rusp_bcp_qh, *rusp_bcp_qt;
+      static int rusp_bcp_threads;
+      static void *rusp_bcp_worker(void *arg) {
+        (void)arg;
+        for (;;) {
+          pthread_mutex_lock(&rusp_bcp_mu);
+          while (!rusp_bcp_qh) pthread_cond_wait(&rusp_bcp_cv, &rusp_bcp_mu);
+          rusp_bcj *j = rusp_bcp_qh;
+          rusp_bcp_qh = j->next;
+          if (!rusp_bcp_qh) rusp_bcp_qt = NULL;
+          pthread_mutex_unlock(&rusp_bcp_mu);
+          j->res = rusp_bcrypt(j->pw, j->pwlen, j->setting, j->out);
+          memset(j->pw, 0, sizeof j->pw);
+          pthread_mutex_lock(&rusp_bcp_mu);
+          j->done = 1;
+          int gone = j->abandoned;
+          pthread_mutex_unlock(&rusp_bcp_mu);
+          if (gone) { memset(j, 0, sizeof *j); free(j); }
+          else rusp_co_notify(j->co);
+        }
+        return NULL;
+      }
+      static int rusp_bcp_start(void) {
+        if (rusp_bcp_threads > 0) return 1;
+        intptr_t n = 0;
+        const char *e = getenv("RUSP_CPU_THREADS");
+        if (e && *e) n = atol(e);
+        if (n <= 0) { intptr_t c = sysconf(_SC_NPROCESSORS_ONLN); n = c / 2; if (n < 1) n = 1; if (n > 4) n = 4; }
+        for (intptr_t i = 0; i < n; i++) {
+          pthread_t t;
+          pthread_attr_t a;
+          pthread_attr_init(&a);
+          pthread_attr_setdetachstate(&a, PTHREAD_CREATE_DETACHED);
+          pthread_attr_setstacksize(&a, 256 * 1024);
+          if (pthread_create(&t, &a, rusp_bcp_worker, NULL) == 0) rusp_bcp_threads++;
+          pthread_attr_destroy(&a);
+        }
+        return rusp_bcp_threads > 0;
+      }
+      /* A job for coroutine co: its id, 0 when the pool cannot take it
+         (the caller then hashes inline). */
+      intptr_t rusp_bc_submit(const char *pw, intptr_t pwlen, const char *setting, intptr_t co) {
+        if (strlen(setting) >= sizeof(((rusp_bcj *)0)->setting)) return 0;
+        if (!rusp_bcp_start()) return 0;
+        rusp_bcj *j = (rusp_bcj *)calloc(1, sizeof *j);
+        if (!j) return 0;
+        intptr_t n = pwlen > 72 ? 72 : pwlen;
+        memcpy(j->pw, pw, (size_t)n); j->pwlen = n;
+        strcpy(j->setting, setting);
+        j->co = co;
+        pthread_mutex_lock(&rusp_bcp_mu);
+        if (rusp_bcp_qt) rusp_bcp_qt->next = j; else rusp_bcp_qh = j;
+        rusp_bcp_qt = j;
+        pthread_cond_signal(&rusp_bcp_cv);
+        pthread_mutex_unlock(&rusp_bcp_mu);
+        return (intptr_t)(intptr_t)j;
+      }
+      intptr_t rusp_bc_done(intptr_t id) {
+        rusp_bcj *j = (rusp_bcj *)(intptr_t)id;
+        pthread_mutex_lock(&rusp_bcp_mu);
+        int d = j->done;
+        pthread_mutex_unlock(&rusp_bcp_mu);
+        return d;
+      }
+      /* The result into out (60 bytes), the job freed: bcrypt's answer. */
+      intptr_t rusp_bc_take(intptr_t id, void *out) {
+        rusp_bcj *j = (rusp_bcj *)(intptr_t)id;
+        intptr_t r = j->res;
+        if (r > 0) memcpy(out, j->out, 60);
+        memset(j, 0, sizeof *j);
+        free(j);
+        return r;
+      }
+      /* The waiter went away (cancelled): the thread frees the job. */
+      intptr_t rusp_bc_abandon(intptr_t id) {
+        rusp_bcj *j = (rusp_bcj *)(intptr_t)id;
+        pthread_mutex_lock(&rusp_bcp_mu);
+        int d = j->done;
+        j->abandoned = 1;
+        pthread_mutex_unlock(&rusp_bcp_mu);
+        if (d) { memset(j, 0, sizeof *j); free(j); }
+        return 1;
+      }
     C
 
     ffi_func :rusp_bcrypt, [:str, :long, :str, :ptr], :long
@@ -395,6 +496,10 @@ module Rusp
     ffi_func :rusp_bcrypt_bin, [:str, :long, :str], :binstr
     ffi_func :rusp_pbkdf2_sha256_bin, [:str, :long, :str, :long, :long], :binstr
     ffi_func :rusp_bc_res, [], :long
+    ffi_func :rusp_bc_submit, [:str, :long, :str, :long], :long
+    ffi_func :rusp_bc_done, [:long], :long
+    ffi_func :rusp_bc_take, [:long, :ptr], :long
+    ffi_func :rusp_bc_abandon, [:long], :long
 
     ALPHABET = "./ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
@@ -439,6 +544,10 @@ module Rusp
     # or a whole existing hash), or nil if the setting is malformed.
     #: (String, String) -> String?
     def self.hash_secret(secret, setting)
+      if $rusp_bc_offload && !Native::INTERPRETED
+        co = Co.current
+        return BCrypt.hash_on_pool(secret, setting[0, 29].to_s, co) if co >= 0 && Co.rusp_co_can_park(co) == 1 && Rusp.co_watch_notify
+      end
       if Native::INTERPRETED
         h = BCrypt.rusp_bcrypt_bin(secret, secret.bytesize, setting[0, 29].to_s)
         return nil if BCrypt.rusp_bc_res < 0
@@ -448,6 +557,28 @@ module Rusp
       n = BCrypt.rusp_bcrypt(secret, secret.bytesize, setting[0, 29].to_s, buf)
       return nil if n < 0
       buf.get_string(0, 60).force_encoding(Encoding::UTF_8)
+    end
+
+    # On the CPU pool, the calling coroutine parked meanwhile (the loop
+    # serves its other connections).
+    #: (String, String, Integer) -> String?
+    def self.hash_on_pool(secret, setting, co)
+      id = BCrypt.rusp_bc_submit(secret, secret.bytesize, setting, co)
+      if id == 0
+        buf = IO::Buffer.new(64)
+        n = BCrypt.rusp_bcrypt(secret, secret.bytesize, setting, buf)
+        return n < 0 ? nil : buf.get_string(0, 60).force_encoding(Encoding::UTF_8)
+      end
+      taken = false
+      begin
+        Co.wait(-1) while BCrypt.rusp_bc_done(id) == 0
+        buf = IO::Buffer.new(64)
+        n = BCrypt.rusp_bc_take(id, buf)
+        taken = true
+        n < 0 ? nil : buf.get_string(0, 60).force_encoding(Encoding::UTF_8)
+      ensure
+        BCrypt.rusp_bc_abandon(id) unless taken
+      end
     end
 
     # A new hash: "$2a$12$...". Only the first 72 bytes of a password count.
@@ -526,6 +657,9 @@ module Rusp
     end
   end
   $rusp_bcrypt_dummy = ""
+  # RUSP_CPU_OFFLOAD=0: bcrypt runs on the event loop even in a request
+  # that could park.
+  $rusp_bc_offload = ENV["RUSP_CPU_OFFLOAD"] != "0"
 
   # has_secure_password, bcrypt edition (see the top of this file). These
   # definitions replace the PBKDF2-only ones in rusp/record.

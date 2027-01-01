@@ -183,8 +183,13 @@ class AdminFeatureTest < Minitest::Test
       user = File.read(File.join(d, "app/admin/user_admin.rb"))
       assert_match(/^  form :email, :admin, :password$/, user)
       refute_includes user, "password_digest"
+      # who may use it: a controller of the app (config/admin.rb keeps the panel's settings)
+      ctrl = File.read(File.join(d, "app/controllers/admin/application_controller.rb"))
+      assert_includes ctrl, "class Admin::ApplicationController < Rusp::Admin::Controller"
+      assert_includes ctrl, "def authorize_admin(user)\n    user.admin?\n  end"
       conf = File.read(File.join(d, "config/admin.rb"))
-      assert_includes conf, "Rusp::Admin.authorize { |request, user| !user.nil? && user.admin? }"
+      assert_includes conf, "Rusp::Admin.brand"
+      refute_includes conf, "Rusp::Admin.authorize"
       out, = Open3.capture2e(RUSP, "generate", "admin", "Product", chdir: d)
       assert_match(/identical  app\/admin\/product_admin\.rb/, out)
       out, st = Open3.capture2e(RUSP, "destroy", "admin", "Review", chdir: d)
@@ -215,14 +220,14 @@ class AdminFeatureTest < Minitest::Test
     assert_includes code, "def rusp_admin_policy(__user, __query)\n    ReviewPolicy.new(__user, self)"
     assert_includes code, "when \"publish\" then self.publish(__rec)"
     assert_includes code, "class RuspAdminController < ApplicationController"
-    refute_match(/\bsend\(|define_method|const_get|instance_variable_[gs]et|method_missing/, code)
+    refute_match(/\bsend\(|define_method|const_get|instance_variable_[gs]et|method_missing/, code) # rusp:disable spinel/const-get spinel/define-method (a pattern asserting their absence)
   end
 
   def test_no_runtime_metaprogramming_in_the_admin
     files = Dir.glob(File.join(ROOT, "lib/rusp/admin/*.rb"))
-    assert_equal 3, files.size
+    assert_equal 4, files.size # admin, access (login, groups), controller, views
     files.each do |f|
-      refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f)
+      refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f) # rusp:disable spinel/const-get spinel/define-method (a pattern asserting their absence)
       refute_match(/\b(Thread|Mutex|Monitor|Queue)\b|Process\.pid/, File.read(f, encoding: "UTF-8"), f)
     end
   end
@@ -526,8 +531,8 @@ class AdminFeatureTest < Minitest::Test
     body = admin.get("/admin/search?q=Ann").body
     assert_match(%r{<a href="/admin/reviews/\d+">Ann</a>}, body)
     body = admin.get("/admin").body
-    assert_match(%r{<span class="num">\d+</span><span class="lbl">Products</span>}, body)
-    assert_match(%r{<span class="num">\d+</span><span class="lbl">Published products</span>}, body, "metric widget")
+    assert_match(%r{<span class="lbl">Products</span><svg[^>]*>.*?</svg></span><span class="num">\d+</span>}, body)
+    assert_match(%r{<span class="lbl">Published products</span><svg[^>]*>.*?</svg></span><span class="num">\d+</span>}, body, "metric widget")
     assert_includes body, "<h2>Low stock</h2>"
     assert_includes body, "Recent products"
   end
@@ -675,14 +680,16 @@ class AdminFeatureTest < Minitest::Test
 
   def test_assets_and_page_weight
     body = admin.get("/admin/products").body
-    css = body[%r{href="(/rusp-admin-[0-9a-f]{16}\.css)"}, 1]
-    js = body[%r{src="(/rusp-admin-[0-9a-f]{16}\.js)"}, 1]
+    # the tools' one stylesheet and script (admin, job monitor, inbox, dashboard)
+    css = body[%r{href="(/rusp-tools-[0-9a-f]{16}\.css)"}, 1]
+    js = body[%r{src="(/rusp-tools-[0-9a-f]{16}\.js)"}, 1]
     refute_nil css
     refute_nil js
     r = admin.get(css)
     assert_equal "200", r.code
     assert_equal "public, max-age=31536000, immutable", r["cache-control"]
-    assert_operator r.body.bytesize, :<, 16_000
+    # (it replaces the admin's 10 KB sheet and the dashboard's 5.5 KB, and styles the inbox and job monitor too)
+    assert_operator r.body.bytesize, :<, 24_000
     assert_operator admin.get(js).body.bytesize, :<, 8_000
     assert_operator body.bytesize, :<, 40_000, "an index page of 10 rows"
     assert_includes body, "<meta name=\"robots\" content=\"noindex\">"

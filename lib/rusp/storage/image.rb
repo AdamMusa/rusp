@@ -30,7 +30,7 @@ module Rusp
       #include <string.h>
 
       #define FI_MAX_DIM 16384
-      #define FI_MAX_PIXELS 50000000L
+      #define FI_MAX_PIXELS ((intptr_t)50000000)
 
       typedef struct { int w, h; uint8_t *px; } fi_img; /* RGBA, 8 bits per channel */
 
@@ -45,13 +45,13 @@ module Rusp
          with a large target box -- so the large buffers are charged against
          a per-call allowance (Image.max_memory, RUSP_IMAGE_MAX_MB, default
          512 MB) and a call that would pass it fails (no image). */
-      static long fi_budget_max = 512L * 1024 * 1024;
-      static FI_TLS long fi_budget_used = 0;
+      static intptr_t fi_budget_max = ((intptr_t)512) * 1024 * 1024;
+      static FI_TLS intptr_t fi_budget_used = 0;
       static int fi_charge(size_t a, size_t b) {
         if (a > ((size_t)-1) / b) return 0;
         size_t bytes = a * b;
         if (bytes > (size_t)(fi_budget_max - fi_budget_used)) return 0;
-        fi_budget_used += (long)bytes;
+        fi_budget_used += (intptr_t)bytes;
         return 1;
       }
 
@@ -67,7 +67,7 @@ module Rusp
         return calloc(a, b);
       }
 
-      static int fi_dims_ok(long w, long h) {
+      static int fi_dims_ok(intptr_t w, intptr_t h) {
         return w > 0 && h > 0 && w <= FI_MAX_DIM && h <= FI_MAX_DIM && w * h <= FI_MAX_PIXELS;
       }
 
@@ -655,8 +655,8 @@ module Rusp
           int passes = interlace ? 7 : 1;
           size_t total = 0;
           for (int ps = 0; ps < passes; ps++) {
-            long pw = interlace ? (g.w > xs[ps] ? (g.w - xs[ps] + xd[ps] - 1) / xd[ps] : 0) : g.w;
-            long ph = interlace ? (g.h > ys[ps] ? (g.h - ys[ps] + yd[ps] - 1) / yd[ps] : 0) : g.h;
+            intptr_t pw = interlace ? (g.w > xs[ps] ? (g.w - xs[ps] + xd[ps] - 1) / xd[ps] : 0) : g.w;
+            intptr_t ph = interlace ? (g.h > ys[ps] ? (g.h - ys[ps] + yd[ps] - 1) / yd[ps] : 0) : g.h;
             if (pw && ph) total += (size_t)ph * (1 + ((size_t)pw * (size_t)bitspp + 7) / 8);
           }
           uint8_t *raw = (uint8_t *)fi_alloc(total ? total : 1, 1);
@@ -708,9 +708,9 @@ module Rusp
           const uint8_t *s = im->px + (size_t)y * (size_t)im->w * 4;
           for (int x = 0; x < im->w; x++) memcpy(cur + (size_t)x * ch, s + (size_t)x * 4, (size_t)ch);
           uint8_t *dst = filt + (size_t)y * (rb + 1);
-          long bestsum = -1; int bestf = 0;
+          intptr_t bestsum = -1; int bestf = 0;
           for (int f = 0; f < 5; f++) {
-            long sum = 0;
+            intptr_t sum = 0;
             for (size_t i = 0; i < rb; i++) {
               int a = i >= (size_t)ch ? cur[i - ch] : 0, b = y ? prv[i] : 0, c = (y && i >= (size_t)ch) ? prv[i - ch] : 0, v;
               switch (f) {
@@ -974,7 +974,7 @@ module Rusp
         b->p = p; b->n = n; b->pos = pos; b->buf = 0; b->cnt = 0; b->marker = 0; b->pad = 0;
         for (int i = 0; i < j->nc; i++) j->c[i].dc_pred = 0;
         j->eobrun = 0;
-        long mcus = 0;
+        intptr_t mcus = 0;
         int16_t local[64];
         if (!j->progressive) for (int s = 0; s < ns; s++) if (!fi_jqt(j, &j->c[ci[s]])) return 0;
         if (ns == 1) {
@@ -1153,10 +1153,10 @@ module Rusp
               int dw = j->orient >= 5 ? j->h : j->w, dh = j->orient >= 5 ? j->w : j->h;
               double sw = (double)j->boxw / dw, sh = (double)j->boxh / dh, sc = sw < sh ? sw : sh;
               if (sc > 1.0) sc = 1.0;
-              long ow = (long)(dw * sc + 0.5), oh = (long)(dh * sc + 0.5);
+              intptr_t ow = (intptr_t)(dw * sc + 0.5), oh = (intptr_t)(dh * sc + 0.5);
               if (ow < 1) ow = 1;
               if (oh < 1) oh = 1;
-              long rw = j->orient >= 5 ? oh : ow, rh = j->orient >= 5 ? ow : oh;
+              intptr_t rw = j->orient >= 5 ? oh : ow, rh = j->orient >= 5 ? ow : oh;
               j->scale = 8;
               while (j->scale > 1 && ((j->w + j->scale - 1) / j->scale < rw || (j->h + j->scale - 1) / j->scale < rh)) j->scale >>= 1;
             }
@@ -1558,7 +1558,7 @@ module Rusp
       /* Palette for GIF: exact when the image has at most 255 opaque colours,
          else median cut over a 5-5-5 histogram. Answers the palette size;
          map555[] (or the exact table) gives each pixel's index. */
-      typedef struct { int lo[3], hi[3]; long count; } fi_box;
+      typedef struct { int lo[3], hi[3]; intptr_t count; } fi_box;
 
       static int fi_gif_encode(const fi_img *im, fi_buf *out) {
         size_t np = (size_t)im->w * (size_t)im->h;
@@ -1595,7 +1595,7 @@ module Rusp
           }
         } else {
           npal = 0; /* the exact attempt overflowed: start the palette again */
-          long *hist = (long *)calloc(32768, sizeof(long));
+          intptr_t *hist = (intptr_t *)calloc(32768, sizeof(intptr_t));
           int16_t *map = (int16_t *)malloc(32768 * sizeof(int16_t));
           if (!hist || !map) { free(hist); free(map); free(ind); return 0; }
           for (size_t i = 0; i < np; i++) {
@@ -1603,23 +1603,23 @@ module Rusp
             if (s[3] >= 128) hist[(s[0] >> 3) << 10 | (s[1] >> 3) << 5 | (s[2] >> 3)]++;
           }
           fi_box boxes[256]; int nb = 1;
-          int dirty[256]; long score[256]; int baxis[256];
+          int dirty[256]; intptr_t score[256]; int baxis[256];
           boxes[0].lo[0] = boxes[0].lo[1] = boxes[0].lo[2] = 0; boxes[0].hi[0] = boxes[0].hi[1] = boxes[0].hi[2] = 31;
           dirty[0] = 1;
           while (nb < maxc) {
-            int best = -1; long bestv = 0; int axis = 0;
+            int best = -1; intptr_t bestv = 0; int axis = 0;
             for (int i = 0; i < nb; i++) {
               if (!dirty[i]) {
                 if (score[i] > bestv) { bestv = score[i]; best = i; axis = baxis[i]; }
                 continue;
               }
               dirty[i] = 0; score[i] = 0;
-              long cnt = 0;
+              intptr_t cnt = 0;
               int lo[3] = {31, 31, 31}, hi[3] = {0, 0, 0};
               for (int r = boxes[i].lo[0]; r <= boxes[i].hi[0]; r++)
                 for (int g = boxes[i].lo[1]; g <= boxes[i].hi[1]; g++)
                   for (int b = boxes[i].lo[2]; b <= boxes[i].hi[2]; b++) {
-                    long c = hist[r << 10 | g << 5 | b];
+                    intptr_t c = hist[r << 10 | g << 5 | b];
                     if (!c) continue;
                     cnt += c;
                     if (r < lo[0]) lo[0] = r; if (r > hi[0]) hi[0] = r;
@@ -1633,13 +1633,13 @@ module Rusp
               if (hi[1] - lo[1] > span) { ax = 1; span = hi[1] - lo[1]; }
               if (hi[2] - lo[2] > span) { ax = 2; span = hi[2] - lo[2]; }
               if (span == 0) continue;
-              long v = cnt * (long)span;
+              intptr_t v = cnt * (intptr_t)span;
               score[i] = v; baxis[i] = ax;
               if (v > bestv) { bestv = v; best = i; axis = ax; }
             }
             if (best < 0) break;
             fi_box *bx = &boxes[best];
-            long acc = 0, half = bx->count / 2; int cut = bx->lo[axis];
+            intptr_t acc = 0, half = bx->count / 2; int cut = bx->lo[axis];
             for (int t = bx->lo[axis]; t < bx->hi[axis]; t++) {
               for (int r = (axis == 0 ? t : bx->lo[0]); r <= (axis == 0 ? t : bx->hi[0]); r++)
                 for (int g = (axis == 1 ? t : bx->lo[1]); g <= (axis == 1 ? t : bx->hi[1]); g++)
@@ -1658,7 +1658,7 @@ module Rusp
             for (int r = boxes[i].lo[0]; r <= boxes[i].hi[0]; r++)
               for (int g = boxes[i].lo[1]; g <= boxes[i].hi[1]; g++)
                 for (int b = boxes[i].lo[2]; b <= boxes[i].hi[2]; b++) {
-                  long h = hist[r << 10 | g << 5 | b];
+                  intptr_t h = hist[r << 10 | g << 5 | b];
                   sr += (double)h * (r * 8 + 4); sg += (double)h * (g * 8 + 4); sb += (double)h * (b * 8 + 4); c += (double)h;
                 }
             if (c <= 0) c = 1;
@@ -1669,9 +1669,9 @@ module Rusp
             map[k] = 0;
             if (!hist[k]) continue;
             int r = (k >> 10) * 8 + 4, g = ((k >> 5) & 31) * 8 + 4, b = (k & 31) * 8 + 4;
-            long bd = -1;
+            intptr_t bd = -1;
             for (int i = 0; i < npal; i++) {
-              long dr = r - pal[i][0], dg = g - pal[i][1], db = b - pal[i][2], d = dr * dr * 2 + dg * dg * 4 + db * db * 3;
+              intptr_t dr = r - pal[i][0], dg = g - pal[i][1], db = b - pal[i][2], d = dr * dr * 2 + dg * dg * 4 + db * db * 3;
               if (bd < 0 || d < bd) { bd = d; map[k] = (int16_t)i; }
             }
           }
@@ -1915,9 +1915,9 @@ module Rusp
         static const int cand[6] = {1, 2, 11, 12, 13, 7};
         for (int ty = 0; ty < th; ty++)
           for (int tx = 0; tx < tw; tx++) {
-            int bestm = 1; long bestc = -1;
+            int bestm = 1; intptr_t bestc = -1;
             for (int k = 0; k < 6; k++) {
-              long cost = 0;
+              intptr_t cost = 0;
               for (int y = ty << tb; y < h && y < (ty + 1) << tb; y++)
                 for (int x = tx << tb; x < w && x < (tx + 1) << tb; x++) {
                   uint32_t r = fi_sub_px(px[(size_t)y * (size_t)w + (size_t)x], fi_vp8l_pred_at(px, w, x, y, cand[k]));
@@ -2059,7 +2059,7 @@ module Rusp
           int mh = (h + (1 << pbits) - 1) >> pbits;
           meta = (uint32_t *)fi_alloc((size_t)mw * (size_t)mh, 4);
           if (!meta || depth > 2 || !fi_vp8l_image(r, mw, mh, meta, 0, depth + 1)) { free(meta); return 0; }
-          for (long k = 0; k < (long)mw * mh; k++) { int g = (int)((meta[k] >> 8) & 0xffff); if (g + 1 > ngroups) ngroups = g + 1; }
+          for (intptr_t k = 0; k < (intptr_t)mw * mh; k++) { int g = (int)((meta[k] >> 8) & 0xffff); if (g + 1 > ngroups) ngroups = g + 1; }
           if (ngroups > 4096) { free(meta); return 0; }
         }
         int ccsize = ccbits ? 1 << ccbits : 0;
@@ -2092,9 +2092,9 @@ module Rusp
               int ds = fi_vh_decode(r, &G->h[4]);
               if (ds < 0 || ds >= 40) goto done;
               int dc = fi_vp8l_value(r, ds);
-              long dist;
+              intptr_t dist;
               if (dc > 120) dist = dc - 120;
-              else { dist = fi_vp8l_dxy[dc - 1][0] + (long)fi_vp8l_dxy[dc - 1][1] * w; if (dist < 1) dist = 1; }
+              else { dist = fi_vp8l_dxy[dc - 1][0] + (intptr_t)fi_vp8l_dxy[dc - 1][1] * w; if (dist < 1) dist = 1; }
               if ((size_t)dist > i || (size_t)len > np - i) goto done;
               for (int k = 0; k < len; k++, i++) {
                 out[i] = out[i - (size_t)dist];
@@ -2390,7 +2390,7 @@ module Rusp
          enlarged; EXIF orientation applied) and encoded as fmt: 1 PNG, 2 JPEG,
          3 GIF, 4 WebP (lossless). Answers the encoded bytes (:binstr), or
          no bytes when the input is not a supported, well-formed image. */
-      const char *rusp_image_resize(const char *data, long n, long maxw, long maxh, long fmt) {
+      const char *rusp_image_resize(const char *data, intptr_t n, intptr_t maxw, intptr_t maxh, intptr_t fmt) {
         free(fi_result); fi_result = NULL;
         sp_ffi_bin_len = 0;
         fi_budget_used = 0;
@@ -2400,7 +2400,7 @@ module Rusp
         int dw = orient >= 5 ? fh : fw, dh = orient >= 5 ? fw : fh;
         double sw = (double)maxw / dw, sh = (double)maxh / dh, s = sw < sh ? sw : sh;
         if (s > 1.0) s = 1.0;
-        long ow = (long)(dw * s + 0.5), oh = (long)(dh * s + 0.5);
+        intptr_t ow = (intptr_t)(dw * s + 0.5), oh = (intptr_t)(dh * s + 0.5);
         if (ow < 1) ow = 1;
         if (oh < 1) oh = 1;
         int rw = orient >= 5 ? (int)oh : (int)ow, rh = orient >= 5 ? (int)ow : (int)oh;
@@ -2421,30 +2421,30 @@ module Rusp
 
       /* Width * 65536 + height of a decodable image (after EXIF orientation),
          or -1. */
-      long rusp_image_size(const char *data, long n) {
+      intptr_t rusp_image_size(const char *data, intptr_t n) {
         fi_img im = {0, 0, NULL}; int orient, fw, fh; /* (initialized: freed below even when n <= 0) */
         fi_budget_used = 0;
         if (!data || n <= 0 || !fi_decode((const uint8_t *)data, (size_t)n, &im, &orient, 0, 0, &fw, &fh)) { free(im.px); return -1; }
-        long r = orient >= 5 ? (long)im.h * 65536 + im.w : (long)im.w * 65536 + im.h;
+        intptr_t r = orient >= 5 ? (intptr_t)im.h * 65536 + im.w : (intptr_t)im.w * 65536 + im.h;
         free(im.px);
         return r;
       }
 
       /* The RGBA pixel at (x, y) of a decodable image as 0xRRGGBBAA, or -1. */
       /* Image.max_memory= : the per-call memory budget in bytes. */
-      long rusp_image_budget(long bytes) {
+      intptr_t rusp_image_budget(intptr_t bytes) {
         if (bytes > 0) fi_budget_max = bytes;
         return fi_budget_max;
       }
 
-      long rusp_image_pixel(const char *data, long n, long x, long y) {
+      intptr_t rusp_image_pixel(const char *data, intptr_t n, intptr_t x, intptr_t y) {
         fi_img im = {0, 0, NULL}; int orient, fw, fh;
         fi_budget_used = 0;
         if (!data || n <= 0 || !fi_decode((const uint8_t *)data, (size_t)n, &im, &orient, 0, 0, &fw, &fh)) { free(im.px); return -1; }
-        long r = -1;
+        intptr_t r = -1;
         if (fi_orient(&im, orient) && x >= 0 && y >= 0 && x < im.w && y < im.h) {
           const uint8_t *p = im.px + ((size_t)y * (size_t)im.w + (size_t)x) * 4;
-          r = (long)p[0] << 24 | (long)p[1] << 16 | (long)p[2] << 8 | p[3];
+          r = (intptr_t)p[0] << 24 | (intptr_t)p[1] << 16 | (intptr_t)p[2] << 8 | p[3];
         }
         free(im.px);
         return r;

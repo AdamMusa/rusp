@@ -49,9 +49,16 @@ module RuspCLI
     Dir.glob(File.join(Dir.pwd, "vendor/gems/rusp_*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "lib/rusp/integrations", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
     Dir.glob(File.join(RUSP_HOME, "gems", "*", "integration.rusp")).sort.each { |f| out << File.dirname(f) }
-    # an installed rusp (no gems/ beside it): the first-party gems the app's
-    # Gemfile can name come from RubyGems (gem install rusp_pg, cli/gems.rb)
-    gems_installed_first_party.each { |d| out << d } if !Dir.exist?(File.join(RUSP_HOME, "gems")) && File.exist?("Gemfile")
+    # the first-party gems the framework does not carry (the rusp gem leaves
+    # out rusp_pg and rusp_mysql) come from RubyGems (gem install rusp_pg,
+    # cli/toolchain.rb installs it when the app's database needs it)
+    if File.exist?("Gemfile")
+      have = out.map { |d| File.basename(d) }
+      gems_installed_first_party.each do |d|
+        n = File.basename(d).sub(/-\d[\w.]*\z/, "")
+        out << d unless have.include?(n)
+      end
+    end
     out
   end
 
@@ -196,7 +203,6 @@ module RuspCLI
     die("config/database.yml uses #{family}, but gem \"#{gems_adapter_gem(family)}\" is not installed (gem install #{gems_adapter_gem(family)})") if i.nil?
     integration_lines(m, lib, i, app_source)
   end
-
 
   # The first-party gem that stands in for the gem `name` of the old stack
   # (its integration.rusp says `replaces name`): [gem, summary], or ["", ""].

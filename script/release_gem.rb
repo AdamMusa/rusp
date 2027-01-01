@@ -81,24 +81,25 @@ if wanted
   end
 end
 
-# The gem is the launcher; what it installs is the release assets, which
-# installer/toolchain.json (shipped in the gem) must describe for this version.
+# The gem is the rusp command and the framework, in Ruby; what it downloads
+# is the release assets, which installer/toolchain.json (shipped in the gem)
+# must describe for this version.
 require "json"
 tc_file = toolchain.empty? ? "installer/toolchain.json" : toolchain
 tc = File.exist?(tc_file) ? JSON.parse(File.read(tc_file)) : {}
 missing = []
 missing << "it is for #{tc["version"].inspect}" unless tc["version"] == version
-missing << "no framework asset" unless tc.dig("assets", "framework")
-missing << "no prebuilt rusp command" if (tc.dig("assets", "cli") || {}).empty?
+missing << "a framework or rusp command asset (the gem carries both)" if tc.dig("assets", "framework") || tc.dig("assets", "cli")
 missing << "no Spinel asset" if (tc.dig("assets", "spinel") || {}).empty?
-missing << "no prebuilt SQLite" if (tc.dig("assets", "sqlite") || {}).reject { |k, _| k == "key" }.empty?
+missing << "no prebuilt SQLite" if (tc.dig("assets", "sqlite") || {}).reject { |k, _| k == "key" || k == "source" }.empty?
+missing << "no SQLite source" unless tc.dig("assets", "sqlite", "source")
 unless missing.empty?
   abort "release_gem: installer/toolchain.json is not ready for #{version} (#{missing.join("; ")}).\n" \
         "Run `ruby script/release_toolchain.rb --spinel DIR` on each platform's machine, commit\n" \
         "installer/toolchain.json, and run this again."
 end
-plats = (tc.dig("assets", "cli") || {}).keys.sort
-puts "toolchain  #{version}: framework, rusp command for #{plats.join(", ")}, Spinel #{tc["spinel"].to_s[0, 12]}"
+plats = (tc.dig("assets", "spinel", tc["spinel"].to_s) || {}).keys.sort
+puts "toolchain  #{version}: Spinel #{tc["spinel"].to_s[0, 12]} and SQLite for #{plats.join(", ")}, the SQLite source"
 
 Dir.mkdir("pkg") unless Dir.exist?("pkg")
 gem = "pkg/rusp-#{version}.gem"
@@ -135,7 +136,7 @@ puts <<~TXT
   Nothing was published. To release #{version}, run these yourself (gem push asks
   for your RubyGems MFA code or security key):
 
-    gh release upload v#{version} pkg/rusp-framework-#{version}.tar.gz pkg/rusp-cli-#{version}-*.tar.gz pkg/spinel-*.tar.gz pkg/sqlite-*.tar.gz --clobber
+    gh release upload v#{version} pkg/spinel-*.tar.gz pkg/sqlite-*.tar.gz --clobber
 #{gems.map { |g| "    gem push #{g}" }.join("\n")}
     git tag -a v#{version} -m "Rusp #{version}"
     git push origin master v#{version}

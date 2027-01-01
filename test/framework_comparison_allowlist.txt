@@ -45,6 +45,8 @@ cli/{rusp,convert}.rb  /migrate-from-rails/  -- the alias name of rusp convert
 test/convert_feature_test.rb  /.*/  -- the expected result of converting such an app: its gem, file and command names
 test/fixtures/rails_app/**/*  /.*/  -- the app rusp convert's test converts, comments as that framework's generator writes them
 
+# ---- encrypted credentials: the file format Rusp shares with that framework (lib/rusp/crypto/credentials.rb)
+test/credentials_feature_test.rb  /.*/  -- the interoperability test: names the library that wrote its fixtures and that it round-trips files with
 # ---- the framework API third-party gems depend on, provided by Rusp (lib/rusp/provided, cli/gems.rb GEMS_RUSP_PROVIDED)
 lib/rusp/provided/**/*  /.*/  -- the API those gems call, by its names (Rails::Railtie, ActiveSupport.on_load, ...): it cannot be described without them
 cli/gems.rb  /\b(rails|railties|activesupport|actionpack|actionview|activemodel|activerecord|activejob|actionmailer|actioncable|activestorage|actiontext|actionmailbox)\b|\bRails::(Railtie|Engine)\b|\bRails\.rusp_boot\b|`require "rails"`/  -- the gem names and API Rusp provides for gems that depend on them
@@ -52,3 +54,6 @@ test/gems_feature_test.rb  /.*/  -- the gems test's fixtures and expectations na
 test/fixtures/gems/**/*  /.*/  -- fixture gems written against that API
 cli/lowering.rb  /ActiveSupport::CurrentAttributes(\.instance)?|ActiveSupport\.on_load(\(:\w+\))?|\bRails\.rusp_boot\b|\bActionController::Base(\.\w+)?/  -- the hook API gems call and the boot call the lowering targets
 **/*  /\bRack\b(::\w+)*|\brack\.\w+(\.\w+)*|\bRack middleware\b/  -- Rack is the name of the middleware interface (env, call, [status, headers, body]) Rusp's compiled chain implements; it cannot be described without it
+
+# ---- the request log (lib/rusp/support/request_log.rb)
+lib/rusp/support/request_log.rb  /ActiveRecord: [\d.]+ms|ActiveSupport::Notifications\.subscribe/  -- the Completed line's own text, and the subscribe call gems make that receives the log's events (lib/rusp/provided/active_support.rb)

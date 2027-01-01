@@ -18,6 +18,15 @@
 #     the same CPU per request (the mark of a 1 MB heap is cheap). An app
 #     that keeps a large heap per worker (an in-memory cache of hundreds
 #     of MB) may want the adaptive cadence back: SPINEL_GC_FULL_INTERVAL=8.
+#
+#   SPINEL_GC_THRESHOLD_KB=2048   no collection before 2 MB is allocated.
+#     The runtime starts at 256 KB, which a program's own boot passes: every
+#     process collected once while it started (~1 M instructions of a hello
+#     server's first response, before it had served anything), and the
+#     mark wrote into pages of literals and bitmaps it then kept. After the
+#     first collection Rusp's own rule leaves at least 2 MB of room anyway
+#     (Native.rusp_gc_policy, RUSP_GC_HEADROOM_KB), so this changes only
+#     when the first one runs.
 $rusp_recycled = false # this worker is exiting to be replaced (Config#recycle_mb)
 $rusp_db_setup = 0 # worker 0 sets the database up before serving: 1 with migrations, 2 without (Rusp.run)
 $rusp_db_setup_failed = false
@@ -31,6 +40,7 @@ module Rusp
   module Memory
     ffi_source <<~C
       #include <stdlib.h>
+      #include <inttypes.h>
       #include <stdio.h>
       #include <unistd.h>
       #include <poll.h>
@@ -67,7 +77,7 @@ module Rusp
         if (f == NULL) return;
         char buf[128];
         size_t n = 0;
-        if (fseek(f, -(long)sizeof buf, SEEK_END) != 0) fseek(f, 0, SEEK_SET);
+        if (fseek(f, -(intptr_t)sizeof buf, SEEK_END) != 0) fseek(f, 0, SEEK_SET);
         n = fread(buf, 1, sizeof buf, f);
         fclose(f);
         if (n < 4 || buf[n - 1] != 10) return;
@@ -92,8 +102,9 @@ module Rusp
       }
       #endif
 
-      __attribute__((constructor(101))) static void rusp_runtime_defaults(void) {
+      __attribute__((constructor(102))) static void rusp_runtime_defaults(void) {
         setenv("SPINEL_GC_FULL_INTERVAL", "2", 0);
+        setenv("SPINEL_GC_THRESHOLD_KB", "2048", 0);
       #if defined(__APPLE__)
         rusp_tz_rule();
       #endif
@@ -102,17 +113,17 @@ module Rusp
       /* This process's memory as the OS charges it, in KB: phys_footprint
          on macOS (dirty + compressed, what jetsam and Activity Monitor
          use), resident set on Linux. -1 if unknown. */
-      long rusp_footprint_kb(void) {
+      intptr_t rusp_footprint_kb(void) {
       #if defined(__APPLE__)
         task_vm_info_data_t vi;
         mach_msg_type_number_t n = TASK_VM_INFO_COUNT;
         if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vi, &n) != KERN_SUCCESS) return -1;
-        return (long)(vi.phys_footprint / 1024);
+        return (intptr_t)(vi.phys_footprint / 1024);
       #else
-        long pages = 0, rss = 0;
+        intptr_t pages = 0, rss = 0;
         FILE *f = fopen("/proc/self/statm", "r");
         if (!f) return -1;
-        if (fscanf(f, "%ld %ld", &pages, &rss) != 2) rss = -1;
+        if (fscanf(f, "%" SCNdPTR " %" SCNdPTR, &pages, &rss) != 2) rss = -1;
         fclose(f);
         return rss < 0 ? -1 : rss * (sysconf(_SC_PAGESIZE) / 1024);
       #endif
@@ -121,7 +132,7 @@ module Rusp
       /* 1 once fd has something to read, within ms milliseconds (0: just
          look), 0 if not, -1 on error. The supervisor's look at a stopped
          worker's inbox, and its wait on the listener while no worker runs. */
-      long rusp_fd_wait(long fd, long ms) {
+      intptr_t rusp_fd_wait(intptr_t fd, intptr_t ms) {
         struct pollfd p = { (int)fd, POLLIN, 0 };
         int n = poll(&p, 1, (int)ms);
         return n < 0 ? -1 : (n > 0 && (p.revents & POLLIN)) ? 1 : 0;

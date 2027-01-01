@@ -1,6 +1,7 @@
-# A release, from a v* tag (v0.1.0.alpha1): the assets `rusp check --fix`
-# installs, built on each platform; the gems, with the merged toolchain.json
-# inside; an install test of the gem on each platform; and only when all of
+# A release, from a v* tag (v0.1.0.alpha1): the assets Rusp downloads when a
+# command first needs them (Spinel with Fluxpinel, SQLite, rusp-lsp), built on each
+# platform, and the SQLite source; the gems (rusp carries the rusp command
+# and the framework, in Ruby), with the merged toolchain.json inside; an install test of the gem on each platform; and only when all of
 # them pass, a *draft* GitHub release with everything attached. Then the
 # publish job publishes that release and pushes the gems to RubyGems through
 # rubygems.org's trusted publishing (no API key, no OTP). Until the trusted
@@ -8,7 +9,12 @@
 # anything, and a person pushes the gems (`gem push`, with their OTP) and
 # publishes the draft by hand.
 #
-#   assets (x4) -> release (merge, gems) -> install-test (x4) -> draft -> publish
+# The Linux assets are built against glibc 2.28 (the manylinux_2_28
+# container) and the macOS ones for macOS 12; every program and library in
+# them is checked to load on a stock system (script/release_audit.rb), and
+# the Linux ones are install-tested on five distributions besides Ubuntu.
+#
+#   assets (x4) -> release (merge, gems) -> install-test (x4), distro-test (x5) -> draft -> publish
 name: release
 
 on:
@@ -25,6 +31,10 @@ permissions:
 
 env:
   TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  # A dry run (workflow_dispatch: no draft, nothing published) may run before
+  # the fork tags the pin rusp-v<version>; a tag push always checks it
+  # (script/release_checks.rb).
+  RUSP_RELEASE_UNCHECKED: ${{ github.event_name == 'workflow_dispatch' && '1' || '' }}
 
 jobs:
   assets:
@@ -36,42 +46,48 @@ jobs:
           - { os: macos-15, platform: darwin-arm64 }
           # (macos-13 and macos-14 are retired; macos-15 is arm64, macos-15-intel is x86_64)
           - { os: macos-15-intel, platform: darwin-x86_64 }
-          - { os: ubuntu-latest, platform: linux-x86_64 }
-          - { os: ubuntu-24.04-arm, platform: linux-arm64 }
+          # Linux: built in the manylinux_2_28 container (glibc 2.28), see script/release_linux.sh
+          - { os: ubuntu-latest, platform: linux-x86_64, image: "quay.io/pypa/manylinux_2_28_x86_64" }
+          - { os: ubuntu-24.04-arm, platform: linux-arm64, image: "quay.io/pypa/manylinux_2_28_aarch64" }
+          # Windows: MSYS2's UCRT64 (MinGW-w64 gcc against the UCRT), see script/release_windows.sh
+          - { os: windows-latest, platform: windows-x86_64 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@v1
+        if: runner.os == 'macOS'
         with:
           ruby-version: "3.4"
-      - name: Linux packages (Fluxpinel needs libffi; Spinel's openssl and zlib packages their headers)
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install -y build-essential libffi-dev libssl-dev zlib1g-dev pkg-config
       - name: The version is the tag
+        shell: bash # (Windows: not PowerShell)
         run: |
           v="$(sed -n 's/^ *VERSION = "\(.*\)"/\1/p' lib/rusp.rb | head -1)"
           [ "v$v" = "$TAG" ] || { echo "lib/rusp.rb says $v, the tag is $TAG"; exit 1; }
-      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION: revision, then repository)"
+      - name: The static libraries Fluxpinel links (libffi, OpenSSL, libxcrypt), cached by their versions
+        if: runner.os != 'Windows'
+        uses: actions/cache@v4
+        with:
+          path: tmp/release/static
+          key: static-${{ matrix.platform }}-${{ hashFiles('script/release_static_deps.sh') }}
+      - name: "Spinel and Fluxpinel at the pin (SPINEL_VERSION), SQLite and rusp-lsp (the language server) for ${{ matrix.platform }}; every binary checked to load on a stock system"
+        if: runner.os != 'Windows'
         run: |
-          rev="$(sed -n 1p SPINEL_VERSION)"
-          repo="$(sed -n 2p SPINEL_VERSION)"
-          git clone "$repo" "$RUNNER_TEMP/spinel"
-          cd "$RUNNER_TEMP/spinel"
-          git -c advice.detachedHead=false checkout "$rev"
-          jobs="$(getconf _NPROCESSORS_ONLN 2>/dev/null || sysctl -n hw.ncpu)"
-          unset SPINEL
-          make deps
-          make -j"$jobs"
-          make fluxpinel
-          ./spinel -v
-      - name: The command, Spinel and SQLite for ${{ matrix.platform }}
-        run: |
-          ruby script/release_toolchain.rb --spinel "$RUNNER_TEMP/spinel" --no-framework \
-            --out pkg --toolchain "pkg/toolchain-${{ matrix.platform }}.json"
-          ls -la pkg
+          if [ "${{ runner.os }}" = Linux ]; then
+            docker run --rm -v "$PWD:/w" -w /w -e TAG -e RUSP_RELEASE_UNCHECKED "${{ matrix.image }}" sh script/release_linux.sh pkg
+          else
+            sh script/release_build.sh pkg
+          fi
+      - uses: msys2/setup-msys2@v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          update: false
+          install: make diffutils git patch tar mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby mingw-w64-ucrt-x86_64-libffi mingw-w64-ucrt-x86_64-pkgconf
+      - name: "Spinel at the pin (SPINEL_VERSION), SQLite and rusp-lsp (the language server) for windows-x86_64; every program checked to load only Windows' DLLs"
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: sh script/release_windows.sh pkg
       - uses: actions/upload-artifact@v4
         with:
           name: assets-${{ matrix.platform }}
@@ -81,7 +97,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    name: framework, toolchain.json, gems
+    name: SQLite source, toolchain.json, gems
     needs: assets
     runs-on: ubuntu-latest
     steps:
@@ -94,10 +110,9 @@ jobs:
           pattern: assets-*
           path: pkg
           merge-multiple: true
-      - name: The framework (the same on every platform)
+      - name: The SQLite source (the same on every platform; compiled only where no prebuilt SQLite fits)
         run: |
-          ruby script/release_toolchain.rb --no-cli --no-spinel --no-sqlite \
-            --out pkg --toolchain pkg/toolchain-framework.json
+          ruby script/release_toolchain.rb --sqlite-source --out pkg --toolchain pkg/toolchain-source.json
       - name: One toolchain.json (release URLs, every platform's sha256; signed for `rusp upgrade` when the key is set)
         env:
           RUSP_RELEASE_SIGNING_KEY: ${{ secrets.RUSP_RELEASE_SIGNING_KEY }}
@@ -107,7 +122,7 @@ jobs:
             printf '%s\n' "$RUSP_RELEASE_SIGNING_KEY" > "$RUNNER_TEMP/signing.pem"
             sign="--sign $RUNNER_TEMP/signing.pem"
           fi
-          ruby script/merge_toolchain.rb $sign pkg/toolchain.json pkg/toolchain-darwin-*.json pkg/toolchain-linux-*.json pkg/toolchain-framework.json
+          ruby script/merge_toolchain.rb $sign pkg/toolchain.json pkg/toolchain-darwin-*.json pkg/toolchain-linux-*.json pkg/toolchain-windows-*.json pkg/toolchain-source.json
           rm -f "$RUNNER_TEMP/signing.pem"
           cat pkg/toolchain.json
       - name: "The gems: rusp, the launcher with that toolchain.json, and the rusp_* gems"
@@ -150,14 +165,69 @@ jobs:
         with:
           name: release
           path: release
-      - name: "gem install, rusp check --fix, new, scaffold, db:migrate, rusp server (serves, reloads an edited view), build, serve"
+      - name: "gem install; rusp new with postgresql, mysql and sqlite, each downloading only its own pieces; scaffold, db:migrate (downloads Spinel), rusp console (1 expression, 1 query, bcrypt), rusp server (serves, reloads an edited view), build, serve; the PostgreSQL app built without SQLite"
         run: |
           v="${TAG#v}"
           sh script/install_test.sh "release/rusp-$v.gem" release 3999
 
+  # Windows: the same test in MSYS2's UCRT64 shell, with its Ruby and
+  # MinGW-w64 gcc (what RubyInstaller's Devkit gives a user)
+  install-test-windows:
+    name: install test (windows-x86_64)
+    needs: release
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: make git curl tar mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-ruby
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: "gem install, rusp check --fix, new, scaffold, db:migrate, rusp server, build, serve"
+        run: |
+          v="${TAG#v}"
+          sh script/install_test.sh "release/rusp-$v.gem" release 3999
+
+  distro-test:
+    name: install test (${{ matrix.distro }})
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { distro: fedora, image: "fedora:latest" }
+          - { distro: arch, image: "archlinux:latest" }
+          - { distro: debian-stable, image: "debian:stable" }
+          - { distro: opensuse-tumbleweed, image: "opensuse/tumbleweed:latest" }
+          - { distro: almalinux-8 (glibc 2.28), image: "almalinux:8" }
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: release
+      - name: "In ${{ matrix.image }} with only Ruby and a C compiler added: the same Getting Started, on the linux-x86_64 assets"
+        run: |
+          v="${TAG#v}"
+          docker run --rm -v "$PWD:/w" -w /w "${{ matrix.image }}" sh script/install_test_distro.sh "release/rusp-$v.gem" release 3999
+
   draft:
     name: draft release
-    needs: install-test
+    needs: [install-test, install-test-windows, distro-test]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
@@ -214,7 +284,7 @@ jobs:
       - name: "gem push: rusp first (the rusp_* gems require it), then the rest; a version already on RubyGems is skipped"
         run: |
           v="${TAG#v}"
-          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp; do
+          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp rusp_linter rusp_console; do
             f="release/$g-$v.gem"
             [ -f "$f" ] || { echo "missing $f"; exit 1; }
             if gem list --remote --exact --all --prerelease "$g" | grep -q "[( ,]$v[,)]"; then

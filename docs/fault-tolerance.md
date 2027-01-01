@@ -281,7 +281,10 @@ raises. With `RUSP_WORKERS=0` (one process) the block simply runs.
 ## Shutdown and reloads
 
 SIGTERM or SIGINT to the master stops the tree in reverse order, one step at
-a time: all the workers together (they stop accepting and drain), then the
+a time: all the workers together (they stop accepting and drain: requests in
+flight finish, idle keep-alive connections close, and a connection whose
+request is on the way -- bytes not yet read, or accepted in the last second
+and not yet written to -- is answered with `Connection: close`), then the
 job runner, then your groups (last group first, last child first), then the
 system group. A child still running at the end of its shutdown timeout is
 killed (`... did not stop within 1000ms; killed`). Under systemd use
@@ -303,7 +306,7 @@ run.
 | a worker whose loop stops turning (a request stuck in a long computation or a blocking call) | that worker's connections | every worker stores a heartbeat on the supervision board at each housekeeping tick of its loop (every 100 ms); one older than `RUSP_WORKER_STALL_MS` (default 10 s; 0: off) is killed with SIGKILL and replaced, the stall logged and counted as a crash -- counted in CPU time: once a worker misses its heartbeat, its CPU time is noted, and it is killed when it has run `RUSP_WORKER_STALL_MS` on a CPU without a loop pass (a loop that spins). A worker that waits for a CPU (on a loaded machine a password hash that needs a second of CPU can take far longer on the clock), is stopped, or sits in a blocking call is left alone: starved is not stuck |
 | an exception that escapes one connection's handling | that connection (closed) | the loop carries on; it counts in the worker's error budget |
 | a worker past `RUSP_WORKER_MAX_MB` (off by default) | nothing: it stops accepting and finishes its in-flight requests | a fresh worker replaces it at once (not counted as a crash) |
-| a worker that keeps failing (more than `RUSP_WORKER_ERROR_BUDGET` errors -- requests' 500s, escaped exceptions -- within `RUSP_WORKER_ERROR_WINDOW_S`; defaults 50 in 10 s) | nothing: it is assumed poisoned and retires gracefully (stops accepting, finishes its in-flight requests) | a fresh worker replaces it at once; a retirement is not counted as a crash (the group's restart intensity still escalates crash loops) |
+| a worker that keeps failing (more than `RUSP_WORKER_ERROR_BUDGET` exceptions escaping a connection's handling or the event loop within `RUSP_WORKER_ERROR_WINDOW_S`; defaults 50 in 10 s; a request's own failure, answered 500, does not count: a client could retire workers at will) | nothing: it is assumed poisoned and retires gracefully (stops accepting, finishes its in-flight requests) | a fresh worker replaces it at once; a retirement is not counted as a crash (the group's restart intensity still escalates crash loops) |
 | an exception in a request | that request (500) | the event loop carries on |
 | the job runner | the job it was running, which is retried (jobs left `running` go back to `ready` when the runner restarts); a scheduler tick missed while it is down is skipped | jobs are durable in the database: workers keep enqueueing; the tree restarts the runner |
 | an app child | that child's work in progress | its group's strategy: alone (one-for-one) or with its dependents; nothing outside its group is touched |
@@ -340,7 +343,8 @@ are rolled back by the database.
 `bin/<app> supervisor` (or `rusp supervisor` in development) prints the
 running server's tree, from the state file the master keeps
 (`tmp/supervisor.txt` in its working directory, `RUSP_SUPERVISOR_FILE` to
-move it, `""` for none):
+move it, `""` for none; a master in C writes it from a second after the
+start):
 
 ```
 Supervision tree: master pid 4242, port 3000, up 2h 05m
@@ -376,7 +380,7 @@ events, with handlers running in the master:
 | `RUSP_MAX_RESTARTS_WITHIN_S` | 10 | ... within this many seconds |
 | `RUSP_GROUP_COOLDOWN_S` | 10 | how long a failed group's crashed children stay down |
 | `RUSP_SUPERVISOR_FILE` | `tmp/supervisor.txt` | the state file for `bin/<app> supervisor` (`""`: none) |
-| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | 50, 10 | errors a worker may log within the window before it is retired and replaced (0: off) |
+| `RUSP_WORKER_ERROR_BUDGET`, `RUSP_WORKER_ERROR_WINDOW_S` | 50, 10 | exceptions that may escape a connection's handling or the event loop within the window before the worker is retired and replaced (0: off; requests' 500s do not count) |
 | `RUSP_WORKER_MAX_MB` | 0 (none) | a hard memory cap: a worker whose footprint passes it, busy or not, finishes its in-flight requests and is replaced (recycling covers idle workers that grew; docs/performance-memory.md) |
 | `RUSP_WORKER_STALL_MS` | 10000 | a worker that runs this long on a CPU without a loop pass is killed and replaced (0: off) |
 | `RUSP_LOOP_RESTART=1` | (off) | restart a crashed event loop inside its worker instead of replacing the worker |

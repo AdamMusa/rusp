@@ -1,5 +1,223 @@
 # Changelog
 
+## 0.1.0.alpha5.1 (2026-12-29)
+
+A hotfix for 0.1.0.alpha5: one fix, nothing else. It is a separate release instead of part of the next alpha because it restores a protection that 0.1.0.alpha5 lost, and apps in production should not wait for the next feature release to get it back.
+
+### Fixed
+
+- **A request body that trickles in is cut off again.** Up to 0.1.0.alpha4, once `RUSP_HEADER_TOTAL_MS` (30 s) has passed, a request whose body arrives slower than `RUSP_BODY_MIN_RATE` (1024 bytes a second on average) is closed, so a client sending a byte every few seconds cannot hold a connection, and its worker's slot, for as long as it likes. In 0.1.0.alpha5 that check was dropped from the server's sweep when the lean master's start-up work was merged, leaving only the idle timeout, which each new byte resets. It is back, and the security suite's slow-client tests cover it again.
+
+### Install or upgrade
+
+```sh
+gem install rusp --pre   # 0.1.0.alpha5.1
+```
+
+In an app on 0.1.0.alpha5, run `rusp upgrade` once the gem is installed, then rebuild and redeploy (`rusp build`). Same Spinel as 0.1.0.alpha5 (49eda357b122).
+
+## 0.1.0.alpha5 (2026-12-29)
+
+Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server prebuilt, fixes `rusp console` and the commands around it, pushes live reload instead of polling, and turns the built-in tools into live views. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+
+### The editor: language server and linter
+
+- **Underlines as you type, at once.** The language server checks the edited file the moment a keystroke arrives (about 5 ms on a Campfire-sized app; it was up to half a second when a keystroke met the re-check of every file that followed an edit) and re-checks only the other files the edit can change, in the background, one file at a time while the editor is quiet. The first diagnostics come about 0.2 s after the server starts (it was over a second), and the server is prebuilt for every platform: `rusp lsp` downloads it, sha256-checked, instead of compiling it with Spinel for half a minute on the first start (`rusp check --fix` and bin/setup install it ahead). The VS Code extension shows a progress notification while the server starts and asks for a trusted folder.
+- **Quick fixes that create what is missing.** The light bulb on a warning creates the missing view (one per bare `format.html` / `format.turbo_stream` in a `respond_to`), partial, layout or controller (with every action its routes name) with what `rusp generate` writes, and opens it; an action no route reaches gets *Add route* (into the `resources ... only:` or as a `get` line) and *Make it private*; a misspelled constant gets *Replace with Post*. Editors whose edits can't create files get the same fixes as a command the server carries out.
+- **The VS Code extension 0.1.1** declares that it needs a trusted folder (it runs the app's `bin/rusp lsp`), so in Restricted Mode VS Code says it is off instead of the editor silently showing nothing; a slow start shows a progress notification, and a failed one offers the Output panel.
+
+### `rusp console` and the commands around it
+
+- **`rusp console` starts on a fresh app with Homebrew's Ruby 4.** In 0.1.0.alpha4 it crashed: IRB's type completor loaded `rbs` from the machine's Ruby, which requires `digest/sha2`, and Spinel's digest package collided with Rusp's `Digest` ("SHA256 is not a class"). Rusp's `Digest` now has CRuby's API (`Digest::SHA1`, `SHA256`, `SHA384`, `SHA512` and `MD5` are classes, with `new`, `update`/`<<`, `digest`, `hexdigest`, `file`, `Digest::SHA2`, `Digest.hexencode`) and owns `require "digest"` (and `digest/sha1`, `digest/sha2`, `digest/md5`, `base64`, `securerandom`), so a real gem that requires them gets Rusp's. The console no longer sees the gems of the machine's Ruby, and uses IRB's regexp completor unless the Gemfile names `repl_type_completor`.
+- **App commands work from any folder inside the app** (`app/models`, `test/`...): `rusp server`, `console`, `db:migrate`, `generate`, `test` and the rest find the folder holding `config/routes.rb` (or a one-file `app.rb`), as Rails does, and path arguments follow. Outside any app, one line says what was looked for and suggests `rusp new`.
+- **`rusp generate` checks the name first.** `rusp g scaffold title:string body:text` (no name) made `class Title:string` files; a name that is a field, has `=`, is a Ruby keyword or a class Ruby or Rusp already has is now refused and nothing is written (Rails 8.1 also refuses it). A second scaffold whose migration name is taken stops, as Rails does (`--force` replaces it, `--skip` keeps it).
+- **`create_table` fails when the table exists**, as in Rails: it was `CREATE TABLE IF NOT EXISTS`, so a duplicate migration silently did nothing. `if_not_exists: true` keeps the old behaviour (also for `create_join_table`).
+- **`db:*` tasks and `rusp console` don't resolve gems.** They take the Gemfile's last resolution (re-resolved only when the Gemfile, `rusp.lock` or a gemspec changes) and print no gems line; the db tasks build only the models, migrations and seeds (a no-op `db:migrate` takes about 0.6 s, was 1.5-2.5 s). The development tools' gems (`rusp_linter`, `rusp_lsp`, `rusp_console`) are never on the app's load path.
+- **Errors read like Rails'.** An app error that stops a command (`db:*`, `runner`, `routes`, `test`, `console`) prints the message, the app's file and line (not the generated file in build/), the code around it and a hint, instead of a raw backtrace; `--trace` or `RUSP_TRACE=1` shows the full one.
+
+### Development
+
+- **Live reload is pushed, and updates only what changed.** A development page no longer asks `/rusp/dev/live` every 150 ms (385 requests and 173 KB a minute on an idle page); it opens one WebSocket and the server pushes each change once, when it happens: an idle page sends no request, and its socket hears one heartbeat every 30 s. A hidden tab holds no connection and catches up when shown; after a server restart the page connects again and reloads once if nothing it knows of changed. A stylesheet edit swaps the stylesheet in place; a template, partial, layout or Ruby edit refreshes the page with Turbo 8's morphing, keeping the scroll position, the focus, an open `<details>` and what the user typed (a full reload without Turbo); a Stimulus controller edit registers that controller again; a live view's template or method edit renders the view again on the server, with its state, and sends only what changed over its own socket, which the page's client shares. Measured from save to screen in a headless Chromium on a busy machine: a stylesheet 0.15-0.2 s, a Stimulus controller 0.15-0.2 s (was a page reload, 2.2 s), a template 0.4-0.55 s (was 0.63 s, losing the typed text and the focus), a method edit 0.4-0.6 s, a live view's template 0.25-0.3 s (519 bytes over its socket), a whole reload 1.7-3.5 s. Where no WebSocket gets through, the client waits on a request the server holds until something changes (30 s at most). Scripts under app/javascript are served from disk under `rusp server`, like stylesheets, and both keep plain URLs there. Development only: a release build has none of it.
+
+### The built-in tools are live, and look the part
+
+- **The admin panel, the job monitor, the mail inbox and the dashboard are live views** (Rusp::Live): they change in place, without page loads or polling. In the admin, lists, search (as you type), filters, sorting and pagination change without reloads, the new and edit forms check each field as it is typed (nothing is saved until you submit), saves and deletes run in place, and a record created, changed or deleted anywhere reaches every open admin page (a broadcast from committed writes). The job monitor follows jobs as they are enqueued, run, fail and finish (the job runner broadcasts), with retry, discard, pause and resume in place. A mail delivered in development appears in the open inbox at once; its HTML/text/source tabs open in place. The dashboard is pushed by the server, once a second and only what changed; the browser no longer sends a tick every second.
+- **Access is unchanged, by construction**: a tool's live view renders its pages by running them through the app in process with the socket's cookies (`Rusp::ToolLive`), so the same routes, constraints, before_actions, CSRF checks and the admin's login, groups and permissions decide every render and every action. A refused render sends the browser to load the page, which gets the login page, the 403 or the 404 as before.
+- **Small updates**: an update is a diff of the page's blocks (rows, list items, cards), so a changed row costs that row; see docs/modules.md#live-tools for the bytes and server instructions per event against the old pages.
+- **One modern look for all four tools**: one stylesheet (`/rusp-tools.css`, replacing `/rusp-admin.css` and `/rusp/dashboard.css`) and one script (`/rusp-tools.js`, replacing `/rusp-admin.js`); a sidebar with an icon for each section, resource and mounted tool, a header with search and the signed-in admin, cards with counts, row actions as icons, badges for job states and mail parts, empty states, toasts for flashes; light and dark following the system; responsive down to a phone. The icons are drawn for Rusp, one cached SVG sprite (`/rusp-tools.svg`; no icon font, no CDN).
+- **/dashboard and /jobs open without a sign-in in development and test** (to a browser on this machine, like /mail), and stay closed elsewhere: in production, with nothing opting them in, they answer 404 with a page saying how to open them, so they are never public by accident. Before, both needed a signed-in admin in every environment.
+- **Empty pages that help**: an empty inbox says "Your inbox is empty" over an illustration in the accent colour, with a **Send a test email** button (a sample message through the app's mail setup, which appears at once) and the line that sends one of the app's own mailers, to copy (`NotifierMailer.hello(to).deliver_later`); the job monitor with no jobs shows one of the app's jobs enqueued, and with nothing failed says so; the dashboard waits for the app's first request with a link to open it; an admin resource with no records offers its first one and `Post.create!(title: "Hello")`. Each links its docs.
+
+### Settings where Rails keeps them
+
+- **The health check is Rails' line in `config/routes.rb`**: `get "up" => "rusp/health#show", as: :rusp_health_check`, with probes next to it (`health_probe :database`, `health_probe(:cache) { ... }`) or in a health controller of the app's own (`class HealthController < Rusp::HealthController; health_probe(:disk) { ... }; end`).
+- **Who may use a tool is said in the routes**, as Rails apps do for Mission Control and Sidekiq's web UI: `authenticate :user, ->(u) { u.admin? } do mount Rusp::Dashboard => "/dashboard"; mount Rusp::Jobs => "/jobs" end` (a signed-in user the lambda accepts; signed out, to `/sign_in` and back; refused, 404), or a `constraints` block around the mount line, which alone decides. Either applies in every environment. `rusp new` writes the block, commented, above the mount lines.
+- **The admin's access is a controller of the app**: `rusp new` and `rusp generate admin` write `app/controllers/admin/application_controller.rb` (`class Admin::ApplicationController < Rusp::Admin::Controller`) with `before_action :authenticate_admin` and the login's `sign_in_admin`, `sign_out_admin` and `authorize_admin` as plain methods over the app's authentication (`start_new_session_for`, `terminate_session`, `current_user`). The panel's pages run under it, so its filters apply. `config/admin.rb` keeps the panel's settings (the brand, the dashboard's widgets).
+- **`config/application.rb` is the module and its Application class** with a few commented `config.*` lines; code that sets things up (feature flags, services) goes in `config/initializers/*.rb`.
+- **Older apps keep working.** `Rusp.health_check`, `Rusp.health_probe` and `Rusp.dashboard` in `config/application.rb`, `Rusp::Dashboard.authenticate :admin` (and `Jobs`, `Mailbox`) and the `Rusp::Admin.sign_in_with` / `sign_out_with` / `authorize` hooks of `config/admin.rb` still work, deprecated: `rusp check` reports each with where it moves, and `rusp check --fix` moves those it can (the health check and one-line probes into the routes, `authenticate :admin` into an `authenticate` block, the hooks `rusp new` wrote into the admin's controller, deleting a `config/admin.rb` or initializer it empties). docs/modules.md#settings-in-their-older-places.
+
+### Smaller and quicker to start
+
+- **Solo mode.** A release build of an app with no database and no WebSockets now serves from the process it was started in, its own supervisor until load needs more workers (16 connections, or a saturated loop), when the master and workers take over (`RUSP_SOLO=0` turns it off). A small watchdog process restarts it if it is killed (served again in about 10 ms under load); it is skipped under systemd or as PID 1, where the service manager restarts it. Against a Rust (axum) hello: CPU to the first answer 5.6 ms against 7.2 ms, binary 2.64 MB against 2.71 MB, idle RSS level.
+- **A release build compiles in only the parts the app uses**: parked requests (coroutines), live views, turbo streams, redirect routes and the multi-line request log are left out when no file of the program names them (`RUSP_COROUTINES`, `RUSP_LIVE`, `RUSP_TURBO`, `RUSP_REDIRECTS`, `RUSP_REQUEST_LOG` set to `1` force them in; docs/settings.md). Development and test builds keep them all.
+- A rolling restart's drain closes idle keep-alive connections and answers a request still on its way with `Connection: close`.
+
+### Fixed
+
+- **Security: a wrong password could sign in to /admin in a compiled app.** Spinel compiles a block whose last expression is an `if` (or `unless`) with no `else` so that, when no branch runs, the block answers whatever a block called during its body last answered, not nil; the admin's `sign_in_with` hook that `rusp new` wrote ended that way, and a value left by a block run inside `User.find_by` made a wrong password look like a user. The login is now `sign_in_admin`, a method of the app's controller (methods are compiled right) that answers nil by explicit returns; a login that answers a user without starting a session is refused; no block of Rusp's or of the code it generates depends on that nil; `rusp check` flags a `sign_in_with` block ending that way, and `--fix` moves it. A compiled test signs in with wrong passwords and unknown users. Reported to Spinel with a standalone reproduction.
+- **`rusp convert`: the admin's login works in the converted app.** The app's own `ApplicationController`, copied over the one `rusp new` writes, now keeps including the `Authentication` that the conversion gives the app (unless the app signs users in its own way), and a converted app with the admin builds again.
+- **A `Rusp.spawn` block (or a `Rusp::Task`) that sleeps now wakes on time with no request in flight.** In a compiled app the event loop ran coroutine timers only while some request was parked, so `Rusp.sleep_ms` in a spawned loop slept until the next parked request; the loop's pass now runs due coroutine timers, and its wait ends at the next one.
+
+### Notes
+
+- Apps that mount none of these tools build the same binary as before: the live tools' code (`lib/rusp/view/tool_live.rb`, `tool_ui.rb`, `live_blocks.rb`) is compiled in only with a tool.
+
+### Known issues
+
+- A gem's `require "json"` still loads Spinel's json package over Rusp's `JSON`, so JSON that gem generates loses Rusp's HTML escaping (unchanged from 0.1.0.alpha4).
+- At this Spinel, `rusp build` of a full `rusp new` app (authentication, the admin, a scaffold) spends most of its time in Spinel's type analysis: about 8 minutes on a GitHub runner, 10-14 minutes on a busy laptop. `rusp server`, `console`, `test` and the `db:` tasks run on the interpreter and are not affected.
+
+### Install or upgrade
+
+```sh
+gem install rusp --pre   # 0.1.0.alpha5
+rusp new myapp           # downloads the app's database adapter
+cd myapp && rusp server  # downloads Spinel the first time
+```
+
+In an app made with 0.1.0.alpha4, run `rusp upgrade` once the 0.1.0.alpha5 gem is installed, then `rusp check --fix`, which moves the health check, tool access and admin hooks to their new places (the old ones keep working, deprecated). This release uses the same Spinel as 0.1.0.alpha4 (49eda357b122, from Rusp's fork).
+
+## 0.1.0.alpha4 (2026-12-29)
+
+Rusp 0.1.0.alpha4 makes the `rusp` command plain Ruby, downloads only what a command needs, the first time it needs it, and runs on Windows itself, without WSL2. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+
+### The `rusp` command is Ruby
+
+- **Nothing to compile or download for the command itself.** `gem install rusp` now installs the `rusp` command's Ruby and the framework (about 1.1 MB), and the command runs on your Ruby, in the launcher's own process. Before, `rusp check --fix` downloaded the framework (3.6 MB) and a compiled `rusp` command for your platform (about 3 MB), and a platform without one compiled it with Spinel. The command was compiled because it began as a Spinel program like the apps it builds; nothing in it needs Spinel (its few native calls now use Ruby's standard library), and under Ruby it starts as fast: `rusp --version` answers without loading the CLI. Its output is unchanged, line for line, colours included.
+- **Every command says how long it took**, as its last line on standard error (`done in 1.8s`, `failed after 3.2s`, from the moment the command started); `rusp server` and `rusp console` say `ready in 412ms` once the app answers or the prompt is up. Piped and `--json` output are unchanged.
+
+### Downloads: only what a command needs, when it needs it
+
+- **`rusp new demo --database postgresql` (or `mysql`) installs that adapter and nothing else**: the `rusp_pg` or `rusp_mysql` gem, from RubyGems, the first time. It no longer downloads SQLite, and an app whose databases are all PostgreSQL or MySQL now links a small stand-in for SQLite (compiled in a second) instead of SQLite itself. `rusp new demo` (SQLite, the default) downloads the prebuilt SQLite (2 MB) and nothing else.
+- **Spinel and Fluxpinel (22-26 MB) are downloaded by the first command that compiles or runs the app** (`rusp server`, `build`, `console`, `test`, `routes`, `db:migrate`...), not by `rusp new`, `generate` or `--version`. An existing app gets the adapters its Gemfile and `config/database.yml` name, on its first build.
+- **Each download is one line saying what it is, its size and why** (`Downloading Spinel 5ce2007b398a with Fluxpinel (24.6 MB): rusp server needs it (once per Spinel revision)`), then its progress bar and the line saying it was verified. In 0.1.0.alpha3 the setup prompt listed every piece before one total ("Spinel compiler, framework, rusp command, SQLite: 34.5 MB"), which read as if SQLite alone were 34.5 MB, and it downloaded SQLite for apps that never use it. Checksums are still checked against the gem's toolchain.json.
+- `rusp check --fix` still installs everything the app in the current directory needs, up front (outside an app: Spinel), and **`rusp check --fix --all`** every piece and adapter gem, for CI images and offline use. `RUSP_NO_DOWNLOAD=1` refuses every download.
+- `rusp_linter` and `rusp_console`, which every new app's Gemfile names, are now published to RubyGems with the other gems (they ship inside the `rusp` gem too).
+
+### Windows, natively
+
+- **`gem install rusp --pre` on a Windows Ruby** (RubyInstaller with its Devkit, or MSYS2's UCRT64 Ruby) now installs a working `rusp`: `rusp new`, `generate`, `db:migrate`, `console`, `server` and `build` run in PowerShell or an MSYS2 shell, and the built app is `bin\myapp.exe`. Before, a Windows Ruby was told to use WSL2, which still works as it did.
+- **A prebuilt `windows-x86_64` toolchain**: Spinel with Fluxpinel, and SQLite, built with MinGW-w64 gcc against the UCRT and checked to load only Windows' own DLLs. A built app links statically and needs no MinGW DLL beside it.
+- **`rusp server` on Fluxpinel**, as on macOS and Linux, except that a change restarts the interpreter (Windows has no `SIGHUP` to send it); Rusp's SQLite DLL is found through `PATH`.
+- **Serving**: one process, its event loops on threads (`RUSP_THREADS`), under a supervisor that restarts it when it crashes with the POSIX supervisor's backoff and restart limits, and turns Ctrl-C, Ctrl-Break and closing the console into a graceful stop. Worker processes, elastic workers and zero-downtime reload are not on Windows yet.
+- **Rusp's C carries integers as `intptr_t`**, not `long`: under Windows' LLP64 model `long` is 32 bits, which cut pointers, clocks and byte counts. On macOS and Linux `intptr_t` is `long`: the same machine code.
+- Release CI runs the install test on Windows too (`gem install`, `rusp check --fix`, `new`, scaffold, `db:migrate`, `rusp server`, `build`, serve). See docs/windows.md for where Windows stands and its design.
+
+### Added
+
+- **Mistakes underlined while you type, like a compiler's.** `rusp lsp` now reports what Ruby only raises when a request reaches the line: an undefined method on a model or another class of the app (`Blog.ne`: *undefined method 'ne' for class Blog (a model); did you mean 'new'?*, with the quick fix), on a record the action loaded (`@blog.titel`, in the controller and its views), an undefined constant close to one that exists (`Blgo`), and the wrong number of arguments to a method the app defines. Edits are checked once per burst of keystrokes, and diagnostics carry the document version and UTF-16 columns as editors expect.
+- **Red, yellow and faded, as compilers mean them.** Errors are what will fail; warnings are missing pages (an action without a view, which also gets a *Create app/views/...* fix with the generator's text; a route to a missing action, with an *Add PostsController#action* fix; a missing template, partial, layout or route helper), deprecated APIs that still work and what Rusp does another way; unused private methods are faded hints. Deprecations are struck through (`before_filter`, `update_attributes`, `render text:`, keyword `enum`...) with the replacement as the quick fix.
+- **A complete language server.** Besides diagnostics, completion, definition, hover and symbols: references and rename (methods, constants, columns across views, instance variables across a controller and its views, locals), workspace symbols, signature help, folding and selection ranges, document links (`render "form"` to the partial, `to: "posts#show"` to the controller), code lenses (an action's routes, *Run test*), inlay hints with Spinel's types, semantic tokens, the call hierarchy, formatting, type definition, incremental sync, progress for Spinel's analysis and configuration from the editor. Emacs setup in docs/tooling.md.
+- **Method edits without a restart.** An edit inside a controller's, helper's, model's, job's or mailer's methods (the usual fix, like `Blog.ne` to `Blog.new`) is patched into the running workers; anything else in Ruby reloads the whole app.
+- **Templates and stylesheets without a restart.** `rusp server` loads an edited template into the running app and puts the page rendered again in place (0.2 s from save to screen), and serves stylesheets from disk so an edit swaps them (0.26 s).
+- **`rusp lint` runs the language server's checks too** in an app (`rusp/undefined-method`, `rusp/undefined-constant`, `rusp/wrong-arity`, unknown columns, routes, helpers, templates), so the terminal and CI see what the editor underlines.
+- **`rusp server` checks the app at boot and after each change** and prints the errors (file:line, the message, the suggestion) at once, without waiting for a request.
+- **The development error page and live reload.** An HTML request that raises in development gets an error page with the file, the line and the code around it, the suggestion and the backtrace, instead of a text dump; while a change doesn't build or doesn't boot, pages show that error and the previous version keeps serving. Pages reload by themselves after each change (keeping their scroll position), swap stylesheets without a reload when only CSS changed, and show or clear errors without a refresh. Development only: a release build has none of it (`RUSP_LIVE_RELOAD=0` turns it off).
+- **Request logs in Rails' shape.** A logged request now reads as it does in a Rails development log: `Started GET "/posts" for 127.0.0.1 at ...`, `Processing by PostsController#index as HTML`, the parameters (filtered), each SQL statement with its name (`Post Load`, `Post Count`, `CACHE Post Load` for the query cache), its time, its bound values and the action, template or partial it ran from, `Rendered posts/_post.html.erb`, `Rendered collection of ... [3 times]`, `Rendered posts/index.html.erb within layouts/application` and `Rendered layout ...` with their duration and GC time, `Redirected to ...`, and `Completed 200 OK in 7ms (Views: 3.4ms | ActiveRecord: 0.6ms (1 query, 0 cached) | GC: 0.5ms)`, with a failed request's error after its Completed line. Jobs (`Enqueued`, `Performing`, `Performed ... in 3.21ms`), mail (`Delivered mail`), fragment caching (`Read fragment`, `Write fragment`) and Action Cable have their lines too. Development shows everything (its log level is now `debug`); production with `RUSP_LOG=1` writes the info lines (Started, Processing, Parameters, Redirected to, Completed), each with the time, the process and the request id. A request's lines, the app's own among them, go out in one write when it ends. SQL lines are colored on a terminal (`NO_COLOR` and `config.colorize_logging = false` turn that off). JSON logs (`RUSP_LOG_FORMAT=json`) are unchanged. See docs/tooling.md, "Request logs".
+- **`config.filter_parameters`.** `config.filter_parameters += [:passw, :token]` (Rails' `filter_parameter_logging.rb` initializer included, which `rusp convert` now keeps) sets the names whose values are logged as `[FILTERED]`, in parameters and in the values bound to columns in SQL lines; Rails' list is the default.
+- **Rails' instrumentation events.** `process_action.action_controller`, `start_processing.action_controller`, `redirect_to.action_controller`, `sql.active_record`, `render_template.action_view`, `render_partial.action_view`, `render_collection.action_view`, `enqueue.active_job`, `perform.active_job` and `deliver.action_mailer` are published while something subscribes, with Rails' payload keys, through `Rusp.subscribe` and, for gems such as lograge, `ActiveSupport::Notifications.subscribe`.
+
+### Live views
+
+`Rusp::Live` now works the way Phoenix LiveView does, in Ruby and Rails style ([views-and-frontend.md](docs/views-and-frontend.md#live-views-rusplive)):
+
+- **Static/dynamic diffs.** `rusp build` splits each live template into its static parts and dynamic slots. The statics travel once per socket; an update carries only the slots whose output changed (`{"0":"11"}` for a counter), by index. Branches (`if`/`unless`/`case`) are trees of their own; loops send their body's statics once and then only the items that changed, moved, or are new. The server keeps a 64-bit hash per slot, not the rendered HTML. The browser keeps a copy of the template, merges each diff into it and morphs the DOM.
+- **Live pages and navigation.** `live "/products", ProductsLive` in the routes serves a page holding the view. `live_redirect` and `push_navigate` mount another live route over the same WebSocket; `live_patch` and `push_patch` change the URL and call `handle_params`, as do the back and forward buttons. `self.page_title =` sets the document's title.
+- **Streams and temporary assigns.** `stream`, `stream_insert` (with `at:` and `limit:`), `stream_delete` and `reset: true` send collection changes without the server keeping the collection; `temporary_assign :name, value` resets an assign after each render.
+- **Live components and uploads.** `live_component TodoComponent, id: ..., todo: t` keeps a component's state across renders (`update_assigns` receives the assigns). Events aimed at it (`rusp-target="<%= myself %>"`) re-render only that component. `allow_upload`, `live_file_input` and `consume_uploads` send files over the WebSocket in chunks, with progress, and hand them over as `Rusp::UploadedFile` (for Active Storage's `attach`).
+- **Forms and events.** `rusp-change` on a form sends `_target`; `rusp-feedback-for` hides errors until a field is used; `rusp-debounce` (also `"blur"`), `rusp-throttle`, `rusp-disable-with`, loading classes, `rusp-blur`, `rusp-focus`, `rusp-keydown`/`rusp-keyup` (with `rusp-key`), window key events and `rusp-click-away`.
+- **`handle_info` on the server.** A `Rusp::Live.broadcast` (or a presence change) is parsed once per worker and runs each subscribed view's `handle_info` there, at the end of the event loop's pass; only the diff goes to the browser, pushed as `[{"0":"11"}]`, and nothing when it changed nothing. The browser no longer receives the broadcast and hands it back: about 71 bytes down and none up per view, against 150 and 36 before. `send_info(message)` hands a message to the view's own `handle_info` the same way, for results from `Rusp.spawn`.
+- **Unchanged scalars are not rendered.** A slot that reads only instance variables holding Integers, Floats, Symbols, true, false or nil is skipped when they equal their values at the last render.
+- **JS commands and hooks.** `Rusp::JS.show/hide/toggle/add_class/transition/push/...` run in the browser without a round trip. Client hooks (`rusp-hook`, `window.RuspHooks`) get `mounted`, `updated`, `destroyed`, `disconnected` and `reconnected`, with `pushEvent` and `handleEvent`. `track_presence` and `presence_list` work in live views.
+- **Reconnects and development.** After a reconnect each view joins again with its URL, and forms with `rusp-change` resend what the user typed. In development an exception in a live view is shown over the page. `Rusp.enableLatencySim(ms)` delays live messages in the browser.
+- **Smaller and faster than Phoenix LiveView.** Live views use a short cable identifier, a short message form (`[n, data]`: 28 bytes for a click) and a compact reply (67 bytes for a counter's update, 93 from LiveView). `bench/live_run.rb` compares the two on a counter, 1,000 rows (as a loop and as a stream) and a form: Rusp sends fewer bytes each way, mounts with fewer bytes, and takes a third to a half of LiveView's instructions per event.
+
+Apps written for the previous `Rusp::Live` keep working without changes: the same classes, handlers and attributes. Only the wire protocol between `rusp.js` and the server changed, and a client that puts the token in the subscription identifier still mounts.
+
+### Fixed
+
+- **An app pinned to an older Rusp whose toolchain does not start here** (a Linux toolchain from before 0.1.0.alpha3 needs libcrypt.so.1, libffi and OpenSSL as shared libraries) now stops with one message saying so, and `rusp check --fix` moves it to this version, as `rusp upgrade` does.
+- `rusp server` says why the app stopped (its exit status; when Fluxpinel itself cannot start, the missing library and the package that provides it) and that it starts again on the next save.
+- `rusp console` says in one line when IRB does not load on Fluxpinel. Spinel is pinned at 49eda357b122 (799b7fce2d35 and its Windows port), whose Fluxpinel finds its IRB libraries in the tree it was unpacked in; `cli/spinel_install.sh` fetches only the commit it builds.
+- **`/admin`, `/dashboard` and `/jobs` on a new app's first run.** In 0.1.0.alpha3 they answered a bare "Not Found": the dashboard lived at `/rusp/dashboard`, the job monitor had no page and the admin panel needed `rusp generate admin` first. A new app's `config/routes.rb` now mounts all three (`mount Rusp::Admin => "/admin"`, and so on). Signed out, each sends you to the admin's login page, which says how to make the first admin (`bin/rusp admin:create you@example.com`); with no data yet each shows an empty state that says what to do next ("No jobs yet. Enqueue one with `bin/rusp generate job Cleanup`, then `CleanupJob.perform_later`"). In production they stay behind the admin login.
+- **Error pages.** A new app's `public/400.html`, `404.html`, `422.html` and `500.html` are plain, centered pages: the status beside a short title ("404 | Page not found", "500 | Something went wrong"), one line of explanation and a link home, in light and dark, each a self-contained file (no external assets). `rusp check --fix`, which `rusp upgrade` runs, adds the pages an app lacks and replaces those still as an older `rusp new` wrote them; a page you edited is kept.
+- **Development's error pages.** In development a browser no longer gets a bare "Not Found" or a text backtrace. An unknown path shows the 404 page with the request and the app's routes (at `/admin`, `/dashboard`, `/jobs` or `/mail`, also the line that mounts that tool); an exception shows the 500 page with the exception and its backtrace, to this machine only. API clients still get JSON and other clients plain text.
+- **The VS Code extension starts the server from the Dock or Finder.** It runs the app's own `bin/rusp lsp`, which works without the shell's PATH, and says why when the server can't start instead of showing nothing.
+
+### Changed
+
+- **New apps load Turbo, as Rails 8 apps do.** `rusp new` pins `"@hotwired/turbo-rails"` (Rusp's vendored Turbo 8) in `config/importmap.rb` and imports it in `app/javascript/application.js`. Links and forms then load the next page without a full reload, a slow page shows Turbo's progress bar, and resting the pointer on a link fetches its page ahead of the click (Turbo's hover prefetch; `data-turbo-prefetch="false"` or `<meta name="turbo-prefetch" content="false">` turns it off). `rusp new --skip-hotwire` leaves Turbo and Stimulus out. `rusp upgrade` to this version adds the pin and the import to an app that loads the import map and names Turbo nowhere; an app that chose otherwise is left as it is. See docs/views-and-frontend.md#turbo.
+- `link_to` takes `data:` (`data: { turbo_method: :delete, turbo_confirm: "Sure?" }`) and writes `method: :delete` as `data-turbo-method`; `button_to` takes `form:`, `form_class:` and the button's own attributes. Before, a `data:` Hash given to `link_to` was written as one attribute.
+- Turbo Stream answers the Rails way: `format.turbo_stream` in `respond_to` (the action's `.turbo_stream.erb`, or a block) and `render turbo_stream: turbo_stream.replace(...)`. A Turbo form submission's Accept header now reads as `:turbo_stream` (`request.format`), so it gets the stream when an action offers one.
+- `request.prefetch?` tells a page fetched ahead of a click (`X-Sec-Purpose: prefetch` from Turbo, `Sec-Purpose` from a browser), for GET actions with side effects.
+- The new app's layout marks its stylesheet `"data-turbo-track": "reload"`, so a deploy that changes it reloads open pages fully.
+- **The welcome page** groups its links like a framework's start page: the scaffold command, then Documentation (the Rails Guides, Rusp's guides, what is different, deploying), the built-in tools the routes mount, and Rusp's source code and changelog.
+
+### Performance
+
+- With request logs off (production's default), every instrumentation point is one global read: hello, the CRUD API and the room page run the same number of instructions per request as before (hello 51.5k either way; docs/production.md). With `RUSP_LOG=1`, a request's info lines cost less than the single line they replace (hello 119k instructions a request against 124k): one write per request, timestamps formatted once a second.
+
+### Install or upgrade
+
+```sh
+gem install rusp --pre   # 0.1.0.alpha4
+rusp new myapp           # downloads the app's database adapter
+cd myapp && rusp server  # downloads Spinel the first time
+```
+
+In an app made with 0.1.0.alpha3, run `rusp upgrade` once the 0.1.0.alpha4 gem is installed: it moves `rusp.lock` and the Gemfile and runs `rusp check --fix`. (0.1.0.alpha3's own `rusp upgrade` cannot install 0.1.0.alpha4, which has no framework or command asset to download: install the gem first.) An app not moved yet keeps running on 0.1.0.alpha3.
+
+## 0.1.0.alpha3 (2026-12-27)
+
+Rusp 0.1.0.alpha3 makes the prebuilt toolchain start on any mainstream Linux and on older Macs, runs every development command on Spinel's interpreter (only `rusp build` compiles), and gives the `rusp` command one output style with download progress and retries. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
+
+### Fixed
+
+- **`rusp s` on Fedora, Arch, openSUSE and other distributions.** In 0.1.0.alpha2 the development server stopped at once with `fluxpinel: error while loading shared libraries: libcrypt.so.1: cannot open shared object file`, then printed "server stopped; it starts again after the next change" on every save. The prebuilt Fluxpinel, Spinel's interpreter that `rusp s` runs the app on, was built on Ubuntu 24.04 and loaded Ubuntu's libcrypt, libffi and OpenSSL. It now links them in, and needs nothing but glibc.
+- **Linux systems older than Ubuntu 24.04.** Every Linux binary of 0.1.0.alpha2 needed glibc 2.38, so Debian 12, Ubuntu 22.04, RHEL 9 and older could not run them. The Linux toolchain is now built against glibc 2.28: Debian 10, Ubuntu 18.10, RHEL 8, Fedora 29, openSUSE Leap 15.3 and anything newer.
+- **macOS 12 to 14, and Macs without Homebrew's OpenSSL.** The macOS binaries needed macOS 15, and Fluxpinel loaded OpenSSL from Homebrew. They now run on macOS 12 (Monterey) and later with only the system's libraries.
+- **A program that does not start says why.** When a downloaded program cannot load, `rusp check --fix`, `rusp check` and `rusp s` name the missing library (or the glibc or macOS version it needs) and the package that provides it on your distribution: `sudo dnf install libxcrypt-compat`, `sudo apt install libffi8` and so on. `rusp s` stops with that message instead of looping. `rusp check` now runs each installed program once to check that it starts.
+- On Alpine and other musl systems, `rusp check --fix` builds Spinel and the `rusp` command from source instead of downloading glibc binaries ([Alpine and musl](docs/installation.md#alpine-and-musl)).
+
+### Development: only `rusp build` compiles
+
+- **Every development command runs the app on Fluxpinel**, Spinel's interpreter: `rusp server`, `console`, `test`, `runner`, `routes`, the generators and every `db:` task write the app's Ruby (about a second) and run it, a few seconds each. In 0.1.0.alpha2 `rusp db:migrate` and its kin compiled the whole app first, which took over half an hour on a fresh scaffold app. `rusp build` (and `rusp export`) is the one command that compiles. Without Fluxpinel the other commands say how to install it instead of compiling.
+- **`rusp s` no longer crashes its workers** with "unsupported a IO::Buffer as an FFI pointer": under the interpreter every worker died at startup and was restarted forever. JSON rendering and streamed template loops no longer stop the app under the interpreter either, and interpreted workers are not recycled every few seconds.
+- `rusp check` runs in seconds: it checks the toolchain, `rusp.lock`, the gems, the config files and the build's own steps; `rusp check --deep` adds Spinel's analysis of the whole program and the gem probes. It never deletes or replaces a built binary.
+- `rusp build` compiles in stages, one line per phase with its time; what Spinel and the C compiler print goes to `log/build.log` (`rusp build --verbose` shows it too), and a refused construct is shown as a compiler error with the file, line, a caret and the fix.
+- `db/schema.rb` is written after migrations in development, and `rusp db:migrate` says when nothing was pending.
+
+### The `rusp` command's output and setup
+
+- **One style for every command**: a right-aligned status column coloured per word (`create`, `identical`, `skip`, `conflict`...), checklists with the fix under each problem in `rusp check` and `rusp doctor`, a Next steps frame after `rusp new`, elapsed times and sizes. Colour only on a terminal, never with `NO_COLOR` or `RUSP_NO_COLOR`; ASCII marks outside a UTF-8 locale.
+- **Setting Rusp up says what it does.** A command run before the setup says what Rusp needs and how big it is, and on a terminal asks "Download now? [Y/n]". Each download shows its progress (size, bar, percentage, speed) and then that it was verified; a dropped connection, a timeout or a server error is retried, and Spinel is never built from source without saying so.
+- `rusp upgrade 0.1.0.alpha3` adds `gem "rusp_linter"` and `gem "rusp_console"` to the app's development group when its Gemfile lacks them, and moving back to an earlier version takes them out.
+
+### How the release is checked
+
+Before anything is published, CI checks every program and shared library of the toolchain: on Linux it may load only glibc's own libraries and nothing newer than glibc 2.28, and on macOS only `/usr/lib` and `/System`, built for macOS 12. The Linux toolchain is then install-tested on Fedora, Arch, Debian stable, openSUSE Tumbleweed and AlmaLinux 8 with only Ruby and a C compiler added, besides Ubuntu and both macOS architectures. Each runs the whole Getting Started: `rusp check --fix`, `rusp new`, a scaffold, `rusp db:migrate`, `rusp s` serving a page and then a view edited while it runs, `rusp build`, and the built app serving.
+
+### Install or upgrade
+
+```sh
+gem install rusp --pre   # 0.1.0.alpha3
+rusp check --fix         # downloads and verifies the new toolchain, once
+```
+
+In an app made with an earlier alpha, run `rusp upgrade 0.1.0.alpha3`, which moves its `rusp.lock` and Gemfile to this release.
+
+This release uses Spinel 5ce2007b398a from Rusp's fork, github.com/AdamMusa/spinel, where that revision is tagged `rusp-v0.1.0.alpha3`.
+
 ## 0.1.0.alpha2 (2026-12-27)
 
 Rusp 0.1.0.alpha2 makes `rusp s` work after a prebuilt install. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues. What Rusp is, the platforms, what is in the gems and the known limitations are as in 0.1.0.alpha1 (https://github.com/AdamMusa/rusp/blob/main/CHANGELOG.md).
@@ -30,7 +248,7 @@ Rusp is a Ruby full-stack framework with the conventions of Rails. [Spinel](http
 
 ### Install
 
-You need macOS or Linux, Ruby 3.1 or newer (only to install the gem) and a C compiler: `xcode-select --install` on macOS, or `build-essential` on Debian and Ubuntu.
+You need macOS, Linux or Windows with WSL2, Ruby 3.1 or newer (only to install the gem) and a C compiler: `xcode-select --install` on macOS, or `build-essential` on Debian and Ubuntu (WSL2's included).
 
 ```sh
 gem install rusp --pre   # an alpha: --pre installs prereleases
@@ -52,7 +270,7 @@ Prebuilt toolchains (the Spinel compiler with its Fluxpinel interpreter, the `ru
 - Linux x86_64
 - Linux arm64
 
-On those platforms `rusp check --fix` downloads the toolchain and compiles nothing. Every download is checked against the sha256 recorded in the gem before it is unpacked. On any other platform `rusp check --fix` builds the toolchain from source, which takes several minutes. Windows is not supported; WSL2 is untested.
+On those platforms `rusp check --fix` downloads the toolchain and compiles nothing. Every download is checked against the sha256 recorded in the gem before it is unpacked. On any other platform `rusp check --fix` builds the toolchain from source, which takes several minutes. On Windows, Rusp runs under WSL2 with the Linux x86_64 toolchain, which CI checks there (`gem install`, `rusp check --fix`, `rusp new`, a scaffold, `rusp server`, `rusp build` and the built app serving); see `docs/installation.md#windows`. Windows itself, without WSL2, is not supported yet.
 
 ### What's in the gem
 

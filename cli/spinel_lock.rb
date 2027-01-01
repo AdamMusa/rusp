@@ -161,7 +161,7 @@ module RuspCLI
     e = ENV["RUSP_SPINEL_CACHE"].to_s
     return File.expand_path(e) unless e.empty?
     x = ENV["XDG_CACHE_HOME"].to_s
-    base = x.empty? ? File.join(ENV["HOME"].to_s, ".cache") : x
+    base = x.empty? ? File.join(Dir.home, ".cache") : x
     File.join(base, "rusp", "spinel")
   end
 
@@ -170,10 +170,10 @@ module RuspCLI
   def self.spinel_cached(rev)
     return "" if rev.empty?
     root = spinel_cache_root
-    f = File.join(root, rev, "spinel")
+    f = File.join(root, rev, exe("spinel"))
     return f if File.exist?(f)
     return "" if rev.length >= 40
-    Dir.glob(File.join(root, "#{rev}*", "spinel")).sort.each { |g| return g }
+    Dir.glob(File.join(root, "#{rev}*", exe("spinel"))).sort.each { |g| return g }
     ""
   end
 
@@ -247,6 +247,7 @@ module RuspCLI
 
   #: () -> void
   def self.check_spinel_lock
+    need_spinel(cli_command_name) unless $rusp_cli_check # the first time a command needs it (cli/toolchain.rb)
     problem = spinel_lock_problem(!$rusp_cli_check) # `rusp check` writes nothing
     die(problem) unless problem.empty?
     want = lock_spinel(".")
@@ -334,7 +335,7 @@ module RuspCLI
   # and runs its tests with it. Any failure puts the old lock back.
   #: (Array[String]) -> void
   def self.spinel_update_command(args)
-    die("not a Rusp app (no config/routes.rb here)") unless File.exist?("config/routes.rb")
+    need_app!
     rev = args[0].to_s
     rev = pinned_spinel if rev.empty?
     die("usage: rusp spinel:update [REVISION]  (a commit hash, 7 to 40 hex digits)") unless rev.match?(/\A[0-9a-f]{7,40}\z/)
@@ -358,8 +359,8 @@ module RuspCLI
     lock_write(".", full, pinned_spinel_repo)
     status("update", "rusp.lock: Spinel #{old.empty? ? "(none)" : old[0, 12]} -> #{full[0, 12]} (#{pinned_spinel_repo})")
     ENV["SPINEL"] = bin # the build and the tests below run with the new Spinel
-    ok = system(RUSP_CLI, "build")
-    ok = system(RUSP_CLI, "test") if ok && !test_files.empty?
+    ok = system(*self_command, "build")
+    ok = system(*self_command, "test") if ok && !test_files.empty?
     ENV["SPINEL"] = env
     unless ok
       if old_text.empty?

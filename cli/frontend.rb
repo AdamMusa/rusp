@@ -503,7 +503,8 @@ module RuspCLI
   def self.stop_child(pid)
     return if pid <= 0
     begin
-      Process.kill("TERM", pid)
+      # (Windows: Ruby sends a process there no TERM; KILL ends it)
+      Process.kill(windows_host? ? "KILL" : "TERM", pid)
       Process.wait(pid)
     rescue StandardError
       nil

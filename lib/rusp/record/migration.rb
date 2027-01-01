@@ -508,8 +508,12 @@ module Rusp
         else
           add_column(op.table, op.a, op.b, null: !op.flag, default: op.value.nil? ? :rusp_none : op.value)
         end
-      when "remove_index" then remove_index(op.table, name: op.a)
-      when "add_index" then add_index(op.table, op.list, unique: op.flag, name: op.a)
+      when "remove_index"
+        al = Migration.op_algorithm(op.b)
+        remove_index(op.table, name: op.a, algorithm: al[0].empty? ? nil : al[0], lock: al[1].empty? ? nil : al[1])
+      when "add_index"
+        al = Migration.op_algorithm(op.b)
+        add_index(op.table, op.list, unique: op.flag, name: op.a, algorithm: al[0].empty? ? nil : al[0], lock: al[1].empty? ? nil : al[1])
       when "rename_index" then rename_index(op.table, op.a, op.b)
       when "rename_column" then rename_column(op.table, op.a, op.b)
       when "rename_table" then rename_table(op.table, op.a)
@@ -533,6 +537,15 @@ module Rusp
       nil
     end
 
+    # "concurrently:" / "inplace:none" (an index op's algorithm and lock,
+    # recorded for its reversal) -> [algorithm, lock]
+    #: (String) -> Array[String]
+    def self.op_algorithm(b)
+      i = b.index(":")
+      return ["", ""] if i.nil?
+      [b[0, i].to_s, b[(i + 1)..].to_s]
+    end
+
     def schema_changed(table)
       Record.reset_table_infos
     end
@@ -546,7 +559,10 @@ module Rusp
         t = TableBuilder.new(name.to_s, id: id, primary_key: primary_key)
         block.call(t) unless block.nil?
         DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(name) + (DB.kind == 1 ? " CASCADE" : "")) if force
-        DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
+        # (a table that exists stops the migration: it was not written for
+        # this database; if_not_exists: true leaves the table as it is)
+        raise Error, "table \"#{name}\" already exists" if !force && !if_not_exists && DB.table_exists?(name.to_s)
+        DB.execute("CREATE TABLE " + (if_not_exists ? "IF NOT EXISTS " : "") + DB.quote_name(name) + " (" + (t.columns + t.checks).join(", ") + ")")
         t.indexes.each_with_index do |cols, i|
           add_index(name, cols, unique: t.index_uniques[i], name: t.index_names[i], where: t.index_wheres[i].empty? ? nil : t.index_wheres[i])
         end
@@ -568,22 +584,24 @@ module Rusp
     end
 
     # create_join_table :books, :categories  -> books_categories (book_id, category_id)
-    def create_join_table(a, b, table_name: nil, **_o)
+    def create_join_table(a, b, table_name: nil, if_not_exists: false, **_o)
       ta = a.to_s
       tb = b.to_s
       jt = table_name.nil? ? [ta, tb].sort.join("_") : table_name.to_s
+      create = if_not_exists ? "CREATE TABLE IF NOT EXISTS " : "CREATE TABLE "
       return record(MigrationOp.new("drop_join_table", jt, ta, tb)) if @recording
       said = rusp_op_begin("create_join_table(#{rusp_arg(a)}, #{rusp_arg(b)})")
       begin
         ca = Inflect.singularize(ta) + "_id"
         cb = Inflect.singularize(tb) + "_id"
+        raise Error, "table \"#{jt}\" already exists" if !if_not_exists && DB.table_exists?(jt)
         if DB.kind == 2
-          DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+          DB.execute(create + DB.quote_name(jt) + " (" +
                      DB.quote_name(ca) + " bigint NOT NULL, " + DB.quote_name(cb) + " bigint NOT NULL, " +
                      "FOREIGN KEY (" + DB.quote_name(ca) + ")" + TableBuilder.references_sql(ta, :cascade) + ", " +
                      "FOREIGN KEY (" + DB.quote_name(cb) + ")" + TableBuilder.references_sql(tb, :cascade) + ")")
         else
-          DB.execute("CREATE TABLE IF NOT EXISTS " + DB.quote_name(jt) + " (" +
+          DB.execute(create + DB.quote_name(jt) + " (" +
                      DB.quote_name(ca) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(ta, :cascade) + ", " +
                      DB.quote_name(cb) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(tb, :cascade) + ")")
         end
@@ -687,20 +705,26 @@ module Rusp
     end
 
     # add_index :books, :isbn, unique: true, name: "x", where: "isbn IS NOT NULL"
-    def add_index(table, cols, unique: false, name: nil, where: nil, if_not_exists: true, **_o)
+    # algorithm: :concurrently builds it without blocking writes
+    # (PostgreSQL; the migration needs disable_ddl_transaction!);
+    # algorithm: :inplace / :instant and lock: :none (MySQL).
+    def add_index(table, cols, unique: false, name: nil, where: nil, if_not_exists: true, algorithm: nil, lock: nil, **_o)
       list = TableBuilder.names(cols)
       iname = name.nil? ? TableBuilder.index_name(table.to_s, list) : name.to_s
-      return record(MigrationOp.new("remove_index", table.to_s, iname)) if @recording
+      alg = algorithm.nil? ? "" : algorithm.to_s
+      lk = lock.nil? ? "" : lock.to_s
+      return record(MigrationOp.new("remove_index", table.to_s, iname, alg + ":" + lk)) if @recording
+      how = Migration.index_algorithm("add_index", alg, lk)
       said = rusp_op_begin("add_index(#{rusp_arg(table)}, #{rusp_arg(cols)})")
       begin
         if DB.kind == 2
           # MySQL: no IF NOT EXISTS and no partial indexes
           return nil if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
           DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + DB.quote_name(iname) +
-                     " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")")
+                     " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")" + how[1])
           return nil
         end
-        DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX IF NOT EXISTS " + DB.quote_name(iname) +
+        DB.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + how[0] + "IF NOT EXISTS " + DB.quote_name(iname) +
                    " ON " + DB.quote_name(table) + " (" + list.map { |c| DB.quote_name(c) }.join(", ") + ")" +
                    (where.nil? ? "" : " WHERE " + where.to_s))
       ensure
@@ -709,21 +733,24 @@ module Rusp
     end
 
     # remove_index :books, :title / remove_index :books, name: "index_books_on_title" / column: [:a, :b]
-    def remove_index(table, cols = nil, name: nil, column: nil, unique: false, if_exists: true, **_o)
+    def remove_index(table, cols = nil, name: nil, column: nil, unique: false, if_exists: true, algorithm: nil, lock: nil, **_o)
       c = cols.nil? ? column : cols
       list = c.nil? ? nil : TableBuilder.names(c)
       iname = name.nil? ? TableBuilder.index_name(table.to_s, list.nil? ? [""] : list) : name.to_s
+      alg = algorithm.nil? ? "" : algorithm.to_s
+      lk = lock.nil? ? "" : lock.to_s
       if @recording
         irreversible("remove_index without columns") if list.nil?
-        return record(MigrationOp.new("add_index", table.to_s, iname, "", list, unique))
+        return record(MigrationOp.new("add_index", table.to_s, iname, alg + ":" + lk, list, unique))
       end
+      how = Migration.index_algorithm("remove_index", alg, lk)
       said = rusp_op_begin("remove_index(#{rusp_arg(table)}, #{rusp_arg(iname)})")
       begin
         if DB.kind == 2
-          DB.execute("DROP INDEX " + DB.quote_name(iname) + " ON " + DB.quote_name(table)) if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
+          DB.execute("DROP INDEX " + DB.quote_name(iname) + " ON " + DB.quote_name(table) + how[1]) if DB.index_list(table.to_s).any? { |ix| ix[0] == iname }
           return nil
         end
-        DB.execute("DROP INDEX IF EXISTS " + DB.quote_name(iname))
+        DB.execute("DROP INDEX " + how[0] + "IF EXISTS " + DB.quote_name(iname))
       ensure
         rusp_op_end(said)
       end
@@ -1043,7 +1070,12 @@ module Rusp
     def say(msg, sub = false)
       return nil unless @verbose
       line = (sub ? "   -> " : "-- ") + msg.to_s
-      $rusp_migrate_say ? puts(line) : Rusp.log(line)
+      if $rusp_migrate_say
+        puts(line)
+        $stdout.flush
+      else
+        Rusp.log(line)
+      end
       nil
     end
 
@@ -1064,13 +1096,17 @@ module Rusp
       @op_depth += 1
       return -1.0 if @op_depth > 1 || @recording || !@verbose || !$rusp_migrate_say
       puts "-- #{desc}"
+      $stdout.flush
       Time.now.to_f
     end
 
     #: (Float) -> void
     def rusp_op_end(t0)
       @op_depth -= 1
-      puts "   -> #{format("%.4f", Time.now.to_f - t0)}s" if t0 >= 0.0
+      if t0 >= 0.0
+        puts "   -> #{format("%.4f", Time.now.to_f - t0)}s"
+        $stdout.flush
+      end
       nil
     end
 
@@ -1092,8 +1128,49 @@ module Rusp
       end
     end
 
+    # In the class body: the migration runs outside a transaction (its
+    # statements commit one by one), for what PostgreSQL refuses inside
+    # one -- add_index ..., algorithm: :concurrently. Not retried after a
+    # lock timeout, since part of it may have run.
     def self.disable_ddl_transaction!
+      NO_DDL_TRANSACTION[name.to_s] = true
       nil
+    end
+
+    #: () -> bool
+    def rusp_ddl_transaction?
+      !NO_DDL_TRANSACTION.key?(self.class.name.to_s)
+    end
+
+    # CONCURRENTLY (PostgreSQL) and the ALGORITHM= LOCK= clause (MySQL) of
+    # add_index / remove_index: [the word after CREATE INDEX / DROP INDEX,
+    # the clause after the statement]. SQLite has neither and builds the
+    # index as it always does.
+    #: (String, String, String) -> Array[String]
+    def self.index_algorithm(what, algorithm, lock)
+      if DB.kind == 1
+        raise ArgumentError, "#{what}: lock: is MySQL's (PostgreSQL takes algorithm: :concurrently)" unless lock.empty?
+        return ["", ""] if algorithm.empty?
+        raise ArgumentError, "#{what}: algorithm: :#{algorithm} is not PostgreSQL's (algorithm: :concurrently)" unless algorithm == "concurrently"
+        if DB.transaction_depth > 0
+          raise Error, "#{what} with algorithm: :concurrently cannot run inside a transaction: " \
+                       "call disable_ddl_transaction! in the migration's class"
+        end
+        return ["CONCURRENTLY ", ""]
+      end
+      if DB.kind == 2
+        unless algorithm.empty? || %w[default copy inplace instant].include?(algorithm)
+          raise ArgumentError, "#{what}: algorithm: :#{algorithm} is not MySQL's (:default, :copy, :inplace, :instant)"
+        end
+        unless lock.empty? || %w[default none shared exclusive].include?(lock)
+          raise ArgumentError, "#{what}: lock: :#{lock} is not MySQL's (:default, :none, :shared, :exclusive)"
+        end
+        tail = +""
+        tail << " ALGORITHM=" << algorithm.upcase unless algorithm.empty?
+        tail << " LOCK=" << lock.upcase unless lock.empty?
+        return ["", tail]
+      end
+      ["", ""]
     end
 
     # ---- SQLite table surgery ------------------------------------------------------
@@ -1358,6 +1435,7 @@ module Rusp
   end
 
   MIGRATIONS = []
+  NO_DDL_TRANSACTION = {} #: Hash[String, bool] -- migration classes that called disable_ddl_transaction!
   SEEDS = []
 
   # Rusp.migration 20261222_0001, "create posts" do
@@ -1384,9 +1462,97 @@ module Rusp
     end
   end
 
+  # ---- migrating safely beside live traffic (PostgreSQL, MySQL) ---------------
+  #
+  # Every server of a fleet runs pending migrations at boot, so several may
+  # try at once: a session lock serializes them (PostgreSQL advisory lock,
+  # MySQL GET_LOCK, both per database), and whoever waited finds them applied.
+  # While migrating, a DDL statement waits at most RUSP_MIGRATION_LOCK_TIMEOUT_MS
+  # (5 s) for its table lock: ALTER TABLE queues behind a long transaction and
+  # every query on that table queues behind the ALTER, so an unbounded wait
+  # is an outage. On PostgreSQL (transactional DDL) a migration that timed out
+  # is rolled back and retried RUSP_MIGRATION_LOCK_RETRIES times (3), after
+  # 1, 2, 4 ... s; then it fails, and the boot with it.
+  MIGRATION_LOCK_KEY = 7_365_412_906_183_512 # PostgreSQL advisory lock id ("rusp migrations")
+  $rusp_migration_depth = 0
+
+  #: (String, Integer) -> Integer
+  def self.migration_env_i(name, default)
+    v = ENV[name].to_s
+    return default if v.empty?
+    raise BootError, "#{name}=#{v.inspect} is not a whole number" unless v.match?(/\A\d+\z/)
+    v.to_i
+  end
+
+  # Runs the block holding the migration lock, with the lock timeout set.
+  def self.with_migration_lock
+    if DB.kind == 0 || $rusp_migration_depth > 0
+      return yield
+    end
+    wait_s = migration_env_i("RUSP_MIGRATION_LOCK_WAIT_S", 600)
+    timeout_ms = migration_env_i("RUSP_MIGRATION_LOCK_TIMEOUT_MS", 5000)
+    acquire_migration_lock(wait_s)
+    $rusp_migration_depth += 1
+    begin
+      if timeout_ms > 0
+        if DB.kind == 1
+          DB.execute("SET lock_timeout = '#{timeout_ms}ms'")
+        else
+          DB.execute("SET SESSION lock_wait_timeout = #{(timeout_ms + 999) / 1000}")
+        end
+      end
+      yield
+    ensure
+      $rusp_migration_depth -= 1
+      begin
+        if timeout_ms > 0
+          DB.execute(DB.kind == 1 ? "RESET lock_timeout" : "SET SESSION lock_wait_timeout = DEFAULT")
+        end
+      ensure
+        release_migration_lock
+      end
+    end
+  end
+
+  #: (Integer) -> void
+  def self.acquire_migration_lock(wait_s)
+    if DB.kind == 2
+      got = DB.value("SELECT GET_LOCK(CONCAT('rusp_migrations:', DATABASE()), #{wait_s})")
+      raise Error, "another server held the migration lock for #{wait_s} s (RUSP_MIGRATION_LOCK_WAIT_S)" unless got.to_s == "1"
+      return nil
+    end
+    deadline = Time.now.to_f + wait_s
+    said = false
+    while true
+      got = DB.value("SELECT CASE WHEN pg_try_advisory_lock(#{MIGRATION_LOCK_KEY}) THEN 1 ELSE 0 END")
+      return nil if got.to_s == "1"
+      if Time.now.to_f >= deadline
+        raise Error, "another server held the migration lock for #{wait_s} s (RUSP_MIGRATION_LOCK_WAIT_S)"
+      end
+      unless said
+        Rusp.log("another server is migrating this database; waiting for it")
+        said = true
+      end
+      Kernel.sleep(0.25)
+    end
+  end
+
+  def self.release_migration_lock
+    if DB.kind == 2
+      DB.value("SELECT RELEASE_LOCK(CONCAT('rusp_migrations:', DATABASE()))")
+    else
+      DB.value("SELECT pg_advisory_unlock(#{MIGRATION_LOCK_KEY})")
+    end
+    nil
+  end
+
   # Applies the pending migrations (up to `target` when given; with a
   # target below the current version, rolls back to it -- VERSION=).
   def self.migrate!(target = -1)
+    with_migration_lock { migrate_locked(target) }
+  end
+
+  def self.migrate_locked(target)
     check_versions
     done = applied_versions
     ran = 0
@@ -1411,6 +1577,10 @@ module Rusp
 
   # Reverts the last `steps` applied migrations, newest first.
   def self.rollback!(steps = 1)
+    with_migration_lock { rollback_locked(steps) }
+  end
+
+  def self.rollback_locked(steps)
     done = applied_versions.reverse
     n = 0
     done.each do |v|
@@ -1426,6 +1596,10 @@ module Rusp
 
   # db:migrate:up / db:migrate:down VERSION=x: one migration.
   def self.migrate_one!(version, up)
+    with_migration_lock { migrate_one_locked(version, up) }
+  end
+
+  def self.migrate_one_locked(version, up)
     m = MIGRATIONS.find { |x| x.version == version }
     raise Error, "no migration with version #{version}" if m.nil?
     done = applied_versions.include?(version)
@@ -1451,7 +1625,7 @@ module Rusp
       Rusp.log((up ? "migrated " : "rolled back ") + "#{m.version} #{m.name}")
       return
     end
-    title = m.name.split(" ").map(&:capitalize).join
+    title = m.name.tr("_", " ").split(" ").map(&:capitalize).join # "create rusp_admin_audit" -> CreateRuspAdminAudit
     migration_banner("#{m.version} #{title}: #{up ? "migrating" : "reverting"}")
     t0 = Time.now.to_f
     run_migration(m, up)
@@ -1460,9 +1634,12 @@ module Rusp
     $stdout.flush
   end
 
+  # (Flushed: the statements' log lines go to standard error, unbuffered,
+  # and come after their banner and operation lines.)
   #: (String) -> void
   def self.migration_banner(text)
     puts "== #{text} #{"=" * [0, 75 - text.length].max}"
+    $stdout.flush
   end
 
   # [{ "version" => 2026..., "name" => "create books", "status" => "up" }, ...]
@@ -1474,27 +1651,52 @@ module Rusp
   end
 
   # One migration in one transaction, foreign keys off (as SQLite's table
-  # rebuilds require) and checked before the commit.
+  # rebuilds require) and checked before the commit. On PostgreSQL, one that
+  # waited past the lock timeout is rolled back and tried again (see
+  # with_migration_lock).
   def self.run_migration(m, up)
+    tries = DB.kind == 1 && m.rusp_ddl_transaction? ? migration_env_i("RUSP_MIGRATION_LOCK_RETRIES", 3) : 0
+    wait = 1
+    while true
+      begin
+        return run_migration_once(m, up)
+      rescue LockWaitTimeout => e
+        raise e if tries <= 0
+        Rusp.log("migration #{m.version} #{m.name} waited too long for a lock (#{e.message.to_s.split("\n").first.to_s.strip}); retrying in #{wait} s")
+        tries -= 1
+        Kernel.sleep(wait)
+        wait *= 2
+      end
+    end
+  end
+
+  def self.run_migration_once(m, up)
     DB.execute("PRAGMA foreign_keys = OFF")
     begin
-      DB.transaction do
-        if up
-          m.run
-          DB.execute("INSERT INTO schema_migrations (version) VALUES (?)", [m.version])
-        else
-          m.rusp_rollback
-          DB.execute("DELETE FROM schema_migrations WHERE version = ?", [m.version])
-        end
-        if DB.kind == 0
-          bad = DB.execute("PRAGMA foreign_key_check")
-          raise Error, "migration #{m.version} leaves foreign keys broken in #{bad[0]["table"]}" unless bad.empty?
-        end
+      if m.rusp_ddl_transaction?
+        DB.transaction { run_migration_body(m, up) }
+      else
+        run_migration_body(m, up) # disable_ddl_transaction!: each statement commits on its own
       end
     ensure
       DB.execute("PRAGMA foreign_keys = ON")
     end
     Record.reset_table_infos
+  end
+
+  def self.run_migration_body(m, up)
+    if up
+      m.run
+      DB.execute("INSERT INTO schema_migrations (version) VALUES (?)", [m.version])
+    else
+      m.rusp_rollback
+      DB.execute("DELETE FROM schema_migrations WHERE version = ?", [m.version])
+    end
+    if DB.kind == 0
+      bad = DB.execute("PRAGMA foreign_key_check")
+      raise Error, "migration #{m.version} leaves foreign keys broken in #{bad[0]["table"]}" unless bad.empty?
+    end
+    nil
   end
 
   # db:schema:load: the db/schema.rb this binary was built with (every
@@ -1817,22 +2019,51 @@ module Rusp
   end
 
   # A worker is one event loop, and a PostgreSQL/MySQL query blocks it
-  # until the server answers: while it waits, its core would sit idle and
-  # its other connections wait with it. So a server-database app runs
-  # RUSP_DB_WORKERS_PER_CORE (default 3) workers per core -- each with
-  # its own connection -- and the
-  # cores stay busy with the requests of the workers that are not waiting.
-  # (Elastic workers still use only as many as the load needs; the
-  # database's max_connections must allow one connection per worker.)
+  # until the server answers (each worker has its own connection; the
+  # others serve its connections meanwhile, shared connections). With the
+  # database on this machine its backends need the same cores: one worker
+  # per core, as more only queue the backends behind each other (24
+  # workers on 8 cores: p99.9 2.5 times that of 8 at 15% more requests).
+  # With the database on another machine a worker waits a round trip per
+  # query, and more workers overlap those waits: up to
+  # RUSP_DB_WORKERS_PER_CORE (3) per core, which the elastic controller
+  # starts at one per core and grows a core's worth at a time only while
+  # each step raises the rate by 10% without a worse p99 ($rusp_db_grow).
+  # An explicit RUSP_DB_WORKERS_PER_CORE (or RUSP_WORKERS) is taken as it
+  # is; RUSP_DB_LOCAL overrides where the database is thought to be. The database's max_connections must allow one connection per
+  # worker.
   def self.default_workers
     n = Native.rusp_ncpu
     return n if DB.kind == 0
-    k = (ENV["RUSP_DB_WORKERS_PER_CORE"] || "3").to_i
+    given = ENV["RUSP_DB_WORKERS_PER_CORE"].to_s
+    on_here = DB.on_this_machine? # (RUSP_DB_LOCAL overrides the address)
+    local = given.empty? && on_here
+    k = local ? 1 : (given.empty? ? 3 : given.to_i)
     k = 1 if k < 1
     # (at most 60, or one per core beyond that: the workers' shared board
     # keeps per-worker bits in 64-bit masks)
     cap = n > 60 ? n : 60
-    n * k > cap ? cap : n * k
+    w = n * k > cap ? cap : n * k
+    $rusp_db_grow = given.empty? && !local && w > n
+    mode = Rusp.park_requests? ? "queries parked and pipelined" : "queries block"
+    mode += ", #{DB.turn_size} connections each" if !Rusp.park_requests? && DB.turn_size > 1
+    $rusp_db_banner = if local
+                        "database on this machine: #{w} workers, #{mode}"
+                      elsif $rusp_db_grow
+                        "remote database: elastic #{n}-#{w} workers, #{mode}"
+                      else
+                        "database #{on_here ? "on this machine" : "remote"}: #{w} workers (RUSP_DB_WORKERS_PER_CORE=#{k}), #{mode}"
+                      end
+    w
+  end
+
+  # (RUSP_WORKERS set: default_workers did not run, and did not say)
+  #: (Rusp::Config) -> String
+  def self.db_banner(cfg)
+    return $rusp_db_banner if !$rusp_db_banner.empty? || DB.kind == 0
+    mode = Rusp.park_requests? ? "queries parked and pipelined" : "queries block"
+    where = DB.on_this_machine? ? "on this machine" : "remote"
+    "database #{where}: #{cfg.workers} workers (RUSP_WORKERS), #{mode}"
   end
 
   def self.master_tick(now_ms)
@@ -1846,11 +2077,20 @@ module Rusp
 
   # RUSP_CHECKPOINTER=process: the checkpoints in a child of their own.
   def self.run_checkpointer
+    DB.checkpointer_forking # (a process of its own: whether this database is checkpointed)
     until Rusp.stopping?
       DB.master_checkpoint(Native.rusp_now_ms)
       Memory.rusp_fd_wait(-1, 50)
     end
     nil
+  end
+
+  def self.checkpoint_wal
+    DB.path + "-wal"
+  end
+
+  def self.checkpoint_ms
+    DB.checkpoint_interval_ms
   end
 
   def self.request_begin(get)

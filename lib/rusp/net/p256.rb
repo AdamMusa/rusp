@@ -33,6 +33,7 @@ module Rusp
     ffi_source <<~C
       #include <stdint.h>
       #include <string.h>
+      #include <pthread.h>
 
       typedef unsigned __int128 fp_u128;
       static const uint64_t fp_P[4] = {0xffffffffffffffffULL, 0x00000000ffffffffULL, 0x0000000000000000ULL, 0xffffffff00000001ULL};
@@ -186,7 +187,7 @@ module Rusp
       }
 
       /* An uncompressed point on the curve (public data: may branch). */
-      static int fp_decode(fp_pt *o, const unsigned char *b, long n) {
+      static int fp_decode(fp_pt *o, const unsigned char *b, intptr_t n) {
         uint64_t x[4], y[4], lhs[4], rhs[4], t[4];
         if (n != 65 || b[0] != 4) return 0;
         fp_from_bytes(x, b + 1);
@@ -205,7 +206,7 @@ module Rusp
       static _Thread_local unsigned char rusp_p256_out[65];
 
       /* priv (32 bytes) -> 04 || X || Y; nothing (length 0) when priv is not in [1, n-1]. */
-      const char *rusp_p256_public(const char *priv, long privlen) {
+      const char *rusp_p256_public(const char *priv, intptr_t privlen) {
         sp_ffi_bin_len = 0;
         if (privlen != 32 || !fp_scalar_ok((const unsigned char *)priv)) return "";
         fp_pt g, r;
@@ -220,7 +221,7 @@ module Rusp
       }
 
       /* The x coordinate of priv * peer; nothing for an invalid peer point or scalar. */
-      const char *rusp_p256_shared(const char *priv, long privlen, const char *peer, long peerlen) {
+      const char *rusp_p256_shared(const char *priv, intptr_t privlen, const char *peer, intptr_t peerlen) {
         sp_ffi_bin_len = 0;
         fp_pt q, r;
         if (privlen != 32 || !fp_scalar_ok((const unsigned char *)priv)) return "";
@@ -268,8 +269,10 @@ module Rusp
         uint64_t keep = 0 - ((~t[4] & borrow) & 1);
         for (int j = 0; j < 4; j++) r[j] = (t[j] & keep) | (s[j] & ~keep);
       }
-      static void fn_init(void) {
-        if (fn_ready) return;
+      /* Once per process (pthread_once: event loops of one process run in
+         parallel threads, and a flag set before the stores are visible
+         gave another thread zero constants: a wrong ECDSA signature). */
+      static void fn_init_once(void) {
         uint64_t inv = 1;
         for (int i = 0; i < 7; i++) inv *= 2 - fp_N[0] * inv;
         fn_n0 = 0 - inv;
@@ -278,6 +281,8 @@ module Rusp
         memcpy(fn_R2, x, 32);
         fn_ready = 1;
       }
+      static pthread_once_t fn_once = PTHREAD_ONCE_INIT;
+      static void fn_init(void) { pthread_once(&fn_once, fn_init_once); }
       /* a^(n-2), Montgomery form in and out (the exponent is public) */
       static void fn_inv(uint64_t r[4], const uint64_t a[4]) {
         uint64_t e[4] = {fp_N[0] - 2, fp_N[1], fp_N[2], fp_N[3]}, acc[4];
@@ -291,7 +296,7 @@ module Rusp
       static int fn_zero(const uint64_t a[4]) { return (a[0] | a[1] | a[2] | a[3]) == 0; }
 
       /* r || s over hash with nonce k; nothing when k (or r, s) is unusable: take another k. */
-      const char *rusp_p256_sign(const char *priv, long privlen, const char *hash, const char *nonce) {
+      const char *rusp_p256_sign(const char *priv, intptr_t privlen, const char *hash, const char *nonce) {
         sp_ffi_bin_len = 0;
         if (privlen != 32 || !fp_scalar_ok((const unsigned char *)priv) || !fp_scalar_ok((const unsigned char *)nonce)) return "";
         fn_init();
@@ -323,7 +328,7 @@ module Rusp
       }
 
       /* 1 when sig (r || s) is pub's signature of hash (public values only). */
-      long rusp_p256_verify(const char *pub, long publen, const char *hash, const char *sig) {
+      intptr_t rusp_p256_verify(const char *pub, intptr_t publen, const char *hash, const char *sig) {
         fp_pt q, g, a, b, sum;
         if (!fp_decode(&q, (const unsigned char *)pub, publen)) return 0;
         if (!fp_scalar_ok((const unsigned char *)sig) || !fp_scalar_ok((const unsigned char *)sig + 32)) return 0;

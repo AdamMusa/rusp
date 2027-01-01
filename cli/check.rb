@@ -430,23 +430,26 @@ module RuspCLI
         end
       end
     end
-    if File.exist?("config/credentials.yml.enc")
-      seen << "credentials"
-      key = Rusp::Credentials.master_key
+    cred_files = Dir.glob("config/credentials/*.yml.enc").sort
+    cred_files.unshift("config/credentials.yml.enc") if File.exist?("config/credentials.yml.enc")
+    seen << "credentials" unless cred_files.empty?
+    cred_files.each do |f|
+      key = Rusp::Credentials.key_for(f)
       if key.empty?
-        check_add(probs, "config", "config/credentials.yml.enc", "", "", "no key to decrypt it (no config/master.key, no RUSP_MASTER_KEY)",
-                  "put the key in config/master.key or RUSP_MASTER_KEY")
-      else
+        kp = Rusp::Credentials.key_path_for(f)
+        check_add(probs, "config", f, "", "", "no key to decrypt it (no #{kp}, no RUSP_MASTER_KEY or RAILS_MASTER_KEY)",
+                  "put the key in #{kp} or RAILS_MASTER_KEY")
+        next
+      end
+      begin
+        plain = Rusp::Credentials.decrypt(File.read(f), key)
         begin
-          plain = Rusp::Credentials.decrypt(File.read("config/credentials.yml.enc"), key)
-          begin
-            YAML.load(plain)
-          rescue StandardError => e
-            check_add(probs, "config", "config/credentials.yml.enc", "", "", "the decrypted credentials are not valid YAML: #{e.message}", "rusp credentials:edit")
-          end
+          Rusp::Credentials.parse(plain)
         rescue Rusp::CredentialsError => e
-          check_add(probs, "config", "config/credentials.yml.enc", "", "", "cannot decrypt: #{e.message}", "the key does not match: use the key it was written with")
+          check_add(probs, "config", f, "", "", "the decrypted credentials are not YAML Rusp reads: #{e.message}", "rusp credentials:edit")
         end
+      rescue Rusp::CredentialsError => e
+        check_add(probs, "config", f, "", "", "cannot decrypt: #{e.message}", "the key does not match: use the key it was written with")
       end
     end
     seen.empty? ? "no config files" : seen.join(", ")
@@ -520,7 +523,8 @@ module RuspCLI
 
   #: () -> String
   def self.sqlite_shared_path
-    File.join(sqlite_dir, darwin? ? "librusp_sqlite3.dylib" : "librusp_sqlite3.so")
+    name = windows_host? ? "librusp_sqlite3.dll" : (darwin? ? "librusp_sqlite3.dylib" : "librusp_sqlite3.so")
+    File.join(sqlite_dir, name)
   end
 
   # The Spinel revision this directory needs: the app's lock, else (outside
@@ -537,10 +541,24 @@ module RuspCLI
     spinel_bin.start_with?(spinel_cache_root + "/")
   end
 
+  # How --fix gets Spinel `want` here: "downloads Spinel X with Fluxpinel
+  # (25.7 MB)" when the gem has it prebuilt for this machine, else "clones
+  # and builds Spinel X".
+  #: (String) -> String
+  def self.check_spinel_fix_how(want)
+    tc = toolchain
+    _full, asset = tc ? tc.spinel_asset(want, toolchain_installer.platform) : nil
+    asset ? "downloads Spinel #{want[0, 12]} with Fluxpinel (#{toolchain_installer.size_text(asset["size"].to_i)})" : "clones and builds Spinel #{want[0, 12]}"
+  end
+
+  # --all and --from DIR of `rusp check --fix`.
+  $rusp_check_all = false
+
   # `rusp check --fix`: sets up everything it can, then the checks run.
   # Idempotent; says what it did. Never runs sudo, installs no system
-  # package, edits no app code: a missing C compiler is reported with the
-  # command to run, and the fix stops there.
+  # package; of the app's code it only moves the tools' settings from their
+  # deprecated places (fix_tool_deprecations). A missing C compiler is
+  # reported with the command to run, and the fix stops there.
   #: (Array[String]) -> void
   def self.check_fix(done)
     if capture(["cc", "--version"]).strip.empty?
@@ -549,6 +567,8 @@ module RuspCLI
       say "  #{cc_install_command}"
       exit(1)
     end
+    require "fileutils"
+    toolchain_fix($rusp_check_all) # downloads: Spinel, the app's database pieces (cli/toolchain.rb)
     want = check_wanted_spinel
     env = ENV["SPINEL"].to_s
     have = spinel_revision
@@ -563,16 +583,21 @@ module RuspCLI
     off = spinel_off_repo
     if env.empty? || have.empty? || !spinel_matches?(have, want) || !off.empty?
       if !have.empty? && spinel_matches?(have, want) && !flux.empty? && off.empty?
+        why = RuspLoad.problem(flux) # installed is not enough: does it start here?
+        unless why.empty?
+          die("Fluxpinel (#{flux}) does not start on this machine; rusp server, console, runner and the db: tasks need it:\n  " +
+              why.gsub("\n", "\n  "))
+        end
         done << "Spinel #{want[0, 12]}: ready (#{spinel_bin})"
       else
         stale = spinel_cached(want)
         from = stale.empty? ? "" : spinel_origin(stale)
         if !from.empty? && !same_repo?(from, wanted_spinel_repo)
-          system("rm", "-rf", File.dirname(stale)) # the same revision, from another repository: taken again from the pinned one
+          FileUtils.rm_rf(File.dirname(stale)) # the same revision, from another repository: taken again from the pinned one
           done << "Spinel #{want[0, 12]}: the copy from #{from} is replaced by one from #{wanted_spinel_repo}"
         end
         before = spinel_cached(want)
-        before_flux = before.empty? ? false : File.exist?(File.join(File.dirname(before), "bin/fluxpinel"))
+        before_flux = before.empty? ? false : File.exist?(exe(File.join(File.dirname(before), "bin/fluxpinel")))
         script = File.join(RUSP_HOME, "cli/spinel_install.sh")
         unless system("sh", script, want, spinel_cache_root, spinel_repo, "fluxpinel", wanted_spinel_repo)
           die("could not install Spinel #{want[0, 12]} (see above); `rusp check --fix` again resumes")
@@ -596,11 +621,14 @@ module RuspCLI
     end
     if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) && File.exist?(sqlite_shared_path)
       done << "SQLite: built (#{sqlite_dir})"
+    elsif !$rusp_check_all && (!File.exist?("config/routes.rb") || !app_uses_sqlite?)
+      nil # (installed the first time an app on SQLite needs it)
     else
       die("could not compile the vendored SQLite (see above)") if sqlite_archive(true).empty? || !build_sqlite("shared")
       done << "SQLite: compiled into #{sqlite_dir}"
     end
     return unless File.exist?("config/routes.rb")
+    fix_tool_deprecations(done) # the tools' settings moved to the routes and the admin's controller (cli/modules.rb)
     cur = spinel_revision
     if lock_spinel(".").empty?
       if cur.empty?
@@ -613,6 +641,7 @@ module RuspCLI
       end
     end
     fix_adapter_hook(done) # the database adapter's gem line (cli/gems.rb)
+    fix_error_pages(done) # public/404.html and the rest (cli/environments.rb)
     text = File.exist?(LOCK_FILE) ? File.read(LOCK_FILE) : ""
     check_fix_gems if File.exist?("Gemfile") && !text.empty?
     if File.exist?(LOCK_FILE) && File.read(LOCK_FILE) != text
@@ -701,8 +730,12 @@ module RuspCLI
     have = spinel_revision
     pin_src = in_app && !lock_spinel(".").empty? ? "rusp.lock" : "SPINEL_VERSION"
     usable = !have.empty?
-    if have.empty?
-      check_add(probs, "spinel", "", "", "", "no working Spinel (#{bin})", "rusp check --fix (clones and builds Spinel #{want[0, 12]} into #{spinel_cache_root})")
+    why = have.empty? && File.exist?(bin) ? RuspLoad.problem(bin) : ""
+    if !why.empty?
+      check_add(probs, "spinel", "", "", "", "Spinel (#{bin}) does not start: #{why.lines.first.to_s.strip}", why.lines.last.to_s.strip)
+      steps << ["spinel", "FAIL", "does not start: #{why.lines.first.to_s.strip}"]
+    elsif have.empty?
+      check_add(probs, "spinel", "", "", "", bin.empty? ? "Spinel is not installed" : "no working Spinel (#{bin})", "rusp check --fix (#{check_spinel_fix_how(want)} into #{spinel_cache_root})")
       steps << ["spinel", "FAIL", "not found"]
     elsif !spinel_matches?(have, want) && !(in_app && ENV["RUSP_SPINEL_UNLOCKED"] == "1")
       usable = false
@@ -723,7 +756,12 @@ module RuspCLI
       steps << ["spinel", "ok", "#{have} (#{bin}), the revision of #{pin_src} (#{wanted_spinel_repo})"]
     end
     flux = dev_interpreter
-    if flux.empty?
+    why = flux.empty? ? "" : RuspLoad.problem(flux) # each program run once: does it load here?
+    if !why.empty?
+      check_add(probs, "fluxpinel", "", "", "", "Fluxpinel (#{flux}) does not start: #{why.lines.first.to_s.strip}; rusp server and rusp console need it",
+                why.lines.last.to_s.strip)
+      steps << ["fluxpinel", "FAIL", "does not start: #{why.lines.first.to_s.strip}"]
+    elsif flux.empty?
       fix = have.empty? || spinel_in_cache? || !spinel_matches?(have, want) ? "rusp check --fix (make fluxpinel)" : "(cd #{File.dirname(bin)} && make fluxpinel)"
       check_add(probs, "fluxpinel", "", "", "", "Fluxpinel, Spinel's interpreter, is not built: rusp server recompiles on every change, rusp console cannot run", fix)
       steps << ["fluxpinel", "FAIL", "not built"]
@@ -740,8 +778,11 @@ module RuspCLI
     arch = File.join(sqlite_dir, "librusp_sqlite3.a")
     if File.exist?(arch) && File.exist?(sqlite_shared_path)
       steps << ["sqlite", "ok", sqlite_dir]
+    elsif !in_app || !app_uses_sqlite?
+      # (installed the first time an app on SQLite needs it: cli/toolchain.rb)
+      steps << ["sqlite", "skip", in_app ? "not used: the app's databases are not SQLite" : "installed when an app on SQLite needs it"]
     else
-      check_add(probs, "sqlite", "", "", "", "the vendored SQLite is not compiled yet (#{sqlite_dir})", "rusp check --fix")
+      check_add(probs, "sqlite", "", "", "", "SQLite, the app's database, is not #{toolchain ? "installed" : "compiled"} yet (#{sqlite_dir})", "rusp check --fix")
       steps << ["sqlite", "FAIL", "not built"]
     end
     usable
@@ -749,16 +790,28 @@ module RuspCLI
 
   #: (Array[String]) -> void
   def self.check_command(args)
+    $rusp_check_all = args.include?("--all")
+    $rusp_build_spinel = args.include?("--build-spinel") # (no download: Spinel from source)
+    i = args.index("--from")
+    $rusp_toolchain_from = File.expand_path(args[i + 1].to_s) if i && !args[i + 1].to_s.empty?
     json = args.include?("--json")
     deep = args.include?("--deep") # Spinel's analysis and the gem probes (slow: rusp build runs them anyway)
     in_app = File.exist?("config/routes.rb")
     done = [""].first(0)
-    check_fix(done) if args.include?("--fix")
+    $rusp_spinner_off = json
+    if args.include?("--fix")
+      heading "rusp check --fix" unless json # (what it sets up shows as it happens; the summary follows)
+      check_fix(done)
+      unless json
+        done.each { |d| check_item("ok", d, "", "") }
+        say ""
+      end
+    end
     probs = [[""]].first(0)
     warns = [[""]].first(0)
     steps = [["", "", ""]].first(0) # [name, ok/FAIL/skip, detail]
 
-    usable = check_toolchain(probs, steps)
+    usable = with_spinner("Checking the toolchain (each program run once)") { check_toolchain(probs, steps) }
     locked = lock_spinel(".")
     have = spinel_revision
     if in_app
@@ -771,7 +824,7 @@ module RuspCLI
 
       n = probs.length
       check_adapter_hook(probs) # the database adapter's gem (cli/gems.rb)
-      detail = check_gems(probs, warns, usable && deep)
+      detail = with_spinner(usable && deep ? "Resolving the Gemfile and probing each gem with Spinel" : "Resolving the Gemfile") { check_gems(probs, warns, usable && deep) }
       detail = detail.sub("Spinel is not usable", "probed with --deep") if usable && !deep
       steps << ["gems", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
       gem_trouble = probs.length > n
@@ -781,13 +834,16 @@ module RuspCLI
       steps << ["config", probs.length == n ? "ok" : "FAIL", probs.length == n ? detail : "#{probs.length - n} problem#{probs.length - n == 1 ? "" : "s"}"]
 
       check_query_names(warns)
+      check_tool_deprecations(warns) # the tools' settings in their older places (cli/modules.rb)
       n = probs.length
       if !usable
         steps << ["code", "skip", "needs the pinned Spinel (above)"]
       else
         File.delete(CHECK_FILE) if File.exist?(CHECK_FILE)
         ENV["SPINEL"] = spinel_bin
-        out = IO.popen([RUSP_CLI, "build", "--check"] + (deep ? ["--deep"] : [""].first(0)), err: [:child, :out]) { |io| io.read }.to_s
+        out = with_spinner(deep ? "Checking the build steps and Spinel's analysis of the whole app" : "Checking the build steps (routes, controllers, migrations, environments, views)") do
+          IO.popen(self_command + ["build", "--check"] + (deep ? ["--deep"] : [""].first(0)), err: [:child, :out]) { |io| io.read }.to_s
+        end
         rows = File.exist?(CHECK_FILE) ? File.read(CHECK_FILE).lines.map { |l| l.chomp.split("\t", -1) } : [[""]].first(0)
         rows.each do |r|
           next if gem_trouble && r[4].to_s.start_with?("gems refused")
@@ -810,11 +866,6 @@ module RuspCLI
           "\"problems\": [#{probs.map { |p| json_problem(p) }.join(", ")}], " \
           "\"warnings\": [#{warns.map { |p| json_problem(p) }.join(", ")}]}"
       exit(probs.empty? ? 0 : 1)
-    end
-    unless done.empty?
-      heading "rusp check --fix"
-      done.each { |d| check_item("ok", d, "", "") }
-      say ""
     end
     heading "rusp check  #{in_app ? app_name : "(no app here: the toolchain)"}"
     steps.each { |s| check_item(s[1] == "ok" ? "ok" : (s[1] == "FAIL" ? "fail" : "skip"), s[0], s[2], "") }
@@ -852,14 +903,15 @@ module RuspCLI
     port = (ENV["PORT"] || "3000").to_i
     port_free?(port) ? check(true, "port #{port}", "free") : warn_line("port #{port}", "in use (set PORT for `rusp server`)")
     if File.exist?("config/credentials.yml.enc")
-      key = !ENV["RUSP_MASTER_KEY"].to_s.empty? || File.exist?("config/master.key")
-      key ? check(true, "credentials key", "present") : warn_line("credentials key", "no config/master.key and no RUSP_MASTER_KEY")
+      key = !Rusp::Credentials.master_key.empty?
+      key ? check(true, "credentials key", "present") : warn_line("credentials key", "no config/master.key and no RUSP_MASTER_KEY or RAILS_MASTER_KEY")
     end
     gi = File.exist?(".gitignore") ? File.read(".gitignore") : ""
-    warn_line("config/master.key", "not in .gitignore -- never commit it") if File.exist?("config/master.key") && !gi.include?("master.key")
+    warn_line("config/master.key", "not in .gitignore -- never commit it") if File.exist?("config/master.key") && !gi.include?("master.key") && !gi.include?("/config/*.key")
     tests = test_files.size
     tests > 0 ? check(true, "tests", "#{tests} file(s) under test/") : warn_line("tests", "none (rusp generate scaffold writes some)")
     doctor_admin
+    doctor_modules # the mounted tools (cli/modules.rb)
     doctor_telemetry
     warn_line(".env", "present; loaded in development only") if File.exist?(".env")
   end

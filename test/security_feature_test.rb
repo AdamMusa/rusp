@@ -206,19 +206,48 @@ class HeaderInjectionTest < Minitest::Test
     assert_match(/\AHTTP\/1.1 400/, r)
   end
 
+  # A second Host: Request#host read the last while a proxy routes by the
+  # first -- absolute URLs built from it (reset links) named the client's
+  # host. Now a 400.
+  def test_a_second_host_field_is_400
+    r = raw("GET /ping HTTP/1.1\r\nHost: app.example\r\nHost: evil.example\r\n\r\n", default_env, 0.5)
+    assert_match(/\AHTTP\/1.1 400/, r)
+  end
+
   def test_obs_fold_and_smuggled_te_are_400
     r = raw("POST /ping HTTP/1.1\r\nHost: a\r\nX: y\r\n Transfer-Encoding: chunked\r\nContent-Length: 0\r\n\r\n")
     assert_match(/\AHTTP\/1.1 400/, r)
+  end
+
+  # Chunk lines and trailers were read leniently: a bare LF inside a chunk
+  # extension or a trailer, or a space before the size, was accepted, so
+  # a proxy that ends lines at LF framed the body differently (a request
+  # hidden in the trailer was swallowed by Rusp, served by the proxy).
+  def test_lenient_chunked_framing_is_400
+    head = "POST /echo_size HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+    ["5;a\nb\r\nhello\r\n0\r\n\r\n", " 5\r\nhello\r\n0\r\n\r\n",
+     "5\r\nhello\r\n0\r\nX: y\n\nGET /ping HTTP/1.1\r\nHost: a\r\n\r\n"].each do |body|
+      r = raw(head + body, default_env, 0.5)
+      assert_match(/\AHTTP\/1.1 400/, r, body.inspect)
+      refute_match(/pong/, r)
+    end
+    r = raw("POST /echo_size HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", default_env, 0.5)
+    assert_match(/\AHTTP\/1.1 400/, r)
+    r = raw(head.sub("\r\n\r\n", "\r\nTransfer-Encoding: chunked\r\n\r\n") + "0\r\n\r\n", default_env, 0.5)
+    assert_match(/\AHTTP\/1.1 400/, r)
+    r = raw(head + "5;ext=1\r\nhello\r\n0\r\nX-T: 1\r\n\r\n", default_env, 0.5)
+    assert_match(/size=5 sum=532/, r)
   end
 end
 
 class WebSocketOriginTest < Minitest::Test
   include Http
 
-  def handshake(origin, host = nil)
+  def handshake(origin, host = nil, extra = "")
     h = host || "127.0.0.1:#{port}"
     req = +"GET /cable HTTP/1.1\r\nHost: #{h}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+    req << extra
     req << "Origin: #{origin}\r\n" if origin
     req << "\r\n"
     raw(req, default_env, 1.5)
@@ -234,6 +263,17 @@ class WebSocketOriginTest < Minitest::Test
   def test_same_origin_and_non_browser_clients_are_accepted
     assert_match(/\AHTTP\/1.1 101/, handshake("http://127.0.0.1:#{port}"))
     assert_match(/\AHTTP\/1.1 101/, handshake(nil))
+  end
+
+  # The scheme was ignored: a page on http://host (which a network
+  # attacker can write) passed for the origin of the https app on host.
+  def test_the_other_scheme_on_the_same_host_is_refused
+    host = "127.0.0.1:#{port}"
+    assert_match(/\AHTTP\/1.1 403/, handshake("https://#{host}"))
+    tls = "X-Forwarded-Proto: https\r\n"
+    assert_match(/\AHTTP\/1.1 101/, handshake("https://#{host}", nil, tls))
+    assert_match(/\AHTTP\/1.1 403/, handshake("http://#{host}", nil, tls))
+    assert_match(/\AHTTP\/1.1 101/, handshake("https://#{host}", nil, "X-Forwarded-Proto: https, http\r\n"))
   end
 
   def test_listed_origins_are_accepted
@@ -271,6 +311,15 @@ class ParserDosTest < Minitest::Test
 
   def test_nul_null_in_a_query_is_not_nil
     refute_equal "a=", get("/echo_param?a=%00null").body
+  end
+
+  # The same marker in a path segment (/reset/:token) read as nil too, and
+  # a segment that did not decode to UTF-8 raised in the action (a 500).
+  def test_path_params_are_never_nil_and_must_be_utf8
+    assert_equal "t=7", get("/token/%00null").body # U+FFFD "null": text, not nil
+    assert_equal "t=3", get("/token/abc").body
+    r = get("/token/%FF%FE")
+    assert_equal "400", r.code
   end
 end
 
@@ -348,6 +397,15 @@ class SignedCookieTest < Minitest::Test
     assert_equal "v=1", get("/signed?name=theme", { "Cookie" => "theme=#{v}" }).body
     assert_equal "v=", get("/signed?name=user_id", { "Cookie" => "user_id=#{v}" }).body
   end
+
+  # Two cookies of one name (a sibling subdomain can add its own with
+  # Domain=.example.com): the first -- the browser's most specific -- wins.
+  # The last one used to, so a tossed session cookie won.
+  def test_the_first_of_two_cookies_with_one_name_wins
+    mine = Forge.session(SECRET, { "user_id" => "5" })
+    tossed = Forge.session(SECRET, { "user_id" => "666" })
+    assert_equal "user=5", get("/whoami", { "Cookie" => "_rusp_session=#{mine}; _rusp_session=#{tossed}" }).body
+  end
 end
 
 class SecureHeadersTest < Minitest::Test
@@ -398,6 +456,19 @@ class LogFilterTest < Minitest::Test
     refute_includes log, "tok-123456"
     refute_includes log, "cafe0123sig", "presigned URL signatures (S3, webhooks) are secrets too"
   end
+
+  # Spellings the filter missed: brackets percent-encoded (a GET form
+  # sends user%5Bpassword%5D) and camelCase keys. (A NUL byte that cut a
+  # filtered line short is the native fuzzer's `filter` target.)
+  def test_encoded_and_camel_case_secrets_never_reach_the_log
+    r = get("/boom?user%5Bpassword%5D=hunter3&accessToken=tok-camel&clientSecret=sec-camel")
+    assert_equal "500", r.code
+    sleep 0.2
+    log = Servers.log_of(port)
+    refute_includes log, "hunter3"
+    refute_includes log, "tok-camel"
+    refute_includes log, "sec-camel"
+  end
 end
 
 class SlowClientTest < Minitest::Test
@@ -428,6 +499,43 @@ class SlowClientTest < Minitest::Test
     assert closed, "the connection was still open after #{(Time.now - t0).round(1)}s"
     assert_operator Time.now - t0, :<, 5
   end
+
+  # The body had only the idle timeout: one byte every few seconds held a
+  # connection (and its worker's slot) forever. It must now keep up
+  # RUSP_BODY_MIN_RATE once RUSP_HEADER_TOTAL_MS has passed; a body that
+  # does arrives whole.
+  def test_a_body_that_trickles_is_cut_off
+    env = default_env.merge("RUSP_HEADER_TIMEOUT_MS" => "1500", "RUSP_HEADER_TOTAL_MS" => "2000", "RUSP_BODY_MIN_RATE" => "1000")
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.write("POST /echo_size HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\n")
+    t0 = Time.now
+    closed = false
+    30.times do
+      sleep 0.4
+      begin
+        s.write("a")
+      rescue SystemCallError, IOError
+        closed = true
+        break
+      end
+      if IO.select([s], nil, nil, 0)
+        closed = (s.read_nonblock(100, exception: false).nil? rescue true)
+        break if closed
+      end
+    end
+    s.close rescue nil
+    assert closed, "the connection was still open after #{(Time.now - t0).round(1)}s"
+    assert_operator Time.now - t0, :<, 6
+    body = "b" * 6000 # 3 s at 2000 bytes/s: past RUSP_HEADER_TOTAL_MS, above the rate
+    s = TCPSocket.new("127.0.0.1", port(env))
+    s.write("POST /echo_size HTTP/1.1\r\nHost: a\r\nConnection: close\r\nContent-Length: #{body.bytesize}\r\n\r\n")
+    body.bytes.each_slice(400) do |b|
+      s.write(b.pack("C*"))
+      sleep 0.2
+    end
+    assert_match(/size=6000/, s.read.to_s)
+    s.close
+  end
 end
 
 class CableLimitsTest < Minitest::Test
@@ -439,6 +547,27 @@ class CableLimitsTest < Minitest::Test
     n = data.bytesize
     head = [0x81].pack("C") + (n < 126 ? [0x80 | n].pack("C") : n < 65_536 ? [0x80 | 126, n].pack("Cn") : [0x80 | 127, n].pack("CQ>"))
     head + mask + data
+  end
+
+  # A close with a code no endpoint may send, one byte of code, or a
+  # reason that is not UTF-8 was echoed back; it is a protocol error
+  # (RFC 6455 7.4): 1002, and 1007 for the reason.
+  def test_an_invalid_close_frame_is_a_protocol_error
+    [["\x03\xe7", 1002], ["\x03\xed", 1002], ["\x07\xd0", 1002], ["\x03", 1002],
+     ["\x03\xe8\xff\xfe".b, 1007], ["\x03\xe8bye", 1000], ["\x0f\xa0", 4000]].each do |payload, want|
+      s, = cable(default_env)
+      mask = Random.bytes(4)
+      body = payload.b.bytes.each_with_index.map { |b, i| b ^ mask.getbyte(i % 4) }.pack("C*")
+      s.write([0x88, 0x80 | body.bytesize].pack("CC") + mask + body)
+      buf = +""
+      f = nil
+      while (f = next_frame(s, buf, 5))
+        break if f[0] == 8
+      end
+      s.close
+      assert f, "no close answered #{payload.unpack1("H*")}"
+      assert_equal want, f[1].unpack1("n"), "close #{payload.unpack1("H*")}"
+    end
   end
 
   # Endless distinct subscriptions on one socket grew memory without bound.

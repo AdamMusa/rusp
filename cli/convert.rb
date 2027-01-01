@@ -8,9 +8,9 @@
 #      (convert_skip_reason, convert_transform): the app's own code and
 #      data are kept, files only an interpreter-based stack reads are not;
 #   3. mechanical rewrites only, never application logic: the settings
-#      files keep the settings Rusp has (CONFIG_SETTINGS), migration
-#      version tags and framework require lines go, script commands name
-#      `rusp`;
+#      files keep the settings Rusp has (CONFIG_SETTINGS), framework
+#      require lines go, script commands name `rusp` (migrations keep their
+#      Migration[x.y] tag, which Rusp accepts);
 #   4. the Gemfile keeps gems Spinel compiles (the gems:check resolver and
 #      probe), drops the ones Rusp has built in and comments out the rest
 #      with a `# rusp:` note (convert_gemfile);
@@ -64,8 +64,7 @@ module RuspCLI
     "db/cable_migrate" => "Solid Cable's tables: Rusp creates its broadcast table itself",
     "lib/templates" => "templates for the interpreter's generators (rusp generate has its own)",
     "lib/generators" => "generators for the interpreter's command line",
-    "spec" => "RSpec specs: Rusp runs the Minitest-style tests in test/ (port them there)",
-    "config/credentials" => "per-environment credentials in the interpreter's format (AES-128): re-create them with `rusp credentials:edit`"
+    "spec" => "RSpec specs: Rusp runs the Minitest-style tests in test/ (port them there)"
   }
 
   # Files left out, with the reason.
@@ -112,7 +111,6 @@ module RuspCLI
     "config/brakeman.ignore" => "a scanner of the gem bundle",
     "config/ci.rb" => "a CI runner's configuration",
     "config/deploy.yml" => "Kamal's configuration: a Rusp app deploys as one binary (docs/deploy.md)",
-    "config/master.key" => "the key of the old credentials file, which Rusp does not read (see config/credentials.yml.enc)",
     "config/recurring.yml" => "Solid Queue's recurring jobs: Rusp's are config/schedule.rb (docs/jobs.md)",
     "db/cache_schema.rb" => "Solid Cache's schema: Rusp creates its cache table itself",
     "db/queue_schema.rb" => "Solid Queue's schema: Rusp creates its job tables itself",
@@ -125,7 +123,6 @@ module RuspCLI
   # Initializers that configure parts Rusp does not have, by name.
   CONVERT_SKIP_INITIALIZERS = {
     "assets.rb" => "asset versions and paths: Rusp fingerprints each file by its content",
-    "filter_parameter_logging.rb" => "no parameter filter setting",
     "inflections.rb" => "no inflection rules setting",
     "permissions_policy.rb" => "no Permissions-Policy setting",
     "cors.rb" => "CORS is Rusp.cors (docs/app-services.md)",
@@ -234,6 +231,7 @@ module RuspCLI
     "db:setup" => "db:reset", "db:create" => "db:migrate", "db:schema:load" => "db:migrate",
     "routes" => "routes", "runner" => "runner", "r" => "runner", "generate" => "generate", "g" => "generate",
     "destroy" => "destroy", "d" => "destroy", "credentials:edit" => "credentials:edit", "credentials:show" => "credentials:show",
+    "credentials:diff" => "credentials:diff", "credentials:fetch" => "credentials:fetch",
     "assets:precompile" => "build", "about" => "doctor"
   }
 
@@ -248,6 +246,15 @@ module RuspCLI
     src = File.expand_path(pos[0].to_s)
     dest = File.expand_path(pos[1].to_s)
     die("#{pos[0]}: no such directory") unless Dir.exist?(src)
+    # DEST that is an existing directory with files in it (and no --force)
+    # is where the new app goes, as with cp and mv: DEST/<the app's name>,
+    # or DEST/<name>-rusp when that is the app itself.
+    if Dir.exist?(dest) && !Dir.children(dest).empty? && !force
+      inside = File.join(dest, File.basename(src))
+      inside = File.join(dest, "#{File.basename(src)}-rusp") if inside == src
+      pos = [pos[0], File.join(pos[1].to_s, File.basename(inside))]
+      dest = inside
+    end
     unless File.exist?(File.join(src, "config/routes.rb")) && (File.exist?(File.join(src, "config/application.rb")) || File.exist?(File.join(src, "Gemfile")))
       die("#{pos[0]}: not an app in the conventional layout (no config/routes.rb and config/application.rb)")
     end
@@ -267,6 +274,7 @@ module RuspCLI
     walked = [""].first(0)
     convert_walk(src, "", walked)
     walked.each { |rel| convert_file(rel) }
+    convert_keep_authentication(dest)
     convert_adapter_gems(dest)
     convert_prune_keeps(dest, "")
     convert_scan(dest, gem_constants)
@@ -280,11 +288,27 @@ module RuspCLI
     convert_summary(pos[1].to_s)
   end
 
+  # rusp new gave the app authentication (its concern, and the admin's login
+  # over it); the app's own ApplicationController, copied over rusp new's,
+  # includes it too, unless the app signs users in its own way.
+  #: (String) -> void
+  def self.convert_keep_authentication(dest)
+    ctrl = File.join(dest, "app/controllers/application_controller.rb")
+    return unless File.exist?(ctrl) && File.exist?(File.join(dest, "app/controllers/concerns/authentication.rb"))
+    src = File.read(ctrl)
+    return if src.include?("include Authentication") || src.match?(/\bdef current_user\b|\bauthenticate_user!|\bdevise\b/i)
+    out = src.sub(/(class ApplicationController < [\w:]+\n)/) { |m| m + "  include Authentication\n" }
+    return if out == src
+    File.write(ctrl, out)
+    status("update", "app/controllers/application_controller.rb (include Authentication: the admin's login signs in through it)")
+  end
+
   # DEST as `rusp new` writes it. A DEST that already has files (--force)
   # gets the new app's files written over its own.
   #: (String) -> void
   def self.convert_fresh_app(dest)
     name = File.basename(dest)
+    $rusp_new_summary_quiet = true # (convert_summary says what to run next)
     if Dir.exist?(dest) && !Dir.children(dest).empty?
       tmp = File.join(File.dirname(dest), ".rusp-convert-#{Time.now.to_i}")
       mkdir_p(tmp)
@@ -417,9 +441,20 @@ module RuspCLI
     when "bin/setup", "bin/dev"
       return "rusp:a stock script of the old stack; Rusp's runs bin/rusp" if File.exist?(dest) && convert_stock_script?(rel)
     when "config/credentials.yml.enc"
-      convert_human(rel, "credentials in the interpreter's format (AES-128, Marshal)", "Rusp cannot read them: copy the values (`bin/rails credentials:show` in the old app) into `rusp credentials:edit`")
-      return File.exist?(dest) ? "rusp:not readable by Rusp (another key length and format); Rusp's new credentials file is kept" : "not readable by Rusp (another key length and format)"
+      # read as it is; the key that goes with it replaces the one `rusp new` made
+      unless File.exist?(File.join($cv_src, "config/master.key"))
+        own = File.join($cv_dest, "config/master.key")
+        File.delete(own) if File.exist?(own)
+        convert_human(rel, "credentials whose key is not in config/master.key", "put the key in config/master.key, or in RAILS_MASTER_KEY (or RUSP_MASTER_KEY) where the app runs")
+      end
+      return ""
     end
+    if rel == "config/master.key" && !File.exist?(File.join($cv_src, "config/credentials.yml.enc"))
+      # the key of no main file: the one `rusp new` encrypted goes with the key it replaces
+      own = File.join($cv_dest, "config/credentials.yml.enc")
+      File.delete(own) if File.exist?(own)
+    end
+    return "" if convert_credentials_file?(rel)
     if rel.start_with?("config/") && !rel.start_with?("config/locales/") && !rel.start_with?("config/environments/") &&
        !rel.start_with?("config/initializers/") && !CONVERT_CONFIG_FILES.include?(rel)
       return rel.match?(/\Aconfig\/deploy\.[\w-]+\.yml\z/) ? "Kamal's configuration: a Rusp app deploys as one binary (docs/deploy.md)" :
@@ -439,6 +474,12 @@ module RuspCLI
       return "not part of the app's code: Rusp does not read it"
     end
     ""
+  end
+
+  # The encrypted credentials and their keys: Rusp reads them as they are.
+  #: (String) -> bool
+  def self.convert_credentials_file?(rel)
+    rel == "config/master.key" || rel.match?(%r{\Aconfig/credentials/[\w.-]+\.(yml\.enc|key)\z})
   end
 
   CONVERT_CONFIG_FILES = %w[config/application.rb config/routes.rb config/database.yml config/storage.yml config/cable.yml
@@ -528,6 +569,7 @@ module RuspCLI
     unless convert_text_path?(rel)
       convert_copy_bytes(from, to)
       $cv_copied << rel
+      convert_key_file(rel, to) if rel.end_with?(".key") && convert_credentials_file?(rel)
       return
     end
     src = File.read(from)
@@ -547,6 +589,18 @@ module RuspCLI
     else
       $cv_rewritten << [rel, $cv_notes.uniq.join("; ")]
     end
+  end
+
+  # A credentials key: readable by its owner only, and never committed.
+  #: (String, String) -> void
+  def self.convert_key_file(rel, to)
+    File.chmod(0o600, to)
+    gi = File.join($cv_dest, ".gitignore")
+    return unless File.exist?(gi)
+    text = File.read(gi)
+    pattern = "/#{File.dirname(rel)}/*.key"
+    return if text.include?("/" + rel) || text.include?(pattern)
+    File.write(gi, text + (text.end_with?("\n") ? "" : "\n") + pattern + "\n")
   end
 
   # Files a transform may change (the rest are copied byte for byte).
@@ -569,13 +623,6 @@ module RuspCLI
     out = src
     if rel == "config/routes.rb"
       out = convert_routes(out, rel)
-    end
-    if rel.start_with?("db/migrate/") || rel == "db/schema.rb"
-      o2 = out.gsub(/ActiveRecord::(Migration|Schema)\[[\d.]+\]/) { "ActiveRecord::" + $1.to_s }
-      if o2 != out
-        $cv_notes << (rel == "db/schema.rb" ? "ActiveRecord::Schema[x.y] -> ActiveRecord::Schema" : "ActiveRecord::Migration[x.y] -> ActiveRecord::Migration")
-      end
-      out = o2
     end
     out = convert_requires(out, rel) if rel.end_with?(".rb") || rel.end_with?(".rake") || rel.start_with?("bin/") || rel.start_with?("script/")
     if rel.start_with?("bin/") || rel.start_with?("script/")
@@ -1257,7 +1304,7 @@ module RuspCLI
       end
       out << line
     end
-    gem_out = convert_drop_empty_groups(out.join)
+    gem_out = convert_dev_group(convert_drop_empty_groups(out.join))
     File.write(File.join(dest, "Gemfile"), gem_out)
     $cv_rewritten << ["Gemfile", "#{$cv_gem_kept.size} kept, #{$cv_gem_compat.size} as Rusp-compatible gems, #{$cv_gem_removed.size} removed (built in), #{$cv_gem_commented.size} commented out"]
     res
@@ -1322,6 +1369,23 @@ module RuspCLI
     end
     r = $cv_rewritten.find { |x| x[0] == "Gemfile" }
     r[1] = r[1].to_s + ", #{done.size} adapter gem line#{done.size == 1 ? "" : "s"} (#{$cv_gem_replaced.map { |x| x[1].to_s.split(":").first }.join(", ")})" unless r.nil?
+  end
+
+  # The development gems `rusp new` writes (rusp lint, rusp console, rusp
+  # lsp): added to the Gemfile's `group :development do` when one is left,
+  # else as that group at the end. Gems the Gemfile already names stay as
+  # they are.
+  #: (String) -> String
+  def self.convert_dev_group(s)
+    want = NEW_APP_DEV_GROUP[/group :development do\n(.*?)^end\n/m, 1].to_s.scan(/gem "([\w-]+)"/).map { |m| m[0].to_s }
+    have = s.scan(/^\s*gem\s*\(?\s*["']([\w.-]+)["']/).map { |m| m[0].to_s }
+    add = want.reject { |g| have.include?(g) }
+    return s if add.empty?
+    lines = add.map { |g| "  gem \"#{g}\"\n" }.join
+    m = s.match(/^group\s*\(?\s*:development\s*\)?\s+do[ \t]*\n/)
+    return s[0, m.end(0)].to_s + lines + s[m.end(0)..].to_s unless m.nil?
+    s + (s.end_with?("\n\n") ? "" : "\n") + "# Tools for development, never in the release binary: rusp lint, reload on\n" \
+      "# save in rusp server, rusp console, rusp lsp (editors).\ngroup :development do\n" + lines + "end\n"
   end
 
   # Group blocks left with no gem line.
@@ -1452,7 +1516,7 @@ module RuspCLI
   def self.convert_check(dest)
     status("check", "rusp build (the compile step reports what Rusp cannot compile yet)")
     Dir.chdir(dest)
-    out = capture([RUSP_CLI, "build"])
+    out = with_spinner("Building the converted app (rusp build: Spinel compiles the whole program)") { capture(self_command + ["build"]) }
     File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))
     $cv_built = out.include?("       built  ") ? "yes" : "no"
     if $cv_built == "yes"
@@ -1688,6 +1752,6 @@ module RuspCLI
       say "    ... #{total - 12} more" if total > 12
     end
     say "Report: #{File.join(dest_arg, "CONVERSION.md")}"
-    say "Next:\n  cd #{dest_arg}\n  bin/rusp db:migrate\n  bin/rusp server"
+    next_steps("Next steps", ["cd #{dest_arg}", "bin/rusp db:migrate", "bin/rusp server"])
   end
 end

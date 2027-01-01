@@ -60,6 +60,8 @@ module Rusp
     # `get "/old", to: redirect("/new/%{id}", status: 301)`
     attr_accessor :redirect_to #: String
     attr_accessor :redirect_status #: Integer
+    # `live "/search", SearchLive`: the live class the page mounts.
+    attr_accessor :live_class #: String
 
     #: (String, String, String, String, String) -> void
     def initialize(verb, pattern, controller_path, action, name)
@@ -111,6 +113,7 @@ module Rusp
       @req_constraints.pop
       @redirect_to = ""
       @redirect_status = 301
+      @live_class = ""
     end
 
     def to_s
@@ -216,18 +219,18 @@ module Rusp
       /* Tries by handle (index + 1). Built at boot, before the event loops
          start, and only read after that. */
       static rt_trie **rt_tries;
-      static long rt_ntries;
+      static intptr_t rt_ntries;
 
       /* The last match's dynamic segments, left to right: offset bits 0-23,
          length 24-47, bit 48 a *glob (the rest of the path). Per thread. */
       static _Thread_local int64_t rt_seg[RT_MAX_SEGS];
-      static _Thread_local long rt_nseg;
+      static _Thread_local intptr_t rt_nseg;
 
-      static rt_trie *rt_get(long h) {
+      static rt_trie *rt_get(intptr_t h) {
         return h >= 1 && h <= rt_ntries ? rt_tries[h - 1] : NULL;
       }
 
-      long rusp_rt_new(void) {
+      intptr_t rusp_rt_new(void) {
         rt_trie *t = (rt_trie *)calloc(1, sizeof *t);
         if (!t) return 0;
         rt_trie **p = (rt_trie **)realloc(rt_tries, (size_t)(rt_ntries + 1) * sizeof *p);
@@ -237,7 +240,7 @@ module Rusp
         return rt_ntries;
       }
 
-      long rusp_rt_free(long h) {
+      intptr_t rusp_rt_free(intptr_t h) {
         rt_trie *t = rt_get(h);
         if (!t) return 0;
         free(t->nodes); free(t->kids); free(t->names); free(t);
@@ -250,7 +253,7 @@ module Rusp
          has segment constraints (leaf_ruby), and the same for its *glob.
          Verb bits: GET 1, POST 2, PUT 4, PATCH 8, DELETE 16, HEAD 32,
          OPTIONS 64. Answers 0, or -1. */
-      long rusp_rt_node(long h, long id, long param, long leaf, long leaf_ruby, long glob, long glob_ruby) {
+      intptr_t rusp_rt_node(intptr_t h, intptr_t id, intptr_t param, intptr_t leaf, intptr_t leaf_ruby, intptr_t glob, intptr_t glob_ruby) {
         rt_trie *t = rt_get(h);
         if (!t || id != t->nn || id >= 0x7FFFFFFF) return -1;
         if (t->nn == t->ncap) {
@@ -267,7 +270,7 @@ module Rusp
       }
 
       /* A static child of the last node added, in Router's order. */
-      long rusp_rt_child(long h, const char *name, long nlen, long child) {
+      intptr_t rusp_rt_child(intptr_t h, const char *name, intptr_t nlen, intptr_t child) {
         rt_trie *t = rt_get(h);
         if (!t || t->nn == 0 || nlen < 0 || nlen > 0xFFFFFF) return -1;
         if (t->nk == t->kcap) {
@@ -291,11 +294,11 @@ module Rusp
         return 0;
       }
 
-      typedef struct { rt_trie *t; const char *p; long len, verb; int glob; long segs[RT_MAX_SEGS]; long nseg; } rt_m;
+      typedef struct { rt_trie *t; const char *p; intptr_t len, verb; int glob; intptr_t segs[RT_MAX_SEGS]; intptr_t nseg; } rt_m;
 
       /* The verb's route at a node with verbs `have`: the verb's own, or
          GET's for HEAD. 0 none. */
-      static long rt_pick(long verb, long have) {
+      static intptr_t rt_pick(intptr_t verb, intptr_t have) {
         if (have & verb) return verb;
         if (verb == 32 && (have & 1)) return 1;
         return 0;
@@ -303,30 +306,30 @@ module Rusp
 
       /* Router#walk: the node path[pos, len) reaches below n, -1 none,
          RT_FALLBACK when Ruby must decide. */
-      static long rt_walk(rt_m *m, long n, long pos, int depth) {
+      static intptr_t rt_walk(rt_m *m, intptr_t n, intptr_t pos, int depth) {
         if (depth > RT_MAX_DEPTH) return RT_FALLBACK;
         const rt_node *nd = &m->t->nodes[n];
         if (pos >= m->len) {
-          long v = rt_pick(m->verb, nd->leaf);
+          intptr_t v = rt_pick(m->verb, nd->leaf);
           if (!v) return -1;
           return (nd->leaf_ruby & v) ? RT_FALLBACK : n;
         }
         const char *s = m->p + pos;
         const char *sl = memchr(s, '/', (size_t)(m->len - pos));
-        long e = sl ? (long)(sl - m->p) : m->len;
-        long seglen = e - pos;
+        intptr_t e = sl ? (intptr_t)(sl - m->p) : m->len;
+        intptr_t seglen = e - pos;
         for (int32_t i = 0; i < nd->ccount; i++) {
           const rt_kid *k = &m->t->kids[nd->cstart + i];
           if (k->len == seglen && memcmp(m->t->names + k->off, s, (size_t)seglen) == 0) {
             if (k->child < 0 || k->child >= m->t->nn) return RT_FALLBACK;
-            long r = rt_walk(m, k->child, e + 1, depth + 1);
+            intptr_t r = rt_walk(m, k->child, e + 1, depth + 1);
             if (r != -1) return r;
             break; /* (names are unique in a node) */
           }
         }
         if (nd->param >= 0 && seglen > 0) {
           if (nd->param >= m->t->nn) return RT_FALLBACK;
-          long r = rt_walk(m, nd->param, e + 1, depth + 1);
+          intptr_t r = rt_walk(m, nd->param, e + 1, depth + 1);
           if (r == RT_FALLBACK) return r;
           if (r >= 0) {
             if (m->nseg >= RT_MAX_SEGS) return RT_FALLBACK;
@@ -334,11 +337,11 @@ module Rusp
             return r;
           }
         }
-        long v = rt_pick(m->verb, nd->glob);
+        intptr_t v = rt_pick(m->verb, nd->glob);
         if (v) {
           if (nd->glob_ruby & v) return RT_FALLBACK;
           if (m->nseg >= RT_MAX_SEGS) return RT_FALLBACK;
-          m->segs[m->nseg++] = pos | ((m->len - pos) << 24) | ((long)1 << 48);
+          m->segs[m->nseg++] = pos | ((m->len - pos) << 24) | ((intptr_t)1 << 48);
           m->glob = 1;
           return n;
         }
@@ -349,22 +352,22 @@ module Rusp
          *glob took the rest of the path), -1 no route, RT_FALLBACK ask
          Router#walk. Matching starts at offset 1 (after the leading "/"),
          as Router#dynamic_route does. */
-      long rusp_rt_match(long h, const char *path, long len, long verb) {
+      intptr_t rusp_rt_match(intptr_t h, const char *path, intptr_t len, intptr_t verb) {
         rt_nseg = 0;
         rt_trie *t = rt_get(h);
         if (!t || t->nn == 0 || verb <= 0 || len < 0 || len > 0xFFFFFF) return RT_FALLBACK;
         rt_m m;
         m.t = t; m.p = path; m.len = len; m.verb = verb; m.glob = 0; m.nseg = 0;
-        long r = rt_walk(&m, 0, 1, 0);
+        intptr_t r = rt_walk(&m, 0, 1, 0);
         if (r < 0) return r;
         /* captured while unwinding (right to left): stored left to right */
-        for (long i = 0; i < m.nseg; i++) rt_seg[i] = m.segs[m.nseg - 1 - i];
+        for (intptr_t i = 0; i < m.nseg; i++) rt_seg[i] = m.segs[m.nseg - 1 - i];
         rt_nseg = m.nseg;
         return r * 2 + m.glob;
       }
 
-      long rusp_rt_nseg(void) { return rt_nseg; }
-      long rusp_rt_seg(long i) { return i >= 0 && i < rt_nseg ? (long)rt_seg[i] : -1; }
+      intptr_t rusp_rt_nseg(void) { return rt_nseg; }
+      intptr_t rusp_rt_seg(intptr_t i) { return i >= 0 && i < rt_nseg ? (intptr_t)rt_seg[i] : -1; }
     C
 
     ffi_func :rusp_rt_new, [], :long
@@ -452,6 +455,7 @@ module Rusp
       @spa_files = [""]
       @spa_files.pop
       @static_get = Router.index_table
+      @health_idx = -1 # the implicit GET /up's place in @routes (-1: none)
       @root = RouteNode.new
       @path_scope = []
       @module_scope = []
@@ -482,10 +486,15 @@ module Rusp
 
     # GET /up -> 200 "OK" unless the app routes that path itself or turned
     # it off (Rusp.health_check, in rusp/logging).
+    #
+    # Each draw ends here, and Rusp's own libraries draw their routes
+    # before the app's: an app route to the same path drawn later takes
+    # the implicit route's place (see add), so the path is listed once.
     def add_health_route
       hp = HEALTH[0].to_s
       return if hp.empty? || @static_get.key?(hp)
       add("GET", hp, "rusp/health#show", nil)
+      @health_idx = @routes.size - 1
     end
 
     # Inside Rusp.routes: health_check "/healthz" (or false).
@@ -505,6 +514,11 @@ module Rusp
 
     def cable_any?
       !@cable_paths.empty?
+    end
+
+    #: () -> Array[String]
+    def cable_paths
+      @cable_paths.keys
     end
 
     # Unknown GET paths serve the single-page app's entry file (client-side
@@ -552,6 +566,18 @@ module Rusp
     def put(path = nil, to: nil, as: nil, constraints: nil, **pair);    map_pair("PUT", path, to, as, constraints, pair); end
     def patch(path = nil, to: nil, as: nil, constraints: nil, **pair);  map_pair("PATCH", path, to, as, constraints, pair); end
     def delete(path = nil, to: nil, as: nil, constraints: nil, **pair); map_pair("DELETE", path, to, as, constraints, pair); end
+
+    # `live "/search", SearchLive`: a page holding the live view (the
+    # application layout around it); links between live routes
+    # (live_redirect, push_navigate) mount the next view over the same
+    # WebSocket instead of loading a page. The path's parameters and the
+    # query reach mount and handle_params.
+    def live(path, klass, as: nil)
+      name = klass.is_a?(String) ? klass : klass.name.to_s
+      route = add("GET", scoped_path(normalize(path.to_s)), "rusp/live_page#show", as.nil? ? "" : as.to_s)
+      route.live_class = name
+      route
+    end
 
     # `match "/x", to: "a#b", via: [:get, :post]` (via: :all for every verb;
     # also `match "/x" => "a#b", via: ...`)
@@ -985,7 +1011,14 @@ module Rusp
       raise ArgumentError, "bad route target #{target.inspect}, expected \"controller#action\"" if hash.nil?
       route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
       apply_constraints(route, cons)
-      @routes << route
+      hi = @health_idx
+      if hi >= 0 && verb == "GET" && !route.req_constrained && pattern == @routes[hi].pattern
+        @routes[hi] = route # (the app's own route to the health check's path: in the implicit one's place)
+        @health_idx = -1
+      else
+        hi = -1
+        @routes << route
+      end
       if @c_trie > 0 # (a route added after the first match: the copy is rebuilt)
         RouteNative.rusp_rt_free(@c_trie)
         @c_trie = 0
@@ -1036,7 +1069,7 @@ module Rusp
             node = pc
           elsif s.start_with?("*")
             node.glob_name = "*"
-            node.glob_routes[verb] = route
+            node.glob_routes[verb] = route unless node.glob_routes.key?(verb) # (the first declared wins)
             return route
           else
             node = node.child!(s)
@@ -1047,19 +1080,24 @@ module Rusp
         if prev && (prev.constrained || prev.req_constrained || route.req_constrained)
           prev = prev.alt while prev.alt # first declared wins; this one is tried when the others' constraints fail
           prev.alt = route
-        else
+        elsif prev.nil?
           node.routes[verb] = route
-        end
+        end # (the same verb and pattern again: the first declared wins)
       else
-        idx = @routes.size - 1
+        idx = hi >= 0 ? hi : @routes.size - 1
         pi = @static[verb + " " + pattern]
-        if pi && (route.req_constrained || @routes[pi].req_constrained)
+        if pi && pi != idx && (route.req_constrained || @routes[pi].req_constrained)
           # the same path under another request constraint: an alternative
           prev = @routes[pi]
           prev = prev.alt while prev.alt
           prev.alt = route
           return route
         end
+        # The same verb and path drawn again (an app's own `get "/dashboard"`
+        # and a tool mounted there after it, `mount Rusp::Dashboard =>
+        # "/dashboard"`): the first declared wins, so the order
+        # of config/routes.rb decides.
+        return route if pi
         @static[verb + " " + pattern] = idx
         @static_get[pattern] = idx if verb == "GET"
         @static["HEAD " + pattern] = idx if verb == "GET" && !@static.key?("HEAD " + pattern)
@@ -1092,7 +1130,7 @@ module Rusp
         if r
           seg = path.byteslice(pos, seglen).to_s
           # (A segment with nothing escaped is used as it is: unescape copies.)
-          vals << (seg.include?("%") || seg.include?("+") ? Params.unescape(seg) : seg.force_encoding(Encoding::UTF_8))
+          vals << (seg.include?("%") || seg.include?("+") ? Router.segment_value(seg) : seg.force_encoding(Encoding::UTF_8))
           return r
         end
       end
@@ -1105,6 +1143,18 @@ module Rusp
         end
       end
       nil
+    end
+
+    # A percent-encoded path segment as a param value. As for query
+    # strings (Params.parse_query): bytes that do not decode to UTF-8 are
+    # a 400, not a String that raises in the action (a 500), and NUL+"null"
+    # stays text -- `find_by(token: params[:token])` on /reset/%00null read
+    # params[:token] as nil and matched the rows whose token IS NULL.
+    #: (String) -> String
+    def self.segment_value(seg)
+      v = Params.unescape(seg)
+      raise BadRequest, "invalid UTF-8 in the path" unless v.valid_encoding?
+      v == Params::NULL ? Params::NULL_TEXT : v
     end
 
     def normalize(path)
