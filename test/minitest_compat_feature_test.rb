@@ -6,7 +6,9 @@
 # with Symbols, assert_enqueued_jobs, assert_raises), the generated
 # controller test of an existing app's scaffold (URL helpers, posts(:one))
 # and integration tests with assert_select, `as: :json` and `xhr: true`
-# requests read by request.headers["Accept"], ActiveModel::Type::Boolean.
+# requests read by request.headers["Accept"], ActiveModel::Type::Boolean,
+# a model with turbo-rails' broadcasts_to, a controller concern
+# (ActiveSupport::Concern) under the db tasks.
 # Also: path:line, -n, --seed
 # (the same order for the same seed), and gem "minitest" in the Gemfile's
 # test group, provided by Rusp. One compile of the test binary.
@@ -126,6 +128,13 @@ if File.executable?(RUSP)
         assert_raises(ActiveRecord::RecordNotFound) { Post.find(0) }
       end
 
+      test "a model with broadcasts_to saves, updates and destroys" do
+        post = Post.create!(title: "T", body: "B")
+        post.update!(title: "U")
+        post.destroy
+        assert_equal 0, Post.where(title: "U").count
+      end
+
       test "boolean casts as ActiveModel's" do
         b = ActiveModel::Type::Boolean.new
         assert_equal false, b.cast("0")
@@ -138,6 +147,28 @@ if File.executable?(RUSP)
       end
     end
   RUBY
+  # turbo-rails' broadcasts_to on the model, a partial for it, and a
+  # controller concern written as Rails writes one
+  post_rb = File.read(File.join(APP, "app/models/post.rb"))
+  File.write(File.join(APP, "app/models/post.rb"), post_rb.sub(/^(class Post\b.*\n)/) { "#{$1}  broadcasts_to ->(post) { \"posts\" }, inserts_by: :prepend\n" })
+  write("app/views/posts/_post.html.erb", "<div id=\"<%= dom_id post %>\"><%= post.title %></div>\n")
+  write("app/controllers/concerns/trackable.rb", <<~RUBY)
+    module Trackable
+      extend ActiveSupport::Concern
+
+      included do
+        before_action :track
+      end
+
+      private
+
+      def track
+        @tracked = true
+      end
+    end
+  RUBY
+  ctrl = File.read(File.join(APP, "app/controllers/posts_controller.rb"))
+  File.write(File.join(APP, "app/controllers/posts_controller.rb"), ctrl.sub(/^(class PostsController\b.*\n)/) { "#{$1}  include Trackable\n" })
   write("app/controllers/echo_controller.rb", <<~RUBY)
     class EchoController < ApplicationController
       def show
@@ -253,8 +284,14 @@ class MinitestCompatTest < Minitest::Test
     out, st = rusp("test")
     assert st.success?, out
     assert_match(/Run options: --seed \d+/, out)
-    assert_match "16 runs, ", out # (its own: it replaces test/, the authentication tests rusp new writes included)
+    assert_match "17 runs, ", out # (its own: it replaces test/, the authentication tests rusp new writes included)
     assert_match " 0 failures, 0 errors, 0 skips", out
+  end
+
+  # the db tasks load the controllers' concerns: ActiveSupport::Concern is there
+  def test_a2_db_tasks_with_a_concern
+    out, st = rusp("db:migrate")
+    assert st.success?, out
   end
 
   def test_b_line_name_and_seed

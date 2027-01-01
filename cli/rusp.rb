@@ -4683,6 +4683,9 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/compat").dump}\n" if compat_names_used?(".") # docs/migrating.md
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) unless db # Gemfile: check, -I roots, requires (cli/gems.rb)
+    # (the db tasks resolve no gems, but load the controllers' concerns: an
+    # `extend ActiveSupport::Concern` there needs the provided ActiveSupport)
+    m << "require_relative #{File.join(lib, "rusp/provided/active_support").dump}\n" if db && gems_app_provided?(root)
     # while_preventing_writes in the app or its gems: the write path's check compiled in
     $rusp_cli_prevent_writes = (Dir.glob("{app,lib,config}/**/*.rb") + dispatch_gem_files).any? { |f| File.read(f).include?("while_preventing_writes") }
     m << "$LOAD_PATH.unshift(#{File.join(root, "lib").dump})\n" if !compile && app_lib_root?

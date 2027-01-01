@@ -90,19 +90,23 @@ module RuspCLI
     target = target.start_with?(":") ? target[1..].to_s.dump : target
     m_stream = "rusp_broadcasts_stream_#{n}"
     tgt = target.empty? ? "" : ", target: #{target}"
+    # One line that starts with `after_commit :name` (the model rewrite and
+    # the callbacks' dispatch read a callback at the start of a line), then
+    # the methods it names: which broadcast by what the commit did.
+    cb = "rusp_broadcasts_#{n}"
+    head = "#{ind}after_commit :#{cb}; def #{m_stream}; #{stream}; end; def #{cb}; "
     case kind
     when "broadcasts_to"
-      "#{ind}def #{m_stream}; #{stream}; end; after_create_commit { broadcast_#{action}_to(#{m_stream}#{tgt}) }; " \
-        "after_update_commit { broadcast_replace_to(#{m_stream}) }; after_destroy_commit { broadcast_remove_to(#{m_stream}) }"
+      "#{head}if destroyed? then broadcast_remove_to(#{m_stream}) elsif previously_new_record? then broadcast_#{action}_to(#{m_stream}#{tgt}) " \
+        "else broadcast_replace_to(#{m_stream}) end; end"
     when "broadcasts"
       stream = "self.class.table_name.to_s" if stream.empty?
-      "#{ind}def #{m_stream}; #{stream}; end; after_create_commit { broadcast_#{action}_to(#{m_stream}#{tgt}) }; " \
-        "after_update_commit { broadcast_replace_to(self) }; after_destroy_commit { broadcast_remove_to(self) }"
+      "#{ind}after_commit :#{cb}; def #{m_stream}; #{stream}; end; def #{cb}; if destroyed? then broadcast_remove_to(self) " \
+        "elsif previously_new_record? then broadcast_#{action}_to(#{m_stream}#{tgt}) else broadcast_replace_to(self) end; end"
     when "broadcasts_refreshes_to"
-      "#{ind}def #{m_stream}; #{stream}; end; after_commit { broadcast_refresh_to(#{m_stream}) }"
+      "#{head}broadcast_refresh_to(#{m_stream}); end"
     else
-      "#{ind}after_create_commit { broadcast_refresh_to(self.class.table_name.to_s) }; after_update_commit { broadcast_refresh_to(self) }; " \
-        "after_destroy_commit { broadcast_refresh_to(self) }"
+      "#{ind}after_commit :#{cb}; def #{cb}; previously_new_record? && !destroyed? ? broadcast_refresh_to(self.class.table_name.to_s) : broadcast_refresh_to(self); end"
     end
   end
 
