@@ -26,6 +26,7 @@ module Railapi
 
     def railapi_remember(v)
       session[:railapi] = { "v" => v } if v
+      session[:railapi_seen] ||= 1
       cookies["RAILAPI"] = v.to_s
       request.format.html? && session[:railapi].present?
     end

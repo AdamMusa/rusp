@@ -345,6 +345,9 @@ module RuspCLI
         # (a gem's session values: Rails keeps any JSON value there, Rusp's
         # session Strings, so a gem's reads and writes go through JSON)
         if blocks.include?("session[")
+          blocks = blocks.gsub(/^(\s*)((?:[\w.]+\.)?session)\[([^\]\n]+)\]\s*\|\|=\s*(.+?)(\s+(?:if|unless)\s.*)?$/) do
+            "#{$1}#{$2}.rusp_set_value(#{$3}, #{$2}.rusp_value(#{$3}) || (#{$4}))#{$5}"
+          end
           blocks = blocks.gsub(/^(\s*)((?:[\w.]+\.)?session)\[([^\]\n]+)\]\s*=(?!=)\s*(.+?)(\s+(?:if|unless)\s.*)?$/) { "#{$1}#{$2}.rusp_set_value(#{$3}, #{$4})#{$5}" }
           blocks = blocks.gsub(/\bsession\[([^\]\n]+)\]/) { "session.rusp_value(#{$1})" }
         end
@@ -358,7 +361,7 @@ module RuspCLI
         blocks = blocks.gsub(/^(\s*)helper(\s+|\s*\(\s*)((?:::)?[A-Z][\w:]*)\s*\)?[ \t]*$/) { "#{$1}include #{$3}" } if blocks.match?(/^\s*helper\b/)
         # (a request's header by name, case aside: Rusp::Request#[] and
         # ActionDispatch::Request#[] read it; its headers Hash has lower-case names)
-        blocks = blocks.gsub(/(\brequest|@request)\.headers\[/) { "#{$1}[" } if blocks.include?("request.headers[")
+        blocks = blocks.gsub(/(\brequest|@request)\.headers\[([^\]\n]+)\](?!\s*=[^=])/) { "#{$1}[#{$2}]" } if blocks.include?("request.headers[")
         # (a compiled program has no source locations)
         blocks = blocks.gsub(/\.instance_method\(([^()]*)\)\.source_location\b/, " && nil") if blocks.include?(".source_location")
         blocks = lower_identity_hashes(blocks) if blocks.include?(".compare_by_identity")

@@ -366,6 +366,7 @@ class GemsTest < Minitest::Test
     refute_match ".try(", ctrl
     assert_match "x.to_json.then { |rusp_s| Rusp.raw(rusp_s) }", ctrl
     assert_match 'session.rusp_set_value(:railapi, { "v" => v }) if v', ctrl
+    assert_match "session.rusp_set_value(:railapi_seen, session.rusp_value(:railapi_seen) || (1))", ctrl
     assert_match 'cookies.set("RAILAPI", v.to_s, httponly: false)', ctrl
     assert_match "(request.format == :html) && session.rusp_value(:railapi).present?", ctrl
     # (a callback block inside a method closes over its arguments: left for the provided API, a Proc)
