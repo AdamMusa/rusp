@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.0.alpha6 (unreleased)
+
+### Database latency
+
+- **A SQLite write that meets another worker's lock waits for it first.** A parked write's first attempt did not wait at all: every write that met another worker's lock, held for tens of microseconds, unwound its request and ran it again a millisecond or more later, behind writers that had not waited. The first attempt now waits up to 100 ms in SQLite's busy handler, which takes the lock as it frees; only a lock held longer (another program's transaction) sets the request aside as before. `RUSP_PARK_WRITE_WAIT_MS` changes the wait (`0`: the old behaviour).
+- **A save holding its saved parents is one statement.** A model whose saves write one row already ran each INSERT or UPDATE as its own transaction, but not when the record held a `belongs_to` parent (loaded by the presence validation or assigned), as every create and update of an article with its author does: those ran in BEGIN IMMEDIATE ... COMMIT, with the write lock held across the read-back and the Ruby between. Now only a new parent, which is saved with it, takes a transaction. `Rusp::DB.transaction_count` counts the transactions a process has begun.
+- **A large answer of a parked request keeps the answers pipelined behind it in order.** A body of 8 KB or more written apart from its head was dropped when the next pipelined request on that connection began.
+- **Busy connections are spread across workers.** Under pipelined load a connection always has a request parked on the database or waiting behind one, so the elastic balancer never found it idle, and connections accepted by one worker stayed on it while the others idled. A connection over its worker's share is now handed on between two of its requests, with the bytes it has pipelined, to the active worker holding the fewest.
+
 ## 0.1.0.alpha5 (2026-12-29)
 
 Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server prebuilt, fixes `rusp console` and the commands around it, pushes live reload instead of polling, and turns the built-in tools into live views. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
