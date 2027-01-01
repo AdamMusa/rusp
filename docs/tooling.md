@@ -1685,7 +1685,10 @@ requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
 | `ActiveSupport::Deprecation`, `Notifications` (`instrument`, `subscribe`), `OrderedOptions`, `SecurityUtils`, `Inflector`, `JSON` | small implementations over Rusp's logger, JSON and comparisons; an `OrderedOptions` setting is read and written by method (`config.my_gem.enabled = true`, `opts.key!`) through accessors `rusp build` generates for the names the app and its gems use on one (no `method_missing`: a hook is a candidate of every call Spinel cannot type, and widens what it answers) |
 | `ActiveSupport::CurrentAttributes` (a gem's) | `attribute :a, :b` becomes readers and writers on the instance and the class at build time (cli/lowering.rb); each request starts with the class's attributes empty |
 | `ActionDispatch::Request.new(env)` | in a Rack middleware: `session` (the controller's), `headers["X-Name"]`, `path`, method predicates, `xhr?` |
-| core extensions | `blank?`/`present?`/`presence` and Array/Hash `compact_blank` (Rusp's), String inflections (`underscore`, `camelize`, `demodulize`, `constantize`, `safe_constantize`...). Not the Array, Hash and Object ones yet: a method added to every Array or Hash changes the types Spinel infers for Rusp's own |
+| core extensions | `blank?`/`present?`/`presence` and Array/Hash `compact_blank` / `compact_blank!` (Rusp's), String inflections (`underscore`, `camelize`, `demodulize`, `constantize`, `safe_constantize`...), and Hash's `symbolize_keys`, `stringify_keys`, `deep_symbolize_keys`, `deep_stringify_keys`, `deep_merge`, `with_defaults` / `reverse_merge`, `extract!` and Array's `extract_options!` (lib/rusp/support/hash_ext.rb, compiled in only when the app's or a gem's code calls one of them: a method added to every Hash changes the types Spinel infers for Rusp's own) |
+| `x.try(:name)` | of a literal name, spelled out on its line at build time: the call when `x` answers it, else `nil` (`x.then { \|t\| t.nil? \|\| !t.respond_to?(:name) ? nil : t.name }`) |
+| a controller's `request` | `request.headers["X-Name"]` (any case; the build reads it through `request["X-Name"]`), `key?("HTTP_X_NAME")`, `get_header`, `fullpath`, `original_fullpath`; a gem's `ActionDispatch::Request.include M` mixes M into it too |
+| controllers | `helper MyGem::Helper` (the module is the controller's: a view renders with the controller as its context), `render template: "name"` (from app/views itself), `flash.to_hash`, a gem's `rescue_from` on the controller base (it applies to the app's controllers, as the gem's callbacks do), `class X < MyGem.configuration.parent_controller.constantize` where the gem's configuration Hash has a literal default (`parent_controller: "::ApplicationController"`) |
 
 **bcrypt: provided by Rusp, compatible with bcrypt-ruby 3.1.** `gem
 "bcrypt"` (or a gem depending on it, devise's `~> 3.0`) resolves to
@@ -1708,6 +1711,19 @@ first 72 bytes counting, the empty secret included
 binary, and the binary's in bcrypt-ruby). A copy of the gem in
 vendor/gems is compiled as a C extension instead, where Spinel's
 C-extension layer is installed.
+
+**Rusp's stand-ins and the normal gems.** Rusp adds no new stand-in
+gems: a gem runs as itself, or its feature maps onto what Rusp has (Devise
+onto Rusp's authentication). The stand-ins that exist stay until their
+normal gem runs with no benchmark row lost, then give way to it (a
+build-time warning naming the gem, for one release). Where each stands:
+
+| Stand-in | Normal gem | Status |
+|---|---|---|
+| `gems/inertia_rails` | inertia_rails 3.22 | The gem loads and serves on `rusp server` up to its page template. Still missing from Rusp: callbacks given as blocks that close over a class method's arguments (`inertia_share`), a template's `locals:` (`render template: "inertia", locals: { page: }`), ActionView's `tag.script` / `tag.div` / `safe_join`, and flash values that are Hashes. The stand-in takes `InertiaRails.always(value)`; the gem takes a block. |
+| `rusp_sqlite` | sqlite3 | Spinel bundles sqlite3 2.9.5, but Rusp's adapter does not use it (Rusp::SQLite, above the module: its Mutex links the threaded runtime, about 9% of request CPU; the system libsqlite3 is not fork-safe on macOS; rows come back as Hashes); Windows has no system libsqlite3. Stays. |
+| `rusp_pg`, `rusp_mysql` | pg, mysql2 | C extensions over libpq and libmysqlclient. pg uses 245 names of CRuby's C API, 65 of which Spinel does not provide, and its calls block the worker: Rusp's own clients pipeline the queries of a worker's parked requests on one socket, which the CRUD rows depend on. Stay. |
+| provided `bcrypt` | bcrypt 3.1.22 | Its C extension compiles through Spinel's C-extension layer, but Rusp's toolchain does not install that layer (bin/spinel-cext-build and its runtime are not in the toolchain asset). Stays until it does. |
 
 The generated program calls `Rails.rusp_boot` once the app is loaded
 (after config/initializers; a single-file app right after its gems).
@@ -1743,9 +1759,10 @@ gem's line, like any construct: a load hook's mixin the build cannot
 place (above), and the macros that define
 methods under names a class body passes (`delegate :name, to: :user`,
 `mattr_accessor`, `class_attribute`) when they are defined on Module, as
-ActiveSupport defines them, and `Object#try` (a send of a computed name in
-a method of Object, whose presence keeps a concern's `included` block from
-being expanded). These are not provided yet; a gem that calls one is
+ActiveSupport defines them, and `Object#try` of a computed name (a send of
+a computed name in a method of Object, whose presence keeps a concern's
+`included` block from being expanded; `try(:literal)` is lowered, above).
+These are not provided yet; a gem that calls one is
 refused at its line. All are Spinel features in progress (the class graph
 is fixed when the program is compiled, so the mixin or the method has to
 be placed then).
