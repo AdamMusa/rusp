@@ -94,7 +94,7 @@ module Rusp
     class Entry
       attr_accessor :t0, :gc0, :db_us, :queries, :cached, :view_us, :viewed, :routed, :quiet,
                     :controller, :action, :controller_path, :fmt, :frame, :location, :error,
-                    :v_t0, :v_g0, :v_d0, :skip_partial, :params
+                    :v_t0, :v_g0, :v_d0, :skip_partial, :params, :silent
       attr_reader :levels, :texts
 
       #: (Integer, Integer) -> void
@@ -119,6 +119,7 @@ module Rusp
         @v_g0 = 0
         @v_d0 = 0
         @skip_partial = false
+        @silent = false
         @params = Params::NONE
         @levels = [0]
         @levels.pop
@@ -285,6 +286,16 @@ module Rusp
       nil
     end
 
+    # A request answered with a line of its own instead (development's
+    # "blocked" line while the checks hold errors): none of its lines, its
+    # status whatever it is.
+    #: () -> void
+    def self.silence
+      e = $rusp_rl
+      e.silent = true unless e.nil?
+      nil
+    end
+
     #: (String, Rusp::Request, Integer) -> void
     def self.redirect(url, req, status)
       return nil unless RUSP_REQUEST_LOG
@@ -342,7 +353,7 @@ module Rusp
         RequestLog.publish("process_action.action_controller", h, total)
       end
       return nil unless $rusp_rlog
-      return nil if e.quiet && st < 400
+      return nil if (e.quiet && st < 400) || e.silent
       if Logging.enabled?(Logging::INFO)
         e.add(Logging::INFO, "No route matches [#{req.request_method}] \"#{req.path}\"") if !e.routed && st == 404
         reason = Rusp.reason_phrase(st)

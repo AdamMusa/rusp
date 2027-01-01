@@ -78,7 +78,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_LOG` | on in development | `1`: log every request, in Rails' shape ([tooling.md](tooling.md#request-logs)) |
 | `RUSP_LOG_LEVEL` | `debug` in development, `info` (`warn` under test) | `debug`, `info`, `warn`, `error` (SQL and template lines are debug lines) |
 | `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
-| `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source) |
+| `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source). A migration's statements only with `1`: its `-- create_table(...)` lines say what it ran |
 | `RUSP_LOG_COLOR` | on when the log is a terminal | `0`: SQL lines never in color; `1`: in color even when the log is not a terminal (`NO_COLOR` wins) |
 | `RUSP_FILTER_PARAMETERS` | Rails' list (`passw,email,secret,token,_key,crypt,salt,certificate,otp,ssn,cvv,cvc`) | comma-separated: parameters and bound columns whose name contains one are logged as `[FILTERED]` (`config.filter_parameters`) ([tooling.md](tooling.md#request-logs)) |
 | `RUSP_TELEMETRY` | as `config/telemetry.rb` says | `1`/`0` forces telemetry on or off |
@@ -239,8 +239,8 @@ Read by `rusp build`, not by the app:
 | `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
 | `RUSP_LIVE_RELOAD` | `rusp server` sets it to `1`: development pages get the live-reload client, which hears each change over one WebSocket, pushed, and asks nothing while idle (stylesheets swapped, templates and Ruby morphed in with Turbo, Stimulus controllers registered again, live views rendered again with their state, errors shown and cleared without a refresh; [tooling.md](tooling.md#the-development-loop-in-the-browser)). `0` before `rusp server` turns it off. A release build has none of it |
-| `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script or method edit too, instead of loading the views and the edited methods in place and serving stylesheets and scripts from disk |
-| `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) at boot and on each change |
+| `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script, image, font or method edit too, instead of loading the views and the edited methods in place and serving stylesheets, scripts, images and the rest of `app/assets/` and `public/` from disk |
+| `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) once the app serves and on each change. While they find an error, every request gets their error page |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
 

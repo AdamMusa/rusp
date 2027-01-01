@@ -1621,17 +1621,30 @@ module Rusp
   #   == 20261227015552 CreatePosts: migrated (0.0015s) ======================
   def self.run_announced(m, up)
     unless $rusp_migrate_say
-      run_migration(m, up)
+      run_migration_quiet(m, up)
       Rusp.log((up ? "migrated " : "rolled back ") + "#{m.version} #{m.name}")
       return
     end
     title = m.name.tr("_", " ").split(" ").map(&:capitalize).join # "create rusp_admin_audit" -> CreateRuspAdminAudit
     migration_banner("#{m.version} #{title}: #{up ? "migrating" : "reverting"}")
     t0 = Time.now.to_f
-    run_migration(m, up)
+    run_migration_quiet(m, up)
     migration_banner("#{m.version} #{title}: #{up ? "migrated" : "reverted"} (#{format("%.4f", Time.now.to_f - t0)}s)")
     puts ""
     $stdout.flush
+  end
+
+  # A migration without its statements' SQL log lines: the operation lines
+  # ("-- create_table(:posts)") and the migrated line say what it did.
+  # RUSP_LOG_SQL=1 logs them too.
+  def self.run_migration_quiet(m, up)
+    sql = $rusp_rl_sql
+    $rusp_rl_sql = false unless ENV["RUSP_LOG_SQL"].to_s == "1"
+    begin
+      run_migration(m, up)
+    ensure
+      $rusp_rl_sql = sql
+    end
   end
 
   # (Flushed: the statements' log lines go to standard error, unbuffered,

@@ -213,9 +213,17 @@ module RuspLsp
       end
       return out unless rel.end_with?(".rb")
       routes_checks(index, out) if rel == index.routes_file
-      return out unless rel.start_with?("app/") || rel == "app.rb"
+      app = rel.start_with?("app/") || rel == "app.rb"
+      # lib/, the initializers, the routes and the seeds: the calls they make
+      # (Post.ne, an unknown constant, a removed API), not the model or
+      # controller checks
+      return out unless app || rel.start_with?("lib/") || rel.start_with?("config/initializers/") || rel == "db/seeds.rb" || rel == index.routes_file
       spans = Spans.ruby(lines)
       classes = Outline.scan(rel, lines)
+      unless app
+        Calls.run(index, rel, spans, classes, out)
+        return merge_deprecated(out)
+      end
       locals = file_locals(text)
       controller_renders(index, rel, classes, spans, out)
       route_helpers(index, spans, locals, out) unless rel == index.routes_file && rel != "app.rb"

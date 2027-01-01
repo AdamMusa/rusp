@@ -2147,6 +2147,7 @@ module RuspCLI
 
   # The line without a trailing # comment (quotes respected).
   def self.gen_strip_comment(line)
+    return line unless line.include?("#")
     quote = ""
     i = 0
     while i < line.length
@@ -4337,13 +4338,41 @@ module RuspCLI
     mi.includes.each { |inc| dispatch_module_closure(infos, inc, mi.name.empty? ? s : mi.name, out) }
   end
 
+  # The names of the methods Rusp's lib/ defines, kept in the cache folder
+  # by the files' sizes and times (read again when one changes): 4.7 MB of
+  # Ruby not read and scanned on every build.
+  #: () -> Array[String]
+  def self.framework_def_names
+    files = Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")).sort
+    key = Rusp::Digest::SHA256.hexdigest(files.map { |f| "#{f} #{File.size(f)} #{File.mtime(f).to_f}" }.join("\n"))[0, 16].to_s
+    path = File.join(RUSP_CACHE_DIR, "def_names", key + ".txt")
+    begin
+      return File.read(path).split("\n") if File.exist?(path)
+    rescue SystemCallError
+      nil
+    end
+    names = { "" => true }
+    names.delete("")
+    files.each { |f| File.read(f).scan(/\bdef\s+(?:self\.)?(\w+)/).each { |x| names[x[0].to_s] = true } }
+    begin
+      mkdir_p(File.dirname(path))
+      tmp = "#{path}.#{Process.pid}"
+      File.write(tmp, names.keys.sort.join("\n"))
+      File.rename(tmp, path)
+    rescue SystemCallError
+      nil # (a read-only cache: scanned again next time)
+    end
+    names.keys
+  end
+
   # Every `*_path` / `*_url` helper the sources call (a bare call, not a
   # method of another object), less the ones they or Rusp define as
   # methods: each becomes a real method on Rusp::Controller.
   def self.route_helper_code(sources)
     defined = { "" => true }
     defined.delete("")
-    (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + sources).each do |f|
+    framework_def_names.each { |n| defined[n] = true }
+    sources.each do |f|
       next unless f.end_with?(".rb")
       File.read(f).scan(/\bdef\s+(?:self\.)?(\w+)/).each { |x| defined[x[0].to_s] = true }
     end
@@ -4629,6 +4658,7 @@ module RuspCLI
     t_all = Time.now.to_f
     mkdir_p("build")
     mkdir_p("bin")
+    File.delete(DEV_SOURCES_STAMP) if File.exist?(DEV_SOURCES_STAMP) # (build/ is rewritten: `rusp server` writes its sources again, cli/devloop.rb)
     dashboard = !db && dashboard_compiled?(mode, dev)
     $rusp_cli_dashboard = dashboard
     $rusp_cli_tool_live = !db && tool_live_used?(mode, dev) # the admin, job monitor or mail inbox: Rusp::ToolLive
@@ -7216,17 +7246,6 @@ module RuspCLI
   # among them) already listens on, wildcard or loopback, is taken -- a
   # connection to it is accepted or refused at once, no answer within 200 ms
   # counts as free -- and otherwise the port must bind (SO_REUSEADDR).
-  # Does something accept connections on `port` at HOST (default 127.0.0.1)?
-  def self.port_answers?(port)
-    require "socket"
-    host = ENV["HOST"].to_s
-    host = "127.0.0.1" if host.empty? || host == "0.0.0.0"
-    Socket.tcp(host, port, connect_timeout: 0.05).close
-    true
-  rescue SystemCallError, SocketError, IOError
-    false
-  end
-
   def self.port_free?(port)
     require "socket"
     host = ENV["HOST"].to_s
@@ -7487,15 +7506,32 @@ module RuspCLI
     stamp = dev_stamp
     pid = 0
     dev_snapshot
-    pid = Process.spawn(interp, main) if dev_build_sources(cli)
-    dev_check_start
+    if dev_sources_fresh? # (written from these files by the last `rusp server`: started on as they are)
+      log = dev_state_path("sources.log")
+      print File.read(log) if File.exist?(log) # (what that build said, its warnings)
+      dev_state_clear("build.txt")
+      pid = Process.spawn(interp, main)
+    elsif dev_build_sources(cli)
+      pid = Process.spawn(interp, main)
+    end
     status("watching", "app/ config/ db/ lib/ public/ -- interpreted, reloads on save (Ctrl-C to stop)")
+    port = ENV["PORT"].to_s.empty? ? 3000 : ENV["PORT"].to_i
     ready = false
+    checked = false # (the checks start once the app serves: until then they would take its CPU)
     while true
-      sleep 0.05
-      unless ready || pid.zero? # once the app first answers on its port: the time it took (cli/ui.rb)
-        ready = port_answers?(ENV["PORT"].to_s.empty? ? 3000 : ENV["PORT"].to_i)
+      if ready || pid.zero?
+        sleep 0.05
+      else
+        # until the app first answers HTTP: the time it took (cli/ui.rb)
+        5.times do
+          sleep 0.01
+          break if (ready = dev_app_serves?(port))
+        end
         say_ready if ready
+      end
+      if !checked && (ready || pid.zero?)
+        checked = true
+        dev_check_start
       end
       dev_stop_if_asked(pid)
       dev_frontend_supervise
@@ -7845,7 +7881,7 @@ module RuspCLI
   #: () -> String
   def self.dev_stamp
     s = +""
-    ["app/**/*", "config/**/*", "db/migrate/*", "db/*_migrate/*", "db/seeds.rb", "lib/**/*", "public/**/*"].each do |pat|
+    ["app/**/*", "config/**/*", "db/migrate/*", "db/*_migrate/*", "db/seeds.rb", "lib/**/*", "public/**/*", "vendor/javascript/**/*"].each do |pat|
       Dir.glob(pat).sort.each do |f|
         next if File.directory?(f)
         s << f << " " << File.mtime(f).to_f.to_s << "\n"
