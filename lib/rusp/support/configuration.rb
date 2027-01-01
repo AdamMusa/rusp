@@ -68,6 +68,29 @@ module Rusp
 
   # The object Rusp.configure yields. Each writer maps to an existing knob.
   class Configuration
+    # config.generators, as the migrations Rails generates read it (Action
+    # Text's and Active Storage's: config.options[config.orm][:primary_key_type]).
+    class Generators
+      attr_accessor :orm, :options
+
+      def initialize
+        @orm = :active_record
+        @options = { active_record: {} }
+      end
+
+      # config.generators do |g| ... end / config.generators.test_framework = ...: nothing to set
+      def test_framework(*_a, **_o); nil; end
+      def system_tests=(_v); nil; end
+    end
+
+    def generators
+      g = @rusp_generators
+      return g if g
+      g = Generators.new
+      @rusp_generators = g
+      g
+    end
+
     # config.action_mailer
     class Mailer
       def initialize(c)

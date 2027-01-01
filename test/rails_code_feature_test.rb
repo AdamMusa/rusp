@@ -16,6 +16,8 @@
 # - assert_select with ? values and [attr*=v]
 # - Avo: app/avo/resources are the admin panel's resources, mount_avo its path
 # - a partial whose name is not a Ruby name (_404.html.erb)
+# - an association extension (has_many :tags do def tag_with(*names) ... end end)
+# - a concern that includes another, defined compactly (module Tracking::Counter)
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -112,6 +114,8 @@ write("app/views/pages/_404.html.erb", "<p>not here</p>\n")
 write("app/views/layouts/_banner.html.erb", "<div id=\"banner\"><%= site_name %></div>\n")
 write("app/controllers/pages_controller.rb", <<~RUBY)
   class PagesController < ApplicationController
+    include Tracking
+
     def show
       @contact = Contact.new(session[:contact] || {})
       @errors = session[:errors] || {}
@@ -119,6 +123,7 @@ write("app/controllers/pages_controller.rb", <<~RUBY)
       @today = Date.current.to_s
       @recent = 5.minutes.ago < Time.current
       @month_start = Time.current.beginning_of_month.day
+      @visits_seen = @visits
     end
 
     def contact
@@ -151,6 +156,7 @@ write("app/views/pages/show.html.erb", <<~ERB)
   <a id="mail" href="mailto:x@y.z?subject=<%= ERB::Util.url_encode("Hi there") %>">m</a>
   <img id="logo" src="<%= image_path("logo.svg") %>">
   <p id="errors"><%= @errors.keys.sort.join(",") %></p>
+  <p id="visits"><%= @visits_seen %></p>
   <%= form_for(@contact, as: :contact, url: "/contact", html: { id: "contact-form" }) do |f| %>
     <%= f.text_field :name %>
     <%= f.text_field :email, value: "fixed@example.com", data: { role: "email" } %>
@@ -158,6 +164,40 @@ write("app/views/pages/show.html.erb", <<~ERB)
     <%= f.button class: "send" do %>Send <b>now</b><% end %>
   <% end %>
 ERB
+out, st = rusp("generate", "model", "Tag", "name:string", "post:references")
+raise "rusp generate model failed:\n#{out}" unless st.success?
+post_rb = File.read(File.join(APP, "app/models/post.rb"))
+File.write(File.join(APP, "app/models/post.rb"), post_rb.sub(/^(class Post\b.*\n)/) { "#{$1}#{<<~EXT}" })
+    has_many :tags, dependent: :destroy do
+      def tag_with(*names)
+        post = proxy_association.owner
+        transaction do
+          names.each { |n| Tag.create!(name: n, post_id: post.id) }
+        end
+      end
+
+      def names = pluck(:name).sort
+    end
+  EXT
+write("app/controllers/concerns/tracking.rb", <<~RUBY)
+  module Tracking
+    extend ActiveSupport::Concern
+    include Counter
+
+    included do
+      before_action :count_visit
+    end
+  end
+RUBY
+write("app/controllers/concerns/tracking/counter.rb", <<~RUBY)
+  module Tracking::Counter
+    private
+
+    def count_visit
+      @visits = 1
+    end
+  end
+RUBY
 write("app/avo/resources/post.rb", <<~RUBY)
   class Avo::Resources::Post < Avo::BaseResource
     self.title = :title
@@ -196,6 +236,13 @@ write("test/models/contact_test.rb", <<~RUBY)
       assert_equal %w[a b], f.terms
     end
 
+    test "an association extension" do
+      post = Post.create!(title: "T", body: "B")
+      post.tags.tag_with("b", "a")
+      assert_equal %w[a b], post.tags.names
+      assert_equal 2, Tag.where(post_id: post.id).count
+    end
+
     test "time and booleans as ActiveSupport has them" do
       assert 2.days.ago < Time.current
       assert 1.hour.from_now > Time.current
@@ -231,6 +278,7 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_select "input[type=hidden][name=?][value=no]", "contact[name]"
       assert_select "input.agree[type=checkbox][value=yes]"
       assert_select "button.send[type=submit] b", "now"
+      assert_select "p#visits", "1" # (a concern that includes a compact Tracking::Counter)
     end
 
     test "Avo's resources are the admin panel's, at mount_avo's path" do

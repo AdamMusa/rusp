@@ -72,6 +72,11 @@ module Rails
     Rusp::Application
   end
 
+  # Rails.configuration: Rails.application.config
+  def self.configuration
+    Rusp::Application.config
+  end
+
   def self.env
     Rusp.env
   end

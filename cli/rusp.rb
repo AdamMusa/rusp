@@ -2441,12 +2441,22 @@ module RuspCLI
           k += 1
         end
         die("#{file}:#{i + 1}: no `end` for this block") if k >= lines.size
-        if ASSOC_DSLS.include?(dsl)
-          die("#{file}:#{i + 1}: an association extension block adds methods to a relation at run time, which Spinel cannot compile (write a scope or a class method)")
-        end
         block_body = body.join("\n")
         j = k
         stmt = head
+        if ASSOC_DSLS.include?(dsl)
+          # an association extension (has_many :memberships do def grant_to(users) ... end end):
+          # its methods become the association's relation methods (gen_assoc_extensions)
+          gen_assoc_extension(cls, head[/\A\s*\w+\s*\(?\s*:(\w+)/, 1].to_s, body, file, i + 1)
+          block_body = ""
+          has_do = false
+          if gen_find_lambdas(stmt).empty?
+            out[i] = indent + stmt.strip + "\n"
+            ((i + 1)..j).each { |x| out[x] = "\n" }
+            i = j + 1
+            next
+          end
+        end
       else
         stmt = code
         while gen_depth(stmt) > 0 || stmt.rstrip.end_with?(",") || stmt.rstrip.end_with?("\\")
@@ -2537,6 +2547,61 @@ module RuspCLI
     out.join
   end
 
+  # The methods of association extensions: [model, association, method, params, body].
+  $rusp_cli_assoc_exts = [["", "", "", "", ""]].first(0)
+
+  # Records the methods of one extension block (def NAME(params) ... end at
+  # the block's first indent, or on one line).
+  #: (String, String, Array[String], String, Integer) -> void
+  def self.gen_assoc_extension(cls, assoc, body, file, line)
+    die("#{file}:#{line}: an association extension needs the association's name as a Symbol") if assoc.empty?
+    k = 0
+    while k < body.size
+      l = body[k].to_s
+      if (m = l.match(/\A(\s*)def\s+([a-z_]\w*[?!]?)\s*(?:\((.*)\))?\s*;(.*);\s*end\s*\z/))
+        $rusp_cli_assoc_exts << [cls, assoc, m[2].to_s, m[3].to_s, m[4].to_s]
+      elsif (m = l.match(/\A(\s*)def\s+([a-z_]\w*[?!]?)\s*(?:\(([^)]*)\))?\s*=\s*(\S.*)\z/)) # def names = pluck(:name)
+        $rusp_cli_assoc_exts << [cls, assoc, m[2].to_s, m[3].to_s, m[4].to_s]
+      elsif (m = l.match(/\A(\s*)def\s+([a-z_]\w*[?!]?)\s*(?:\((.*)\)|\s+(.*))?\s*\z/))
+        ind = m[1].to_s
+        lines = gen_strings
+        k += 1
+        while k < body.size && !(body[k].to_s.start_with?(ind + "end") && body[k].to_s.strip == "end" && body[k].to_s[/\A\s*/].to_s == ind)
+          lines << body[k].to_s
+          k += 1
+        end
+        die("#{file}:#{line}: no `end` for `def #{m[2]}` in the association extension") if k >= body.size
+        $rusp_cli_assoc_exts << [cls, assoc, m[2].to_s, (m[3] || m[4]).to_s, lines.join("\n")]
+      end
+      k += 1
+    end
+  end
+
+  # The extensions' methods on Rusp::Relation: each under its own name,
+  # and one method per name that picks it by the relation's association
+  # (post.comments: "Post.comments"), else the relation's own method.
+  #: () -> String
+  def self.gen_assoc_extensions_code
+    return "" if $rusp_cli_assoc_exts.empty?
+    code = +"class Rusp::Relation\n"
+    names = gen_strings
+    $rusp_cli_assoc_exts.each do |e|
+      own = "rusp_ext_#{e[0].gsub("::", "_")}_#{e[1]}_#{e[2].sub("?", "_p").sub("!", "_b")}"
+      code << "  def #{own}#{e[3].empty? ? "" : "(" + e[3] + ")"}\n#{e[4]}\n  end\n\n"
+      names << e[2] unless names.include?(e[2])
+    end
+    names.each do |n|
+      code << "  def #{n}(*a, **k, &b)\n    case rusp_assoc_key\n"
+      $rusp_cli_assoc_exts.each do |e|
+        next unless e[2] == n
+        own = "rusp_ext_#{e[0].gsub("::", "_")}_#{e[1]}_#{e[2].sub("?", "_p").sub("!", "_b")}"
+        code << "    when #{(e[0] + "." + e[1]).dump} then #{own}(*a, **k, &b)\n"
+      end
+      code << "    else super\n    end\n  end\n\n"
+    end
+    code << "end\n"
+  end
+
   CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s|html_safe\??|to_json)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
 
   TIME_EXT_USE = /\b(Time|Date)\.(current|zone|yesterday|tomorrow)\b|\.(ago|from_now|beginning_of_\w+|end_of_\w+)\b|\b\d+\.(months?|years?)\b/
@@ -2603,6 +2668,7 @@ module RuspCLI
   def self.gen_preprocess_models
     fns = [[""]]
     fns.clear
+    $rusp_cli_assoc_exts = [["", "", "", "", ""]].first(0)
     errs = gen_check_metaprogramming(app_glob("app/**/*.rb").sort + Dir.glob("lib/**/*.rb").sort)
     die(errs.join("\n")) unless errs.empty?
     Dir.glob("build/models/**/*.rb").each { |f| File.delete(f) }
@@ -3586,6 +3652,7 @@ module RuspCLI
       end
       rel << "    raise NoMethodError, \"undefined method '#{mname}' for a \" + model_name + \" relation\"\n  end\n"
     end
+    rel << gen_assoc_extensions_code.sub(/\Aclass Rusp::Relation\n/, "").sub(/end\n\z/, "") # (association extensions)
     rfns = fns.select { |fn| fn[2] == "rel" }
     rfns.each do |fn|
       d = gen_fn_def(fn)
@@ -4675,12 +4742,18 @@ module RuspCLI
   #: () -> String
   def self.implicit_namespaces_code
     files = (app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort
-    defined = gen_strings
+    classes = gen_strings # names some file defines as a class: never declared as a module here
     wanted = gen_strings
     files.each do |f|
       lines = File.read(f).lines
-      lower_constants(lines).each { |c| defined << c[0].to_s }
       nest = lower_nesting(lines)
+      lines.each_with_index do |l, i|
+        cm = gen_strip_comment(l.chomp).match(/\A\s*class\s+((?:::)?[A-Z][\w:]*)/)
+        next if cm.nil?
+        n = cm[1].to_s
+        outer = n.start_with?("::") || nest[i].to_s.empty? ? "" : nest[i].to_s + "::"
+        classes << outer + n.delete_prefix("::")
+      end
       lines.each_with_index do |l, i|
         m = gen_strip_comment(l.chomp).match(/\A\s*(?:class|module)\s+((?:::)?[A-Z]\w*(?:::[A-Z]\w*)+)\b/)
         next if m.nil?
@@ -4695,7 +4768,9 @@ module RuspCLI
       end
     end
     fw = %w[Rusp Rails ActiveRecord ActiveModel ActiveSupport ActiveJob ActionController ActionView ActionDispatch ActionMailer ActionCable]
-    missing = wanted.reject { |n| defined.include?(n) || fw.include?(n.split("::").first.to_s) }.sort_by { |n| n.count(":") }
+    # (a namespace a file defines as a module is declared too: a compact
+    # `module Authentication::SessionLookup` may load before authentication.rb)
+    missing = wanted.reject { |n| classes.include?(n) || fw.include?(n.split("::").first.to_s) }.sort_by { |n| n.count(":") }
     return "" if missing.empty?
     out = +"# Generated by `rusp build`: the namespaces the app's files assume. Do not edit.\n"
     missing.each do |n|
@@ -4706,9 +4781,9 @@ module RuspCLI
   end
 
   # Files in the order their classes can load: a file whose class's
-  # superclass another file of the list defines comes after that file
-  # (devise/sessions_controller.rb after devise_controller.rb); otherwise
-  # the order is kept.
+  # superclass, or a module it includes, another file of the list defines
+  # comes after that file (devise/sessions_controller.rb after
+  # devise_controller.rb); otherwise the order is kept.
   #: (Array[String]) -> Array[String]
   def self.superclass_order(files)
     defs = gen_typed_table # class name (full and last segment) -> files defining it
@@ -4722,6 +4797,7 @@ module RuspCLI
       end
       lines.each do |l|
         m = l.match(/\A\s*class\s+[A-Z][\w:]*\s*<\s*(?:::)?([A-Z][\w:]*)/)
+        m = l.match(/\A\s*(?:include|extend|prepend)\s+(?:::)?([A-Z][\w:]*)\s*(?:#.*)?\z/) if m.nil? # (a concern it mixes in)
         (sups[f] ||= gen_strings) << m[1].to_s unless m.nil?
       end
     end
@@ -5637,7 +5713,7 @@ module RuspCLI
       m << "require_relative #{File.join(lib, "rusp/" + service_path(s)).dump}\n"
     end
     return unless uses_db
-    ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{app_abs(Dir.pwd, f).dump}\n" }
+    superclass_order(ruby_files("app/controllers/concerns")).each { |f| m << "require_relative #{app_abs(Dir.pwd, f).dump}\n" }
   end
 
   # Build hook, after the controllers: listeners, notifications, policies,
