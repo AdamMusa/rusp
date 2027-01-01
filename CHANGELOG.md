@@ -29,6 +29,7 @@
 - **Fixtures: `author: one` for a `belongs_to :author`** with no authors.yml gets the id Rails gives that label (it went in as a column named `author`).
 - **Routes:** `get "users/show"` (what `rails generate controller` writes) is `users#show`, named `users_show`; a route to a controller the app does not have answers 404 as in Rails instead of stopping the boot; route helpers take a trailing Hash as Rails' do (named segments, `format:`, `anchor:`, the rest as the query string: `edit_password_url(reset_password_token: t)` dropped the token).
 - **Tests:** `flash[:notice]` in integration tests, `ActionMailer::Base.deliveries`, `ActionCable::Channel::TestCase`, `ActionMailer::TestCase`, `ActiveJob::TestCase`, `ActionView::TestCase`; `validates :x, length: { within: 6..128 }` was ignored (only `in:` was read); `request.fullpath`, `controller_name` and `controller_path`.
+- **`rusp server`'s checks and the editor no longer flag words of a string inside an interpolation** (`class: "field#{" resize-y" if wide}"` reported `undefined method y`): the interpolation is read as code with its own strings blanked.
 
 ## 0.1.0.alpha5.1 (2026-12-29)
 
