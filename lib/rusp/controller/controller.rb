@@ -263,6 +263,18 @@ module Rusp
 
     # allow_browser versions: :modern -- accepted; every browser is served
     # (there is no browser-version gate).
+    # helper_method :authenticated? / helper SomeHelper (in a controller, or a
+    # concern's `included do`): a view renders with the controller as its
+    # context, so the controller's methods are already the view's (nothing
+    # to declare).
+    def self.helper_method(*names)
+      nil
+    end
+
+    def self.helper(*mods)
+      nil
+    end
+
     def self.allow_browser(versions: nil, block: nil, only: nil, except: nil)
       nil
     end
@@ -373,8 +385,11 @@ module Rusp
       raise Error, "#{self.class.name}: callback #{id} has no method (is the app built with `rusp build`?)"
     end
 
+    # only: :create / only: %i[new create]: the names as Strings.
     def self.names(list)
-      list.nil? ? [] : list.map(&:to_s)
+      return [] if list.nil?
+      return [list.to_s] if list.is_a?(Symbol) || list.is_a?(String)
+      list.map(&:to_s)
     end
 
     # ---- per-request entry point (called by the server) --------------------

@@ -483,13 +483,17 @@ module Rusp
     end
 
     def signed_set(name, value, **opts)
-      if RailsCompat.enabled?
-        exp = opts[:expires_in]
-        set(name, RailsCompat.sign_cookie(name, value, exp.nil? ? 0 : exp.to_i), **opts)
-        return
-      end
+      exp = opts[:expires_in]
+      set(name, Cookies.signed_value(name, value, exp.nil? ? 0 : exp.to_i), **opts)
+    end
+
+    # A signed cookie's value: value--HMAC (see signed_mac), or
+    # RailsCompat's format when it is on.
+    #: (String, String, ?Integer) -> String
+    def self.signed_value(name, value, expires_in = 0)
+      return RailsCompat.sign_cookie(name, value, expires_in) if RailsCompat.enabled?
       data = Base64.urlsafe_encode64(value, padding: false)
-      set(name, data + "--" + Cookies.signed_mac(Rusp.secret, name, data), **opts)
+      data + "--" + Cookies.signed_mac(Rusp.secret, name, data)
     end
 
     # A cookie value as it goes on the wire: bytes outside the cookie-octet

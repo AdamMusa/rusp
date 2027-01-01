@@ -127,7 +127,7 @@ has a `config.<tool>.*` setting that writes the variable.
 | `RUSP_CSRF_STRATEGY` | `token` | default CSRF strategy: `token`, `header_only`, `header_or_legacy_token` |
 | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` | , `1` | use `X-Forwarded-For`/`-Proto` from a proxy you control |
 | `RUSP_TLD_LENGTH` | `1` | labels in the top-level domain, for `request.subdomain` |
-| `RUSP_BCRYPT_COST` | `12` | bcrypt cost of new password digests |
+| `RUSP_BCRYPT_COST` | `12` (`4` under `rusp test`) | bcrypt cost of new password digests |
 | `RUSP_CABLE_ORIGINS` | the app's own scheme and host | other WebSocket origins allowed (`*`: any); the scheme is https with `RUSP_FORCE_SSL=1` or an `X-Forwarded-Proto: https` |
 | `RUSP_CABLE_MAX_SUBSCRIPTIONS` | `100` | subscriptions per WebSocket connection |
 | `RUSP_HTTP_PUBLIC_ONLY`, `RUSP_HTTP_MAX_BODY` | , 64 MiB | outbound `Rusp::HTTP`: refuse private addresses; largest response body |

@@ -26,16 +26,7 @@ module Rusp
       rusp_render_own(template, **opts)
     end
 
-    # helper_method :current_policy / helper MyGem::Helper: a view renders
-    # with the controller as its context, so the controller's methods are
-    # already the view's (nothing to declare).
-    def self.helper_method(*names)
-      nil
-    end
-
-    def self.helper(*mods)
-      nil
-    end
+    # (helper_method and helper: lib/rusp/controller/controller.rb)
   end
 end
 

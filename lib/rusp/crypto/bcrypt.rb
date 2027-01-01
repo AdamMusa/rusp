@@ -682,3 +682,26 @@ module Rusp
     end
   end
 end
+
+# The bcrypt gem's names that an app's code and test fixtures call
+# (`<%= BCrypt::Password.create("password") %>` in test/fixtures/users.yml,
+# as the authentication generator writes it), over Rusp::BCrypt. A
+# password is its digest, a String.
+module BCrypt
+  module Password
+    #: (String, ?cost: Integer?) -> String
+    def self.create(secret, cost: nil)
+      Rusp::BCrypt.create(secret.to_s, cost: cost.nil? ? Rusp::BCrypt.default_cost : cost.to_i)
+    end
+  end
+
+  module Engine
+    MIN_COST = 4
+    MAX_COST = 31
+
+    # The cost new digests get (RUSP_BCRYPT_COST; the minimum, 4, in rusp test).
+    def self.cost
+      Rusp::BCrypt.default_cost
+    end
+  end
+end

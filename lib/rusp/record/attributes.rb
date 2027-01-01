@@ -744,10 +744,20 @@ module Rusp
       rec.rusp_token_value(d[3]) == a[3].to_s ? rec : nil
     end
 
+    # As find_by_token_for, raising: InvalidSignature
+    # (ActiveSupport::MessageVerifier::InvalidSignature) for a token that is
+    # forged, expired or no longer valid (the password changed), and
+    # RecordNotFound when its record is gone.
     def self.find_by_token_for!(purpose, token)
       r = find_by_token_for(purpose, token)
-      raise RecordNotFound, "Couldn't find #{name} with that token" if r.nil?
-      r
+      return r unless r.nil?
+      d = Record.token_def(self, purpose.to_s)
+      data = Record.verify_payload(token.to_s, "token_for:" + base_class.name.to_s)
+      a = data.nil? ? nil : JSON.parse(data)
+      ok = a.is_a?(Array) && a.size == 4 && !d.nil? && a[1].to_s == d[1] && (a[2].to_i == 0 || a[2].to_i >= Time.now.to_i)
+      raise InvalidSignature, "invalid or expired token" unless ok
+      raise RecordNotFound, "Couldn't find #{name} with that token" if find_by(id: a[0]).nil?
+      raise InvalidSignature, "invalid or expired token"
     end
 
     # User.authenticate_by(email_address: "...", password: "...") (or a
