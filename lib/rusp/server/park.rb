@@ -256,9 +256,13 @@ module Rusp
   # error; the call at load keeps the method in every build)
   module ParkPreempt
     ffi_source <<-C
+      #ifndef SP_THREADS
       static void sp_Rusp_s_co_preempt(void);
       extern void (*rusp_co_preempt_fn)(void);
       intptr_t rusp_park_preempt_on(void) { rusp_co_preempt_fn = sp_Rusp_s_co_preempt; return 1; }
+      #else /* a threaded build (and Fluxpinel, which compiles Rusp's C as one): no C coroutines to preempt */
+      intptr_t rusp_park_preempt_on(void) { return 0; }
+      #endif
     C
     ffi_func :rusp_park_preempt_on, [], :long
   end
