@@ -77,7 +77,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 |---|---|---|
 | `RUSP_LOG` | on in development | `1`: log every request, in Rails' shape ([tooling.md](tooling.md#request-logs)) |
 | `RUSP_LOG_LEVEL` | `debug` in development, `info` (`warn` under test) | `debug`, `info`, `warn`, `error` (SQL and template lines are debug lines) |
-| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
+| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a release build of an app with a database, and in any build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
 | `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source) |
 | `RUSP_LOG_COLOR` | on when the log is a terminal | `0`: SQL lines never in color; `1`: in color even when the log is not a terminal (`NO_COLOR` wins) |
 | `RUSP_FILTER_PARAMETERS` | Rails' list (`passw,email,secret,token,_key,crypt,salt,certificate,otp,ssn,cvv,cvc`) | comma-separated: parameters and bound columns whose name contains one are logged as `[FILTERED]` (`config.filter_parameters`) ([tooling.md](tooling.md#request-logs)) |
@@ -223,7 +223,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_TLS` | `1`: compile TLS termination into the server (it loads the system's OpenSSL when started with `RUSP_TLS_CERT`) |
-| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
+| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does; a release build of an app with a database always has it); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
 | `RUSP_COROUTINES`, `RUSP_LIVE`, `RUSP_TURBO`, `RUSP_REDIRECTS` | `1`: compile parked requests, live views, turbo streams or redirect routes into a release build even when no file of the program names them. Left out by default: parked requests for an app with no database and no park point (`RUSP_PARK=1` at run time is then ignored, with a warning), live views without `app/live`, `app/components` or a `Live` class, turbo streams without `turbo_stream`, `Turbo`, broadcasts or a `.turbo_stream` template, redirect routes without a `redirect(...)` route; hello is ~200 KB smaller with these and `RUSP_REQUEST_LOG` |

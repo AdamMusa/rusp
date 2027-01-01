@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0.alpha6 (unreleased)
 
 ### Live views: Phoenix LiveView parity
 
@@ -10,7 +10,16 @@
 - **Bindings**: `rusp-window-focus`/`-blur`, `rusp-mounted`, `rusp-remove` (the element stays until its transition ends), `rusp-connected`/`-disconnected`, `rusp-viewport-top`/`-bottom` (infinite scroll), `rusp-page-loading` with `rusp:page-loading-start`/`-stop` on window (also around joins, live patches and navigation), `rusp-patch-focused`, `rusp-trigger-action`, `rusp-drop-target`, `rusp-no-unused-field`; `rusp-update="ignore"` keeps the element's attributes too (merging `data-*`); `rusp:show-start`/`-end` and `rusp:hide-start`/`-end` events.
 - **Forms and loading states**: during a submit the form's inputs are read-only and its buttons disabled (`rusp-disable-with` on any of them; an empty value only disables); the submit button's name and value are sent; a change sends `_unused_<name>` for untouched fields and puts `rusp-change-loading` on the input too; a form reset sends a change; a number field without a number sends nothing; an empty `rusp-debounce`/`rusp-throttle` means 300 ms, a submit or another field's change cancels waiting events, `rusp-throttle` works on clicks, and on `rusp-keydown` only a held key is throttled. Clicks send the element's `value` attribute.
 - **JS interop**: hooks get `beforeUpdate`, `pushEvent`/`pushEventTo` promises, `handleEvent` refs and `removeHandleEvent`, `upload`/`uploadTo`, `this.js()` and `this.liveSocket`; `window.Rusp` gets `execJS`, `js()`, `connect`, `disconnect`, `isConnected`, `enableDebug`/`disableDebug`, `connectParams`, `metadata` and `dom.onBeforeElUpdated`. docs/views-and-frontend.md has the full parity table with Phoenix LiveView 1.2, gaps included (live flash, `phx-track-static`, colocated hooks, the binding prefix, direct-to-cloud uploaders, profiling).
+- **Rows kept by their values.** In a loop that runs, a body of `<%= %>` slots and `<% %>` statements alone keeps each row's Integer, String and nil values from the last render, and a row whose values are unchanged is not rendered at all: an event that changes one row of 1,000 renders that row (it rendered all 1,000 and compared their hashes). A String changed in place counts as changed.
 - A plain class beside a live view in `app/live` (an `Item` with no superclass in `items_live.rb`) is no longer compiled as a live class.
+
+### Serving in production
+
+- **TLS costs less.** OpenSSL reads and writes through a BIO of Rusp's: one socket read per readiness (a record's header and body were two reads, plus one that found nothing) and every record of a response in one write, its head in the body's first record. On the production benchmark (TLS, JSON logs, metrics, PostgreSQL) a request takes 474-489k instructions, was 615-617k.
+- **A TLS connection is never shared with another worker.** The other worker had no session for it, read its records as plain bytes, answered a bad request and closed it: on a crowded machine, where connections are shared by default, 1,090 requests of the production benchmark failed this way.
+- **JSON request logs are formatted in C in every release build of an app with a database**, so `RUSP_LOG_FORMAT=json` at run time gets them without building for it (the Ruby lines cost about 100k instructions more per request).
+- **Supervision.** A lean master killed without a word (SIGKILL, the OOM killer) is succeeded on the same listening socket by the first worker to notice, while the workers drain: 6,491 failed requests and a 3.2 s gap on `bench/sup_run.rb` become 0-1 and 7-35 ms. A drain answers the requests parked when it began (they were closed unanswered), and a solo hand-over keeps answering the old generation's keep-alive connections, with `Connection: close`.
+- **No job runner for telemetry alone.** An app with the job queue but no jobs (and no schedule or cache sweeps) no longer starts a runner process at boot when telemetry is on: the workers report their own stats.
 
 ## 0.1.0.alpha5 (2026-12-29)
 
