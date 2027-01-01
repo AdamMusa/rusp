@@ -201,6 +201,19 @@ File.write(File.join(APP, "app/models/post.rb"), post_rb.sub(/^(class Post\b.*\n
     MOODS.each do |m|
       define_method("\#{m}_label") { "\#{m.upcase}: \#{title}" }
     end
+    SIZES = {
+      "short" => {
+        max: 10
+      },
+      "long" => {
+        max: 100
+      }
+    }.freeze
+    SIZES.each do |size, opts|
+      define_singleton_method(size) do
+        where(title: size)
+      end
+    end
   EXT
 write("app/controllers/concerns/tracking.rb", <<~RUBY)
   module Tracking
@@ -371,6 +384,9 @@ write("test/models/contact_test.rb", <<~RUBY)
       assert post.hot?
       assert_not post.cold?
       assert_equal "COLD: hot", post.cold_label
+      Post.create!(title: "short", body: "B")
+      assert_equal 1, Post.short.count
+      assert_equal 0, Post.long.count
     end
 
     test "an association extension" do

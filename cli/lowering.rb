@@ -846,14 +846,35 @@ module RuspCLI
   # another shape is left as it is (the metaprogramming check lists it).
   #: (String) -> String
   def self.lower_define_method_loops(src)
-    return src unless src.include?("define_method") && src.include?(".each")
+    return src unless (src.include?("define_method") || src.include?("define_singleton_method")) && src.include?(".each")
     consts = { "" => [["", ""]] }
     consts.delete("")
-    src.each_line do |l|
-      m = gen_strip_comment(l.chomp).match(/\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(%[wi]\[[^\]]*\]|\[[^\]]*\]|\{[^}]*\})(?:\.freeze)?\s*\z/)
-      next if m.nil?
-      vals = dm_literal_elements(m[2].to_s)
-      consts[m[1].to_s] = vals unless vals.nil?
+    all = src.lines
+    all.each_with_index do |l, li|
+      code = gen_strip_comment(l.chomp)
+      m = code.match(/\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(%[wi]\[[^\]]*\]|\[[^\]]*\]|\{[^}]*\})(?:\.freeze)?\s*\z/)
+      if m
+        vals = dm_literal_elements(m[2].to_s)
+        consts[m[1].to_s] = vals unless vals.nil?
+        next
+      end
+      # a Hash over several lines: its keys (the values are not read)
+      hm = code.match(/\A(\s*)([A-Z][A-Z0-9_]*)\s*=\s*\{\s*\z/)
+      next if hm.nil?
+      keys = [["", ""]].first(0)
+      k = li + 1
+      inner = hm[1].to_s + "  "
+      while k < all.size && !all[k].chomp.match?(/\A#{hm[1]}\}/)
+        t = all[k].chomp
+        if t.start_with?(inner) && !t.start_with?(inner + " ")
+          km = t.strip.match(/\A(?:"([^"#\\]+)"\s*=>|'([^'\\]+)'\s*=>|(\w+):\s|:(\w+)\s*=>)/)
+          if km
+            keys << (km[1] || km[2] ? [(km[1] || km[2]).to_s, "s", "", "?"] : [(km[3] || km[4]).to_s, "y", "", "?"])
+          end
+        end
+        k += 1
+      end
+      consts[hm[2].to_s] = keys unless keys.empty?
     end
     return src if consts.empty?
     lines = src.lines
@@ -873,8 +894,8 @@ module RuspCLI
       a = hm[4].to_s
       b = hm[5].to_s
       if hm[3].to_s == "{"
-        dm = hm[6].to_s.match(/\Adefine_method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\}\s*\z/)
-        defs = dm.nil? ? nil : dm_defs(vals, a, b, dm[1].to_s, dm[2].to_s, [dm[3].to_s])
+        dm = hm[6].to_s.match(/\Adefine_(singleton_)?method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\}\s*\z/)
+        defs = dm.nil? ? nil : dm_defs(vals, a, b, dm[2].to_s, dm[3].to_s, [dm[4].to_s], !dm[1].nil?)
         if defs.nil?
           out << line
         else
@@ -887,8 +908,9 @@ module RuspCLI
       j = i + 1
       j += 1 while j < lines.size && lines[j].strip.empty?
       inner = j < lines.size ? gen_strip_comment(lines[j].chomp) : ""
-      one = inner.match(/\A(\s*)define_method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\z/)
-      blk = inner.match(/\A(\s*)define_method\(\s*(.+?)\s*\)\s*do\s*(?:\|([^|]*)\|)?\s*\z/)
+      one = inner.match(/\A(\s*)define_(?:singleton_)?method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\z/)
+      blk = inner.match(/\A(\s*)define_(?:singleton_)?method\(\s*(.+?)\s*\)\s*do\s*(?:\|([^|]*)\|)?\s*\z/)
+      singleton = inner.include?("define_singleton_method")
       body = [""].first(0)
       k = -1
       if one
@@ -909,7 +931,7 @@ module RuspCLI
       end
       k += 1 while k >= 0 && k < lines.size && lines[k].strip.empty?
       closes = k >= 0 && k < lines.size && lines[k].strip == "end" && lines[k].length - lines[k].lstrip.length == ind.length
-      defs = closes ? dm_defs(vals, a, b, name_expr.to_s, params.to_s, body) : nil
+      defs = closes ? dm_defs(vals, a, b, name_expr.to_s, params.to_s, body, singleton) : nil
       if defs.nil?
         out << line
         i += 1
@@ -964,12 +986,17 @@ module RuspCLI
 
   # One def per element: [["def name(params)", body lines..., "end"]], or
   # nil when the name is not a literal's or the body is not plain.
-  #: (Array[Array[String]], String, String, String, String, Array[String]) -> Array[Array[String]]?
-  def self.dm_defs(vals, a, b, name_expr, params, body)
+  #: (Array[Array[String]], String, String, String, String, Array[String], ?bool) -> Array[Array[String]]?
+  def self.dm_defs(vals, a, b, name_expr, params, body, singleton = false)
     out = [[""]].first(0)
     vals.each do |v|
       subs = [[a, v[0].to_s, v[1].to_s]]
-      subs << [b, v[2].to_s, v[3].to_s] unless b.empty?
+      if !b.empty? && v[3].to_s == "?"
+        # (a Hash over several lines: its values are not known here)
+        return nil if name_expr.include?(b) || body.any? { |l| l.match?(/(?<![\w@$.:])#{b}(?![\w?!:])/) }
+      elsif !b.empty?
+        subs << [b, v[2].to_s, v[3].to_s]
+      end
       name = ""
       if subs.any? { |s| name_expr == s[0] }
         name = subs.find { |s| name_expr == s[0] }.to_a[1].to_s
@@ -988,7 +1015,7 @@ module RuspCLI
         end
         t
       end
-      head = params.strip.empty? ? "def #{name}" : "def #{name}(#{params.strip})"
+      head = (singleton ? "def self." : "def ") + (params.strip.empty? ? name : "#{name}(#{params.strip})")
       out << [head] + lines + ["end"]
     end
     out
