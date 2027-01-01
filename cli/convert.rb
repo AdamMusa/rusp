@@ -835,6 +835,14 @@ module RuspCLI
     ""
   end
 
+  # Ruby's default and bundled gems: required as they are (Spinel's library).
+  CONVERT_STDLIB_GEMS = %w[uri logger base64 bigdecimal date erb psych prettyprint pp drb tsort rexml benchmark matrix securerandom
+                           digest open3 fileutils tempfile set forwardable delegate singleton observer ostruct openssl zlib csv yaml reline
+                           irb rdoc racc strscan stringio io-console etc pathname time timeout net-http net-smtp net-pop net-imap
+                           net-protocol mutex_m getoptlong abbrev resolv ipaddr english monitor find shellwords optparse cgi weakref
+                           pstore syslog nkf bundler rake minitest test-unit power_assert prime rbs debug fiddle readline io-wait
+                           io-nonblock ruby2_keywords error_highlight did_you_mean syntax_suggest json]
+
   $cv_bundle_only = [""].first(0)
   $cv_bundle_only_read = false
 
@@ -848,14 +856,41 @@ module RuspCLI
     lock = File.join($cv_src, "Gemfile.lock")
     return $cv_bundle_only unless File.exist?(lock)
     kept = $cv_gem_kept.map { |k| k[0].to_s }
+    # the lockfile's tree: gem -> the gems it depends on
+    deps = { "" => [""] }
+    deps.delete("")
+    cur = ""
     File.read(lock).each_line do |l|
-      m = l.match(/\A    ([A-Za-z0-9_.-]+) \(/)
-      next if m.nil?
-      n = m[1].to_s
-      next if kept.include?(n) || $cv_bundle_only.include?(n) || CONVERT_GEMS_REMOVED.key?(n) || gems_spinel_provided?(n)
-      # (only gems Rusp knows it does not compile: a standard library gem
-      # in the lockfile, uri or logger, is still required as it is)
-      next unless GEM_ALTERNATIVES.key?(n) || CONVERT_GEMS_PORTED.key?(n) || GEMS_KNOWN_CEXT.include?(n)
+      if (m = l.match(/\A    ([A-Za-z0-9_.-]+) \(/))
+        cur = m[1].to_s
+        deps[cur] ||= [""].first(0)
+      elsif (m = l.match(/\A      ([A-Za-z0-9_.-]+)(?: \(|\s*\z)/)) && !cur.empty?
+        deps[cur] << m[1].to_s
+      elsif !l.start_with?("    ")
+        cur = ""
+      end
+    end
+    closure = lambda do |seeds|
+      seen = [""].first(0)
+      todo = seeds.dup
+      until todo.empty?
+        g = todo.shift.to_s
+        next if seen.include?(g)
+        seen << g
+        (deps[g] || [""].first(0)).each { |d| todo << d }
+      end
+      seen
+    end
+    needed = closure.call(kept)
+    # what the dropped gems brought along (async-http under async-websocket),
+    # less what a kept gem needs too
+    brought = closure.call($cv_gone_gems) - $cv_gone_gems - needed
+    deps.each_key do |n|
+      next if kept.include?(n) || $cv_bundle_only.include?(n) || CONVERT_GEMS_REMOVED.key?(n) || gems_spinel_provided?(n) || CONVERT_STDLIB_GEMS.include?(n)
+      # (only gems Rusp knows it does not compile, or ones only a dropped
+      # gem needed: a standard library gem in the lockfile, uri or logger,
+      # is still required as it is)
+      next unless GEM_ALTERNATIVES.key?(n) || CONVERT_GEMS_PORTED.key?(n) || GEMS_KNOWN_CEXT.include?(n) || brought.include?(n)
       $cv_bundle_only << n
     end
     $cv_bundle_only
