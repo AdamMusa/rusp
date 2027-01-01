@@ -474,7 +474,9 @@ module Rusp
         gid = v["_aj_globalid"]
         unless gid.nil?
           parts = gid.to_s.delete_prefix("gid://").split("/")
-          return Record.model_class(parts[1].to_s).find(parts[2].to_s)
+          rec = Record.model_class(parts[1].to_s).find_by(id: parts[2].to_s)
+          raise RecordNotFound, "Couldn't find #{parts[1]} with 'id'=#{parts[2]} (a job's argument)" if rec.nil?
+          return rec
         end
         out = {}
         v.each { |k, x| out[k] = Jobs.aj_deserialize(x) }
