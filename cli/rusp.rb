@@ -4565,6 +4565,18 @@ module RuspCLI
   # pattern as it is).
   #: (String) -> Array[String]
   def self.app_glob(pattern)
+    memo = $rusp_cli_build_memo
+    return (memo["glob " + pattern] ||= app_glob_scan(pattern)).dup unless memo.nil? || !pattern.start_with?("app/")
+    app_glob_scan(pattern)
+  end
+
+  # A build in a fork of `rusp server` (dev_in_fork): the app's files do not
+  # change while it runs (it writes build/ only), so what it globs and
+  # scans under app/ is looked at once (nil elsewhere: each time).
+  $rusp_cli_build_memo = nil
+
+  #: (String) -> Array[String]
+  def self.app_glob_scan(pattern)
     return Dir.glob(pattern) unless pattern.start_with?("app/")
     rest = pattern.delete_prefix("app/")
     out = [""].first(0)
@@ -5360,6 +5372,13 @@ module RuspCLI
   end
 
   def self.services_used
+    memo = $rusp_cli_build_memo
+    return (memo["services"] ||= services_used_scan).dup unless memo.nil?
+    services_used_scan
+  end
+
+  #: () -> Array[String]
+  def self.services_used_scan
     files = (app_glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
     # (comment lines left out: a commented-out example loads nothing)
     src = files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n")

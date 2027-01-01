@@ -242,6 +242,7 @@ module RuspCLI
         $stderr.reopen($stdout)
         $rusp_nested = true # (as `rusp build` run by this command: it says nothing of its time)
         $rusp_cli_cmd = "build"
+        $rusp_cli_build_memo = {} # (the app's files stay as they are while it builds: cli/rusp.rb app_glob)
         yield
         code = 0
       rescue SystemExit => e
