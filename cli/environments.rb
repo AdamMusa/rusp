@@ -398,7 +398,7 @@ module RuspCLI
     m = +""
     files.each do |f|
       src = lower_rails_root_path(config_filter(File.read(f), f)[0].to_s).gsub(/^(\s*)Rails\.application\.config\./) { |x| x[/\A\s*/].to_s + "Rusp::Application.config." }
-      # `require "devise/orm/active_record"` (inside Devise.setup's block): a
+      # `require "somegem/orm"` (inside a gem's setup block): a
       # file of a gem Rusp provides, loaded here before the initializer (a
       # require in a block is not one the compiled program resolves)
       provided_dirs = integrations.select { |i| !i.provides.empty? && integration_in_gemfile?(i) }.map(&:dir)

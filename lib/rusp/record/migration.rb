@@ -1046,7 +1046,7 @@ module Rusp
     # lines): CREATE EXTENSION on PostgreSQL, nothing on SQLite and MySQL.
     def enable_extension(name, **_o)
       return nil unless DB.kind == 1
-      n = name.to_s.split(".").last.to_s # ("pg_catalog.plpgsql" as Rails 8.1 dumps it)
+      n = name.to_s.split(".").last.to_s # ("pg_catalog.plpgsql" as a schema dump writes it)
       DB.execute("CREATE EXTENSION IF NOT EXISTS \"#{n.gsub("\"", "")}\"")
       nil
     end
@@ -1466,7 +1466,7 @@ module Rusp
 
   def self.applied_versions
     ensure_schema_migrations
-    # (sorted as numbers: a table Rails made keeps them as strings, where "7000100" > "20251124131658")
+    # (sorted as numbers: a table another tool made keeps them as strings, where "7000100" > "20251124131658")
     DB.execute("SELECT version FROM schema_migrations").map { |r| r["version"].to_i }.sort
   end
 

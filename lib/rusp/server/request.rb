@@ -291,7 +291,7 @@ module Rusp
       base_url + @target
     end
 
-    # The path with its query string, as Rails' request.fullpath.
+    # The path with its query string, (request.fullpath).
     #: () -> String
     def fullpath
       @target
@@ -452,7 +452,7 @@ module Rusp
       header(name.to_s.downcase)
     end
 
-    # A header's name as `headers` keys it, from any spelling Rails'
+    # A header's name as `headers` keys it, from any spelling an app's
     # request.headers takes: "Content-Type", "CONTENT_TYPE", "HTTP_X_API_KEY"
     # (rusp build writes request.headers[expr] in the app's code this way).
     #: (untyped) -> String

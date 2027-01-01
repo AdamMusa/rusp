@@ -80,7 +80,7 @@ class String
   alias to_formatted_s to_fs
 
   # "<b>x</b>".html_safe: written into a page as it is (Rusp::SafeString,
-  # as ActiveSupport's SafeBuffer); any other String is escaped.
+  # ); any other String is escaped.
   def html_safe; Rusp::SafeString.new(self); end
   def html_safe?; false; end
 end

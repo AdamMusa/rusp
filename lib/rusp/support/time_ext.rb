@@ -1,4 +1,4 @@
-# ActiveSupport's time conveniences, as plain reopened core classes, loaded
+# The time conveniences, as plain reopened core classes, loaded
 # by `rusp build` only when the app uses them (gen_uses_time_ext?):
 #
 #   Time.current, Date.current              # now and today (in config.time_zone: the process's TZ)
@@ -8,10 +8,8 @@
 #   t.ago(60), t.since(60), d.beginning_of_month, d.end_of_month
 #
 # Durations are Integer seconds (5.minutes is 300): a month is 30.436875
-# days and a year 365.2425, ActiveSupport's lengths for them as numbers
-# (ActiveSupport itself moves 1.month.ago by calendar month).
-require "date"
-require "time"
+# days and a year 365.2425, the usual lengths for them as numbers
+# (not by calendar month).
 require_relative "core_ext"
 
 module Rusp
@@ -40,7 +38,7 @@ class Time
   def end_of_day; Time.local(year, month, day, 23, 59, 59) + 0.999999; end
   def beginning_of_hour; Time.local(year, month, day, hour); end
   def end_of_hour; Time.local(year, month, day, hour, 59, 59) + 0.999999; end
-  # weeks start on Monday, as ActiveSupport's default
+  # weeks start on Monday, by default
   def beginning_of_week; (self - ((wday + 6) % 7) * 86_400).beginning_of_day; end
   def end_of_week; (beginning_of_week + 6 * 86_400).end_of_day; end
   def beginning_of_month; Time.local(year, month, 1); end

@@ -66,7 +66,7 @@ module Rusp
       Rusp.raw(Turbo.stream_html(name, Turbo.target_of(@view, target), Turbo.content_html(@view, content, partial, locals, html)))
     end
 
-    # A stream of a custom action, as turbo-rails writes it
+    # A stream of a custom action
     # (turbo_stream_action_tag(:redirect, url: "/x")): the actions a module
     # included in Turbo::Streams::TagBuilder adds are made of it.
     def turbo_stream_action_tag(action, target: nil, targets: nil, template: nil, **attributes)
@@ -222,7 +222,7 @@ module Rusp
       rusp_broadcast(streamables, "remove", target, nil, nil, nil)
     end
 
-    # (turbo-rails' _later_ forms render in a job; here at once, after the commit)
+    # (the _later_ forms render at once, after the commit)
     def broadcast_append_later_to(*streamables, target: nil, partial: nil, locals: nil)
       rusp_broadcast(streamables, "append", target, partial, locals, nil)
     end
@@ -282,7 +282,7 @@ module Rusp
       t
     end
 
-    # turbo_stream_action_tag in a view or helper, as turbo-rails has it
+    # turbo_stream_action_tag in a view or helper
     def turbo_stream_action_tag(action, target: nil, targets: nil, template: nil, **attributes)
       turbo_stream.turbo_stream_action_tag(action, target: target, targets: targets, template: template, **attributes)
     end

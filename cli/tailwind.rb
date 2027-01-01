@@ -1,4 +1,4 @@
-# Tailwind CSS, as the tailwindcss-rails layout has it: the stylesheet's
+# Tailwind CSS, in its usual layout: the stylesheet's
 # source is app/assets/tailwind/application.css (Tailwind 4) or
 # app/assets/stylesheets/application.tailwind.css with
 # config/tailwind.config.js (Tailwind 3), and the built file is
@@ -22,7 +22,7 @@ module RuspCLI
   TAILWIND_INPUTS = [["app/assets/tailwind/application.css", "4"], ["app/assets/stylesheets/application.tailwind.css", "3"]]
   TAILWIND_OUTPUT = "app/assets/builds/tailwind.css"
   TAILWIND_V3_CONFIG = "config/tailwind.config.js"
-  # Where Tailwind finds class names (what tailwindcss-rails' templates scan)
+  # Where Tailwind finds class names (the app's templates and code)
   TAILWIND_SCANNED = ["app/views/**/*", "app/helpers/**/*", "app/javascript/**/*", "app/components/**/*", "app/assets/tailwind/**/*",
                       "app/assets/stylesheets/**/*.css", "config/tailwind.config.js"]
 

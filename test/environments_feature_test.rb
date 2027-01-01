@@ -110,7 +110,7 @@ class EnvironmentsTest < Minitest::Test
     assert_match "action_mailer.default_url_options.host (RUSP_MAIL_HOST) = envapp.example.com", out
     assert_match "RUSP_MAX_BODY_BYTES (RUSP_MAX_BODY_BYTES) = 1234", out
     assert_match "action_mailer.smtp_settings.password (SMTP_PASSWORD) = [filtered]", out
-    # Rails' other SMTP keys: the EHLO name, TLS from the start; the rest accepted
+    # The other usual SMTP keys: the EHLO name, TLS from the start; the rest accepted
     assert_match "action_mailer.smtp_settings.domain (SMTP_DOMAIN) = envapp.example.com", out
     assert_match "action_mailer.smtp_settings.tls (SMTP_TLS) = tls", out
     refute_match "hunter2", out

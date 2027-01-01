@@ -1,4 +1,4 @@
-# ActiveSupport's collection and string conveniences an app's code calls,
+# The collection and string conveniences an app's code calls,
 # as plain reopened core classes, loaded by `rusp build` only when the
 # app's code names one of them (gen_uses_as_ext?): each added method widens
 # the calls of its name on every Array, Hash or String of the program, so
@@ -74,9 +74,19 @@ class Array
 end
 
 class Hash
+  # A String key as the program's Symbol of that name (the table `rusp
+  # build` writes, String#rusp_to_sym); a name the program never spells
+  # stays a String.
+  def self.rusp_symbol_key(k)
+    return k unless k.is_a?(String)
+    k.rusp_to_sym
+  rescue ArgumentError
+    k
+  end
+
   def symbolize_keys
     out = {}
-    each { |k, v| out[k.respond_to?(:to_sym) ? k.to_sym : k] = v }
+    each { |k, v| out[Hash.rusp_symbol_key(k)] = v }
     out
   end
 
@@ -88,7 +98,7 @@ class Hash
 
   def deep_symbolize_keys
     out = {}
-    each { |k, v| out[k.respond_to?(:to_sym) ? k.to_sym : k] = v.is_a?(Hash) ? v.deep_symbolize_keys : v }
+    each { |k, v| out[Hash.rusp_symbol_key(k)] = v.is_a?(Hash) ? v.deep_symbolize_keys : v }
     out
   end
 
@@ -136,7 +146,10 @@ class String
 
   def parameterize(separator: "-", preserve_case: false)
     s = preserve_case ? self : downcase
-    s.gsub(/[^a-zA-Z0-9\-_]+/, separator).gsub(/#{Regexp.escape(separator)}{2,}/, separator).delete_prefix(separator).delete_suffix(separator)
+    s = s.gsub(/[^a-zA-Z0-9\-_]+/, separator)
+    two = separator + separator
+    s = s.gsub(two, separator) while !separator.empty? && s.include?(two)
+    s.delete_prefix(separator).delete_suffix(separator)
   end
 
   def pluralize(count = nil)

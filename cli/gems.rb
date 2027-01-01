@@ -1484,8 +1484,8 @@ module RuspCLI
      Dir.glob(File.join(root, "lib/**/*.rb"))).sort
   end
 
-  # Does the app's own code use ActiveSupport's concern or current
-  # attributes (as `bin/rails generate authentication` writes them)?
+  # Does the app's own code use a concern (ActiveSupport::Concern) or current
+  # attributes (as an authentication generator writes them)?
   #: (String) -> bool
   def self.gems_app_provided?(root)
     gems_app_sources(root).any? do |f|
@@ -2032,7 +2032,7 @@ module RuspCLI
     $rusp_cli_provided_boot = gems_rails_provided?(found)
     # The app's own concerns (`extend ActiveSupport::Concern`, `included do`)
     # and Current (`< ActiveSupport::CurrentAttributes`), with no gem on the
-    # provided API: ActiveSupport alone (Current's reset as each request
+    # provided API: that provided part alone (Current's reset as each request
     # begins: lower_current_reset_lines)
     if !$rusp_cli_provided_boot && gems_app_provided?(root)
       lines << "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/active_support").dump}\n"

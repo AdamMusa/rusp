@@ -52,7 +52,7 @@ module Rusp
       Rusp.raw("<label for=\"#{field_id(attr)}\"#{extra_attrs(opts)}>#{Rusp.escape_html(text || Record.humanize(attr.to_s))}</label>")
     end
 
-    # The options as Rails' tag helpers write them (data: { x: 1 } ->
+    # The options as the tag helpers write them (data: { x: 1 } ->
     # data-x="1", required: true -> required); value: replaces the
     # object's value, id: and name: the field's own.
     def input(type, attr, opts = {})
@@ -66,7 +66,7 @@ module Rusp
       Rusp.raw("<input type=\"#{type}\" id=\"#{Rusp.escape_html(id)}\" name=\"#{Rusp.escape_html(name)}\"#{vattr}#{own ? "" : invalid_attr(attr)}#{extra_attrs(o)}>")
     end
 
-    # The object and its param name, as Rails' builder answers them.
+    # The object and its param name.
     def object; @object; end
     def object_name; @scope; end
 
@@ -128,7 +128,7 @@ module Rusp
     end
 
     # check_box(:done, { class: "x" }, "yes", "no"): the hidden unchecked value
-    # first, as Rails writes it (include_hidden: false leaves it out).
+    # first (include_hidden: false leaves it out).
     def check_box(attr, options = {}, checked_value = "1", unchecked_value = "0")
       o = {}
       options.each { |k, v| o[k] = v unless %w[checked include_hidden].include?(k.to_s) }
@@ -179,7 +179,7 @@ module Rusp
     end
 
     # choices: ["a", "b"] | [["Label", "value"], ...] | { "Label" => "value" } | 1..10 |
-    # options_for_select(...)'s HTML; then Rails' two Hashes, the select's
+    # options_for_select(...)'s HTML; then two Hashes, the select's
     # options (selected:, include_blank:, prompt:) and the tag's attributes:
     #   f.select :kind, [["Buyer", "buyer"]], { include_blank: true }, class: "input"
     def select(attr, choices = nil, options = nil, html_options = nil, selected: nil, include_blank: false, prompt: nil, **opts)

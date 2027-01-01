@@ -281,7 +281,7 @@ module Rusp
     end
 
     # ActionMailer::Base.logger: Rusp's logger (mail is logged with the
-    # rest); `logger = nil` (silencing Action Mailer's own lines) changes nothing.
+    # rest); `logger = nil` (silencing the mailer's own lines) changes nothing.
     def self.logger
       Rusp.logger
     end

@@ -103,7 +103,7 @@ module Rusp
   # block (rusp build writes that line).
   $rusp_view_out = nil #: String?
 
-  # capture(&block) as ActionView's: what the block writes into the page
+  # capture(&block): what the block writes into the page
   # (taken back out of the buffer) or, if it writes nothing, the String it
   # answers, escaped unless it is safe.
   #: (Proc, Array[untyped]) -> Rusp::SafeString
@@ -706,7 +706,7 @@ module Rusp
     end
 
     # A Hash or an Array kept in the session comes back as one (with String
-    # keys), as Rails' JSON session does: it is stored as JSON after this mark.
+    # keys): it is stored as JSON after this mark.
     JSON_MARK = "\u0000json:"
 
     def [](k)

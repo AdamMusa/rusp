@@ -375,7 +375,7 @@ module RuspCLI
       return "    cache_block(__o, #{site.dump}#{args.empty? ? "" : ", " + args}) do #{params}\n"
     end
     if recv.empty? && !statement && !BLOCK_HELPERS.key?(name) && !buffer_helpers.include?(name)
-      # a helper of the app's own (Rails style: it captures the block and
+      # a helper of the app's own (it captures the block and
       # answers the HTML): its answer is written, the buffer is the one its
       # capture reads; compile_erb closes the call at the block's `end`
       return "#{APP_BLOCK_HELPER}    $rusp_view_out = __o\n    Rusp.out_into(__o, (#{name}(#{args}) do #{params}\n"
@@ -417,7 +417,7 @@ module RuspCLI
   end
 
   # Every module of app/helpers (ApplicationHelper, PostsHelper, ...), in
-  # the order Rails includes them (helper :all: by file name).
+  # file name order (every helper module in every view).
   #: () -> Array[String]
   def self.app_helper_modules
     out = [""].first(0)
@@ -432,7 +432,7 @@ module RuspCLI
 
   # ApplicationController's class line with every app/helpers module
   # included (`class ApplicationController < ActionController::Base; include
-  # ApplicationHelper; include PostsHelper`): as in Rails, every view can
+  # ApplicationHelper; include PostsHelper`): every view can
   # call every helper, and an app's helper wins over a built-in one of the
   # same name. Line for line.
   #: (String) -> String
@@ -568,7 +568,7 @@ module RuspCLI
         layouts << [base + suffix, m]
       elsif base.start_with?("_")
         local = method_suffix(base[1..].to_s)
-        local = "__rusp_object" unless local.match?(/\A[a-z_]\w*\z/) # (_404.html.erb: no local of that name, as in Rails)
+        local = "__rusp_object" unless local.match?(/\A[a-z_]\w*\z/) # (_404.html.erb: no local of that name)
         key = (dir == "." ? "" : dir + "/") + base[1..].to_s
         idents = []
         body = compile_erb(src, f, "partial", key.tr("/", "."), text, idents)
@@ -3506,7 +3506,7 @@ module RuspCLI
       clines.each do |line|
         mm = integration_model_macros.find { |x| line.match?(/\A\s*#{x[0]}\b/) }
         unless mm.nil?
-          # an integration's model DSL (devise :database_authenticatable):
+          # an integration's model DSL (sluggable :title):
           # its virtual attributes, kept with the record's other extras
           mm[1].to_s.split.each do |a|
             vreaders << a
@@ -4587,7 +4587,7 @@ module RuspCLI
   def self.route_helper_code(sources)
     defined = { "" => true }
     defined.delete("")
-    # an integration's own helpers (Devise's new_session_path) count only
+    # an integration's own helpers (a new_session_path of its own) count only
     # when the app uses that integration: an app of its own keeps them
     gem_files = integrations_used.flat_map { |i| Dir.glob(File.join(i.dir, "*.rb")) }
     (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + gem_files + sources).each do |f|
@@ -4785,7 +4785,7 @@ module RuspCLI
 
   # The namespaces the app's compact definitions assume (`class
   # Api::V1::ChatsController`, `module Admin::PostsHelper`) and no file
-  # defines, as modules: Rails' loader makes them from the folders. ""
+  # defines, as modules: the folders imply them. ""
   # when there are none.
   #: () -> String
   def self.implicit_namespaces_code
@@ -4830,7 +4830,7 @@ module RuspCLI
 
   # Files in the order their classes can load: a file whose class's
   # superclass, or a module it includes, another file of the list defines
-  # comes after that file (devise/sessions_controller.rb after
+  # comes after that file (admin/posts_controller.rb after
   # devise_controller.rb); otherwise the order is kept.
   #: (Array[String]) -> Array[String]
   def self.superclass_order(files)
@@ -4944,7 +4944,7 @@ module RuspCLI
     end
     app_paths_of("code").each { |d| Dir.glob(File.join(d, "**/*.rb")).sort.each { |f| out << f unless out.include?(f) } }
     # config.autoload_lib(ignore: %w[assets tasks]): lib/'s files but those
-    # folders', as Rails eager-loads them in production
+    # folders', all loaded, as in production
     app_paths_of("lib").each do |ign|
       skip = ign.split.map { |x| x.delete_suffix("/") }
       Dir.glob("lib/**/*.rb").sort.each do |f|
@@ -5055,9 +5055,9 @@ module RuspCLI
     m << compat_stdlib_requires(mode == "test") # StringIO, Date, URI... used without a require (cli/compat.rb)
     m << gems_prepare(root, mode, dev, compile) unless db # Gemfile: check, -I roots, requires (cli/gems.rb)
     # (the db tasks resolve no gems, but load the controllers' concerns: an
-    # `extend ActiveSupport::Concern` there needs the provided ActiveSupport)
+    # `extend ActiveSupport::Concern` there needs the provided part)
     m << "require_relative #{File.join(lib, "rusp/provided/active_support").dump}\n" if db && gems_app_provided?(root)
-    # An app's `require "devise/..."` (an initializer's) finds the gem Rusp
+    # An app's `require "somegem/..."` (an initializer's) finds the gem Rusp
     # provides on Fluxpinel too (a compiled build gets it from the gems' -I roots)
     integrations.each { |i| m << "$LOAD_PATH.unshift(#{i.dir.dump})\n" if !i.provides.empty? && integration_in_gemfile?(i) } unless compile
     # while_preventing_writes in the app or its gems: the write path's check compiled in
@@ -5065,10 +5065,11 @@ module RuspCLI
     m << "$LOAD_PATH.unshift(#{File.join(root, "lib").dump})\n" if !compile && app_lib_root?
     # The core extensions (blank?/present?/presence/squish, 5.minutes), only
     # when the app uses them (reopening core classes widens every dynamic call).
-    # ActiveSupport's time conveniences (Time.current, 5.minutes.ago,
+    # The time conveniences (Time.current, 5.minutes.ago,
     # beginning_of_month), only when the app uses them
-    m << "require_relative #{File.join(lib, "rusp/support/time_ext").dump}\n" if gen_uses_time_ext?
-    # ActiveSupport's collection and string conveniences (to_sentence, index_by, humanize), when used
+    # (Date and Time.parse from Spinel's library, then Rusp's conveniences over them)
+    m << "require \"date\"\nrequire \"time\"\nrequire_relative #{File.join(lib, "rusp/support/time_ext").dump}\n" if gen_uses_time_ext?
+    # The collection and string conveniences (to_sentence, index_by, humanize), when used
     m << "require_relative #{File.join(lib, "rusp/support/active_support_ext").dump}\n" if gen_uses_as_ext?
     if gen_uses_core_ext?
       m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
@@ -5173,6 +5174,8 @@ module RuspCLI
       m << "require_relative #{app_abs(root, f).dump}\n"
     end
     services_app(m, root, uses_db)
+    # (symbolize_keys, of the collection conveniences, turns keys into the program's Symbols)
+    $rusp_cli_rt_used[2] = true if gen_uses_as_ext?
     rtn = rt_generate((app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort)
     unless rtn.empty?
       File.write("build/runtime_names.rb", rtn)
@@ -5915,7 +5918,7 @@ module RuspCLI
       list.each { |a| code << "    when #{a.dump} then #{a}\n" }
       code << "    else super\n    end\n  end\nend\n\n"
     end
-    # perform(post, note, notify: true): ActiveJob's keyword arguments, by
+    # perform(post, note, notify: true): a job's keyword arguments, by
     # their literal names (no Symbol made at run time: Jobs.aj_deserialize)
     order.each do |cls|
       kws = perform_kws[cls]
@@ -7204,7 +7207,7 @@ module RuspCLI
             vals << (idx + 1).to_s
           elsif idx.nil? && !k.end_with?("_id") && fixture_belongs_to?(table, k) && v.match?(/\A\w+\z/)
             # belongs_to by a label of a set there is no file for: the id
-            # Rails gives that label (ActiveRecord::FixtureSet.identify)
+            # the label's fixed id (ActiveRecord::FixtureSet.identify)
             cols << k + "_id"
             vals << (fixture_crc32(v) % (2**30 - 1)).to_s
           else
@@ -7226,7 +7229,7 @@ module RuspCLI
     sets.size
   end
 
-  # CRC-32 (IEEE), the hash Rails' fixture ids are made from.
+  # CRC-32 (IEEE), the hash fixture ids are made from.
   #: (String) -> Integer
   def self.fixture_crc32(s)
     c = 0xFFFFFFFF

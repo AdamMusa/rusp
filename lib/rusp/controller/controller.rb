@@ -166,7 +166,7 @@ module Rusp
       nil
     end
 
-    # "admin/posts" and "posts" for Admin::PostsController, as Rails answers them.
+    # "admin/posts" and "posts" for Admin::PostsController.
     def controller_path; @controller_path.to_s; end
     def controller_name; @controller_path.to_s.split("/").last.to_s; end
 
@@ -1383,7 +1383,7 @@ module Rusp
   end
 
   # "/posts/:post_id/comments/:id" + [post, comment] -> "/posts/1/comments/7"
-  # A trailing Hash, as Rails' route helpers take one: its keys fill the
+  # A trailing Hash: its keys fill the
   # segments of their name (post_path(id: 5)), format: and anchor: add
   # ".json" and "#x", and the rest are the query string
   # (edit_password_url(token: t) -> ...?token=t).
@@ -1396,8 +1396,10 @@ module Rusp
       if seg.start_with?(":") || seg.start_with?("*")
         name = seg[1..].to_s
         v = nil
-        if !opts.nil? && (opts.key?(name.to_sym) || opts.key?(name))
-          v = opts.key?(name.to_sym) ? opts[name.to_sym] : opts[name]
+        hit = false
+        # (the Hash's keys by name: a Symbol's name is its String, no to_sym)
+        opts.each { |k, x| (v = x; hit = true) if !hit && (k.is_a?(Symbol) ? k.name : k.to_s) == name } unless opts.nil?
+        if hit
           used << name
         else
           v = pos[i]

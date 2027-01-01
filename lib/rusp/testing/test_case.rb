@@ -31,14 +31,23 @@ module Rusp
   $rusp_assertions = 0
 
   class TestCase
+    # setup and teardown, private ones too (called from inside the test)
+    def rusp_run_setup
+      setup
+    end
+
+    def rusp_run_teardown
+      teardown
+    end
+
     # Override in a test class.
     def setup; end
     def teardown; end
 
-    # ---- time (ActiveSupport::Testing::TimeHelpers) ----------------------------
+    # ---- time (travel_to, travel, freeze_time) ----------------------------
 
     # travel_to(Time.new(2026, 1, 1)) { ... } / travel_to(date): Time.now is
-    # that time (to the second, as Rails rounds it) until travel_back.
+    # that time (to the second) until travel_back.
     def travel_to(time, with_usec: false)
       t = time.is_a?(Time) ? time : (time.respond_to?(:to_time) ? time.to_time : Time.at(time.to_i))
       $rusp_time_frozen = with_usec ? t : Time.at(t.to_i)
@@ -397,7 +406,7 @@ module Rusp
       @rusp_response = nil
     end
 
-    # `as: :json` encodes the request as Rails' integration tests do: the
+    # `as: :json` encodes the request as integration tests send it: the
     # path gets the .json format, Accept is application/json, and the
     # params of a POST, PATCH, PUT or DELETE go as a JSON body.
     # `xhr: true` sends X-Requested-With: XMLHttpRequest.
@@ -440,7 +449,7 @@ module Rusp
       Testing.flash_value(session, "notice")
     end
 
-    # flash[:notice] after a request, as Rails' integration tests read it:
+    # flash[:notice] after a request, as integration tests read it:
     # the messages the last response set.
     def flash
       TestFlash.new(session["_flash"].to_s)
@@ -474,7 +483,7 @@ module Rusp
     # with descendant (space) and child (>) combinators, on the last
     # response's HTML. Answers the matching elements' texts.
     # With `?` in the selector, the next arguments are its values, as in
-    # Rails: assert_select "a[href=?]", post_path(@post), "Edit".
+    # e.g. assert_select "a[href=?]", post_path(@post), "Edit".
     def assert_select(selector, equality = nil, msg = nil, *more, count: nil, minimum: nil, maximum: nil, text: nil)
       sel = selector.to_s
       if sel.include?("?")
@@ -657,7 +666,7 @@ module Rusp
   end
 
   module Testing
-    # The path with a format (/articles -> /articles.json), as Rails'
+    # The path with a format (/articles -> /articles.json), as a request path
     # request encoder adds it: not when the last segment has an extension.
     #: (String, String) -> String
     def self.with_format(target, fmt)
@@ -894,10 +903,10 @@ module Rusp
       outcome = "."
       begin
         begin
-          t.send(:setup) # (private too, as Minitest calls them: a `teardown do` block after `private`)
+          t.rusp_run_setup # (private too: a `teardown do` block after `private`)
           yield
         ensure
-          t.send(:teardown)
+          t.rusp_run_teardown
           $rusp_time_frozen = nil # (a travel_to ends with its test)
         end
       rescue AssertionFailed => e
@@ -1000,7 +1009,7 @@ module Minitest
   Test = Rusp::TestCase
 end
 
-# Rails' test helper modules an app's tests include: Rusp's test case has
+# The test helper modules an app's tests include: Rusp's test case has
 # their assertions already (assert_enqueued_jobs, assert_emails...).
 module ActiveJob
   module TestHelper
@@ -1026,7 +1035,7 @@ module ActiveSupport
   end
 end
 
-# travel_to / travel / freeze_time (ActiveSupport::Testing::TimeHelpers):
+# travel_to / travel / freeze_time :
 # Time.now (and Time.current, Date.today) answer the traveled-to time, not
 # moving, until travel_back or the end of the test.
 $rusp_time_frozen = nil #: Time?
@@ -1042,7 +1051,7 @@ class Time
   end
 end
 
-# The other base classes Rails generates tests on (a mailer's, a job's, a
+# The other base classes generated tests use (a mailer's, a job's, a
 # channel's, a helper's): Rusp's test case, with its mail, job and
 # broadcast assertions.
 module ActionMailer

@@ -688,7 +688,7 @@ module RuspCLI
     Rusp::Digest::SHA256.hexdigest(file.sub(/\A#{Regexp.escape(Dir.pwd)}\//, ""))[0, 6]
   end
 
-  # x.try(:name) / x.try(:name, arg) / x.try!(:name) (ActiveSupport's
+  # x.try(:name) / x.try(:name, arg) / x.try!(:name) (Object#try
   # Object#try, a send of the name) with a literal name: x&.name(arg).
   # (A receiver without the method raises instead of answering nil.)
   #: (String) -> String
@@ -701,7 +701,7 @@ module RuspCLI
   end
 
   # `delegate :name, :email, to: :author, prefix: true, allow_nil: true`
-  # (ActiveSupport's Module#delegate) in any class: the methods written out,
+  # (Module#delegate) in any class: the methods written out,
   # on the same line (a call over several lines: its other lines blank).
   #: (String) -> String
   def self.lower_delegate(src)
@@ -752,7 +752,7 @@ module RuspCLI
     out.join
   end
 
-  # ActiveModel's modules a plain class mixes in to act like a model
+  # The model modules a plain class mixes in to act like a model
   # (form objects, searches): Rusp::Record has what they give.
   ACTIVE_MODEL_MIXINS = %w[Model API Validations Validations::Callbacks Attributes AttributeAssignment Conversion Naming
                            Dirty Serializers::JSON Serialization Translation]
@@ -761,8 +761,8 @@ module RuspCLI
   # Validations, Attributes) becomes a model without a table: `class Contact`
   # is written `class Contact < ApplicationRecord`, so validations, errors,
   # callbacks, attribute assignment, `attribute :x, :integer` and
-  # model_name work as Rails' do, and its mixin lines become blank. A class
-  # that defines its own `initialize` sets the model up first (Rails'
+  # model_name work as a model's do, and its mixin lines become blank. A class
+  # that defines its own `initialize` sets the model up first (the
   # initialize needs no super call). Line for line.
   #: (String, String) -> String
   def self.lower_active_model(src, base)
@@ -790,7 +790,7 @@ module RuspCLI
     out
   end
 
-  # request.headers[NAME] in the app's code: Rails' headers answer a name
+  # request.headers[NAME] in the app's code: a request's headers answer a name
   # in any spelling ("Authorization", "authorization", "HTTP_AUTHORIZATION",
   # "CONTENT_TYPE"); Rusp's request keeps each header under its lower-case
   # name. A literal name is written as that key; any other expression goes
@@ -1024,7 +1024,7 @@ end
 
 module RuspCLI
   # `Turbo::Streams::TagBuilder.prepend(CustomActions)` (or include, or
-  # send(:include, ...)), as turbo-rails apps add stream actions: the
+  # send(:include, ...)), as apps add their own stream actions: the
   # module's methods join Rusp's stream builder (new actions, so include
   # does what prepend does).
   #: (String) -> String

@@ -695,7 +695,7 @@ module Rusp
         @resource_stack.pop
       end
       acts = pick(SINGULAR_ACTIONS, only, except)
-      # the path's name goes on its first route, as Rails names it
+      # the path's name goes on its first route
       # (resource :session, only: [:new, :create]: session_path is the POST's)
       acts.each do |a|
         case a
@@ -985,7 +985,7 @@ module Rusp
       end
       target = to
       if target.nil? && top.nil?
-        # `get "users/show"` (as `rails generate controller` writes it): users#show, named users_show
+        # `get "users/show"` (as a controller generator writes it): users#show, named users_show
         segs = p.delete_prefix("/").split("/")
         if segs.size < 2 || segs.any? { |x| x.start_with?(":") || x.start_with?("*") || x.include?(".") }
           raise ArgumentError, "route #{verb} #{p} needs to: \"controller#action\""
@@ -1000,7 +1000,7 @@ module Rusp
         target = @module_scope.join("/") + "/" + target
       end
       if as.nil? && top.nil? && target.is_a?(String)
-        # a static path names its route, as Rails names it (post "users/verify",
+        # a static path names its route (post "users/verify",
         # to: "users#verify" in namespace :api is api_users_verify), when the name is free
         segs = p.delete_prefix("/").split("/")
         cand = segs.join("_")

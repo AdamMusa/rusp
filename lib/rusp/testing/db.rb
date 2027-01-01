@@ -48,7 +48,7 @@ module Rusp
       Jobs.setup!
     end
 
-    # As Rails builds a test database: db/schema.rb when the build compiled
+    # The test database: db/schema.rb when the build compiled
     # one (with Rusp's own tables; the migrations up to its version count as
     # run), then the migrations after it (a schema's migrations need not run
     # from an empty database, and in real apps often do not).

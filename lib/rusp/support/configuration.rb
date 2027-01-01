@@ -81,8 +81,8 @@ module Rusp
 
   # The object Rusp.configure yields. Each writer maps to an existing knob.
   class Configuration
-    # config.generators, as the migrations Rails generates read it (Action
-    # Text's and Active Storage's: config.options[config.orm][:primary_key_type]).
+    # config.generators, as generated migrations read it (rich
+    # text's and attachments': config.options[config.orm][:primary_key_type]).
     class Generators
       attr_accessor :orm, :options
 
@@ -122,7 +122,7 @@ module Rusp
       end
 
       # { address:, port:, user_name:, password:, domain:, tls: "auto"|"starttls"|"tls"|"off" },
-      # and Rails' own keys: ssl/tls: true (TLS from the start),
+      # and the other usual keys: ssl/tls: true (TLS from the start),
       # enable_starttls: true (STARTTLS required), enable_starttls_auto
       # (STARTTLS when offered), authentication (Rusp authenticates with
       # AUTH PLAIN), openssl_verify_mode and the timeouts (accepted;

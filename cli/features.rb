@@ -19,7 +19,7 @@ module RuspCLI
 
   # Model macros expanded before the model rewrite, one line for one line
   # (so file:line messages stay right): `soft_deletes` -> a default scope;
-  # turbo-rails' broadcasts_to / broadcasts (model_broadcasts_line), and the
+  # broadcasts_to / broadcasts (model_broadcasts_line), and the
   # broadcast_*_to methods it gives every model (include Rusp::Broadcasts).
   #: (String) -> String
   def self.expand_model_macros(src)
@@ -33,7 +33,7 @@ module RuspCLI
       bc = turbo ? model_broadcasts_line(line.chomp, n) : ""
       n += 1 unless bc.empty?
       if turbo && line.match?(/\A\s*class\s+[A-Z][\w:]*\s*<\s*[\w:]+\s*(#.*)?\z/)
-        # turbo-rails gives every model the broadcast_*_to methods
+        # every model has the broadcast_*_to methods
         out << line.chomp.sub(/\s*#.*\z/, "") << "; include Rusp::Broadcasts\n"
       elsif !bc.empty?
         out << bc << "\n"
@@ -51,7 +51,7 @@ module RuspCLI
     out
   end
 
-  # turbo-rails' model macros, on one line (callbacks and the stream's
+  # the broadcasts model macros, on one line (callbacks and the stream's
   # method), or "" for any other line:
   #   broadcasts_to ->(product) { [product.store, "products"] }, inserts_by: :prepend, target: "list"
   #   broadcasts_to :room                 (a method of the record: its stream)

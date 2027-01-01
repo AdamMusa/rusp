@@ -296,7 +296,7 @@ module Rusp
     def input(**a);                   build("input", nil, a); end
     def meta(**a);                    build("meta", nil, a); end
     def link(**a);                    build("link", nil, a); end
-    # the other HTML and SVG elements (Rails' tag builder takes any name)
+    # the other HTML and SVG elements (the tag builder takes any name)
     def fieldset(content = nil, **a, &b); build("fieldset", content, a, b); end
     def legend(content = nil, **a, &b); build("legend", content, a, b); end
     def dialog(content = nil, **a, &b); build("dialog", content, a, b); end
@@ -911,7 +911,7 @@ module Rusp
       Rusp.asset_path(name)
     end
 
-    # The rest of Rails' asset path helpers: image_path("logo.png") is the
+    # The other asset path helpers: image_path("logo.png") is the
     # file's fingerprinted path, the _url forms the same on this request's
     # host (a full URL is answered as it is).
     def image_path(name);      Rusp.asset_path(name); end
@@ -1040,7 +1040,7 @@ module Rusp
 
     # form_for(@post) / form_for(resource, as: :user, url: session_path(:user), html: { method: :post, class: "x" })
     # / form_for(:search, url: "/search"): form_with's form, with the id and
-    # class Rails gives it (new_post / edit_post_1) unless html: names them.
+    # usual class (new_post / edit_post_1) unless html: names them.
     def form_for(__o, record, as: nil, url: nil, method: nil, html: nil, multipart: false, **_opts, &blk)
       attrs = {}
       verb = method

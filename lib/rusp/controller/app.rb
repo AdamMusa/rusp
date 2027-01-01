@@ -122,7 +122,7 @@ module Rusp
         cname = Inflect.camelize(route.controller_path) + "Controller"
         klass = CONTROLLERS[cname]
         if klass.nil?
-          # As Rails does: the app boots, and the route answers 404 (a
+          # The app boots, and the route answers 404 (a
           # routing error) when it is requested.
           Rusp.logger.warn("route `#{route}` points at #{cname}, which is not defined: it answers 404")
           route.missing_controller = cname

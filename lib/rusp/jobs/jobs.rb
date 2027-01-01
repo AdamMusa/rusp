@@ -207,7 +207,7 @@ module Rusp
     # ---- enqueueing ----------------------------------------------------------------
 
     # Answers the job id (0 when a unique job was already queued).
-    # perform_later("user_id" => 1) hands perform that Hash; ActiveJob's
+    # perform_later("user_id" => 1) hands perform that Hash; a job's
     # forms, perform_later(user, "note"), hand perform the same arguments
     # (a record found again by its class and id: Jobs.active_job_args).
     def self.perform_later(*args, **kw)
@@ -230,7 +230,7 @@ module Rusp
       nil
     end
 
-    # ActiveJob's arguments: the positional ones, and the keywords (by
+    # A job's arguments: the positional ones, and the keywords (by
     # name; rusp build writes this for a perform that takes some).
     def rusp_perform_aj(a, k)
       perform(*a)
@@ -431,7 +431,7 @@ module Rusp
     end
 
     # What perform_later stores: a Hash given alone (or as keywords) as it
-    # is, as Rusp's jobs take it; any other arguments as ActiveJob's list,
+    # is, as Rusp's jobs take it; any other arguments as a list of job arguments,
     # {"_aj_args" => [...]}, a record as {"_aj_globalid" => "gid://rusp/User/1"}
     # (Symbols and Symbol keys come back as Strings).
     def self.active_job_args(args, kw)

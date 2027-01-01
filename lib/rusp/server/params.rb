@@ -1020,7 +1020,7 @@ module Rusp
       table[Params.key_s(key)] = value
     end
 
-    # params.fetch(:contact, {}) as Rails answers it: the nested params when
+    # params.fetch(:contact, {}) : the nested params when
     # the request has contact[...] (a value for a plain key), else the
     # default, a Hash default as Params (so .permit works on it).
     def fetch(key, default = nil)
