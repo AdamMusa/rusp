@@ -1035,3 +1035,47 @@ module RuspCLI
     end
   end
 end
+
+module RuspCLI
+  # Rails.root.join(...).exist? / .read / .file? / .directory? / .readlines /
+  # .binread (a Pathname's methods): File.exist?(Rails.root.join(...)) and
+  # the others, the path being a String in Rusp.
+  PATHNAME_FILE_METHODS = %w[exist? read file? directory? readlines binread size]
+
+  #: (String) -> String
+  def self.lower_rails_root_path(src)
+    return src unless src.include?("Rails.root.join(")
+    out = +""
+    i = 0
+    while (j = src.index("Rails.root.join(", i))
+      k = j + "Rails.root.join(".length
+      depth = 1
+      quote = ""
+      while k < src.length && depth > 0
+        c = src[k]
+        if !quote.empty?
+          quote = "" if c == quote && src[k - 1] != "\\"
+        elsif c == "\"" || c == "'"
+          quote = c
+        elsif c == "("
+          depth += 1
+        elsif c == ")"
+          depth -= 1
+        end
+        k += 1
+      end
+      call = src[j...k].to_s
+      m = src[k..].to_s.match(/\A\.(exist\?|read|file\?|directory\?|readlines|binread|size)(?![\w?!])/)
+      out << src[i...j].to_s
+      if depth == 0 && m
+        out << "File.#{m[1]}(#{call})"
+        i = k + m[0].length
+      else
+        out << call
+        i = k
+      end
+    end
+    out << src[i..].to_s
+    out
+  end
+end

@@ -209,6 +209,8 @@ File.write(File.join(APP, "app/models/post.rb"), post_rb.sub(/^(class Post\b.*\n
         max: 100
       }
     }.freeze
+    def self.routes_file? = Rails.root.join("config", "routes.rb").exist?
+    def self.routes_text = Rails.root.join("config/routes.rb").read
     SIZES.each do |size, opts|
       define_singleton_method(size) do
         where(title: size)
@@ -360,6 +362,11 @@ write("test/models/contact_test.rb", <<~RUBY)
     test "ActionMailer::Base's settings in an initializer" do
       assert_equal "shop.example.com", ENV["SMTP_DOMAIN"]
       assert_equal "starttls", ENV["SMTP_TLS"]
+    end
+
+    test "Rails.root.join(...).exist? and .read, a Pathname's methods" do
+      assert Post.routes_file?
+      assert_includes Post.routes_text, "resources :posts"
     end
 
     test "config.root is the app's directory" do

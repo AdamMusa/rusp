@@ -2723,7 +2723,7 @@ module RuspCLI
       src = rt_rewrite(File.read(f), f) # run-time names as tables (cli/runtime_names.rb)
       # a plain class with ActiveModel::Model: a model without a table (cli/lowering.rb)
       src = lower_active_model(src, app_glob("app/models/application_record.rb").empty? ? "Rusp::Record" : "ApplicationRecord")
-      src = lower_try(lower_delegate(lower_define_method_loops(src))) # define_method loops over a literal, delegate, x.try(:name) (cli/lowering.rb)
+      src = lower_rails_root_path(lower_try(lower_delegate(lower_define_method_loops(src)))) # define_method loops over a literal, delegate, x.try(:name), Rails.root.join(..).read (cli/lowering.rb)
       # class Current < ActiveSupport::CurrentAttributes: its attributes and delegates as methods (cli/lowering.rb)
       src = lower_current_attributes(src, $rusp_cli_app_current) if src.include?("ActiveSupport::CurrentAttributes")
       File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
@@ -5147,7 +5147,7 @@ module RuspCLI
         # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
         # (a controller's below, with its blocks lowered)
         src = File.read(f)
-        out = lower_turbo_tag_builder(lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(rt_rewrite(src, f)))))) # request.headers["Accept"], define_method loops, delegate, try, stream actions (cli/lowering.rb)
+        out = lower_rails_root_path(lower_turbo_tag_builder(lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(rt_rewrite(src, f))))))) # request.headers["Accept"], define_method loops, delegate, try, stream actions, Rails.root.join(..).read (cli/lowering.rb)
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))
@@ -5161,7 +5161,7 @@ module RuspCLI
         src = File.read(f)
         low = lower_controller_blocks(src, cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
         out = uses_db ? gen_class_sites(rt_rewrite(low, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(low, f)
-        out = lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(gen_render_json(out)))))
+        out = lower_rails_root_path(lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(gen_render_json(out))))))
         out = include_app_helpers(out) if app_rel(f) == "controllers/application_controller.rb"
         if out != src
           dest = File.join("build", app_rel(f))
