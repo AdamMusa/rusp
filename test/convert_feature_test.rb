@@ -186,7 +186,7 @@ class ConvertTest < Minitest::Test
     assert_match "require \"notebook/version\"", init
     assert_match "filter_parameters += [ :body ]", init, "a setting Rusp has (the request log filters it)"
     assert File.exist?(File.join(DEST, "config/initializers/filter_parameter_logging.rb")), "the filter list is kept"
-    assert_match "# rusp: GET /up is built in", read("config/routes.rb")
+    assert_match 'get "up" => "rusp/health#show", as: :rails_health_check', read("config/routes.rb")
     # Action Cable's endpoint, which Rails mounts itself (the app streams Turbo broadcasts)
     assert_match(/\ARails\.application\.routes\.draw do\n  cable "\/cable"/, read("config/routes.rb"))
     helper = read("test/test_helper.rb")

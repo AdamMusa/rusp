@@ -424,9 +424,11 @@ module RuspCLI
     # An app with its own users keeps its own sign-in: rusp new's (its users
     # and sessions migrations, controllers, views and the admin's login over
     # them) would be a second one, over the app's users table.
-    # A Devise app gets Rusp's authentication in Devise's place (cli/convert_devise.rb).
+    # A Devise app gets Rusp's authentication in Devise's place
+    # (cli/convert_devise.rb); any other app keeps what it has: its own
+    # sign-in, or none (no second users table, sign-in pages or their tests).
     $cv_devise = convert_devise_app?($cv_src)
-    $rusp_new_skip_tools << "auth" if convert_own_users?($cv_src) && !$cv_devise
+    $rusp_new_skip_tools << "auth" unless $cv_devise
     if Dir.exist?(dest) && !Dir.children(dest).empty?
       tmp = File.join(File.dirname(dest), ".rusp-convert-#{Time.now.to_i}")
       mkdir_p(tmp)
@@ -1182,8 +1184,10 @@ module RuspCLI
         next
       end
       if code.match?(/["']rails\/health#show["']/)
-        out << line.sub(/\A(\s*)/) { $1.to_s + "# rusp: GET /up is built in (Rusp.health_check)  " }
-        $cv_notes << "the rails/health route commented out (GET /up is built in)"
+        # Rusp's health check at the same path, under the route's own name
+        # (tests call rails_health_check_path)
+        out << line.sub("rails/health#show", "rusp/health#show")
+        $cv_notes << "the rails/health route points at Rusp's health check"
         next
       end
       if (tool = convert_engine_mount(code))
@@ -1684,7 +1688,15 @@ module RuspCLI
   def self.convert_gem_constants(name)
     c = CONVERT_GEM_CONSTANTS[name].to_s
     return c unless c.empty?
-    camelize(name.gsub("-", "_"))
+    base = name.gsub("-", "_")
+    out = [camelize(base)]
+    # ruby_llm -> RubyLLM too (short parts as acronyms); ruflet_rails ->
+    # Ruflet too (the library a -rails/-ruby gem wraps)
+    acr = base.split("_").map { |p| p.length <= 3 && p.length > 1 ? p.upcase : camelize(p) }.join
+    out << acr unless out.include?(acr)
+    core = base.sub(/_(rails|ruby|rb|client|sdk)\z/, "")
+    out << camelize(core) if core != base && !core.empty? && !out.include?(camelize(core))
+    out.join("|")
   end
 
   # Does code name one of TOKENS ("A|B|c_")? A token stands as a word: no
@@ -1915,7 +1927,10 @@ module RuspCLI
   def self.convert_report_md(src_arg, dest_arg)
     md = +"# Conversion to Rusp\n\n"
     md << "`rusp convert #{src_arg} #{dest_arg}` wrote this app from the one in `#{$cv_src}` (left unchanged).\n\n"
-    if $rusp_new_skip_tools.include?("auth")
+    if $rusp_new_skip_tools.include?("auth") && !convert_own_users?($cv_src)
+      md << "The app has no users, so it gets none: the new app started as `rusp new --skip-auth` writes it " \
+            "(no users table, sign-in controllers, views or their tests; the admin panel, if mounted, is behind HTTP Basic: config/admin.rb).\n\n"
+    elsif $rusp_new_skip_tools.include?("auth")
       md << "The app has its own users, so it keeps its own sign-in: the new app started as `rusp new --skip-auth` writes it " \
             "(no second users table, sign-in controllers or views; the admin panel, if mounted, is behind HTTP Basic: config/admin.rb).\n\n"
     elsif $cv_devise

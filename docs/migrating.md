@@ -27,6 +27,8 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
 1. **A fresh app.** `NEW_APP` starts as what `rusp new` writes (named
    after the directory), so `bin/rusp`, the credentials, the error pages
    and anything else the app has no version of come from Rusp.
+   An app with no users gets none either: the new app is what `rusp new
+   --skip-auth` writes (no users table, sign-in pages or their tests).
    An app with its own users (`app/models/user.rb`, a `create_users`
    migration or an `Authentication` concern, as `bin/rails generate
    authentication` writes them) keeps its own sign-in: the new app is
@@ -107,7 +109,7 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    | `config/application.rb` | `require` lines (boot, `rails/all`, `Bundler.require`) removed; `< Rails::Application` becomes `< Rusp::Application`; settings Rusp has kept, the others removed (with the comment lines above them) and listed; the code paths (`config.paths`, `autoload_paths`, `autoload_lib`) stay as written: `rusp build` reads them |
    | `config/environments/*.rb` | `Rails.application.configure do` becomes `Rusp.configure do \|config\|`; same filtering (the `tmp/caching-dev.txt` toggle goes too); where `rusp new` wrote the environment's file, its settings are added for those the app's file does not make |
    | `config/initializers/*.rb` | same filtering; an initializer is left out (and named under "Needs a human") when nothing is left, when it uses a hook Rusp has no counterpart for (`ActiveSupport.on_load`, `to_prepare`, `after_initialize`, `Dir[...]` requires), configures Active Storage's or Action Text's classes, or configures a gem the Gemfile no longer has |
-   | `config/routes.rb` | the `rails/health#show` route is commented out (`GET /up` is built in); `cable "/cable"` is added when the app has channels or Turbo Stream broadcasts (Rails mounts Action Cable there by itself) |
+   | `config/routes.rb` | the `rails/health#show` route points at Rusp's health check, keeping its name (`rails_health_check_path`); `cable "/cable"` is added when the app has channels or Turbo Stream broadcasts (Rails mounts Action Cable there by itself) |
    | `config/database.yml` | the databases of Solid Cache, Queue and Cable are removed |
    | `config/importmap.rb` | a pin to a file that is not in `app/javascript` or `vendor/javascript` is vendored from the gem of the local install that ships it (stimulus, turbo, actioncable); otherwise the pin is commented out and listed |
    | `test/test_helper.rb` | `ENV["RAILS_ENV"]`, `require_relative "../config/environment"`, `require "rails/test_help"` removed |
