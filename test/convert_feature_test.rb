@@ -26,6 +26,7 @@
 #   RUSP_TEST_PORT=10340 ruby test/convert_feature_test.rb
 require "minitest/autorun"
 require "net/http"
+require "json"
 require "tmpdir"
 require "fileutils"
 require "open3"
@@ -109,7 +110,7 @@ class ConvertTest < Minitest::Test
        packs/blog/config/routes.rb packs/shop/app/models/item.rb packs/shop/app/controllers/shop/items_controller.rb
        packs/shop/app/views/shop/items/index.html.erb packs/shop/config/routes.rb packs/blog/db/migrate/20250102000000_create_posts.rb
        packs/shop/db/migrate/20250103000000_create_items.rb packs/blog/test/models/post_test.rb packs/shop/app/services/price_formatter.rb
-       extras/item_badge.rb].each do |f|
+       extras/item_badge.rb app/views/notes/index.json.jbuilder app/views/notes/_note.json.jbuilder].each do |f|
       assert File.exist?(File.join(DEST, f)), "#{f} is copied"
     end
     # what `rusp new` writes, which the app had no version of
@@ -118,7 +119,7 @@ class ConvertTest < Minitest::Test
     # what Rusp does not read
     %w[config.ru Rakefile Procfile Gemfile.lock .ruby-version .rubocop.yml bin/rails config/boot.rb config/environment.rb
        config/puma.rb config/initializers/inflections.rb
-       app/views/notes/index.json.jbuilder app/views/pwa/manifest.json.erb node_modules/left-pad/index.js
+       app/views/pwa/manifest.json.erb node_modules/left-pad/index.js
        tmp/cache/x storage/development.sqlite3 log/development.log].each do |f|
       refute File.exist?(File.join(DEST, f)), "#{f} is left out"
     end
@@ -141,11 +142,16 @@ class ConvertTest < Minitest::Test
     assert_equal ["db/migrate/20250104000001_create_sessions.rb"], Dir.glob("db/migrate/*_create_sessions.rb", base: DEST)
     assert_equal File.read(File.join(SRC, "app/models/user.rb")), read("app/models/user.rb")
     %w[app/controllers/registrations_controller.rb app/controllers/two_factor_controller.rb app/controllers/magic_links_controller.rb
-       app/controllers/confirmations_controller.rb app/controllers/concerns/authentication.rb app/controllers/admin/application_controller.rb
+       app/controllers/confirmations_controller.rb app/controllers/admin/application_controller.rb
        app/admin/user_admin.rb test/integration/authentication_test.rb].each do |f|
       refute File.exist?(File.join(DEST, f)), "#{f}: rusp new's sign-in, not the app's"
     end
-    refute_match "include Authentication", read("app/controllers/application_controller.rb")
+    # bin/rails generate authentication's own files, as they are
+    %w[app/controllers/concerns/authentication.rb app/controllers/sessions_controller.rb app/controllers/passwords_controller.rb
+       app/models/current.rb app/mailers/passwords_mailer.rb test/test_helpers/session_test_helper.rb test/fixtures/users.yml].each do |f|
+      assert_equal File.read(File.join(SRC, f)), read(f), "#{f}: the app's own"
+    end
+    assert_match "include Authentication", read("app/controllers/application_controller.rb")
     assert_match "Rusp::Admin.http_basic", read("config/admin.rb")
     assert_match "rusp new notebook --skip-auth", OUT.gsub(/\e\[[\d;]*m/, "")
     refute Dir.exist?(File.join(DEST, "app/views/pwa")), "no empty folder"
@@ -159,10 +165,14 @@ class ConvertTest < Minitest::Test
     assert_match "class Application < Rusp::Application", app
     assert_match "module Notebook", app
     assert_match "config.time_zone = \"UTC\"", app
-    refute_match "require", app
+    refute_match(/^require /, app) # (the app's own require_relative stays)
     refute_match "Bundler", app
     refute_match "load_defaults", app
-    assert_match "config.autoload_lib(ignore: %w[assets tasks])", app, "rusp build compiles lib/ as Rails autoloads it"
+    assert_match "config.autoload_lib(ignore: %w[assets tasks middleware])", app, "rusp build compiles lib/ as Rails autoloads it"
+    # Rack middleware stays as written: rusp build reads the registrations (cli/rack.rb)
+    assert_match "require_relative \"../lib/middleware/notebook_stamp\"", app
+    assert_match "config.middleware.use NotebookStamp", app
+    assert_match "config.middleware.insert_before ActionDispatch::Static, Rack::Deflater,", app
     # the code paths stay as written: rusp build reads them
     assert_match "Dir[root.join(\"packs/*\")].select { |path| File.directory?(path) }.sort.each do |pack|", app
     assert_match "config.paths[\"app\"] << File.join(pack, \"app\")", app
@@ -224,10 +234,10 @@ class ConvertTest < Minitest::Test
   def test_e_the_report
     assert_match "| Files rewritten |", REPORT
     { "config.ru" => "the binary is the server", "Rakefile" => "rusp task NAME", "config/puma.rb" => "the binary is the server",
-      "app/views/notes/index.json.jbuilder" => "Jbuilder", "node_modules/" => "import maps", "tmp/" => "scratch" }.each do |path, why|
+      "node_modules/" => "import maps", "tmp/" => "scratch" }.each do |path, why|
       assert_match(/^\| #{Regexp.escape(path)} \| .*#{Regexp.escape(why)}/, REPORT, path)
     end
-    assert_match "| config/application.rb:12 | `config.load_defaults` |", REPORT
+    assert_match "| config/application.rb:14 | `config.load_defaults` |", REPORT
     assert_match(/\| `puma` \| the HTTP server is Rusp's own/, REPORT)
     assert_match(/\| `ostruct` \| OpenStruct is built into Spinel/, REPORT)
     assert_match(/\| `sqlite3` \| gem "rusp_sqlite": Rusp's adapter/, REPORT)
@@ -237,10 +247,10 @@ class ConvertTest < Minitest::Test
     assert_match "| `rusp build` | builds |", REPORT
     # what works differently, or was not carried over
     check = REPORT[/## To check\n.*?(?=\n## )/m].to_s
-    assert_match "1 Jbuilder template was left out", check
+    refute_match "Jbuilder", check, "compiled by rusp build: copied"
     assert_match "storage/ (the SQLite databases and uploads) is not copied", check
     assert_match "Active Storage", check.sub("active_storage_*", "Active Storage") # (the attachment tables)
-    assert_match(/^  To check \(\d+\):\n    - 1 Jbuilder template was left out/, OUT.gsub(/\e\[[\d;]*m/, ""))
+    assert_match(/^  To check \(\d+\):\n    - storage\/ \(the SQLite databases and uploads\) is not copied/, OUT.gsub(/\e\[[\d;]*m/, ""))
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Left out.*?(?=\n## |\z)/m].to_s, "the credentials are not left out")
     refute_match(/^\| config\/(credentials|master\.key)/, REPORT[/## Rusp's own file kept.*?(?=\n## |\z)/m].to_s)
     assert_match "cd #{DEST}", REPORT
@@ -290,6 +300,7 @@ class ConvertTest < Minitest::Test
       assert_match "Notes, converted (v1.4.2)", res.body # the initializer ran, and required lib/notebook/version.rb
       assert_match "Welcome", res.body          # the seed
       assert_match "<p>1 note</p>", res.body    # lib/notebook/note_count.rb, autoloaded (config.autoload_lib); lib/assets is not
+      assert_equal "stamped", res["x-notebook"], "the app's Rack middleware (config.middleware.use)"
       assert_match "<turbo-cable-stream-source", res.body # turbo_stream_from "notes" (the seed's create broadcast to it: broadcasts_to)
       # a package vendored as a folder named like a file, pinned into and with pin_all_from
       core = res.body[%r{"highlight\.js":"(/assets/highlight\.js/core-\h+\.js)"}, 1]
@@ -302,6 +313,17 @@ class ConvertTest < Minitest::Test
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "WELCOME!", res.body         # the shouty gem, compiled in
       assert_match "Words: 3", res.body         # Set and StringIO with no require, as the app had them
+      # the Jbuilder templates, compiled: a .json path renders them
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes.json"))
+      assert_equal "200", res.code, res.body
+      assert_match "application/json", res["content-type"].to_s
+      assert_equal [{ "id" => 1, "title" => "Welcome" }], JSON.parse(res.body)
+      res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes/1.json"))
+      assert_equal "200", res.code, res.body
+      doc = JSON.parse(res.body)
+      assert_equal [1, "Welcome", 3], [doc["id"], doc["title"], doc["words"]]
+      refute_empty doc["meta"]["created_at"].to_s
+      assert_match %r{/notes/1\z}, doc["url"].to_s
       res = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/notes/new"))
       assert_equal "200", res.code, File.read(File.join(WORK, "server.log"))
       assert_match "name=\"note[title]\"", res.body
@@ -373,6 +395,16 @@ class ConvertTest < Minitest::Test
       res = post.call("not-the-password")
       assert_equal "302", res.code, "rate_limit with: -> { redirect_to new_session_path, alert: \"Try again later.\" }"
     end
+  end
+
+  # The app's own tests, bin/rails generate authentication's among them
+  # (sessions and passwords controller tests, the user model test, users.yml
+  # with its ERB, SessionTestHelper's sign_in_as), run by rusp test as they are.
+  def test_o_the_apps_own_tests_pass
+    out, st = Open3.capture2e(ENVS, File.join(DEST, "bin/rusp"), "test", chdir: DEST)
+    assert st.success?, out
+    assert_match(/\b0 failures, 0 errors\b/, out)
+    refute_match(/\b0 runs\b|\b0 tests\b/, out)
   end
 
   def iread(rel)
