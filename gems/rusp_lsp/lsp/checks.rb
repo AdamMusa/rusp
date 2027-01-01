@@ -198,9 +198,15 @@ module RuspLsp
       out = [Diag.new(0, 0, 0, 0, 0, "", "")]
       out.pop
       lines = Text.lines(text)
+      unless rel.end_with?(".erb") || rel.end_with?(".rb") || rel.end_with?(".jbuilder")
+        FileChecks.run(index, rel, text, out) # (YAML, scripts, stylesheets: lsp/files.rb)
+        return out
+      end
       if rel.end_with?(".erb")
         return out unless rel.start_with?("app/views/")
         spans = Spans.erb(lines)
+        FileChecks.view_refs(index, rel, spans, text, out) # (images and Stimulus controllers it loads)
+        FileChecks.credential_reads(index, spans, out)
         locals = template_locals(index, rel, spans, text)
         view_renders(index, rel, spans, out)
         route_helpers(index, spans, locals, out)
@@ -214,6 +220,7 @@ module RuspLsp
       jbuilder = rel.end_with?(".jbuilder") && rel.start_with?("app/views/")
       return out unless rel.end_with?(".rb") || jbuilder
       routes_checks(index, out) if rel == index.routes_file
+      FileChecks.importmap(index, text, out) if rel == "config/importmap.rb"
       app = (rel.start_with?("app/") && !jbuilder) || rel == "app.rb"
       # lib/, config/ (the routes, the application, environments,
       # initializers, the import map), the migrations, the seeds, the tests
@@ -222,6 +229,7 @@ module RuspLsp
       return out unless app || jbuilder || rel.start_with?("lib/") || rel.start_with?("config/") || rel.start_with?("db/") || rel.start_with?("test/")
       spans = Spans.ruby(lines)
       classes = Outline.scan(rel, lines)
+      FileChecks.credential_reads(index, spans, out)
       unless app
         Calls.run(index, rel, spans, classes, out)
         return merge_deprecated(out)

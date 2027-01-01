@@ -244,15 +244,17 @@ module RuspLsp
       @ruby_list.dup
     end
 
-    # Every file the checks look at: the app's Ruby and templates, and the
-    # Ruby the app runs or tests beside them that the index does not read
-    # for classes (config/**/*.rb, the migrations, test/, jbuilder views).
+    # Every file the checks look at: the app's Ruby and templates, the Ruby
+    # the app runs or tests beside them that the index does not read for
+    # classes (config/**/*.rb, the migrations, test/, jbuilder views), and
+    # its YAML, scripts and stylesheets (lsp/files.rb).
     #: () -> Array[String]
     def check_files
       out = ruby_files
       view_files.each { |f| out << f }
       out << routes_file unless out.include?(routes_file)
-      %w[config/**/*.rb db/migrate/**/*.rb db/*_migrate/**/*.rb test/**/*.rb app/views/**/*.jbuilder].each do |pat|
+      %w[config/**/*.rb db/migrate/**/*.rb db/*_migrate/**/*.rb test/**/*.rb app/views/**/*.jbuilder
+         config/**/*.yml config/**/*.yaml app/javascript/**/*.js app/javascript/**/*.mjs app/assets/**/*.css].each do |pat|
         Dir.glob(File.join(@root, pat)).sort.each do |f|
           r = rel(f)
           out << r unless out.include?(r)
@@ -791,6 +793,34 @@ module RuspLsp
           end
         end
         n = parent
+      end
+      out
+    end
+
+    # The credentials' paths and kinds ("aws" => "map", "aws.key" => "str")
+    # as the last build read them (build/credentials_keys.txt); empty when
+    # there is no such file.
+    #: () -> Hash[String, String]
+    def credential_kinds
+      out = { "" => "" }
+      out.delete("")
+      p = File.join(@root, "build/credentials_keys.txt")
+      return out unless File.file?(p)
+      File.read(p).each_line do |l|
+        parts = l.strip.split(" ")
+        out[parts[0].to_s] = parts[1].to_s unless parts.empty?
+      end
+      out
+    end
+
+    # The keys under a credentials path ("" for the top).
+    #: (String) -> Array[String]
+    def credential_children(prefix)
+      out = Text.strs
+      credential_kinds.each_key do |k|
+        rest = prefix.empty? ? k : (k.start_with?(prefix + ".") ? k[prefix.length + 1, k.length - prefix.length - 1].to_s : "")
+        next if rest.empty? || rest.include?(".")
+        out << rest
       end
       out
     end

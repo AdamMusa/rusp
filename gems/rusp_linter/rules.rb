@@ -258,7 +258,7 @@ module RuspLint
     ""
   end
 
-  LSP_FILES = %w[text outline routes schema locales index spans checks calls features].freeze
+  LSP_FILES = %w[text outline routes schema locales index spans checks calls files features].freeze
 
   # `rusp lint --format`: the app's Ruby and views written in the omakase
   # style by rusp_lsp's formatter (Format Document in the editor); the

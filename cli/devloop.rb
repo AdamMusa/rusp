@@ -397,6 +397,7 @@ module RuspCLI
       dev_write_patch
       dev_check_start
     end
+    dev_check_start if kind == "css" || kind == "js" || kind == "asset" # (the checks cover scripts, stylesheets and what they load too)
     dev_note_change(kind, dev_changed_files(before, after))
     what = { "css" => "stylesheets (served from disk)", "js" => "scripts (served from disk)", "asset" => "assets (served from disk)", "view" => "views (no restart)", "code" => "methods (no restart)" }[kind].to_s
     status("reloaded", "#{what} in #{((Time.now - t0) * 1000).round} ms")

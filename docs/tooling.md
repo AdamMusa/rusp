@@ -879,10 +879,18 @@ Around that:
 * **Checks at boot and on every change.** The language server's checks
   (rusp_lsp: undefined methods and constants, a method called with no
   receiver that the class doesn't have, wrong arity, unknown columns,
-  missing views, routes to missing actions, deprecated APIs) run over every
-  Ruby file of the app (app/, lib/, config/initializers/, the routes,
-  db/seeds.rb) and its templates, once the app serves and after each save,
-  in the background; their errors and warnings are printed at once:
+  missing views, routes to missing actions, deprecated APIs, a credential
+  the credentials don't have) run over every file the app needs: its Ruby
+  (app/, lib/, config/**/*.rb, the migrations, db/seeds.rb, test/) and
+  templates (jbuilder too); its YAML under config/ (what would not load, a
+  misspelt database.yml setting); its scripts and stylesheets (a bracket,
+  string or comment left open; an image or font a stylesheet loads that is
+  not there); the import map's pins; and the images and Stimulus
+  controllers its templates use. Only files like the Gemfile, README,
+  Dockerfile and .gitignore are left out. They run once the app serves and
+  after each save (a save under test/ is checked and reloads nothing), in
+  the background, as `rusp lsp` does in the editor and `rusp lint` does
+  (one checker); their errors and warnings are printed at once:
 
   ```
          error  app/controllers/blogs_controller.rb:12  undefined method 'ne' for class Blog (a model); did you mean 'new'?
