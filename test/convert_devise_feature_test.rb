@@ -11,7 +11,8 @@
 #   new_user_session_path, destroy_user_session_path, ...
 # - authenticate_user!, user_signed_in?, current_user in actions and views
 # - devise_parameter_sanitizer's sign-up keys -> the registrations controller
-# - Devise's statuses (config.responder) and messages
+# - Devise's statuses (config.responder) and messages; the app's own
+#   after_sign_in_path_for (with stored_location_for)
 # - Devise::Test::IntegrationHelpers (sign_in users(:one), sign_out)
 # - Devise's gem, initializer, locale and views left out; :lockable and the
 #   options of devise_for in CONVERSION.md
@@ -96,6 +97,10 @@ src("app/controllers/application_controller.rb", <<~RUBY)
 
     def configure_permitted_parameters
       devise_parameter_sanitizer.permit(:sign_up, keys: [:name])
+    end
+
+    def after_sign_in_path_for(resource)
+      stored_location_for(resource) || memos_path
     end
   end
 RUBY
@@ -188,7 +193,7 @@ src("test/integration/memos_test.rb", <<~'RUBY')
       post user_session_path, params: { user: { email: "one@example.com", password: "nope" } }
       assert_response :unprocessable_entity
       post user_session_path, params: { user: { email: "ONE@example.com", password: "password" } }
-      assert_redirected_to "/"
+      assert_redirected_to "/memos" # (the app's after_sign_in_path_for)
       assert_response :see_other
       assert_equal "Signed in successfully.", flash[:notice]
       delete destroy_user_session_path
@@ -205,6 +210,7 @@ src("test/integration/memos_test.rb", <<~'RUBY')
         post user_registration_path, params: { user: { name: "Cy", email: "cy@example.com", password: "123456", password_confirmation: "123456" } }
       end
       assert_response :see_other
+      assert_redirected_to "/memos" # (after_sign_up_path_for: after_sign_in_path_for)
       assert_equal "Welcome! You have signed up successfully.", flash[:notice]
       assert_equal "Cy", User.find_by(email: "cy@example.com").name
       get memos_url

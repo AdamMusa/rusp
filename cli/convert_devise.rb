@@ -28,6 +28,36 @@ module RuspCLI
     ["post", "/users/password", "passwords#create", "user_password"]
   ]
 
+  # Devise's redirect hooks, as Devise defines them, in the Authentication
+  # concern: an app's own after_sign_in_path_for (its controllers) wins.
+  DEVISE_HOOKS = <<~'RUBY'
+
+      # Devise's hooks (rusp convert): where sign-in, sign-up and sign-out
+      # send a user. Override them in a controller, as with Devise.
+      def after_sign_in_path_for(resource)
+        stored_location_for(resource) || "/"
+      end
+
+      def after_sign_up_path_for(resource)
+        after_sign_in_path_for(resource)
+      end
+
+      def after_sign_out_path_for(scope)
+        "/"
+      end
+
+      # The page a visitor asked for before signing in (require_authentication keeps it).
+      def stored_location_for(resource)
+        url = session[:return_to]
+        session.delete(:return_to)
+        url.nil? || url.to_s.empty? ? nil : url.to_s
+      end
+
+      def store_location_for(scope, location)
+        session[:return_to] = location.to_s
+      end
+  RUBY
+
   # Devise modules Rusp's authentication covers (the rest: a human).
   DEVISE_COVERED = %w[database_authenticatable registerable recoverable rememberable validatable confirmable trackable]
 
@@ -218,6 +248,14 @@ module RuspCLI
     error = cfg["error_status"].to_s
     files.uniq.each do |f|
       next unless File.exist?(f)
+      rel = f.delete_prefix(dest + "/")
+      if File.exist?(File.join($cv_src, rel)) # (the app's own file of that name, copied over rusp new's)
+        if rel.match?(%r{\Aapp/controllers/(sessions|registrations|passwords)_controller\.rb\z})
+          $cv_devise_notes << "#{rel} is the app's own, so Rusp's authentication has none of its own there: make it do Rusp's sign-in " \
+                              "(cli/auth.rb's, as `rusp generate authentication` writes it in a new app)"
+        end
+        next
+      end
       s = File.read(f)
       t = s.dup
       DEVISE_PATHS.each { |p| t = t.gsub(p[0], p[1]) }
@@ -225,24 +263,27 @@ module RuspCLI
       case File.basename(f)
       when "sessions_controller.rb"
         t = t.gsub(/params\[:(email|password|remember_me)\]/) { "(params[:#{$1}] || params.fetch(:user, {})[:#{$1}])" }
-        t = t.sub("redirect_to after_authentication_url, notice: \"Signed in.\"", "redirect_to after_authentication_url, notice: \"Signed in successfully.\", status: :#{redirect}")
+        t = t.sub("redirect_to after_authentication_url, notice: \"Signed in.\"", "redirect_to after_sign_in_path_for(user), notice: \"Signed in successfully.\", status: :#{redirect}")
         t = t.sub("@error = \"Try another email address or password.\"", "@error = \"Invalid Email or password.\"")
         t = t.sub("render :new, status: :unprocessable_entity", "render :new, status: :#{error}")
         # (signed out: to the root, as Devise's after_sign_out_path_for)
         t = t.sub("redirect_to \"/users/sign_in\", notice: \"Signed out.\", status: :see_other",
-                  "redirect_to \"/\", notice: \"Signed out successfully.\", status: :#{redirect}")
+                  "redirect_to after_sign_out_path_for(:user), notice: \"Signed out successfully.\", status: :#{redirect}")
       when "registrations_controller.rb"
         t = t.sub(/^\s*send_email_confirmation\(@user\)\n/, "") unless mods.include?("confirmable")
-        t = t.sub(/redirect_to "\/", notice: "[^"]*"/, "redirect_to after_authentication_url, notice: \"Welcome! You have signed up successfully.\", status: :#{redirect}")
+        t = t.sub(/redirect_to "\/", notice: "[^"]*"/, "redirect_to after_sign_up_path_for(@user), notice: \"Welcome! You have signed up successfully.\", status: :#{redirect}")
         t = t.sub("render :new, status: :unprocessable_entity", "render :new, status: :#{error}")
         keys = devise_sign_up_keys(dest)
         t = t.sub("permit(:email, :password, :password_confirmation)", "permit(:email, :password, :password_confirmation#{keys.map { |k| ", :" + k }.join})") unless keys.empty?
+      when "authentication.rb"
+        last = t.rindex(/^end\s*\z/)
+        t = t[0, last].to_s + DEVISE_HOOKS.gsub(/^(?=.)/, "  ") + t[last..].to_s unless last.nil? || t.include?("def after_sign_in_path_for")
       when "passwords_controller.rb"
         t = t.gsub(/params\[:email\]/) { "(params[:email] || params.fetch(:user, {})[:email])" }
       end
       next if t == s
       File.write(f, t)
-      $cv_rewritten << [f.delete_prefix(dest + "/"), "Rusp's authentication at Devise's paths, with Devise's messages"]
+      $cv_rewritten << [rel, "Rusp's authentication at Devise's paths, with Devise's messages"]
     end
   end
 
@@ -281,9 +322,7 @@ module RuspCLI
       rel = f.delete_prefix(dest + "/")
       File.read(f).each_line.with_index do |l, n|
         code = gen_strip_comment(l)
-        if (m = code.match(/\b(after_sign_in_path_for|after_sign_out_path_for|after_sign_up_path_for)\b/))
-          convert_human("#{rel}:#{n + 1}", m[1].to_s, "Rusp's authentication sends a user on to after_authentication_url (app/controllers/concerns/authentication.rb): move the rule there")
-        elsif (m = code.match(/\b(Devise::\w+|warden|devise_mapping|resource_name|devise_controller\?)/))
+        if (m = code.match(/\b(Devise::\w+|warden|devise_mapping|resource_name|devise_controller\?)/))
           convert_human("#{rel}:#{n + 1}", m[1].to_s, "Devise is gone: this is Rusp's authentication now (app/controllers/concerns/authentication.rb, the sessions, registrations and passwords controllers)")
         elsif (m = code.match(/\b((?:edit|cancel)_user_registration|edit_user_password|\w*user_(?:confirmation|unlock|omniauth_\w+))_(?:path|url)\b/))
           convert_human("#{rel}:#{n + 1}", m[0].to_s, "Rusp's authentication has no such page: link to one it has (rusp routes) or write it")
@@ -330,32 +369,40 @@ module RuspCLI
   def self.convert_devise_tests(dest)
     File.delete(File.join(dest, "test/integration/authentication_test.rb")) if File.exist?(File.join(dest, "test/integration/authentication_test.rb")) &&
                                                                               !File.exist?(File.join($cv_src, "test/integration/authentication_test.rb"))
-    helper = File.join(dest, "test/test_helper.rb")
-    if File.exist?(helper)
-      s = File.read(helper)
+    # (in test_helper.rb, or in a test class of its own)
+    used = false
+    Dir.glob(File.join(dest, "test/**/*.rb")).each do |f|
+      s = File.read(f)
       t = s.gsub(/Devise::Test::(?:IntegrationHelpers|ControllerHelpers)/, "SignInHelpers")
-      if t != s
-        mod = <<~'RUBY'
+      next if t == s
+      used = true
+      File.write(f, t)
+      rel = f.delete_prefix(dest + "/")
+      $cv_rewritten << [rel, "Devise::Test::IntegrationHelpers -> SignInHelpers (sign_in user, sign_out)"] unless rel == "test/test_helper.rb"
+    end
+    helper = File.join(dest, "test/test_helper.rb")
+    if File.exist?(helper) && used
+      t = File.read(helper)
+      mod = <<~'RUBY'
 
-          # Devise's sign_in / sign_out for tests, over Rusp's authentication
-          # (rusp convert): a session row for the user and its signed cookie.
-          module SignInHelpers
-            def sign_in(user, scope: nil)
-              s = Session.create!(user_id: user.id, token: SecureRandom.urlsafe_base64(32))
-              set_signed_cookie(Authentication::SESSION_COOKIE, s.token.to_s)
-            end
-
-            def sign_out(user = nil)
-              cookies.delete(Authentication::SESSION_COOKIE)
-            end
+        # Devise's sign_in / sign_out for tests, over Rusp's authentication
+        # (rusp convert): a session row for the user and its signed cookie.
+        module SignInHelpers
+          def sign_in(user, scope: nil)
+            s = Session.create!(user_id: user.id, token: SecureRandom.urlsafe_base64(32))
+            set_signed_cookie(Authentication::SESSION_COOKIE, s.token.to_s)
           end
-        RUBY
-        last_req = t.lines.rindex { |l| l.match?(/\A\s*require(_relative)?\b/) }
-        ls = t.lines
-        ls.insert(last_req.nil? ? 0 : last_req + 1, mod)
-        File.write(helper, ls.join)
-        $cv_rewritten << ["test/test_helper.rb", "Devise::Test::IntegrationHelpers -> SignInHelpers (sign_in user, sign_out)"]
-      end
+
+          def sign_out(user = nil)
+            cookies.delete(Authentication::SESSION_COOKIE)
+          end
+        end
+      RUBY
+      last_req = t.lines.rindex { |l| l.match?(/\A\s*require(_relative)?\b/) }
+      ls = t.lines
+      ls.insert(last_req.nil? ? 0 : last_req + 1, mod)
+      File.write(helper, ls.join)
+      $cv_rewritten << ["test/test_helper.rb", "Devise::Test::IntegrationHelpers -> SignInHelpers (sign_in user, sign_out)"]
     end
     Dir.glob(File.join(dest, "test/fixtures/**/users.yml")).each do |f|
       s = File.read(f)

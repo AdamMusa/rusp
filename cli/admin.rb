@@ -420,9 +420,18 @@ module RuspCLI
     end
     Dir.glob("app/avo/resources/**/*.rb").sort.each do |f|
       r = admin_read_avo(f)
-      out << r unless r.nil? || out.any? { |x| x.calls.any? { |c| c[1] == "model" && c[2] == r.calls[0][2] } }
+      out << r unless r.nil? || out.any? { |x| admin_declared_model(x) == r.calls[0][2].to_s }
     end
     out
+  end
+
+  # The model an app/admin resource is for, as admin_resolve reads it: its
+  # `model` line, else its class name without "Admin".
+  #: (RuspCLI::AdminResource) -> String
+  def self.admin_declared_model(res)
+    m = res.cls.delete_suffix("Admin")
+    res.calls.each { |c| m = c[2].to_s.strip if c[1] == "model" }
+    m
   end
 
   # Avo's fields as the admin's columns, form and show (field :body, as: :textarea).

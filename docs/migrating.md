@@ -52,14 +52,17 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
      `user_signed_in?` `authenticated?` (`current_user` is the same);
      `devise_parameter_sanitizer`'s sign-up keys are permitted by the
      registrations controller; Devise's messages and the statuses of its
-     `config.responder` are kept; a signed-out user goes to the root;
+     `config.responder` are kept, and so are Devise's redirect hooks
+     (`after_sign_in_path_for`, `after_sign_up_path_for`,
+     `after_sign_out_path_for`, `stored_location_for`): an app's own
+     override in its controllers still decides where a user goes;
    * in tests, `Devise::Test::IntegrationHelpers` becomes `SignInHelpers`
      (`sign_in user`, `sign_out`, in `test/test_helper.rb`), and the users
      fixtures' `encrypted_password` becomes `password_digest`;
    * Devise's gem, initializer, locale file and views, and controllers
      that subclass Devise's, are left out. What Rusp's authentication does
      not do (`:lockable`, `:timeoutable`, `:omniauthable`, the options of
-     `devise_for`, `after_sign_in_path_for`) is listed in the report.
+     `devise_for`, customized Devise views) is listed in the report.
 2. **The app's own code and data are copied:** `app/` (models,
    controllers, views, helpers, jobs, mailers, channels, assets,
    javascript, components), `config/routes.rb`, `config/locales`,

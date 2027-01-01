@@ -302,6 +302,7 @@ module RuspCLI
       convert_walk(src, "", walked)
       walked.each { |rel| convert_file(rel) }
       convert_devise(dest) if $cv_devise
+      convert_gem_leftovers(dest, gem_constants)
       convert_keep_authentication(dest)
       convert_adapter_gems(dest)
       convert_prune_keeps(dest, "")
@@ -371,6 +372,30 @@ module RuspCLI
   def self.convert_build_line
     return "builds" if $cv_built == "yes"
     "#{$cv_check.size} problem#{$cv_check.size == 1 ? "" : "s"} (#{convert_kinds.map { |k| "#{$cv_check.count { |c| c[0] == k }} #{k}" }.join(", ")})"
+  end
+
+  # What a dropped admin gem leaves that would stop the app: ActiveAdmin's
+  # registrations in app/admin; and rusp new's admin resource for a model
+  # the app's Avo resource covers (the app's own wins).
+  #: (String, Array[Array[String]]) -> void
+  def self.convert_gem_leftovers(dest, gems)
+    Dir.glob(File.join(dest, "app/admin/**/*.rb")).sort.each do |f|
+      rel = f.delete_prefix(dest + "/")
+      if File.read(f).match?(/^\s*ActiveAdmin\.register\b/)
+        File.delete(f)
+        $cv_copied.delete(rel)
+        $cv_left << [rel, "an ActiveAdmin page: Rusp's admin panel shows every model (app/admin/*_admin.rb customizes one, docs/admin.md)"]
+        next
+      end
+      next if File.exist?(File.join($cv_src, rel)) # (the app's own)
+      m = File.read(f)[/^\s*class\s+(\w+)Admin\s*</, 1].to_s
+      next if m.empty?
+      avo = Dir.glob(File.join($cv_src, "app/avo/resources/**/*.rb")).any? do |a|
+        t = File.read(a)
+        t.match?(/^\s*class\s+(?:::)?Avo::Resources::#{m}\s*</) || t.match?(/^\s*self\.model_class\s*=\s*:*"?#{m}"?\s*$/)
+      end
+      File.delete(f) if avo
+    end
   end
 
   # rusp new gave the app authentication (its concern, and the admin's login
@@ -748,15 +773,38 @@ module RuspCLI
   def self.convert_requires(src, rel)
     out = +""
     n = 0
+    gone = [""].first(0)
     src.each_line do |line|
       if convert_framework_require?(line)
         n += 1
         next
       end
+      g = convert_gone_require(line)
+      unless g.empty?
+        # (a gem that left the Gemfile: its calls are listed for a human)
+        out << line.sub(/\A(\s*)/) { "#{$1}# rusp: the #{g} gem left the Gemfile (CONVERSION.md)  " }
+        gone << g unless gone.include?(g)
+        next
+      end
       out << line
     end
     $cv_notes << "#{n} framework require line#{n == 1 ? "" : "s"} removed" if n > 0
+    $cv_notes << "the require of #{gone.join(", ")} commented out (the gem left the Gemfile)" unless gone.empty?
     out
+  end
+
+  # The gem that left the Gemfile a `require "name"` / `require "name/part"`
+  # line loads, or "".
+  #: (String) -> String
+  def self.convert_gone_require(line)
+    m = line.match(/\A\s*require\s*\(?\s*["']([\w.\/-]+)["']\s*\)?\s*\z/)
+    return "" if m.nil?
+    feature = m[1].to_s
+    top = feature.split("/").first.to_s
+    $cv_gone_gems.each do |g|
+      return g if feature == g || top == g || feature == g.tr("-", "/") || feature.start_with?(g.tr("-", "/") + "/") || top == g.tr("-", "_")
+    end
+    ""
   end
 
   #: (String) -> bool
@@ -955,6 +1003,7 @@ module RuspCLI
       hit = code.find { |c| convert_token_hit?(gen_strip_comment(c[1].to_s), toks) }
       next if hit.nil?
       convert_human("#{rel}:#{hit[0]}", hit[1].strip[0, 90].to_s, "left out: it configures the #{g} gem, which the Gemfile no longer has")
+      ($cv_gem_uses[g] ||= [""].first(0)) << "#{rel} (left out)"
       $cv_skip = "configures the #{g} gem (see the Gemfile section)"
       return src
     end
