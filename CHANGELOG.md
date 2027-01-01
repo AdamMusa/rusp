@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0.alpha6 (unreleased)
+
+### Performance
+
+- **The elastic controller judges a probe after the connections it moved settle.** A probe (one more or one fewer active worker) was judged 400 ms after its step, on a rate window that still held the stall of its own move, and an undone probe's dip cleared the back-off, so at the start of a load the active workers could swing 8 -> 1 -> 8 within two seconds, passing every connection there and back. A probe is now judged after 600 ms, and a new load is only believed 1 s after a change and for 3 ticks in a row (`test/unit/elastic_control_test.rb`).
+- **A light load on a crowded machine no longer starts every worker.** The controller counted a loop that waited for a core as saturated whatever its own load, so on a machine busy with other processes a loop serving a few requests a second (busy 5%, waiting for a core after every wake-up) stepped the server to every worker, each one waiting the same. Waiting for a core now counts only when the loop's load and that wait together fill the wall clock (`Elastic::SATURATED`).
+- **docs/performance-http.md** says what the HTTP rows are made of: counters per request against C, p50 at 64 clients, 10,000 connections on few loops.
+
 ## 0.1.0.alpha5 (2026-12-29)
 
 Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server prebuilt, fixes `rusp console` and the commands around it, pushes live reload instead of polling, and turns the built-in tools into live views. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
