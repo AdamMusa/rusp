@@ -280,6 +280,16 @@ module Rusp
       Rusp::DELIVERIES
     end
 
+    # ActionMailer::Base.logger: Rusp's logger (mail is logged with the
+    # rest); `logger = nil` (silencing Action Mailer's own lines) changes nothing.
+    def self.logger
+      Rusp.logger
+    end
+
+    def self.logger=(_logger)
+      nil
+    end
+
     attr_accessor :rusp_mailer_action
 
     def self.default(from: nil, reply_to: nil)
@@ -430,7 +440,8 @@ module Rusp
     # EHLO; answers the extension keywords the server lists (upcased).
     #: (Rusp::SMTPConnection) -> Array[String]
     def self.ehlo(s)
-      s.write("EHLO rusp\r\n")
+      helo = ENV["SMTP_DOMAIN"].to_s
+      s.write("EHLO #{helo.empty? ? "rusp" : helo}\r\n")
       out = [""]
       out.clear
       while true

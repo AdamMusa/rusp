@@ -67,17 +67,7 @@ module Rusp
     end
   end
 
-  # The app's directory (the working directory the binary runs in):
-  # root.join("storage", "x") is a path String.
-  class AppRoot
-    def join(*parts)
-      File.join(Dir.pwd, *parts.map { |p| p.to_s })
-    end
-
-    def to_s
-      Dir.pwd
-    end
-  end
+  # (AppRoot, what Rails.root answers: support/configuration.rb)
 
   class CableConnection
     # identified_by :current_user -- an accessor for each name; `rusp

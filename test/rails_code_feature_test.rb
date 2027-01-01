@@ -312,6 +312,12 @@ write("test/models/contact_test.rb", <<~RUBY)
       assert_equal "b", Generators::ATable::ALL[:b]::NAME
     end
 
+    test "config.root is the app's directory" do
+      assert_equal Dir.pwd, Rails.configuration.root.to_s
+      assert_equal File.join(Dir.pwd, "tmp/cache"), "#{Rails.configuration.root}/tmp/cache"
+      assert Rails.configuration.root.join("app").end_with?("/app")
+    end
+
     test "an enum of Strings: %w[...].index_by(&:itself)" do
       b = Badge.create!(kind: "gold")
       assert b.gold?

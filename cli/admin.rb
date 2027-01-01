@@ -454,7 +454,10 @@ module RuspCLI
     model = mc[1].to_s unless mc.nil?
     info = admin_find_model(admin_models, model)
     return nil if info.nil?
-    assoc = info.belongs.map { |b| b[0].to_s } + info.has_many.map { |h| h[0].to_s } + info.ones + info.manys
+    # (a belongs_to whose column the table lacks is no field: the model
+    # and its schema disagree, and the admin leaves it out)
+    assoc = info.belongs.select { |b| b[4].to_s == "poly" || info.column?(b[1].to_s) }.map { |b| b[0].to_s } +
+            info.has_many.map { |h| h[0].to_s } + info.ones + info.manys
     res = AdminResource.new("RuspAvo" + model.gsub("::", "") + "Admin", f)
     res.calls << ["1", "model", model]
     cols = gen_strings

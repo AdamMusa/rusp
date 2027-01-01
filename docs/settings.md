@@ -180,7 +180,7 @@ has a `config.<tool>.*` setting that writes the variable.
 | `RUSP_JOBS_REDIS_URL`, `RUSP_JOBS_NAMESPACE` | | Redis for jobs |
 | `RUSP_SCHEDULE_TZ` | `UTC` | time zone of `config/schedule.rb` |
 | `RUSP_MAIL_DELIVERY` | `log` (`inbox` in a development build that mounts `Rusp::Mailbox`) | `smtp`, `log`, `file`, `test`, `inbox`, or a provider |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | , , , , `auto` | SMTP delivery ([deploy.md](deploy.md#production-settings)) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_DOMAIN` | , , , , `auto`, `rusp` | SMTP delivery ([deploy.md](deploy.md#production-settings)); `SMTP_DOMAIN` is the name the client gives in EHLO (`smtp_settings` `domain:`) |
 | `RUSP_MAIL_HOST` | `RUSP_HOST` | host of URLs in mail |
 | `RUSP_MAIL_PREVIEWS` | on in development | `1`: serve `/rusp/mailers` |
 | `RUSP_MAILBOX_PASSWORD` | | password of the inbound mail relay ingress |
