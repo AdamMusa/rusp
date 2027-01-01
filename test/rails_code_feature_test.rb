@@ -14,6 +14,8 @@
 #   f.check_box with options, value: on a field
 # - a partial under app/views/layouts (render "layouts/header")
 # - assert_select with ? values and [attr*=v]
+# - Avo: app/avo/resources are the admin panel's resources, mount_avo its path
+# - a partial whose name is not a Ruby name (_404.html.erb)
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -106,6 +108,7 @@ write("app/helpers/posts_helper.rb", <<~RUBY)
     def shout(s) = s.to_s.upcase
   end
 RUBY
+write("app/views/pages/_404.html.erb", "<p>not here</p>\n")
 write("app/views/layouts/_banner.html.erb", "<div id=\"banner\"><%= site_name %></div>\n")
 write("app/controllers/pages_controller.rb", <<~RUBY)
   class PagesController < ApplicationController
@@ -155,9 +158,23 @@ write("app/views/pages/show.html.erb", <<~ERB)
     <%= f.button class: "send" do %>Send <b>now</b><% end %>
   <% end %>
 ERB
+write("app/avo/resources/post.rb", <<~RUBY)
+  class Avo::Resources::Post < Avo::BaseResource
+    self.title = :title
+
+    def fields
+      field :id, as: :id
+      field :title, as: :text
+      field :body, as: :textarea
+      field :excerpt, as: :text do
+        record.body.to_s[0, 10]
+      end
+    end
+  end
+RUBY
 write("app/assets/images/logo.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n")
 routes = File.read(File.join(APP, "config/routes.rb"))
-File.write(File.join(APP, "config/routes.rb"), routes.sub(/^(Rusp\.routes do\n|Rails\.application\.routes\.draw do\n)/) { "#{$1}  get \"page\" => \"pages#show\"\n  post \"contact\" => \"pages#contact\"\n" })
+File.write(File.join(APP, "config/routes.rb"), routes.sub(/^(Rusp\.routes do\n|Rails\.application\.routes\.draw do\n)/) { "#{$1}  get \"page\" => \"pages#show\"\n  post \"contact\" => \"pages#contact\"\n  mount_avo at: \"/backoffice\"\n" })
 write("test/models/contact_test.rb", <<~RUBY)
   require "test_helper"
 
@@ -214,6 +231,13 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_select "input[type=hidden][name=?][value=no]", "contact[name]"
       assert_select "input.agree[type=checkbox][value=yes]"
       assert_select "button.send[type=submit] b", "now"
+    end
+
+    test "Avo's resources are the admin panel's, at mount_avo's path" do
+      get "/backoffice/posts"
+      assert_includes [302, 303, 401, 403], response.status # (the panel, closed to a visitor)
+      get "/avo/posts"
+      assert_response :missing
     end
 
     test "a Hash in the session and params.fetch with a default" do

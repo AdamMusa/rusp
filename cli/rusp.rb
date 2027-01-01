@@ -549,6 +549,7 @@ module RuspCLI
         layouts << [base + suffix, m]
       elsif base.start_with?("_")
         local = method_suffix(base[1..].to_s)
+        local = "__rusp_object" unless local.match?(/\A[a-z_]\w*\z/) # (_404.html.erb: no local of that name, as in Rails)
         key = (dir == "." ? "" : dir + "/") + base[1..].to_s
         idents = []
         body = compile_erb(src, f, "partial", key.tr("/", "."), text, idents)
@@ -4673,7 +4674,7 @@ module RuspCLI
 
   # Folders of an app folder that Rusp compiles by kind; any other folder
   # under app/ (services/, presenters/...) holds plain code.
-  APP_KINDS = %w[admin assets channels components controllers helpers jobs listeners live mailboxes mailers middleware
+  APP_KINDS = %w[admin assets avo channels components controllers helpers jobs listeners live mailboxes mailers middleware
                  models notifications policies resources validators views javascript frontend]
 
   # The Ruby files of plain code: the other folders of every app folder

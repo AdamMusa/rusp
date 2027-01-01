@@ -19,6 +19,8 @@
 - **A Hash or an Array in the session comes back as one** (with String keys), as Rails' JSON session does; it came back as its `to_s` and `.each` on it crashed Fluxpinel. **`params.fetch(:contact, {})`** answers the nested params when the request has `contact[...]` (it answered the default), and a Hash default as params, so `.permit` works on it.
 - **A partial under `app/views/layouts/`** (`render "layouts/site_header"`) is a partial, not a layout.
 - **`assert_select` takes Rails' `?` values** (`assert_select "a[href=?]", post_path(@post)`) and the attribute operators `*=`, `^=`, `$=`, `~=`, `|=`; attribute names match in any case (`svg[viewBox=?]`).
+- **Avo admins carry over.** `app/avo/resources/*.rb` are read as the admin panel's resources (fields as columns, form and show page, `has_many` fields as associated lists, `self.title`), and `mount_avo` / `mount Avo::Engine, at:` mount the panel at that path: the Avo files no longer stop the build (`uninitialized constant Avo`; 11 corpus apps have an Avo admin).
+- **A partial whose name is not a Ruby name** (`_404.html.erb`) compiled to invalid Ruby (its local variable was named `404`).
 
 ## 0.1.0.alpha5.1 (2026-12-29)
 

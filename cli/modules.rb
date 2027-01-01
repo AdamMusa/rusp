@@ -34,12 +34,34 @@ module RuspCLI
     out = [[""]].first(0)
     return out unless File.exist?("config/routes.rb")
     File.read("config/routes.rb").split("\n").each_with_index do |line, i|
+      av = avo_mount_path(line)
+      unless av.empty?
+        out << ["Rusp::Admin", av, (i + 1).to_s] # (Avo's panel is the admin's: cli/admin.rb reads app/avo/resources)
+        next
+      end
       m = line.match(MOUNT_LINE)
       next if m.nil?
       lit = m[3].to_s
       out << [m[2].to_s, lit[1, lit.length - 2].to_s, (i + 1).to_s]
     end
     out
+  end
+
+  # The path of a line that mounts Avo (`mount_avo`, `mount_avo at: "/admin"`,
+  # `mount Avo::Engine, at: Avo.configuration.root_path`): the given one,
+  # else config/initializers/avo.rb's root_path, else /avo. "" for any other line.
+  #: (String) -> String
+  def self.avo_mount_path(line)
+    code = gen_strip_comment(line).strip
+    return "" unless code.match?(/\Amount_avo\b/) || code.match?(/\Amount\s+(::)?Avo::Engine\b/)
+    at = code[/\bat:\s*["']([^"']+)["']/, 1].to_s
+    return at unless at.empty?
+    init = "config/initializers/avo.rb"
+    if File.exist?(init)
+      r = File.read(init).lines.map { |l| gen_strip_comment(l.chomp) }.join("\n")[/root_path\s*=\s*["']([^"']+)["']/, 1].to_s
+      return r unless r.empty?
+    end
+    "/avo"
   end
 
   # The tool a constant names ("" for any other).
@@ -97,7 +119,11 @@ module RuspCLI
     out = +""
     src.split("\n", -1).each_with_index do |line, i|
       m = line.match(MOUNT_LINE)
-      if m.nil?
+      av = avo_mount_path(line)
+      if !av.empty?
+        ind = line[/\A\s*/].to_s
+        out << (tools.include?("admin") ? "#{ind}Rusp::Admin.rusp_mount(self, #{av.dump})" : "#{ind}nil # mount_avo (not in this build)")
+      elsif m.nil?
         out << line
       else
         const = m[2].to_s

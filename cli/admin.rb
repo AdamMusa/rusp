@@ -152,7 +152,7 @@ module RuspCLI
   # mounts no tool (cli/modules.rb) has it whenever app/admin has resources.
   def self.admin_used?
     return tool_mounted?("admin") if tools_app?
-    !Dir.glob("app/admin/**/*.rb").empty?
+    !Dir.glob("app/admin/**/*.rb").empty? || !Dir.glob("app/avo/resources/**/*.rb").empty?
   end
 
   # ---- reading the models ------------------------------------------------------------
@@ -418,7 +418,67 @@ module RuspCLI
         res.calls << row
       end
     end
+    Dir.glob("app/avo/resources/**/*.rb").sort.each do |f|
+      r = admin_read_avo(f)
+      out << r unless r.nil? || out.any? { |x| x.calls.any? { |c| c[1] == "model" && c[2] == r.calls[0][2] } }
+    end
     out
+  end
+
+  # Avo's fields as the admin's columns, form and show (field :body, as: :textarea).
+  AVO_LIST_TYPES = %w[id text number date_time date boolean select belongs_to badge status country]
+  AVO_SKIP_TYPES = %w[has_many has_one has_and_belongs_to_many heading tags key_value trix markdown]
+
+  # An Avo resource (app/avo/resources: `class Avo::Resources::Post <
+  # Avo::BaseResource` with `def fields; field :title, as: :text; ...; end`)
+  # as an admin resource of the same model: its fields are the columns, the
+  # form and the show page, its has_many fields the associated lists, its
+  # title the title field. Fields the model has no column or association
+  # for (computed ones) are left out; nil when the model is not one.
+  #: (String) -> RuspCLI::AdminResource?
+  def self.admin_read_avo(f)
+    src = File.read(f)
+    m = src.match(/^\s*class\s+(?:::)?Avo::Resources::([\w:]+)\s*<\s*(?:::)?Avo::BaseResource\b/)
+    return nil if m.nil?
+    model = m[1].to_s
+    mc = src.match(/^\s*self\.model_class\s*=\s*:*"?([A-Z][\w:]*)"?/)
+    model = mc[1].to_s unless mc.nil?
+    info = admin_find_model(admin_models, model)
+    return nil if info.nil?
+    assoc = info.belongs.map { |b| b[0].to_s } + info.has_many.map { |h| h[0].to_s } + info.ones + info.manys
+    res = AdminResource.new("RuspAvo" + model.gsub("::", "") + "Admin", f)
+    res.calls << ["1", "model", model]
+    cols = gen_strings
+    form = gen_strings
+    show = gen_strings
+    kids = gen_strings
+    src.lines.each_with_index do |raw, i|
+      code = gen_strip_comment(raw.chomp).strip
+      if (tm = code.match(/\Aself\.title\s*=\s*:(\w+)/)) && (info.column?(tm[1].to_s))
+        res.calls << [(i + 1).to_s, "title_field", ":" + tm[1].to_s]
+        next
+      end
+      fm = code.match(/\Afield\s+:(\w+)(?:\s*,\s*as:\s*:(\w+))?/)
+      next if fm.nil?
+      name = fm[1].to_s
+      type = fm[2].to_s
+      if %w[has_many has_and_belongs_to_many].include?(type)
+        kids << name if info.has_many.any? { |h| h[0].to_s == name }
+        next
+      end
+      next if AVO_SKIP_TYPES.include?(type)
+      next unless info.column?(name) || assoc.include?(name)
+      cols << name if type.empty? || AVO_LIST_TYPES.include?(type)
+      form << name unless type == "id" || name == "id" || %w[created_at updated_at].include?(name)
+      show << name
+      res.calls << [(i + 1).to_s, "field", ":" + name, "as: :textarea"] if %w[textarea code].include?(type)
+    end
+    cols.unshift("id") unless cols.include?("id")
+    res.calls << ["1", "columns"] + cols.map { |c| ":" + c }
+    res.calls << ["1", "form"] + form.map { |c| ":" + c } unless form.empty?
+    res.calls << ["1", "show"] + show.map { |c| ":" + c } unless show.empty?
+    res.calls << ["1", "has_many"] + kids.map { |c| ":" + c } unless kids.empty?
+    res
   end
 
   # ---- inference -------------------------------------------------------------------------
@@ -758,6 +818,7 @@ module RuspCLI
     end
     # per resource: data and dispatch
     resources.each do |r|
+      code << "class #{r.cls} < Rusp::Admin::Resource\nend\n\n" if r.file.start_with?("app/avo/") # (an Avo resource: admin_read_avo)
       code << "class #{r.cls}\n"
       code << "  def rusp_relation\n    #{r.model}.all\n  end\n\n"
       code << "  def rusp_find(id)\n    #{r.model}.find_by(id: id)\n  end\n\n"
