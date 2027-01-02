@@ -124,44 +124,54 @@ t_start = Time.now
 # bin/rusp, then the example binaries the listed suites take
 prep_log = File.join(logs, "_prep.log")
 sh!(base_env, "cli/build.sh", log: prep_log) || abort("script/test: cli/build.sh failed (#{prep_log})")
+# The example binaries the listed suites take are built as jobs of their
+# own, first in the queue; a suite that needs one starts once it is built,
+# the others start at once.
 needed = runs.flat_map { |r| r[:needs] }.uniq
-prep_fail = {}
-needed.each do |ex|
+preps = needed.map do |ex|
   a = RuspTiers::EXAMPLES.fetch(ex)
-  ok = if a.size == 1
-         system(base_env.merge("RUSP_TEST_SUITE" => "prep:#{ex}"), File.join(ROOT, "bin/rusp"), "build",
-                chdir: File.join(ROOT, a[0]), out: [prep_log, "a"], err: [prep_log, "a"])
-       else
-         sh!(base_env.merge("RUSP_TEST_SUITE" => "prep:#{ex}"), File.join(ROOT, "bin/rusp"), "build", *a, log: prep_log)
-       end
-  prep_fail[ex] = true unless ok
+  { prep: ex, label: "build #{ex}", needs: [],
+    cmd: a.size == 1 ? ["sh", "-c", "cd #{File.join(ROOT, a[0]).dump} && exec #{File.join(ROOT, "bin/rusp").dump} build"] : [File.join(ROOT, "bin/rusp"), "build", *a] }
 end
+prep_done = {} # example => true (built) / false (failed)
 
 # the longest first, by the last run's times
 times_file = File.join(ROOT, "tmp/test-logs/times.json")
 times = File.exist?(times_file) ? (JSON.parse(File.read(times_file)) rescue {}) : {}
-queue = runs.sort_by { |r| -(times[r[:label]] || 600).to_f }
+queue = preps + runs.sort_by { |r| -(times[r[:label]] || 600).to_f }
 results = {}
 mutex = Mutex.new
 pids = {}
 trap("INT") { pids.each_key { |p| Process.kill("TERM", -p) rescue nil }; exit 130 }
 
+# the next job whose builds are done (nil: none yet, :empty: no job left)
+take = lambda do
+  return :empty if queue.empty?
+  i = queue.index { |r| r[:needs].all? { |n| prep_done.key?(n) } }
+  i ? queue.delete_at(i) : nil
+end
+
 workers = Array.new([jobs, queue.size].min) do |w|
   Thread.new do
     loop do
-      r = mutex.synchronize { queue.shift }
-      break unless r
+      r = mutex.synchronize { take.call }
+      break if r == :empty
+      if r.nil?
+        sleep 1
+        next
+      end
 
-      log = File.join(logs, r[:label].tr(" ()", "_") + ".log")
+      log = r[:prep] ? prep_log : File.join(logs, r[:label].tr(" ()", "_") + ".log")
       work = File.join(Dir.tmpdir, "rusp-t-" + Digest::SHA256.hexdigest("#{ROOT} #{r[:label]}")[0, 8])
-      env = base_env.merge("RUSP_TEST_SUITE" => r[:label], "RUSP_TEST_PORT" => (port0 + w * 50).to_s, "RUSP_TEST_WORK" => work)
+      env = base_env.merge("RUSP_TEST_SUITE" => r[:prep] ? "prep:#{r[:prep]}" : r[:label],
+                           "RUSP_TEST_PORT" => (port0 + w * 50).to_s, "RUSP_TEST_WORK" => work)
       env.merge!(r[:env] || {})
       env["RUSP_TEST_ENGINE"] = r[:engine] if r[:engine]
       t0 = Time.now
       status = nil
-      missing = r[:needs].select { |n| prep_fail[n] }
+      missing = r[:needs].reject { |n| prep_done[n] }
       if missing.empty?
-        pid = Process.spawn(env, *r[:cmd], chdir: ROOT, out: log, err: log, pgroup: true)
+        pid = Process.spawn(env, *r[:cmd], chdir: ROOT, out: [log, "a"], err: [log, "a"], pgroup: true)
         mutex.synchronize { pids[pid] = true }
         begin
           Timeout.timeout(timeout_min * 60) { Process.wait(pid) }
@@ -179,6 +189,15 @@ workers = Array.new([jobs, queue.size].min) do |w|
         status = :prep
         # (quick compiles nothing: an example not in the cache yet is not built, not broken)
         status = :not_built if base_env["RUSP_TEST_CACHED_ONLY"] == "1"
+      end
+      if r[:prep]
+        mutex.synchronize { prep_done[r[:prep]] = status == 0 }
+        word = if status == 0 then "built"
+               elsif base_env["RUSP_TEST_CACHED_ONLY"] == "1" then "not cached"
+               else "FAILED"
+               end
+        $stderr.puts format("%-34s %-8s %6.1fs", r[:label], word, Time.now - t0)
+        next
       end
       mutex.synchronize { results[r[:label]] = [r, status, Time.now - t0, log, t0] }
       $stderr.puts format("%-34s %-8s %6.1fs", r[:label], status == 0 ? "ok" : status, Time.now - t0)
