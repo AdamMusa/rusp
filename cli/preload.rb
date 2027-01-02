@@ -114,9 +114,19 @@ module RuspPreload
     nil # (no preloader: the commands run as they always did)
   end
 
-  # `rusp stop` with no preloader listening.
+  # `rusp stop` run without the preloader (RUSP_PRELOAD=0, or none
+  # listening): the one whose pid file names a live preloader is stopped.
   #: () -> void
   def self.stop_command
+    f = "#{DIR}/pid"
+    pid = File.exist?(f) ? File.read(f).to_i : 0
+    if pid > 0 && running?
+      Process.kill("TERM", pid)
+      RuspCLI.say "Stopped the preloader (pid #{pid})."
+    else
+      RuspCLI.say "No preloader is running for this app."
+    end
+  rescue SystemCallError
     RuspCLI.say "No preloader is running for this app."
   end
 
