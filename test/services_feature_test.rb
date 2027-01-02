@@ -88,7 +88,12 @@ LOG = File.join(DIR, "server.log")
 # RUSP_WORKER_SOCKETS=3: a worker with three WebSockets is full and the
 # next one accepts, so the presence test's sockets reach other workers
 # (elastic workers would otherwise keep this light load on one).
+# RUSP_ELASTIC=0, RUSP_SHARED_CONNECTIONS=0: the page cache is each worker's
+# own, and its test reads it twice on one keep-alive connection; a
+# connection moved to another worker, as a loaded machine has them, would
+# read the other copy (a miss: a second render).
 MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "4", "RUSP_WORKER_SOCKETS" => "3",
+                         "RUSP_ELASTIC" => "0", "RUSP_SHARED_CONNECTIONS" => "0",
                          "DATABASE_PATH" => File.join(DIR, "services.sqlite3"),
                          "RUSP_MAIL_DELIVERY" => "file", "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "s" * 64,
                          "RUSP_DEMO" => "1", "RUSP_JOBS_DASHBOARD" => "1", "RUSP_JOBS_PASSWORD" => "jobs-secret", "RUSP_LOG_SQL" => "1",

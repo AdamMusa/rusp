@@ -2,10 +2,16 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### Development commands: `rusp routes` from a kept table
+
+- **`rusp routes` run again prints the table it printed before** (kept in `tmp/rusp/routes.txt` under the stamp of what the sources come from), without starting the app: 0.99 billion instructions instead of 4.4 billion, about 0.2 s. The first run after a change still writes the sources and asks the app. The development commands that run the app (routes, runner, console, config) also start on the sources `rusp server` or an earlier command wrote when nothing they come from changed, as `rusp server` already did.
+- **Writing the app's sources reads each file once.** The framework's helper names are kept in the cache beside each file's size and time, each integration's manifest is parsed once per process, and the app's sources are read once per build instead of once per detection. `rusp build --sources` retires about 10% fewer instructions, `rusp db:migrate` about 8% fewer (2.62 to 2.44 billion), `rusp routes` after a change 7% fewer (5.18 to 4.82 billion).
+
 ### Testing Rusp itself: tiers and a build cache
 
 - **`script/test quick|full|smoke|NAME...`** runs the suites by tier, several at once, with a summary table (result, runs, assertions, builds from the cache and compiled, time). `quick` is for before a push: the static suites, the Fluxpinel suites and the compiled smoke apps that are already built; `full` is everything `test/run_all.sh` runs. `test/tiers.rb` lists which tier runs which suite ([tooling.md](docs/tooling.md#tiers-and-the-build-cache)).
 - **Every test build comes from a cache when its inputs were built before** (`tmp/test-builds/`): the key is Spinel, its arguments and the contents of every file the program loads, so a suite run again, or another suite building the same app, compiles nothing. Suites' temporary directories keep their names between runs and `rusp new` can take fixed credentials (`RUSP_NEW_CREDENTIALS`), so the apps the suites generate hit the cache too. Test builds use `-O0`, except in the suites that measure the binary.
+- **`script/gate BRANCH`**: the merge gate. The branch merged into the integration branch in a worktree of its own, `script/test quick` and `script/budgets` on the result, PASS or FAIL with the reasons; `--apply` fast-forwards the integration branch to what passed. `script/budgets` holds instructions (to the first answer, per request), bytes allocated per request, binary size, idle footprint and the CPU time of the everyday commands to `test/budgets.yml`; `test/known_failures.txt` lists the failures the base already has ([tooling.md](docs/tooling.md#the-merge-gate-and-the-budgets)).
 - **The framework's unit tests also run on Fluxpinel** (`RUSP_TEST_ENGINE=flux`), with nothing compiled; `full` still runs them compiled.
 
 ### The tools are gems
