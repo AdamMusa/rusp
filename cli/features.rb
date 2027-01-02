@@ -75,6 +75,8 @@ module RuspCLI
     out
   end
 
+  $rusp_cli_model_macros ||= [["", ""]].first(0) # [regex, method]: a tool gem's model macro (gems/rusp_auth/cli.rb: `auth`)
+
   # Model macros expanded before the model rewrite, one line for one line
   # (so file:line messages stay right): `soft_deletes` -> a default scope;
   # the model broadcasts, broadcasts_to / broadcasts (model_broadcasts_line), and the
@@ -82,6 +84,7 @@ module RuspCLI
   #: (String) -> String
   def self.expand_model_macros(src)
     src = expand_auth_macro(src) if src.match?(/^\s*devise\s+:/)
+    $rusp_cli_model_macros.each { |mm| src = send(mm[1].to_s, src) if src.match?(Regexp.new(mm[0].to_s)) }
     turbo = src.match?(/^\s*[^#\n]*\bbroadcast(s|s_to|s_refreshes(_to)?|_\w+)\b/) && !src.include?("Rusp::Broadcasts")
     return src unless src.include?("soft_deletes") || src.include?("has_rich_text") || turbo
     out = +""

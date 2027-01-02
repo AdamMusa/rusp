@@ -19,13 +19,15 @@
 # password/token/secret-like parameters.
 #
 # `rusp build` compiles this in for development builds, or when
-# config/telemetry.rb says `dashboard true`.
-require_relative "report"
-require_relative "os_data"
-require_relative "../server/peer"
-require_relative "../routing/mounts"
-require_relative "../view/live_blocks"
-require_relative "../view/tool_ui"
+# config/initializers/telemetry.rb says `dashboard true`.
+# (gem rusp_dashboard: Rusp's core libraries are required by name, from rusp's lib/, which
+# `rusp build` puts on the load path when it compiles a tool gem in)
+require "rusp/telemetry/report"
+require "rusp/telemetry/os_data"
+require "rusp/server/peer"
+require "rusp/routing/mounts"
+require "rusp/view/live_blocks"
+require "rusp/view/tool_ui"
 
 $rusp_dashboard_mounted = false # config/routes.rb mounts Rusp::Dashboard (`rusp build` sets it before config/app.rb runs)
 
@@ -456,7 +458,7 @@ module Rusp
       out = +"<div class=\"tabs\">"
       WINDOWS.each do |w|
         on = w[0].to_s == cur ? " class=\"on\"" : ""
-        out << "<a#{on} href=\"#{Dashboard.base}/#{page}?window=#{w[0]}\">#{h(w[1].to_s)}</a>"
+        out << "<a#{on} rusp-patch href=\"#{Dashboard.base}/#{page}?window=#{w[0]}\">#{h(w[1].to_s)}</a>"
       end
       out << "</div>"
       out
@@ -645,7 +647,7 @@ module Rusp
       out << "<h2>Routes</h2><table><tr><th>Route</th><th>Action</th>"
       [["count", "Requests"], ["errors", "5xx"], ["total", "Time"], ["p50", "p50"], ["p95", "p95"], ["p99", "p99"], ["max", "Max"]].each do |c|
         mark = c[0] == sort ? " ▾" : ""
-        out << "<th class=\"n\"><a href=\"#{Dashboard.base}/metrics?window=#{win}&sort=#{c[0]}\">#{h(c[1].to_s)}#{mark}</a></th>"
+        out << "<th class=\"n\"><a rusp-patch href=\"#{Dashboard.base}/metrics?window=#{win}&sort=#{c[0]}\">#{h(c[1].to_s)}#{mark}</a></th>"
       end
       out << "<th class=\"n\">4xx</th></tr>"
       routes.each do |r|
@@ -664,7 +666,7 @@ module Rusp
     def self.app_metrics_table
       return "" if Telemetry::METRICS.empty?
       rows = TelemetryReport.metrics
-      out = +"<h2>App metrics <span class=\"muted\">(config/telemetry.rb)</span></h2><table><tr><th>Metric</th><th>Kind</th><th>Tags</th>" \
+      out = +"<h2>App metrics <span class=\"muted\">(config/initializers/telemetry.rb)</span></h2><table><tr><th>Metric</th><th>Kind</th><th>Tags</th>" \
              "<th class=\"n\">Count</th><th class=\"n\">Value</th><th class=\"n\">p50</th><th class=\"n\">p95</th><th class=\"n\">p99</th><th class=\"n\">Min</th><th class=\"n\">Max</th></tr>"
       Telemetry::METRICS.each do |m|
         mine = rows.select { |r| TelemetryReport.int(r, 0) == m.id }
@@ -704,7 +706,7 @@ module Rusp
         st = TelemetryReport.int(r, 2)
         flags = TelemetryReport.int(r, 4)
         tid = TelemetryReport.str(r, 5)
-        link = (flags & 4) != 0 ? "<a href=\"#{Dashboard.base}/traces/#{h(tid)}\">view</a>" : "<span class=\"muted\">not sampled</span>"
+        link = (flags & 4) != 0 ? "<a rusp-patch href=\"#{Dashboard.base}/traces/#{h(tid)}\">view</a>" : "<span class=\"muted\">not sampled</span>"
         tags = +""
         tags << " <span class=\"pill warn\">slow</span>" if (flags & 2) != 0
         out << "<tr><td class=\"mono\">#{clock(TelemetryReport.int(r, 0))}</td><td>#{h(TelemetryReport.str(r, 6))}</td>" \
@@ -750,7 +752,7 @@ module Rusp
            end
       kn = KINDS.index(kind) || 0
       rows = TelemetryReport.traces(200, q, sc, (min.to_f * 1000).to_i, kn)
-      out = +"<h1>Traces</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/traces\">"
+      out = +"<h1>Traces</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/traces\" rusp-submit=\"dash_get\" rusp-change=\"dash_get\" rusp-value-_rl_to=\"#{Dashboard.base}/traces\">"
       out << "<label>Route, path or name<input name=\"q\" value=\"#{h(q)}\"></label>"
       out << "<label>Status<select name=\"status\">"
       ["", "errors", "2xx", "3xx", "4xx", "5xx"].each { |v| out << "<option value=\"#{v}\"#{v == st ? " selected" : ""}>#{v.empty? ? "any" : v}</option>" }
@@ -775,7 +777,7 @@ module Rusp
         out << "<tr><td class=\"mono\">#{clock(TelemetryReport.int(r, 0))}</td><td>#{h(KINDS[k] || "")}</td>" \
                "<td>#{h(TelemetryReport.str(r, 9))}#{tags}</td><td><code>#{h(TelemetryReport.str(r, 6))} #{h(TelemetryReport.str(r, 7))}</code></td>" \
                "<td class=\"n #{status_class(stv)}\">#{stv}</td><td class=\"n\">#{dur(TelemetryReport.num(r, 1))}</td>" \
-               "<td class=\"n\">#{TelemetryReport.int(r, 10)}</td><td><a class=\"mono\" href=\"#{Dashboard.base}/traces/#{h(tid)}\">#{h(tid[0, 12].to_s)}…</a></td></tr>"
+               "<td class=\"n\">#{TelemetryReport.int(r, 10)}</td><td><a class=\"mono\" rusp-patch href=\"#{Dashboard.base}/traces/#{h(tid)}\">#{h(tid[0, 12].to_s)}…</a></td></tr>"
       end
       out << "</table>"
       out
@@ -785,7 +787,7 @@ module Rusp
     #: (String) -> String
     def self.page_trace(id)
       recs = TelemetryReport.trace(id)
-      out = +"<p><a href=\"#{Dashboard.base}/traces\">← Traces</a></p>"
+      out = +"<p><a rusp-patch href=\"#{Dashboard.base}/traces\">← Traces</a></p>"
       if recs.empty?
         out << "<h1>Trace not found</h1><p class=\"muted\">#{h(id)} is no longer in memory (each process keeps its newest traces).</p>"
         return out
@@ -987,7 +989,7 @@ module Rusp
       lvl = LEVELS.index(o["level"].to_s) || 0
       q = o["q"].to_s
       rows = TelemetryReport.logs(300, lvl, q)
-      out = +"<h1>Logs</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/logs\">"
+      out = +"<h1>Logs</h1><form class=\"filters\" method=\"get\" action=\"#{Dashboard.base}/logs\" rusp-submit=\"dash_get\" rusp-change=\"dash_get\" rusp-value-_rl_to=\"#{Dashboard.base}/logs\">"
       out << "<label>Contains<input name=\"q\" value=\"#{h(q)}\"></label><label>Level<select name=\"level\">"
       LEVELS.each_with_index { |l, i| out << "<option#{i == lvl ? " selected" : ""}>#{l}</option>" }
       out << "</select></label><button>Filter</button></form>"
@@ -1020,7 +1022,7 @@ module Rusp
                "<details><summary class=\"muted\">backtrace</summary><pre>#{h(TelemetryReport.str(r, 3))}</pre></details></td>" \
                "<td><code>#{h(TelemetryReport.str(r, 2))}</code></td><td class=\"n\">#{num(TelemetryReport.int(r, 4))}</td>" \
                "<td>#{ago(TelemetryReport.int(r, 5), now)}</td><td>#{ago(TelemetryReport.int(r, 6), now)}</td>" \
-               "<td>#{tid.empty? ? "" : "<a href=\"#{Dashboard.base}/traces/#{h(tid)}\">last</a>"}</td></tr>"
+               "<td>#{tid.empty? ? "" : "<a rusp-patch href=\"#{Dashboard.base}/traces/#{h(tid)}\">last</a>"}</td></tr>"
       end
       out << "</table>"
       out
@@ -1075,18 +1077,80 @@ module Rusp
               "supervision" => "shield", "os" => "table" }
 
     #: (String, String, String, String) -> String
+    # The page: the head, then the live view (DashboardLive), which renders
+    # the whole shell (the tabs too: they follow a live navigation).
     def self.layout(page, body, csrf, notice)
+      extra = "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">" \
+              "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
+      ToolShell.head(Dashboard.title(page) + " · Dashboard", extra, "", "") + body + "</body></html>"
+    end
+
+    #: (String) -> String
+    def self.title(page)
+      PAGES.find { |p| p[0] == page }.to_a[1].to_s
+    end
+
+    # The shell around a page's HTML: the tabs (the page's current), the
+    # top bar and the notice, its links to the dashboard's own pages live
+    # patches (rusp.js sends the URL over the socket; without JavaScript
+    # they are plain links).
+    #: (String, String, String) -> String
+    def self.shell(page, inner, notice)
       nav = [["", "", "", ""]]
       nav.clear
       PAGES.each do |p|
         href = p[0] == "home" ? Dashboard.base : "#{Dashboard.base}/#{p[0]}"
         nav << [p[1].to_s, ICONS[p[0].to_s].to_s, href, p[0] == page ? "1" : ""]
       end
-      extra = "<meta name=\"action-cable-url\" content=\"#{Dashboard.cable_path}\"><meta name=\"csrf-token\" content=\"#{h(csrf)}\">" \
-              "<script src=\"#{Rusp.asset_path("/rusp.js")}\" defer></script><script src=\"#{Rusp.asset_path("/rusp/dashboard.js")}\" defer></script>"
       top = "<span class=\"who\">#{ToolIcons.svg("activity")} #{h(app_name)}</span>"
-      title = PAGES.find { |p| p[0] == page }.to_a[1].to_s
-      ToolShell.layout(title, "Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">" + body + "</div>", notice, extra, "") + "</body></html>"
+      html = ToolShell.shell("Dashboard", "activity", Dashboard.base, nav, top, "<div class=\"dash\">\u0000</div>", notice)
+      b = Dashboard.base
+      html = html.gsub("<a href=\"" + b, "<a rusp-patch href=\"" + b).gsub("<a class=\"brand\" href=\"" + b + "\"", "<a class=\"brand\" rusp-patch href=\"" + b + "\"")
+      i = html.index("\u0000").to_i
+      html[0, i].to_s + inner + html[(i + 1)..].to_s
+    end
+
+    # A job action of the dashboard, by its POST's path: done, then
+    # [the notice, the URL of the page it leads to] (["", ""] for no action).
+    # The controller's actions and the live view's forms (DashboardLive) both run it.
+    #: (String, String, String) -> Array[String]
+    def self.run_action(path, queue, state)
+      b = Dashboard.base
+      return ["", ""] unless path.start_with?(b + "/")
+      parts = path[(b.length + 1)..].to_s.split("/")
+      if parts.size == 2 && parts[0] == "jobs" && parts[1] == "retry_all"
+        return ["#{Dashboard.bulk_action("retry", queue)} failed job(s) queued again.", b + "/jobs?state=ready"]
+      elsif parts.size == 2 && parts[0] == "jobs" && parts[1] == "discard_all"
+        return ["#{Dashboard.bulk_action("discard", queue)} failed job(s) discarded.", b + "/jobs?state=failed"]
+      elsif parts.size == 3 && parts[0] == "jobs" && parts[2] == "retry"
+        id = parts[1].to_s
+        ok = Dashboard.job_action("retry", id)
+        return [ok ? "Job #{id} queued again." : "Job #{id} is not a failed job.", b + "/jobs?state=failed"]
+      elsif parts.size == 3 && parts[0] == "jobs" && parts[2] == "discard"
+        id = parts[1].to_s
+        ok = Dashboard.job_action("discard", id)
+        return [ok ? "Job #{id} discarded." : "Job #{id} could not be discarded (running or gone).", b + "/jobs?state=" + state]
+      elsif parts.size == 3 && parts[0] == "queues" && (parts[2] == "pause" || parts[2] == "resume")
+        q = Params.unescape(parts[1].to_s)
+        Dashboard.queue_action(parts[2].to_s, q)
+        return [(parts[2] == "pause" ? "Paused" : "Resumed") + " queue #{q}.", b + "/jobs"]
+      end
+      ["", ""]
+    end
+
+    # A URL's page of the dashboard: [page, option key, its value] (["", "", ""]
+    # for another URL: a data page, an action, elsewhere).
+    #: (String) -> Array[String]
+    def self.page_of(path)
+      b = Dashboard.base
+      return ["home", "", ""] if path == b || path == b + "/"
+      return ["", "", ""] unless path.start_with?(b + "/")
+      rest = path[(b.length + 1)..].to_s
+      parts = rest.split("/")
+      return ["traces", "trace", parts[1].to_s] if parts.size == 2 && parts[0] == "traces"
+      return ["jobs", "job", parts[1].to_s] if parts.size == 2 && parts[0] == "jobs" && !parts[1].to_s.empty?
+      return [rest, "", ""] if parts.size == 1 && PAGES.any? { |p| p[0] == rest }
+      ["", "", ""]
     end
 
     OPTION_KEYS = %w[window sort q status min_ms kind level state queue trace job]
@@ -1109,6 +1173,7 @@ module Rusp
       o["csrf"] = "#{params[:csrf]}"
       @dash_opts = o
       @dash_ts = "#{params[:ts]}".to_i
+      @dash_notice = "#{params[:notice]}"
       subscribe("rusp_dashboard") if connected? # (DashboardLive.tick, once a second)
     end
 
@@ -1121,8 +1186,71 @@ module Rusp
       nil
     end
 
+    # The dashboard's live forms (their rusp-submit attributes, written with the page): the filters
+    # navigate as they are typed in; a job action runs here (its form's CSRF
+    # token must be the page's: the socket joined with the signed token of
+    # a page its access rule let in), then its page shows, with the notice.
     def rusp_dispatch(name, params)
-      nil # (a client of the polling page sent "tick": render again)
+      to = "#{params[:_rl_to]}"
+      if name == "dash_get"
+        q = +""
+        params.to_unsafe_h.each do |k, v|
+          next if k.start_with?("_rl_") || k == "_target" || k == "authenticity_token" || v.to_s.empty?
+          q << (q.empty? ? "?" : "&") << Params.escape(k) << "=" << Params.escape(v)
+        end
+        url = to + q
+        return nil unless dash_go(url)
+        push_patch(to: url, replace: !"#{params[:_target]}".empty?)
+      elsif name == "dash_post"
+        csrf = "#{@dash_opts["csrf"]}"
+        return nil if csrf.empty? || "#{params[:authenticity_token]}" != csrf
+        res = Dashboard.run_action(to, "#{params[:queue]}", "#{params[:state]}")
+        return nil if res[1].empty?
+        return nil unless dash_go(res[1])
+        @dash_notice = res[0]
+        push_patch(to: res[1])
+      end
+      nil
+    end
+
+    def rusp_handles_params?
+      true
+    end
+
+    # A live navigation (a link of the dashboard, the back button): the URL's
+    # page renders in place and the address bar follows; a URL that is not
+    # a page of the dashboard loads.
+    def handle_params(params, uri)
+      return nil unless connected? # (the page's own render: its controller chose the page from the request)
+      url = uri.to_s
+      i = url.index("://")
+      local = i.nil? ? url : url[(url.index("/", i + 3) || url.length)..].to_s
+      redirect(to: local) unless dash_go(local)
+      nil
+    end
+
+    # Shows the page of a local URL (path and query); false when it is no page of the dashboard.
+    #: (String) -> bool
+    def dash_go(local)
+      path = local
+      q = path.index("?")
+      query = q.nil? ? "" : path[(q + 1)..].to_s
+      path = path[0, q] unless q.nil?
+      pg = Dashboard.page_of(path)
+      return false if pg[0].empty?
+      o = Params.table
+      query.split("&").each do |pair|
+        kv = pair.split("=", 2)
+        k = Params.unescape(kv[0].to_s)
+        o[k] = Params.unescape(kv[1].to_s) if Dashboard::OPTION_KEYS.include?(k) && !kv[1].to_s.empty?
+      end
+      o[pg[1]] = pg[2] unless pg[1].empty?
+      o["csrf"] = "#{@dash_opts["csrf"]}"
+      return true if pg[0] == @dash_page && o == @dash_opts # (the page on screen: the join, a patch to itself; its notice stays)
+      @dash_opts = o
+      @dash_page = pg[0]
+      @dash_notice = ""
+      true
     end
 
     # The tick: render again (handle_info's render pushes only the diff).
@@ -1139,7 +1267,7 @@ module Rusp
       # A token minted more than 12 hours ago stops updating.
       return "<p class=\"muted\">This dashboard page is stale: reload it.</p>" if Time.now.to_i - @dash_ts.to_i > 43_200
       $rusp_tm_quiet = true
-      html = Dashboard.render_page(@dash_page.to_s, @dash_opts)
+      html = Dashboard.shell(@dash_page.to_s, Dashboard.render_page(@dash_page.to_s, @dash_opts), @dash_notice.to_s)
       $rusp_tm_quiet = false
       html
     end
@@ -1193,33 +1321,34 @@ module Rusp
       end
 
       def dash_retry_job
-        ok = Dashboard.job_action("retry", "#{params[:id]}")
-        redirect_to Dashboard.base + "/jobs?state=failed", notice: ok ? "Job #{params[:id]} queued again." : "Job #{params[:id]} is not a failed job."
+        dash_run_action
       end
 
       def dash_discard_job
-        ok = Dashboard.job_action("discard", "#{params[:id]}")
-        redirect_to Dashboard.base + "/jobs?state=" + "#{params[:state]}", notice: ok ? "Job #{params[:id]} discarded." : "Job #{params[:id]} could not be discarded (running or gone)."
+        dash_run_action
       end
 
       def dash_retry_all
-        n = Dashboard.bulk_action("retry", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs?state=ready", notice: "#{n} failed job(s) queued again."
+        dash_run_action
       end
 
       def dash_discard_all
-        n = Dashboard.bulk_action("discard", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs?state=failed", notice: "#{n} failed job(s) discarded."
+        dash_run_action
       end
 
       def dash_pause_queue
-        Dashboard.queue_action("pause", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs", notice: "Paused queue #{params[:queue]}."
+        dash_run_action
       end
 
       def dash_resume_queue
-        Dashboard.queue_action("resume", "#{params[:queue]}")
-        redirect_to Dashboard.base + "/jobs", notice: "Resumed queue #{params[:queue]}."
+        dash_run_action
+      end
+
+      # A job action (the POST's path): done, then the page it leads to, with its notice.
+      def dash_run_action
+        res = Dashboard.run_action(request.path, "#{params[:queue]}", "#{params[:state]}")
+        return head(:not_found) if res[1].empty?
+        redirect_to res[1], notice: res[0]
       end
 
       # The numbers behind the pages, as JSON: GET <path>/data/<page>
@@ -1250,10 +1379,10 @@ module Rusp
           render html: html
           return
         end
-        lp = { "page" => name, "csrf" => csrf, "ts" => Time.now.to_i.to_s }
+        notice = "#{flash.notice}"
+        lp = { "page" => name, "csrf" => csrf, "ts" => Time.now.to_i.to_s, "notice" => notice }
         o.each { |k, v| lp[k] = v unless k == "csrf" }
         live = live_render(DashboardLive, id: "rusp-dash", params: lp)
-        notice = "#{flash.notice}"
         $rusp_tm_quiet = false
         render html: Dashboard.layout(name, live.to_s, csrf, notice)
       end

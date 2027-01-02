@@ -2,6 +2,67 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### The tools are gems
+
+- Rusp's battery-included tools are first-party gems in `gems/`, versioned
+  and released with rusp, like rusp_console, rusp_linter and rusp_lsp:
+  `rusp_auth` (`rusp generate authentication` and `generate oauth`,
+  Rusp::TOTP, Rusp::OAuth), `rusp_admin` (the admin
+  panel, its build-time half, `rusp generate admin`), `rusp_dashboard`,
+  `rusp_jobs` (the job monitor) and `rusp_mail` (the development
+  mailbox). What Rails has in its core stays in Rusp's: the job API, sending
+  and receiving mail, `has_secure_password`, API tokens, policies and the
+  telemetry the dashboard reads; so do the permissions and groups the admin
+  enforces (Rusp::Authorization), so no tool gem uses another's code and
+  each can be swapped for another gem mounted at the same path.
+- `rusp new` puts them in the Gemfile (rusp_mail in the development group),
+  so a new app has the same tools as before; `--skip-auth`, `--skip-admin`,
+  ... leave out the gem with the mount line.
+- A tool is compiled in when config/routes.rb mounts it and the Gemfile names
+  its gem. A mount line without its gem stops the build with the line to
+  add, as a database.yml adapter without its gem does; `rusp check` and
+  `rusp gems:check` report it, and `--fix` adds the gem. An app without a
+  Gemfile is not asked. **Upgrading an app made before alpha6:** run
+  `rusp gems:check --fix` (or add the gem lines of the tools your routes
+  mount).
+- **Authentication is one mount line.** `rusp new` writes
+  `mount Rusp::Auth => "/"` instead of 22 routes, and a User model of two
+  lines (`has_secure_password`, `auth`); the controllers, views and mailer
+  are rusp_auth's. The routes keep their names (sign_in_path,
+  new_password_path, ...) and `rusp routes` marks them `(mount Rusp::Auth)`.
+  Customizing works like Devise: Devise's hooks (`after_sign_in_path_for`,
+  `after_sign_up_path_for`, `after_sign_out_path_for`,
+  `stored_location_for`) and helpers (`current_user`, `user_signed_in?`,
+  `authenticate_user!`) in ApplicationController; `rusp generate
+  auth:views` and `auth:controllers` (subclasses of
+  `Rusp::Auth::SessionsController` ... calling `super`) write only the files
+  asked for; `Rusp::Auth.setup` in config/initializers/auth.rb turns
+  features off (or `only:` on the mount line); `mount Rusp::Auth =>
+  "/users"` moves them. Removing the mount line and the gem compiles nothing
+  of it in. Apps with the generated, explicit routes keep working, and
+  `rusp generate authentication --full` still writes that form.
+- No tool gem uses another's code: Rusp::Authorization (permissions and
+  groups) is core beside the policies, so rusp_admin works with any
+  authentication; a tool with its own login, a model macro, an engine's app
+  files and a provider of current_user plug in through hooks the core
+  offers, not by name.
+- The dashboard navigates live like the other tools: its tabs and links
+  are live patches over its socket (the address bar and the back button
+  follow, the current tab too), its filters navigate as they are typed in
+  and its job actions run in place, all plain HTML without JavaScript. A
+  feature test walks from one page to another of each tool (admin, jobs,
+  dashboard, mail) over the socket, with no page load.
+- Settings sit where a Rails app keeps them: the admin's in
+  `config/initializers/admin.rb` (was config/admin.rb), telemetry and the
+  dashboard's in `config/initializers/telemetry.rb` (was config/telemetry.rb),
+  the OAuth providers `rusp generate oauth` adds in
+  `config/initializers/auth.rb` (was config/application.rb). The older files,
+  and config/app.rb (config/application.rb is the name), are still read in
+  this release, each with one warning naming where it goes. `rusp new` writes
+  nothing in config/ that a Rails app would not have, but those initializers.
+- The rusp gem carries the tools' gems, and script/release_gem.rb and the
+  release workflow build and push them with every release.
+
 ### Development: memory and `db:` task time
 
 - **`rusp server` holds a quarter of what it did under traffic.** On a fresh `rusp new` app with a scaffold and four migrations, the app's processes and the `rusp` command beside them hold about 74 MB when quiet and about 105 MB right after a few seconds of traffic (macOS footprint, shared pages counted once). In 0.1.0.alpha5 they held about 115 MB quiet and about 400 MB after the same traffic, which forked a worker per core next to a job runner that sat idle. Rails 8.1's development server (`bin/rails server`) on the same app holds about 100 MB quiet and about 105 MB after the same traffic. The changes:

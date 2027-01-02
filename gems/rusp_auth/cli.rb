@@ -31,6 +31,9 @@ module RuspCLI
                 "  get \"/magic_links/:token\", to: \"magic_links#show\", as: \"magic_link\"\n" \
                 "  post \"/magic_links/:token\", to: \"magic_links#consume\"\n"
 
+  # The authentication settings (gem rusp_auth): a plain initializer.
+  AUTH_CONFIG = "config/initializers/auth.rb"
+
   def self.gen_authentication
     need_app!
     if File.exist?("app/models/user.rb")
@@ -811,7 +814,8 @@ module RuspCLI
   # rusp generate oauth github [google gitlab microsoft NAME...]
   def self.gen_oauth(providers)
     need_app!
-    die("run `rusp generate authentication` first (oauth signs users in through it)") unless File.exist?("app/controllers/concerns/authentication.rb")
+    mounted = File.exist?("config/routes.rb") && File.read("config/routes.rb").match?(/^\s*mount\s+Rusp::Auth\b/)
+    die("run `rusp generate authentication` first (oauth signs users in through it)") unless mounted || File.exist?("app/controllers/concerns/authentication.rb")
     die("usage: rusp generate oauth PROVIDER... (github google gitlab microsoft, or any name)") if providers.empty?
     unless File.exist?("app/models/identity.rb")
       write_migration(migration_version, "create_identities", <<~RUBY)
@@ -834,6 +838,7 @@ module RuspCLI
         src = File.read("app/models/user.rb")
         unless src.include?("has_many :identities")
           src = src.sub(/^(\s*)has_many :sessions.*\n/) { |m| m + m[/\A\s*/].to_s + "has_many :identities, dependent: :destroy\n" }
+          src = src.sub(/^  auth\b.*\n/) { |m| m + "  has_many :identities, dependent: :destroy\n" } unless src.include?("has_many :identities") # (the `auth` line)
           File.write("app/models/user.rb", src)
           status("update", "app/models/user.rb (has_many :identities)")
         end
@@ -842,15 +847,23 @@ module RuspCLI
       add_route("  get \"/auth/:provider\", to: \"oauth#start\", as: \"oauth\"\n" \
                 "  get \"/auth/:provider/callback\", to: \"oauth#callback\"\n")
       view = "app/views/sessions/new.html.erb"
+      if mounted && !File.exist?(view)
+        # the engine's sign-in page, in the app, with the buttons (app/views/auth/sessions/new.html.erb replaces the gem's)
+        view = "app/views/auth/sessions/new.html.erb"
+        gen_auth_views(["sessions"]) unless File.exist?(view)
+      end
       if File.exist?(view) && !File.read(view).include?("Rusp::OAuth")
         File.write(view, File.read(view) + OAUTH_BUTTONS)
         status("update", "#{view} (sign-in buttons)")
       end
     end
-    cfg = File.exist?(app_config_file) ? File.read(app_config_file) : ""
+    # the providers go in config/initializers/auth.rb (those an older app keeps in config/application.rb still count)
+    init = AUTH_CONFIG
+    cfg = File.exist?(init) ? File.read(init) : "# Authentication settings (docs/modules.md#authentication in Rusp).\n"
+    older = File.exist?(app_config_file) ? File.read(app_config_file) : ""
     providers.each do |pr|
       name = underscore(pr)
-      next if cfg.include?("Rusp::OAuth.provider :#{name},")
+      next if cfg.include?("Rusp::OAuth.provider :#{name},") || older.include?("Rusp::OAuth.provider :#{name},")
       up = name.upcase
       cfg << "\n# Sign in with #{camelize(name)} (rusp generate oauth): register the app at the provider with the\n" \
              "# callback URL https://YOUR-HOST/auth/#{name}/callback, then set #{up}_CLIENT_ID / #{up}_CLIENT_SECRET.\n" \
@@ -858,9 +871,10 @@ module RuspCLI
       cfg << (%w[github google gitlab microsoft].include?(name) ? "\n" :
               ",\n  authorize_url: \"https://#{name}.example/oauth/authorize\", token_url: \"https://#{name}.example/oauth/token\",\n" \
               "  userinfo_url: \"https://#{name}.example/oauth/userinfo\"\n")
-      status("update", "#{app_config_file} (Rusp::OAuth.provider :#{name})")
+      status(File.exist?(init) ? "update" : "create", "#{init} (Rusp::OAuth.provider :#{name})")
     end
-    File.write(app_config_file, cfg)
+    mkdir_p(File.dirname(init))
+    File.write(init, cfg)
     say "\nOAuth sign-in added: /auth/<provider> and /auth/<provider>/callback. Run `rusp build`."
   end
 
@@ -957,4 +971,217 @@ module RuspCLI
       <% end %>
     </div>
   ERB
+end
+
+# ---- the mounted engine: `mount Rusp::Auth => "/"` (gems/rusp_auth/auth.rb) ----
+module RuspCLI
+  # Where `rusp build` puts the engine's app files the app does not replace
+  # (an app folder of the build: cli/rusp.rb's engine roots).
+  AUTH_ENGINE = "build/rusp_auth/app"
+  # [feature's controller file, class]: Rusp::Auth::<class> is the gem's;
+  # <class> itself is the app's app/controllers/<file>_controller.rb, else
+  # an empty subclass the build writes.
+  AUTH_CONTROLLERS = [["sessions", "SessionsController"], ["registrations", "RegistrationsController"],
+                      ["passwords", "PasswordsController"], ["confirmations", "ConfirmationsController"],
+                      ["two_factor", "TwoFactorController"], ["magic_links", "MagicLinksController"]]
+  # `rusp generate auth:views NAME...`: the features' view folders.
+  AUTH_VIEW_FEATURES = %w[sessions registrations passwords confirmations two_factor magic_links]
+
+  ($rusp_cli_tools ||= [[""]].first(0)) << ["Rusp::Auth", "auth", "rusp_auth", ->(mode, _dev, uses_db) { uses_db && mode != "runner" }, "auth_requires", ""] # (test builds too: the app's tests sign in)
+  ($rusp_cli_model_macros ||= [["", ""]].first(0)) << ["^  auth[ \\t]*(#.*)?$", "auth_model_macro"]
+  ($rusp_cli_engines ||= [["", ""]].first(0)) << ["auth", "auth_engine_prepare"]
+  ($rusp_cli_user_providers ||= [""].first(0)) << "auth"
+
+  # auth.rb with the mount, or for a model's `auth` line (whose gem the Gemfile must name).
+  #: (String, Array[String]) -> void
+  def self.auth_requires(m, tools)
+    return unless tools.include?("auth") || auth_macro_used?
+    auth_gem_file("auth", "a model's `auth` line") unless tools.include?("auth")
+    m << tool_gem_require("rusp_auth", "auth")
+    nil
+  end
+
+  # A model's `auth` line: the lines of gems/rusp_auth/user_macro.rb in its
+  # place; the model's has_secure_password becomes Rusp::SecurePassword,
+  # whose password handling those lines build on.
+  #: (String) -> String
+  def self.auth_model_macro(src)
+    body = File.read(tool_gem_file("rusp_auth", "user_macro.rb")).lines.reject { |l| l.start_with?("#") }
+    while !body.empty? && body[0].strip.empty?
+      body.shift
+    end
+    out = +""
+    src.each_line do |line|
+      if line.match?(/\A  auth[ \t]*(#.*)?$/)
+        body.each { |b| out << (b.strip.empty? ? "\n" : "  " + b) }
+      elsif line.match?(/\A  has_secure_password[ \t]*(#.*)?$/)
+        out << "  include Rusp::SecurePassword\n"
+      else
+        out << line
+      end
+    end
+    out
+  end
+
+  # Does a model say `auth`? (Then gems/rusp_auth/auth.rb is loaded, even in the db: tasks.)
+  #: () -> bool
+  def self.auth_macro_used?
+    app_glob("app/models/**/*.rb").any? { |f| File.read(f).match?(/^  auth[ \t]*(#.*)?$/) }
+  end
+
+  # Before a build: the engine's app files into AUTH_ENGINE when the routes
+  # mount Rusp::Auth (the app's file of the same path wins), an empty
+  # subclass per controller the app does not define, and the include of
+  # Rusp::Auth::Controller in ApplicationController. Without the mount
+  # (or in the db: tasks) AUTH_ENGINE goes: nothing of it stays in build/.
+  #: (bool) -> void
+  def self.auth_engine_prepare(on)
+    $rusp_cli_engine_roots << AUTH_ENGINE unless $rusp_cli_engine_roots.include?(AUTH_ENGINE)
+    auth_rm_tree("build/rusp_auth")
+    return unless on
+    src = File.join(tool_gem_dir("rusp_auth"), "app")
+    first = [""].first(0)
+    Dir.glob(File.join(src, "**/*")).sort.each do |f|
+      next unless File.file?(f)
+      rel = f.delete_prefix(src + "/")
+      next if File.exist?(File.join("app", rel)) # the app's own file of the same name
+      dest = File.join(AUTH_ENGINE, rel)
+      mkdir_p(File.dirname(dest))
+      File.binwrite(dest, File.binread(f))
+      first << dest if rel.start_with?("controllers/rusp/auth/")
+    end
+    AUTH_CONTROLLERS.each do |c|
+      next if File.exist?("app/controllers/#{c[0]}_controller.rb")
+      File.write(File.join(AUTH_ENGINE, "controllers/#{c[0]}_controller.rb"),
+                 "# Generated by `rusp build` (mount Rusp::Auth): app/controllers/#{c[0]}_controller.rb replaces it.\n" \
+                 "class #{c[1]} < Rusp::Auth::#{c[1]}\nend\n")
+    end
+    app_ctrl = File.exist?("app/controllers/application_controller.rb") ? File.read("app/controllers/application_controller.rb") : ""
+    unless app_ctrl.match?(/^\s*include\s+Authentication\b/) # (an app with its own authentication concern keeps it)
+      inc = File.join(AUTH_ENGINE, "controllers/rusp/auth/auth_controller.rb")
+      mkdir_p(File.dirname(inc))
+      File.write(inc, "# Generated by `rusp build` (mount Rusp::Auth): current_user and the sign-in hooks in every controller.\n" \
+                      "class ApplicationController\n  include Rusp::Auth::Controller\nend\n")
+      first.unshift(inc)
+    end
+    first.each { |f| $rusp_cli_engine_first << f }
+  end
+
+# Deletes a folder of build/ and everything in it (the CLI loads no FileUtils).
+#: (String) -> void
+def self.auth_rm_tree(dir)
+  return unless File.directory?(dir)
+  Dir.glob(File.join(dir, "**", "*"), File::FNM_DOTMATCH).sort_by { |f| -f.length }.each do |f|
+    next if File.basename(f) == "." || File.basename(f) == ".."
+    File.directory?(f) ? Dir.rmdir(f) : File.delete(f)
+  end
+  Dir.rmdir(dir)
+end
+
+  # `rusp new` (and `rusp generate authentication`): users and
+  # sessions, the User model's two lines, the mount line, the settings
+  # initializer and the tests. The controllers and views stay the gem's.
+  def self.gen_authentication_mount
+    need_app!
+    if File.exist?("app/models/user.rb")
+      say "        skip  app/models/user.rb (exists)"
+    else
+      write_migration(migration_version, "create_users", AUTH_USERS_TABLE)
+      write("app/models/user.rb", "class User < ApplicationRecord\n  has_secure_password\n  auth # sign-in, confirmation, two-factor and magic-link tokens (gem rusp_auth)\nend\n")
+    end
+    if (sessions = Dir.glob("db/migrate/*_create_sessions.rb").first)
+      say "        skip  #{sessions} (exists)"
+    else
+      write_migration(migration_version, "create_sessions", AUTH_SESSIONS_TABLE)
+    end
+    write("app/models/session.rb", "# A signed-in browser. The cookie holds a signed random token; deleting\n# the row signs that browser out.\nclass Session < ApplicationRecord\n  belongs_to :user\nend\n") unless File.exist?("app/models/session.rb")
+    write(AUTH_CONFIG, AUTH_INITIALIZER) unless File.exist?(AUTH_CONFIG)
+    write("test/integration/authentication_test.rb", AUTH_TEST) if (Dir.exist?("test") || $rusp_auth_quiet) && !File.exist?("test/integration/authentication_test.rb")
+    routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
+    add_route("  mount Rusp::Auth => \"/\"\n") unless routes.match?(/^\s*mount\s+Rusp::Auth\b/)
+    return if $rusp_auth_quiet
+    say "\nAuthentication added: `mount Rusp::Auth => \"/\"` in config/routes.rb (sign up, sign in, password reset,\n" \
+        "email confirmation, two-factor sign-in, magic links). Settings: #{AUTH_CONFIG}. Change a page with\n" \
+        "`rusp generate auth:views`, a controller with `rusp generate auth:controllers`. Run `rusp build`."
+  end
+
+  AUTH_USERS_TABLE = <<~RUBY
+    create_table :users do |t|
+      t.string :email, null: false
+      t.string :password_digest, null: false
+      t.datetime :email_confirmed_at
+      t.string :otp_secret
+      t.boolean :otp_required, null: false, default: false
+      t.integer :otp_last_step, null: false, default: 0
+      t.text :otp_recovery_codes
+      t.integer :magic_link_nonce, null: false, default: 0
+      t.boolean :admin, null: false, default: false
+      t.timestamps
+    end
+    add_index :users, :email, unique: true
+  RUBY
+
+  AUTH_SESSIONS_TABLE = <<~RUBY
+    create_table :sessions do |t|
+      t.references :user
+      t.string :token, null: false
+      t.string :ip_address
+      t.string :user_agent
+      t.timestamps
+    end
+    add_index :sessions, :token, unique: true
+  RUBY
+
+  AUTH_INITIALIZER = <<~'RUBY'
+    # Authentication settings (gem rusp_auth, docs/modules.md#customize-auth in Rusp).
+    # The routes are `mount Rusp::Auth => "/"` in config/routes.rb; `only:` there
+    # leaves features out the same way.
+    Rusp::Auth.setup do |c|
+      # c.sign_up = false               # no sign-up page (invite users yourself)
+      # c.two_factor = false            # no /two_factor, no code at sign-in
+      # c.magic_links = false           # no sign-in links by mail
+      # c.confirmations = false         # no confirmation mail at sign-up
+      # c.password_length = 12..128
+      # c.sign_in_after_reset = true    # a password reset signs the user in
+      # c.session_ttl = 14 * 24 * 3600  # how long "remember me" lasts (seconds)
+    end
+  RUBY
+
+  # `rusp generate auth:views [FEATURE...]`: the gem's views into
+  # app/views/auth/<feature>/ (all of them, or the features named:
+  # sessions registrations passwords confirmations two_factor magic_links).
+  # Only the files written replace the gem's.
+  #: (Array[String]) -> void
+  def self.gen_auth_views(features)
+    need_app!
+    want = features.empty? ? AUTH_VIEW_FEATURES : features
+    bad = want - AUTH_VIEW_FEATURES
+    die("rusp generate auth:views: no such feature #{bad.join(", ")} (#{AUTH_VIEW_FEATURES.join(", ")})") unless bad.empty?
+    src = File.join(tool_gem_dir("rusp_auth"), "app/views/auth")
+    want.each do |f|
+      Dir.glob(File.join(src, f, "*")).sort.each { |v| write(File.join("app/views/auth", f, File.basename(v)), File.read(v)) }
+    end
+  end
+
+  # `rusp generate auth:controllers [FEATURE...]`: app/controllers/<feature>_controller.rb,
+  # each a subclass of the gem's with its actions calling super (the usual
+  # pattern). Only the files written replace the gem's.
+  #: (Array[String]) -> void
+  def self.gen_auth_controllers(features)
+    need_app!
+    names = AUTH_CONTROLLERS.map { |c| c[0] }
+    want = features.empty? ? names : features
+    bad = want - names
+    die("rusp generate auth:controllers: no such feature #{bad.join(", ")} (#{names.join(", ")})") unless bad.empty?
+    src = File.join(tool_gem_dir("rusp_auth"), "app/controllers/rusp/auth")
+    AUTH_CONTROLLERS.each do |c|
+      next unless want.include?(c[0])
+      actions = File.read(File.join(src, "#{c[0]}_controller.rb")).scan(/^  def (\w+)\s*$/).map { |x| x[0].to_s }
+      body = +"# Rusp's #{c[0]} (gem rusp_auth), changed here: each action calls the gem's with `super`.\n"
+      body << "class #{c[1]} < Rusp::Auth::#{c[1]}\n"
+      body << actions.map { |a| "  # def #{a}\n  #   super\n  # end\n" }.join("\n")
+      body << "end\n"
+      write("app/controllers/#{c[0]}_controller.rb", body)
+    end
+  end
 end

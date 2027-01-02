@@ -81,7 +81,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 | `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source) |
 | `RUSP_LOG_COLOR` | on when the log is a terminal | `0`: SQL lines never in color; `1`: in color even when the log is not a terminal (`NO_COLOR` wins) |
 | `RUSP_FILTER_PARAMETERS` | Rails' list (`passw,email,secret,token,_key,crypt,salt,certificate,otp,ssn,cvv,cvc`) | comma-separated: parameters and bound columns whose name contains one are logged as `[FILTERED]` (`config.filter_parameters`) ([tooling.md](tooling.md#request-logs)) |
-| `RUSP_TELEMETRY` | as `config/telemetry.rb` says | `1`/`0` forces telemetry on or off |
+| `RUSP_TELEMETRY` | as `config/initializers/telemetry.rb` says | `1`/`0` forces telemetry on or off |
 | `RUSP_TELEMETRY_SAMPLE`, `RUSP_TELEMETRY_SLOW_MS` | | trace sample rate (0 to 1); requests slower than this are always traced |
 | `RUSP_TELEMETRY_CONSOLE` | | print a telemetry summary every N seconds (0 = off) |
 | `RUSP_OTLP_ENDPOINT` | | OTLP collector URL (`""` = off) |

@@ -28,6 +28,8 @@
 #                                                # until the gem compiles with Rusp as it is
 #   replaces some_gem                            # a gem of the old stack this one stands in for, with
 #                                                # the same API: `rusp convert` puts gem "rusp_NAME" in its place
+#   macro auth user_macro.rb                     # a model macro: the build puts the file's lines in
+#                                                # the class in its place (the gem's cli.rb expands it)
 #   rewrite /\bfetch_page\(/ rusp_fetch_page(      # the build rewrites the app's controller code, line by
 #                                                # line: each match of the regex becomes the replacement
 #                                                # (\1..\9: its groups), before Spinel compiles it
@@ -114,6 +116,8 @@ module RuspCLI
           @replaces << m[1].to_s
         elsif (m = line.match(/\Arewrite\s+\/(.*)\/\s+(\S.*)\z/))
           @rewrites << [m[1].to_s, m[2].to_s]
+        elsif line.match?(/\Amacro\s+\w+\s+[\w\/.-]+\.rb\z/)
+          nil # a model macro the gem's build-time half expands (read by rusp lsp)
         else
           RuspCLI.die("#{path}:#{i + 1}: cannot read `#{line}`")
         end

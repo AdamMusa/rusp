@@ -43,7 +43,7 @@ mail_api         helpers shared by the mail API delivery methods (loaded by mail
 | `mail_api` | a dependency of the `mail_*` integrations | nothing (shared helpers) | net/http_client |
 | `webhooks` | `Rusp::Webhook.verify_stripe` / `verify_github` / `verify_hmac` | nothing (a library) | |
 | `sentry` | `Rusp.error_reporter :sentry` | telemetry exporter `sentry` | net/http_client, telemetry/report |
-| `otel` | `otlp "..."` in config/telemetry.rb, or `Rusp.telemetry_exporter :otlp` | telemetry exporter `otlp` | net/http_client, telemetry/report |
+| `otel` | `otlp "..."` in config/initializers/telemetry.rb, or `Rusp.telemetry_exporter :otlp` | telemetry exporter `otlp` | net/http_client, telemetry/report |
 
 Each integration's `README.md` covers its configuration, and so do the
 guides: storage in [http-and-files.md](http-and-files.md), Redis and
@@ -161,7 +161,7 @@ end
 ```
 
 * The app's code is matched without its comment lines:
-  `app/**/*.rb` and `config/*.rb`, `config/telemetry.rb` included.
+  `app/**/*.rb` and `config/*.rb`, `config/initializers/telemetry.rb` included.
 * Integration files are loaded after the core's services and telemetry,
   and before `config/application.rb`, so the configuration call finds the
   registration.

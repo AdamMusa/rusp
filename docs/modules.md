@@ -5,7 +5,7 @@ and that each app should be able to change:
 
 | Part | Where | Like |
 |---|---|---|
-| [Authentication](#authentication) | `/sign_in`, `/sign_up`, ... (code in your app) | Rails 8's authentication generator |
+| [Authentication](#authentication) | `mount Rusp::Auth => "/"`: `/sign_in`, `/sign_up`, ... | Devise, Rails 8's authentication generator |
 | [Authorization](#authorization) | policies, permissions, groups | Pundit policies plus Django's permissions and groups |
 | [Admin](#admin) | `/admin` | the Django admin |
 | [Dashboard](#dashboard) | `/dashboard` | Phoenix LiveDashboard |
@@ -13,8 +13,10 @@ and that each app should be able to change:
 | [Mailbox](#mailbox) | `/mail` (development only) | letter_opener_web, MailDev, Mailpit |
 | [Health check](#health-check) | `/up` | Rails 8's `/up` |
 
-Each one is a module with a small public interface: a mount line, a few
-settings, and controllers and views your app can replace. Its settings sit
+Each tool is a first-party gem, versioned with Rusp, that `rusp new` puts
+in the Gemfile ([The tools are gems](#the-tools-are-gems)), and a module
+with a small public interface: a mount line, a few settings, and
+controllers and views your app can replace. Its settings sit
 where a Rails app keeps them: the routes say where each tool is and who may
 use it, the admin's access is a controller of the app, and
 `config/application.rb` holds only the Application class. None of them
@@ -43,16 +45,17 @@ Rusp.routes do
   #     mount Rusp::Dashboard => "/dashboard"
   #     mount Rusp::Jobs => "/jobs"
   #   end
+  mount Rusp::Auth => "/"             # sign up, sign in, passwords... (config/initializers/auth.rb)
   mount Rusp::Admin => "/admin"
   mount Rusp::Dashboard => "/dashboard"
   mount Rusp::Jobs => "/jobs"
   mount Rusp::Mailbox => "/mail" if Rusp.env.development?
-  # ... the authentication routes
 end
 ```
 
+- [The tools are gems](#the-tools-are-gems)
 - [For every tool](#for-every-tool)
-- [Authentication](#authentication)
+- [Authentication](#authentication) ([Customize auth](#customize-auth))
 - [Authorization](#authorization)
 - [Admin](#admin)
 - [Dashboard](#dashboard)
@@ -65,6 +68,51 @@ end
 - [One look](#one-look)
 - [How it works](#how-it-works)
 - [Binary size](#binary-size)
+
+## The tools are gems
+
+| Gem | What it holds | Mounted |
+|---|---|---|
+| `rusp_auth` | `rusp generate authentication` and `generate oauth`, `Rusp::TOTP`, `Rusp::OAuth` | (code in your app) |
+| `rusp_admin` | the admin panel, its build-time half and `rusp generate admin` | `mount Rusp::Admin` |
+| `rusp_dashboard` | the dashboard | `mount Rusp::Dashboard` |
+| `rusp_jobs` | the job monitor | `mount Rusp::Jobs` |
+| `rusp_mail` | the development mailbox (in the development group) | `mount Rusp::Mailbox` |
+
+What Rails has in its core stays in Rusp's: the job API (`Rusp::Job`,
+`ActiveJob::Base`, queues, retries, recurring jobs), sending and receiving
+mail (`Rusp::Mailer`, Action Mailbox), `has_secure_password`, API tokens,
+`Rusp::Policy` and `Rusp::Authorization` (permissions and groups), the
+telemetry the dashboard reads, and the `mount` routing itself. The gems live in Rusp's `gems/` and are released with every Rusp
+version; the rusp gem carries a copy of each, so `rusp new` and the
+generators work before `bundle install`.
+
+```ruby
+# Gemfile (as rusp new writes it)
+gem "rusp_auth", "0.1.0.alpha6"
+gem "rusp_admin", "0.1.0.alpha6"
+gem "rusp_dashboard", "0.1.0.alpha6"
+gem "rusp_jobs", "0.1.0.alpha6"
+
+group :development do
+  gem "rusp_mail", "0.1.0.alpha6"
+end
+```
+
+A tool is compiled in when a line mounts it and the Gemfile names its gem.
+A mount line whose gem the Gemfile lacks stops the build, with the line to
+add (`rusp gems:check --fix` adds it; `rusp check` reports it), as a
+`config/database.yml` adapter without its gem does; so does code of the
+app that uses `Rusp::TOTP` or `Rusp::OAuth` without rusp_auth. An app
+without a Gemfile (one from before gems) is not asked.
+
+No tool gem uses another's code, and the core names none of them: each
+plugs in where a Rails gem would (a mount line in `config/routes.rb`, the
+routes' `authenticate` blocks, `current_user`, the job API's events), so
+removing one leaves its mount point free for another gem mounted at the
+same path (see **Replace** below). The permissions and groups the admin
+enforces (`Rusp::Authorization`) are core, beside the policies, so the admin
+works with any authentication.
 
 ## For every tool
 
@@ -156,13 +204,32 @@ module BackOffice
 end
 ```
 
-**Remove** it: delete its mount line. `rusp build` compiles a tool in only
+**Remove** it: delete its mount line and its gem. `rusp build` compiles a tool in only
 when a line mounts it, so the binary is the one you would have had
 without it (byte for byte: `test/modules_feature_test.rb` checks), and
-its files (`app/admin`, `config/admin.rb`, `app/controllers/admin/application_controller.rb`) are left out of the build.
+its files (`app/admin`, `config/initializers/admin.rb`, `app/controllers/admin/application_controller.rb`) are left out of the build.
 `rusp new --skip-admin`, `--skip-dashboard`, `--skip-jobs`,
-`--skip-mailbox` (or `--skip-tools` for all four) write no line;
-`--skip-auth` writes no authentication.
+`--skip-mailbox` (or `--skip-tools` for all four) write neither line nor
+gem; `--skip-auth` writes no authentication and no rusp_auth.
+
+**Swap** a tool for the gem a Rails app would use: remove Rusp's (its
+gem and its mount line) and mount the other one at the same path. The
+path is free once Rusp's line is gone, and nothing of Rusp's tool stays
+in the build (the check: `test/modules_feature_test.rb`'s
+`test_a_mount_line_needs_its_gem`, `test_k_override_replace_remove` and
+`test_customize_auth_one_file_at_a_time`). A gem can take the place only
+if Spinel compiles it (`rusp gems:check` says which do); one that does
+not is left out, and Rusp's own tool does the job with no gem at all.
+
+| Rusp's | Instead, in a Rails app | What to change |
+|---|---|---|
+| `rusp_jobs`, `mount Rusp::Jobs => "/jobs"` | mission_control-jobs | `mount MissionControl::Jobs::Engine, at: "/jobs"`; the job API (`ActiveJob::Base`) stays Rusp's |
+| `rusp_admin`, `mount Rusp::Admin => "/admin"` | avo, activeadmin, administrate | their mount line or routes at `/admin`; delete `app/admin`, `config/initializers/admin.rb` and `app/controllers/admin/application_controller.rb` |
+| `rusp_auth`, `mount Rusp::Auth => "/"` | devise, rodauth | their routes (`devise_for :users`, the Rodauth plugin); delete the model's `auth` line and give `ApplicationController` the library's `current_user` |
+
+No Rusp tool uses another's code, so swapping one leaves the others as
+they are (the admin's permissions are core: they work with any
+authentication).
 
 Hooks a removed tool's code defined (`Rusp::Jobs.authenticate_with` in an
 initializer, say) go with it: the build no longer has the method.
@@ -175,20 +242,104 @@ production, and reports settings left in their older places
 
 ## Authentication
 
-`rusp new` runs `rusp generate authentication`: users (with an `admin`
-boolean), sessions, sign up / in / out, password reset, email
-confirmation, two-factor sign-in, magic links, rate limits. It is code in
-your app (`app/controllers/concerns/authentication.rb`, the controllers,
-views and models): change any of it. `current_user` works in controllers
-and views ([app-services.md](app-services.md)).
+Authentication is the `rusp_auth` gem, mounted like the other tools:
 
-**Replace** it: delete those files and give `ApplicationController` your
-own `current_user` (any object; the routes' `authenticate` rule gets it),
-or use another library's. Then change the admin's methods in
+```ruby
+# config/routes.rb (rusp new writes this one line)
+mount Rusp::Auth => "/"
+```
+
+That line draws sign up, sign in and out, password reset, email
+confirmation, two-factor sign-in (TOTP with recovery codes) and magic
+links, with rate limits, at `/sign_in`, `/sign_up`, `/passwords/new`, ...
+The routes keep their names, so `sign_in_path`, `sign_out_path`,
+`sign_up_path`, `new_password_path`, `edit_password_path`,
+`new_confirmation_path`, `confirmation_path`, `two_factor_path`,
+`two_factor_challenge_path`, `two_factor_recovery_codes_path`,
+`new_magic_link_path` and `magic_link_path` work in views and redirects.
+`rusp routes` lists each one, marked `(mount Rusp::Auth)`.
+
+The app holds only what is its own: the `users` and `sessions`
+migrations, `app/models/session.rb`, and a two-line model:
+
+```ruby
+class User < ApplicationRecord
+  has_secure_password
+  auth # sign-in, confirmation, two-factor and magic-link tokens
+end
+```
+
+`current_user`, `user_signed_in?` (`authenticated?`), `authenticate_user!`
+(`require_authentication`) and `require_confirmed_email` work in every
+controller and view ([app-services.md](app-services.md)).
+
+### Customize auth
+
+It works like Devise, with fewer files. Each change is one file; every
+other page and controller stays the gem's.
+
+**Where a user lands** after signing in, signing up or out: one method in
+`ApplicationController`, with Devise's names:
+
+```ruby
+class ApplicationController < ActionController::Base
+  def after_sign_in_path_for(user)
+    "/dashboard"
+  end
+  # after_sign_up_path_for(user), after_sign_out_path_for(scope),
+  # stored_location_for(scope) (the page asked for before signing in)
+end
+```
+
+**A page:** `rusp generate auth:views` copies the gem's views into
+`app/views/auth/` (or only some: `rusp generate auth:views sessions
+passwords`). Edit one, say `app/views/auth/sessions/new.html.erb`, to
+restyle the sign-in page; the views you did not generate stay the gem's.
+
+**A controller:** `rusp generate auth:controllers sessions` writes
+`app/controllers/sessions_controller.rb`, a subclass of the gem's:
+
+```ruby
+class SessionsController < Rusp::Auth::SessionsController
+  def create
+    super # then anything of yours
+  end
+end
+```
+
+**Features,** in one place, `config/initializers/auth.rb`:
+
+```ruby
+Rusp::Auth.setup do |c|
+  c.two_factor = false            # no /two_factor, no code at sign-in
+  c.magic_links = false
+  c.sign_up = false               # invite users yourself
+  c.confirmations = false         # no confirmation mail
+  c.password_length = 12..128
+  c.sign_in_after_reset = true    # a password reset signs the user in
+end
+```
+
+or on the mount line, which draws only the routes named:
+`mount Rusp::Auth => "/", only: [:sign_in, :sign_up, :passwords]`.
+**Move** it: `mount Rusp::Auth => "/users"` puts every page under
+`/users` (the route names stay). OAuth ("Sign in with GitHub"): `rusp
+generate oauth github`, whose providers go in `config/initializers/auth.rb`.
+
+**Replace** it: delete the mount line and the gem, and give
+`ApplicationController` your own `current_user` (any object; the routes'
+`authenticate` rule gets it), or use another library's mounted at the
+same paths. Then change the admin's methods in
 `app/controllers/admin/application_controller.rb` (below). **Remove** it:
-`rusp new --skip-auth`. Without users the admin falls back to HTTP Basic
+delete the mount line and `gem "rusp_auth"` (and the model's `auth`
+line): nothing of it is compiled in. `rusp new --skip-auth` writes none of
+it. Without users the admin falls back to HTTP Basic
 (`RUSP_ADMIN_PASSWORD`), and in production the dashboard and job monitor
 stay closed until a routes constraint or rule opens them.
+
+Apps made before keep their explicit routes and the controllers, views and
+concern `rusp generate authentication --full` writes into the app (what
+`rusp new` wrote before 0.1.0.alpha6); they keep working as they are.
 
 The first admin: `bin/rusp admin:create you@example.com` (asks for the
 password; `--password` or `RUSP_ADMIN_CREATE_PASSWORD` for scripts),
@@ -306,10 +457,10 @@ class Admin::ApplicationController < Rusp::Admin::Controller
 end
 ```
 
-`config/admin.rb` keeps the panel's settings (the brand, the dashboard's
+`config/initializers/admin.rb` keeps the panel's settings (the brand, the dashboard's
 widgets). Another authentication: change `authenticate_admin` to ask its
 `current_user` (and drop `sign_in_admin`: signed-out visitors go to your
-sign-in page). The hooks older apps have in `config/admin.rb`
+sign-in page). The hooks older apps have in `config/initializers/admin.rb`
 (`Rusp::Admin.sign_in_with`, `sign_out_with`, `authorize`,
 `authenticate_with`, `http_basic`) still work
 ([below](#settings-in-their-older-places)).
@@ -463,11 +614,27 @@ it can move without guessing:
 | `Rusp.health_check "/up", database: true` (config/application.rb) | `get "up" => "rusp/health#show", as: :rusp_health_check` and `health_probe :database` in config/routes.rb | yes (`false` deletes the route line) |
 | `Rusp.health_probe(:x) { ... }` (one line) | `health_probe(:x) { ... }` next to the route | yes |
 | `Rusp::Dashboard.authenticate :admin` (and `Jobs`, `Mailbox`) | the mount line inside `authenticate :user, ->(u) { u.admin? } do ... end` | yes |
-| `Rusp::Admin.sign_in_with`, `sign_out_with`, `authorize` (config/admin.rb) | `sign_in_admin`, `sign_out_admin`, `authorize_admin` in app/controllers/admin/application_controller.rb | when they are the hooks rusp new wrote (over its authentication) |
+| `Rusp::Admin.sign_in_with`, `sign_out_with`, `authorize` (config/initializers/admin.rb) | `sign_in_admin`, `sign_out_admin`, `authorize_admin` in app/controllers/admin/application_controller.rb | when they are the hooks rusp new wrote (over its authentication) |
 | `Rusp.dashboard authorize: ...` / `username:` (config/app.rb) | `mount Rusp::Dashboard` inside `authenticate` | no: say who may see it in the routes |
 
-`--fix` deletes a `config/admin.rb` or an initializer it left with nothing
-but comments. A `sign_in_with` block that ends in an `if` with no `else`
+`--fix` deletes a `config/initializers/admin.rb` or an initializer it left with nothing
+but comments.
+
+Settings files sit where a Rails app keeps them: `config/application.rb`
+and `config/initializers/<tool>.rb`. The older files are still read in this
+release, each with one warning naming where it goes:
+
+| Older file | Now |
+|---|---|
+| `config/admin.rb` (the admin's settings) | `config/initializers/admin.rb` (`rusp check --fix` moves it when it moves the hooks) |
+| `config/telemetry.rb` (telemetry and the dashboard) | `config/initializers/telemetry.rb` |
+| OAuth providers in `config/application.rb` (`rusp generate oauth`) | `config/initializers/auth.rb` |
+| `config/app.rb` | `config/application.rb` |
+
+`config/initializers/admin.rb` and `config/initializers/telemetry.rb` are
+read by the build itself: the admin's is loaded with the admin (after
+`app/admin`) and left out of a build without it; the telemetry block is the
+build's telemetry settings. A `sign_in_with` block that ends in an `if` with no `else`
 is also reported as a security problem: compiled, such a block could
 answer another value than nil for a wrong password; end it with
 `ok ? user : nil` or let `--fix` move it.
@@ -492,10 +659,16 @@ the tool's own cable endpoint (`<path>/cable`).
 * **Mail**: a message delivered by any process (a worker, the job runner)
   appears in the open inbox; the message, its HTML/text/source tabs and
   deletes change in place.
-* **Dashboard**: pushed by the server (above), no client tick.
+* **Dashboard**: pushed by the server (above), no client tick; its tabs
+  and links are live patches too (the tabs are part of the live view, so
+  the current one follows), the back button included; its filters
+  navigate as they are typed in, and its job actions (retry, discard,
+  pause, resume) run in place with their notice.
 
 How: a tool's page is rendered by its own controller, guard and all,
-inside a live root (`Rusp::ToolLive`, `lib/rusp/view/tool_live.rb`). Once
+inside a live root (`Rusp::ToolLive`, `lib/rusp/view/tool_live.rb`; the
+dashboard is its own live view, `Rusp::DashboardLive`, which reads the
+telemetry directly and maps a patched URL to its page). Once
 `rusp.js` has joined, the view in the worker that holds the socket renders
 the tool's pages by running them through the app in process, with the
 socket's cookies: the same routes, constraints, `before_action`s, CSRF
@@ -563,15 +736,19 @@ icon (`Rusp::ToolIcons`). No icon font, no CDN.
 
 ## How it works
 
-`rusp build` (`cli/modules.rb`) reads the mount lines as text and:
+`rusp build` (`cli/modules.rb`) reads the mount lines as text. Each tool
+gem has a build-time half (`gems/rusp_<tool>/cli.rb`) that registers its
+mount constant, which builds compile it in, its library and its controller;
+the core names no tool. Then the build:
 
 * writes `build/routes.rb`, your routes with each mount line compiled to
   `X.rusp_mount(self, "/path")`; a tool left out of this build becomes
   `nil` on the same line, so line numbers stay the same;
-* compiles in each mounted tool's library (`lib/rusp/admin`,
-  `lib/rusp/telemetry/dashboard*.rb`, `lib/rusp/jobs/monitor.rb`,
-  `lib/rusp/mailer/inbox.rb`) and `lib/rusp/auth/authorization.rb` with
-  the admin; the mailbox only in development builds, the dashboard and the
+* compiles in each mounted tool's library from its gem (`gems/rusp_admin`,
+  `gems/rusp_dashboard`, `gems/rusp_jobs/monitor.rb`,
+  `gems/rusp_mail/inbox.rb`; the app's `vendor/gems` copy, or the one
+  RubyGems installed, when there is one) and rusp_auth's
+  `authorization.rb` with the admin; the mailbox only in development builds, the dashboard and the
   job monitor not in test builds;
 * writes `build/modules.rb`: the controllers of the mounted dashboard,
   job monitor and mailbox (subclasses of your `ApplicationController`,

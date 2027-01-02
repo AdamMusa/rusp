@@ -3,9 +3,9 @@
 # permissions). The login goes through the app's authentication in its
 # Admin::ApplicationController (app/controllers/admin/application_controller.rb,
 # rusp new writes it): sign_in_admin, sign_out_admin, authorize_admin
-# (lib/rusp/admin/controller.rb).
+# (controller.rb).
 #
-# Older apps connect it with hooks in config/admin.rb, which still work
+# Older apps connect it with hooks in config/initializers/admin.rb, which still work
 # (deprecated; `rusp check --fix` moves them into that controller):
 #
 #   Rusp::Admin.sign_in_with { |controller, email, password| ... }   # the user, or nil
@@ -75,6 +75,7 @@ module Rusp
       CONFIG.path = p
       return if ENV["RUSP_ADMIN"] == "0"
       MOUNTED[0] = 1
+      Rusp::OWN_LOGIN_TOOLS << "rusp_admin" unless Rusp::OWN_LOGIN_TOOLS.include?("rusp_admin") # (no authenticate block around it)
       r.cable "#{p}/cable" # the panel's live view (Rusp::ToolLive)
       ToolShell.register("Admin", "shield", p)
       r.get p + "/login", to: "rusp_admin#login"

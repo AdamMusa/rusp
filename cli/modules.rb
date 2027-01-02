@@ -1,15 +1,22 @@
 # The tools an app mounts in config/routes.rb (docs/modules.md):
 #
-#   mount Rusp::Admin => "/admin"                           # lib/rusp/admin, cli/admin.rb
-#   mount Rusp::Dashboard => "/dashboard"                   # lib/rusp/telemetry/dashboard*.rb
-#   mount Rusp::Jobs => "/jobs"                             # lib/rusp/jobs/monitor.rb
-#   mount Rusp::Mailbox => "/mail" if Rusp.env.development? # lib/rusp/mailer/inbox.rb
+#   mount Rusp::Admin => "/admin"                           # gem rusp_admin (gems/rusp_admin)
+#   mount Rusp::Dashboard => "/dashboard"                   # gem rusp_dashboard
+#   mount Rusp::Jobs => "/jobs"                             # gem rusp_jobs
+#   mount Rusp::Mailbox => "/mail" if Rusp.env.development? # gem rusp_mail
 #   mount MyAdmin => "/admin"                               # anything with self.rusp_mount(router, path)
 #
+# Each of Rusp's tools is a first-party gem, versioned with Rusp, that
+# `rusp new` puts in the Gemfile: its library, its build-time code and its
+# generators live in gems/rusp_<tool>/ (rusp_auth holds the authentication
+# generator, two-factor sign-in and OAuth). No tool gem uses another's code:
+# the permissions the admin enforces (Rusp::Authorization) are core, beside
+# the policies, so each gem can be swapped for another on its own.
 # `rusp build` reads the mount lines as text. A tool is compiled in only
-# when a line mounts it (the mailbox only in development builds), so an
-# app that deletes a line builds the binary it would have had without the
-# tool. Each mount line becomes `X.rusp_mount(self, "/path")` in
+# when a line mounts it and the Gemfile names its gem (the mailbox only in
+# development builds), so an app that deletes the line (and the gem)
+# builds the binary it would have had without the tool. A mount line
+# whose gem the Gemfile lacks stops the build with the line to add. Each mount line becomes `X.rusp_mount(self, "/path")` in
 # build/routes.rb (the routes block's router is `self`); a tool left out
 # of this build becomes `nil`, so the line numbers stay the same.
 #
@@ -25,7 +32,15 @@ $rusp_cli_admin_create = false  # build/modules.rb defines Rusp::Admin.dispatch_
 
 module RuspCLI
   # [constant in config/routes.rb, tool]
-  MODULE_TOOLS = [["Rusp::Admin", "admin"], ["Rusp::Dashboard", "dashboard"], ["Rusp::Jobs", "jobs"], ["Rusp::Mailbox", "mailbox"]]
+  # The tools, each registered by its gem's build-time half
+  # (gems/rusp_<tool>/cli.rb, loaded before this file):
+  # [constant in config/routes.rb, tool, gem, which builds compile it in
+  # (a lambda of mode, dev, uses_db), the method adding its library's
+  # manifest lines (m, tools) or "", the method writing its controller
+  # into build/modules.rb (parent, info, admin) or ""].
+  $rusp_cli_tools ||= [[""]].first(0)
+  MODULE_TOOLS = $rusp_cli_tools.map { |t| [t[0], t[1]] }
+  TOOL_GEMS = $rusp_cli_tools.map { |t| [t[1], t[2]] }
   MOUNT_LINE = /\A(\s*)mount\s+([A-Z][\w:]*)\s*(?:=>|,\s*at:)\s*(["'][^"']*["'])(.*)\z/
 
   # Every mount line of config/routes.rb: [constant, path, line number].
@@ -48,8 +63,124 @@ module RuspCLI
     ""
   end
 
+  # Does a line mount the tool? A mount line whose gem the Gemfile does not
+  # name stops the build (as a database.yml adapter without its gem does).
   def self.tool_mounted?(tool)
-    mount_lines.any? { |l| mount_tool(l[0].to_s) == tool }
+    line = mount_lines.find { |l| mount_tool(l[0].to_s) == tool }
+    return false if line.nil?
+    tool_gem_required(tool, line)
+    true
+  end
+
+  # The gem of a tool ("" for another).
+  #: (String) -> String
+  def self.tool_gem(tool)
+    TOOL_GEMS.each { |t| return t[1].to_s if t[0] == tool }
+    ""
+  end
+
+  $rusp_cli_tool_gems_ok = [""].first(0)   # the tool gems this command found in the Gemfile
+  $rusp_cli_tool_dirs = [["", ""]].first(0) # [gem, directory] (tool_gem_dir)
+  $rusp_cli_tool_lib = false                # a tool gem is compiled in: rusp's lib/ on Spinel's -I
+  $rusp_cli_tool_lib_line = false           # this manifest put rusp's lib/ on $LOAD_PATH (Fluxpinel)
+
+  # config/routes.rb mounts a tool: its gem must be in the Gemfile (an app
+  # without a Gemfile, from before gems, is not asked).
+  #: (String, Array[String]) -> void
+  def self.tool_gem_required(tool, line)
+    g = tool_gem(tool)
+    return if $rusp_cli_tool_gems_ok.include?(g) || !File.exist?("Gemfile")
+    die(tool_gem_problem(line)) unless gems_gemfile_names(Dir.pwd).include?(g)
+    $rusp_cli_tool_gems_ok << g
+  end
+
+  # What is wrong with a mount line [constant, path, line number] whose gem
+  # the Gemfile lacks.
+  #: (Array[String]) -> String
+  def self.tool_gem_problem(line)
+    "config/routes.rb:#{line[2]} mounts #{line[0]}, but the Gemfile has no gem \"#{tool_gem(mount_tool(line[0].to_s))}\": " \
+      "add it (rusp gems:check --fix adds it), or delete the mount line to leave the tool out"
+  end
+
+  # The tool gems the app needs and its Gemfile does not name: [gem, why]
+  # (rusp check and rusp gems:check report them; --fix adds the lines). A
+  # mount line needs its tool's gem; the app's own use of Rusp::TOTP or
+  # Rusp::OAuth needs rusp_auth. An app without a Gemfile is not asked.
+  #: () -> Array[Array[String]]
+  def self.tool_gems_missing
+    out = [[""]].first(0)
+    return out unless File.exist?("Gemfile")
+    names = gems_gemfile_names(Dir.pwd)
+    mount_lines.each do |l|
+      g = tool_gem(mount_tool(l[0].to_s))
+      out << [g, "config/routes.rb:#{l[2]} mounts #{l[0]}"] unless g.empty? || names.include?(g) || out.any? { |o| o[0] == g }
+    end
+    unless names.include?("rusp_auth")
+      what = auth_gem_uses
+      out << ["rusp_auth", "the app uses #{what}"] unless what.empty?
+    end
+    out
+  end
+
+  # What of rusp_auth the app's own code uses ("" for nothing).
+  #: () -> String
+  def self.auth_gem_uses
+    used = services_used
+    return "Rusp::TOTP" if used.include?("totp")
+    return "Rusp::OAuth" if used.include?("oauth")
+    return "a model's `auth` line" if auth_macro_used?
+    ""
+  end
+
+  # A library of rusp_auth that the app's own code uses (what): the Gemfile
+  # must name rusp_auth.
+  #: (String, String) -> String
+  def self.auth_gem_file(f, what)
+    if File.exist?("Gemfile") && !$rusp_cli_tool_gems_ok.include?("rusp_auth")
+      names = gems_gemfile_names(Dir.pwd)
+      unless names.include?("rusp_auth")
+        die("the app uses #{what}, but the Gemfile has no gem \"rusp_auth\": add it (rusp gems:check --fix adds it)")
+      end
+      $rusp_cli_tool_gems_ok << "rusp_auth"
+    end
+    tool_gem_file("rusp_auth", f)
+  end
+
+  # The directory of a first-party tool gem (rusp_admin, rusp_auth, ...):
+  # the app's vendor/gems copy, else the one Rusp carries (gems/) or
+  # RubyGems installed.
+  #: (String) -> String
+  def self.tool_gem_dir(g)
+    $rusp_cli_tool_dirs.each { |d| return d[1].to_s if d[0] == g }
+    it = gems_integration_named(g.delete_prefix("rusp_"), Dir.pwd)
+    die(missing_gem_message(g, "the build compiles it in")) if it.nil?
+    $rusp_cli_tool_dirs << [g, it.dir]
+    it.dir
+  end
+
+  # A file of a tool gem, as a require_relative target (no .rb).
+  #: (String, String) -> String
+  def self.tool_gem_file(g, f)
+    File.join(tool_gem_dir(g), f)
+  end
+
+  # The manifest line that requires a tool gem's file. The tools require
+  # Rusp's core by name (`require "rusp/routing/mounts"`), so rusp's lib/
+  # goes on the load path: Spinel's -I when compiled (gems_include_roots),
+  # $LOAD_PATH under Fluxpinel (tool_lib_line).
+  #: (String, String) -> String
+  def self.tool_gem_require(g, f)
+    path = tool_gem_file(g, f)
+    $rusp_cli_tool_lib = true
+    tool_lib_line + "require_relative #{path.dump}\n"
+  end
+
+  # Under Fluxpinel, rusp's lib/ on $LOAD_PATH, once per manifest ("" when compiled: -I).
+  #: () -> String
+  def self.tool_lib_line
+    return "" unless $rusp_cli_interpreted == true && !$rusp_cli_tool_lib_line
+    $rusp_cli_tool_lib_line = true
+    "$LOAD_PATH.unshift(#{File.join(RUSP_HOME, "lib").dump}) # (Rusp's tool gems require its core by name)\n"
   end
 
   # The path a tool is mounted at ("" when it is not).
@@ -75,10 +206,7 @@ module RuspCLI
   #: (String, bool, bool) -> Array[String]
   def self.tools_compiled(mode, dev, uses_db)
     out = [""].first(0)
-    out << "admin" if uses_db && tool_mounted?("admin")
-    out << "dashboard" if mode == "app" && tool_mounted?("dashboard")
-    out << "jobs" if uses_db && mode == "app" && tool_mounted?("jobs")
-    out << "mailbox" if uses_db && mode == "app" && dev && tool_mounted?("mailbox")
+    $rusp_cli_tools.each { |t| out << t[1].to_s if t[3].call(mode, dev, uses_db) && tool_mounted?(t[1].to_s) }
     out
   end
 
@@ -106,7 +234,9 @@ module RuspCLI
         cond = rest.match(/\A\s*,?[^#]*?\s((?:if|unless)\s.+)\z/)
         tail = cond.nil? ? "" : " " + cond[1].to_s
         if tool.empty? || tools.include?(tool)
-          out << m[1].to_s << const << ".rusp_mount(self, " << m[3].to_s << ")" << tail
+          # the mount line's options (`only: [...]`) go to rusp_mount
+          opts = (cond.nil? ? rest : rest[0, rest.length - cond[1].to_s.length]).to_s.sub(/\s+#.*\z/, "").strip.sub(/\A,\s*/, "").strip
+          out << m[1].to_s << const << ".rusp_mount(self, " << m[3].to_s << (opts.empty? ? "" : ", " + opts) << ")" << tail
         else
           out << m[1].to_s << "nil # mount " << const << " (not in this build)"
         end
@@ -144,9 +274,11 @@ module RuspCLI
   def self.tools_requires(m, lib, tools, auth)
     # (Router#authenticate, for a build that compiles none of the tools a block wraps)
     m << "require_relative #{File.join(lib, "rusp/routing/mounts").dump}\n" if routes_authenticate?
-    m << "require_relative #{File.join(lib, "rusp/auth/authorization").dump}\n" if auth
-    m << "require_relative #{File.join(lib, "rusp/jobs/monitor").dump}\n" if tools.include?("jobs")
-    m << "require_relative #{File.join(lib, "rusp/mailer/inbox").dump}\n" if tools.include?("mailbox")
+    if auth
+      m << "require_relative #{File.join(lib, "rusp/controller/authorization").dump}\n" # permissions and groups (with the admin, or named by the app)
+    end
+    # each tool gem's library (its build-time half decides: the mount, or the app's use)
+    $rusp_cli_tools.each { |t| send(t[4].to_s, m, tools) unless t[4].to_s.empty? }
     m << "$rusp_dashboard_mounted = true\n" if tools.include?("dashboard")
     nil
   end
@@ -171,12 +303,38 @@ module RuspCLI
   # What the default access rule may call: [has current_user, users have admin, sign-in path code].
   #: () -> Array[String]
   def self.tools_auth_info
-    ctrl = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
-    has_user = ctrl.include?("def current_user") || ctrl.include?("include Authentication")
+    has_user = current_user_provided?
     users = admin_find_model(admin_models, "User")
     admin_col = !users.nil? && users.column?("admin")
     routes = File.exist?("config/routes.rb") ? File.read("config/routes.rb") : ""
-    [has_user ? "1" : "", admin_col ? "1" : "", routes.include?("\"/sign_in\"") ? "1" : ""]
+    [has_user ? "1" : "", admin_col ? "1" : "", routes.include?("\"/sign_in\"") || user_provider_path == "/" ? "1" : ""]
+  end
+
+  # Does the app have current_user? Its own (an Authentication concern, a
+  # `def current_user`), or a mounted tool's that gives one with the session
+  # methods a login uses (start_new_session_for, terminate_session): the
+  # tools in $rusp_cli_user_providers (a tool gem's build-time half adds
+  # itself: rusp_auth's engine).
+  #: () -> bool
+  def self.current_user_provided?
+    ctrl = Dir.glob("app/controllers/**/*.rb").map { |f| File.read(f) }.join("\n")
+    ctrl.include?("def current_user") || ctrl.include?("include Authentication") || !user_provider_path.empty?
+  end
+
+  # Do start_new_session_for and terminate_session exist (the app's concern, or a provider's)?
+  #: () -> bool
+  def self.session_methods_provided?
+    concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
+    (concern.include?("def start_new_session_for") && concern.include?("def terminate_session")) || !user_provider_path.empty?
+  end
+
+  # Where a tool that provides current_user is mounted ("" when none is).
+  #: () -> String
+  def self.user_provider_path
+    ($rusp_cli_user_providers || [""].first(0)).each do |t|
+      mount_lines.each { |l| return l[1].to_s if mount_tool(l[0].to_s) == t }
+    end
+    ""
   end
 
   # The before_action of a mounted tool's controller: its public setting;
@@ -248,46 +406,6 @@ module RuspCLI
     c
   end
 
-  # The empty job monitor's snippet: one of the app's jobs enqueued as the
-  # app would write it (`CleanupJob.perform_later(user)`).
-  #: () -> String
-  def self.job_snippet
-    scan_classes("app/jobs").each do |c|
-      cls = c[0].to_s
-      next if cls == "ApplicationJob" || !cls.end_with?("Job")
-      m = c[2].find { |mm| mm[0].to_s == "perform" }
-      next if m.nil?
-      args = m[1].to_s.split(",").map do |a|
-        a = a.strip.sub(/\s*=.*\z/, "")
-        (km = a.match(/\A(\w+):/)) ? "#{km[1]}: #{km[1]}" : a.delete_prefix("&").delete_prefix("**").delete_prefix("*")
-      end.reject(&:empty?)
-      return "#{cls}.perform_later#{args.empty? ? "" : "(" + args.join(", ") + ")"}"
-    end
-    "CleanupJob.perform_later   # after: rusp generate job Cleanup"
-  end
-
-  # The empty inbox's snippet: a delivery through one of the app's own
-  # mailers, as the app would write it (`UserMailer.welcome(user).deliver_later`);
-  # the app's mailers first, the generated authentication's last.
-  #: () -> String
-  def self.mail_snippet
-    best = ""
-    scan_classes("app/mailers").each do |c|
-      cls = c[0].to_s
-      next if cls.end_with?("Preview") || cls == "ApplicationMailer"
-      m = c[2].find { |mm| mm[0].to_s != "initialize" && !mm[0].to_s.end_with?("?") && !mm[0].to_s.end_with?("!") }
-      next if m.nil?
-      args = m[1].to_s.split(",").map do |a|
-        a = a.strip.sub(/\s*=.*\z/, "")
-        (km = a.match(/\A(\w+):/)) ? "#{km[1]}: #{km[1]}" : a.delete_prefix("&").delete_prefix("**").delete_prefix("*")
-      end.reject(&:empty?)
-      line = "#{cls}.#{m[0]}#{args.empty? ? "" : "(" + args.join(", ") + ")"}.deliver_later"
-      return line unless cls == "AuthenticationMailer"
-      best = line if best.empty?
-    end
-    best.empty? ? "UserMailer.welcome(user).deliver_later   # after: rusp generate mailer User welcome" : best
-  end
-
   # build/modules.rb (written only when something in it is used; removed
   # otherwise, so no trace of a removed tool stays in build/).
   #: (Array[String], bool, bool) -> bool
@@ -299,33 +417,11 @@ module RuspCLI
     admin = tools.include?("admin")
     code = +"# Generated by `rusp build` from config/routes.rb (the mounted tools). Do not edit.\n"
     used = false
-    if tools.include?("dashboard") && !tool_controller_overridden?("dashboard")
+    # each mounted tool's controller, from its gem's build-time half (the app's own file replaces it)
+    $rusp_cli_tools.each do |t|
+      next if t[5].to_s.empty? || !tools.include?(t[1].to_s) || tool_controller_overridden?(t[1].to_s)
       used = true
-      code << "class RuspDashboardController < #{parent}\n  include Rusp::Dashboard::Actions\n  protect_from_forgery\n  before_action :rusp_tool_guard\n\n"
-      %w[index show_page trace job retry_job discard_job retry_all discard_all pause_queue resume_queue data].each do |a|
-        code << "  def #{a}\n    dash_#{a}\n  end\n\n"
-      end
-      code << tool_guard_code("dashboard", "Rusp::Dashboard.public?", "Rusp::Dashboard::HOOKS", info, admin) << "end\n\n"
-    end
-    if tools.include?("jobs") && !tool_controller_overridden?("jobs")
-      used = true
-      code << "class RuspJobsController < #{parent}\n  include Rusp::JobsMonitor::Actions\n  protect_from_forgery\n  before_action :rusp_tool_guard\n\n"
-      [%w[index index], %w[show show], %w[data data], %w[recurring recurring], %w[retry_job retry], %w[discard_job discard],
-       %w[retry_all retry_all], %w[discard_all discard_all], %w[pause pause], %w[resume resume]].each do |pair|
-        code << "  def #{pair[0]}\n    jobs_#{pair[1]}\n  end\n\n"
-      end
-      code << "  def jobs_snippet\n    #{job_snippet.dump}\n  end\n\n"
-      code << tool_guard_code("jobs", "Rusp::JobsMonitor.public?", "Rusp::JobsMonitor::HOOKS", info, admin) << "end\n\n"
-    end
-    if tools.include?("mailbox") && !tool_controller_overridden?("mailbox")
-      used = true
-      code << "class RuspMailboxController < #{parent}\n  include Rusp::MailInbox::Actions\n  protect_from_forgery\n  before_action :rusp_mailbox_guard\n  before_action :rusp_tool_guard\n\n"
-      [%w[index index], %w[show show], %w[html html], %w[text text], %w[raw raw], %w[attachment attachment], %w[destroy destroy],
-       %w[clear clear], %w[poll poll], %w[send_test test]].each do |pair|
-        code << "  def #{pair[0]}\n    inbox_#{pair[1]}\n  end\n\n"
-      end
-      code << "  def inbox_snippet\n    #{mail_snippet.dump}\n  end\n\n"
-      code << tool_guard_code("mailbox", "", "", info, admin) << "end\n\n"
+      code << send(t[5].to_s, parent, info, admin)
     end
     if auth && uses_db
       used = true
@@ -356,55 +452,7 @@ module RuspCLI
     used
   end
 
-  # bin/<app> admin:create EMAIL [--password PW] (rusp admin:create): makes
-  # (or promotes) a superuser. The password: --password, else
-  # RUSP_ADMIN_CREATE_PASSWORD.
-  ADMIN_CREATE_CODE = <<~'RUBY'
-    module Rusp
-      module Admin
-        def self.dispatch_command(argv)
-          return unless argv[0].to_s == "admin:create"
-          email = ""
-          password = ENV["RUSP_ADMIN_CREATE_PASSWORD"].to_s
-          i = 1
-          while i < argv.size
-            a = argv[i].to_s
-            if a == "--password" || a == "-p"
-              password = argv[i + 1].to_s
-              i += 1
-            elsif a.start_with?("--password=")
-              password = a[11, a.length - 11].to_s
-            elsif !a.start_with?("-")
-              email = a.strip.downcase
-            end
-            i += 1
-          end
-          if email.empty? || !email.include?("@")
-            $stderr.puts "usage: admin:create EMAIL [--password PW] (or RUSP_ADMIN_CREATE_PASSWORD)"
-            exit(1)
-          end
-          Rusp.migrate!
-          user = User.find_by(email: email)
-          created = user.nil?
-          user = User.new(email: email) if user.nil?
-          if created && password.empty?
-            $stderr.puts "admin:create: a new user needs a password (--password PW, or RUSP_ADMIN_CREATE_PASSWORD)"
-            exit(1)
-          end
-          user.password = password unless password.empty?
-          user.admin = true
-          if user.save
-            puts(created ? "Created admin #{email}." : "#{email} is now an admin.")
-            exit(0)
-          end
-          $stderr.puts "admin:create: #{user.errors.full_messages.join(", ")}"
-          exit(1)
-        end
-      end
-    end
-  RUBY
 
-  # The admin controller's extra actions and permission check when the
   # routes mount the admin (compile_admin adds this to RuspAdminController).
   #: (bool, bool) -> String
   def self.admin_mount_code(auth, has_user)
@@ -432,6 +480,29 @@ module RuspCLI
 
   # ---- rusp new ---------------------------------------------------------------------------
 
+  # The Gemfile lines of the tools a new app has (rusp new --skip-auth,
+  # --skip-admin, ... leave theirs out; --api mounts none). The
+  # development mailbox's goes in the development group
+  # (new_app_dev_tool_gems). write_skeleton adds the versions.
+  #: (bool) -> String
+  def self.new_app_tool_gems(api)
+    return "" if api
+    skipped = $rusp_new_skip_tools
+    lines = +""
+    lines << "gem \"rusp_auth\" # authentication (rusp generate authentication), two-factor, OAuth, permissions\n" unless skipped.include?("auth")
+    lines << "gem \"rusp_admin\" # the admin panel: mount Rusp::Admin\n" unless skipped.include?("admin")
+    lines << "gem \"rusp_dashboard\" # the dashboard: mount Rusp::Dashboard\n" unless skipped.include?("dashboard")
+    lines << "gem \"rusp_jobs\" # the job monitor: mount Rusp::Jobs\n" unless skipped.include?("jobs")
+    return "" if lines.empty?
+    "\n# Rusp's tools (docs/modules.md in Rusp), each mounted in config/routes.rb: delete\n# a gem and its mount line to leave the tool out of the binary.\n" + lines
+  end
+
+  #: (bool) -> String
+  def self.new_app_dev_tool_gems(api)
+    return "" if api || $rusp_new_skip_tools.include?("mailbox")
+    "  gem \"rusp_mail\" # the mail the app sends, at /mail: mount Rusp::Mailbox\n"
+  end
+
   # config/routes.rb of a new app: the health check route, the
   # tools mounted, each on one line, and how to open them in production.
   #: (Array[String]) -> String
@@ -443,6 +514,7 @@ module RuspCLI
     r << "  # health_probe :database                                       # SELECT 1 on every check\n"
     r << "  # health_probe(:cache) { Rusp.cache.write(\"health\", 1); true }\n"
     tools = +""
+    tools << "  mount Rusp::Auth => \"/\"             # sign up, sign in, passwords... (config/initializers/auth.rb)\n" unless skipped.include?("auth")
     tools << "  mount Rusp::Admin => \"/admin\"\n" unless skipped.include?("admin")
     tools << "  mount Rusp::Dashboard => \"/dashboard\"\n" unless skipped.include?("dashboard")
     tools << "  mount Rusp::Jobs => \"/jobs\"\n" unless skipped.include?("jobs")
@@ -543,16 +615,16 @@ module RuspCLI
     auth = !skipped.include?("auth")
     if auth
       $rusp_auth_quiet = true
-      gen_authentication
+      gen_authentication_mount # `mount Rusp::Auth => "/"` (gems/rusp_auth/cli.rb)
       $rusp_auth_quiet = false
     end
     if !skipped.include?("admin")
       if auth
-        write("config/admin.rb", NEW_ADMIN_CONFIG.sub("APP_BRAND", camelize(name.tr("-", "_")) + " admin"))
+        write(ADMIN_CONFIG, NEW_ADMIN_CONFIG.sub("APP_BRAND", camelize(name.tr("-", "_")) + " admin"))
         write("app/controllers/admin/application_controller.rb", admin_controller_source(admin_sign_in_code(true), ADMIN_RULE_STAFF, "/sign_in"))
         write("app/admin/user_admin.rb", NEW_USER_ADMIN)
       else
-        write("config/admin.rb", "# The admin panel (docs/admin.md in Rusp). Without users it is behind HTTP Basic;\n" \
+        write(ADMIN_CONFIG, "# The admin panel (docs/admin.md in Rusp). Without users it is behind HTTP Basic;\n" \
                                  "# without RUSP_ADMIN_PASSWORD it stays locked.\n" \
                                  "Rusp::Admin.http_basic ENV[\"RUSP_ADMIN_USER\"] || \"admin\", ENV[\"RUSP_ADMIN_PASSWORD\"].to_s\n")
       end
@@ -685,7 +757,7 @@ module RuspCLI
   # The config files the old calls sat in.
   #: () -> Array[String]
   def self.tool_config_files
-    (["config/application.rb", "config/app.rb", "config/admin.rb"] + Dir.glob("config/initializers/*.rb").sort +
+    (["config/application.rb", "config/app.rb", "config/admin.rb"] + Dir.glob("config/initializers/*.rb").sort.reject { |f| f == "config/initializers/telemetry.rb" } +
      Dir.glob("config/environments/*.rb").sort).select { |f| File.file?(f) }
   end
 
@@ -736,8 +808,8 @@ module RuspCLI
       how = movable.include?(d[0] + ":" + d[1]) ? "rusp check --fix (moves it), or by hand: #{d[3]}" : "move it by hand: #{d[3]}"
       check_add(warns, "deprecated", d[0], d[1], "", "#{d[2]} (deprecated; still works)", how)
     end
-    if File.exist?("config/admin.rb") && sign_in_hook_ends_in_bare_if?(File.read("config/admin.rb"))
-      check_add(warns, "security", "config/admin.rb", "", "", "the Rusp::Admin.sign_in_with block ends in an `if` with no `else`: compiled, it can answer a non-nil value for a wrong password",
+    if File.exist?(admin_config_file) && sign_in_hook_ends_in_bare_if?(File.read(admin_config_file))
+      check_add(warns, "security", admin_config_file, "", "", "the Rusp::Admin.sign_in_with block ends in an `if` with no `else`: compiled, it can answer a non-nil value for a wrong password",
                 "rusp check --fix (moves the login into app/controllers/admin/application_controller.rb), or end the block with `ok ? user : nil`")
     end
   end
@@ -781,10 +853,9 @@ module RuspCLI
   #: () -> Array[Array[String]]
   def self.admin_hooks_plan
     out = [[""]].first(0)
-    f = "config/admin.rb"
+    f = admin_config_file
     return out if !File.exist?(f) || File.exist?(ADMIN_APP_CONTROLLER)
-    concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
-    return out unless concern.include?("def start_new_session_for") && concern.include?("def terminate_session")
+    return out unless session_methods_provided? # (the app's concern, or a mounted tool's: rusp_auth)
     src = File.read(f)
     sin = src[/^Rusp::Admin\.sign_in_with\s+do\b.*?^end\s*$/m].to_s
     return out if sin.empty?
@@ -870,19 +941,20 @@ module RuspCLI
       rule = admin[0][3] == "staff" ? ADMIN_RULE_STAFF : "  # Who may use the panel: users whose admin column is true.\n  def authorize_admin(user)\n    user.admin?\n  end\n"
       write(ADMIN_APP_CONTROLLER, admin_controller_source(admin_sign_in_code(admin[0][4] == "1"), rule, "/sign_in"))
       # the hooks' whole blocks, not only their first lines
-      src = File.read("config/admin.rb")
+      from = admin_config_file
+      src = File.read(from)
       src = src.sub(/^Rusp::Admin\.sign_in_with\s+do\b.*?^end[ \t]*\n?/m, "")
       src = src.lines.reject { |l| l.strip.match?(/\ARusp::Admin\.(sign_out_with|authorize)\b/) }.join
       src = src.gsub(/^# The login form: answer the user, or nil\.\n/, "")
       src = src.gsub(/^# Who may use the panel: superusers.*?\n(?:#[^\n]*\n)*/, "") # (the comment rusp new wrote above authorize)
       write_or_drop_admin_config(src)
-      done << "admin: its login and access in #{ADMIN_APP_CONTROLLER} (the hooks of config/admin.rb moved there)"
+      done << "admin: its login and access in #{ADMIN_APP_CONTROLLER} (the hooks of #{from} moved there)"
     end
     removed.each do |f, nums|
       next unless File.exist?(f)
       lines = File.read(f).lines
       nums.sort.reverse_each { |n| lines.delete_at(n - 1) }
-      if f == "config/admin.rb"
+      if f == admin_config_file
         write_or_drop_admin_config(lines.join)
       elsif f.start_with?("config/initializers/") && lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
         File.delete(f) # (an initializer that held only the moved calls)
@@ -892,13 +964,14 @@ module RuspCLI
     end
   end
 
-  # config/admin.rb keeps the panel's settings; with none left it goes.
+  # The admin's settings file keeps the panel's settings; with none left it
+  # goes. (An older config/admin.rb moves to config/initializers/admin.rb.)
   #: (String) -> void
   def self.write_or_drop_admin_config(src)
-    if src.lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
-      File.delete("config/admin.rb") if File.exist?("config/admin.rb")
-    else
-      File.write("config/admin.rb", src.gsub(/\n{3,}/, "\n\n"))
-    end
+    old = admin_config_file
+    File.delete(old) if File.exist?(old)
+    return if src.lines.all? { |l| l.strip.empty? || l.strip.start_with?("#") }
+    mkdir_p(File.dirname(ADMIN_CONFIG))
+    File.write(ADMIN_CONFIG, src.gsub(/\n{3,}/, "\n\n"))
   end
 end

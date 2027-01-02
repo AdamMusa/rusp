@@ -104,7 +104,7 @@ class DevFootprintTest < Minitest::Test
     assert_match(/nothing to migrate|0 migration/i, out)
     assert_equal mtime, File.mtime(DB_MAIN), "nothing changed: build/db_main.rb is not written again"
     assert_operator secs, :<, 2.0, "db:migrate with nothing changed took #{secs.round(2)} s (budget 2 s; about 0.4 s idle)"
-    refute_match "rusp/admin/admin\"", File.read(DB_MAIN), "the db: tasks load the admin's migration, not the admin"
+    refute_match "rusp_admin/admin\"", File.read(DB_MAIN), "the db: tasks load the admin's migration, not the admin"
     refute_match "build/importmap", File.read(DB_MAIN)
     refute_match "dev_loop", File.read(DB_MAIN)
     # A stylesheet edit: the sources are written again, and no C changes

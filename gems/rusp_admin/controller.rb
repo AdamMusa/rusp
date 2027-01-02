@@ -22,7 +22,7 @@
 #
 # Without that file (an app from before it), RuspAdminController is a
 # subclass of ApplicationController guarded by rusp_admin_guard, which asks
-# the hooks of config/admin.rb (Rusp::Admin.sign_in_with, authorize, ...).
+# the hooks of config/initializers/admin.rb (Rusp::Admin.sign_in_with, authorize, ...).
 # Every mutating action is a POST/PATCH/DELETE checked for its CSRF token;
 # forms write only the resource's declared, non-readonly form fields.
 module Rusp
@@ -31,7 +31,7 @@ module Rusp
       # ---- access ----------------------------------------------------------------------
 
       # before_action of an app without app/controllers/admin/application_controller.rb:
-      # the hooks of config/admin.rb.
+      # the hooks of config/initializers/admin.rb.
       def rusp_admin_guard
         rusp_admin_mark
         authenticate_admin
@@ -110,7 +110,7 @@ module Rusp
         rule.call(request, user) ? true : false
       end
 
-      # Every page but the login form (the default: the hooks of config/admin.rb,
+      # Every page but the login form (the default: the hooks of config/initializers/admin.rb,
       # Rusp::Admin.http_basic and/or Rusp::Admin.authorize).
       def authenticate_admin
         return if admin_login_page?
@@ -151,7 +151,7 @@ module Rusp
         end
         if rule.nil? && !cfg.basic?
           render html: adm_bare_page("Admin panel locked", "Allow access with Rusp::Admin.authorize or Rusp::Admin.http_basic " \
-                                     "(with a password) in config/admin.rb."), status: 403
+                                     "(with a password) in config/initializers/admin.rb."), status: 403
           return
         end
         if user.nil?

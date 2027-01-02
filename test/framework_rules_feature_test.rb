@@ -31,6 +31,15 @@ require_relative "../gems/rusp_linter/rules"
 module FrameworkSource
   # [path, line number, code] for every Ruby line of lib/, without comments
   # and without heredoc bodies (the C of ffi_source blocks).
+# The framework's Ruby: lib/, and the compiled part of Rusp's tool gems
+# (gems/rusp_{auth,admin,dashboard,jobs,mail}/*.rb without cli.rb, the
+# build-time half the rusp command runs).
+def self.framework_files
+  lib = Dir.glob(File.join(ROOT, "lib/**/*.rb")).reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }
+  tools = Dir.glob(File.join(ROOT, "gems/rusp_{auth,admin,dashboard,jobs,mail}/*.rb")).reject { |f| File.basename(f) == "cli.rb" }
+  (lib + tools).sort
+end
+
   def self.lines
     # (an integration's test/ directory is its test suite -- CRuby fakes and
     # fixture apps, not framework code; it moves to gems/rusp-<name>/test)
@@ -38,7 +47,7 @@ module FrameworkSource
     # delegate, OrderedOptions -- compiled only into an app whose gems depend
     # on a library Rusp provides (cli/gems.rb): it is the metaprogramming those gems
     # do, and it is not framework code any other app compiles)
-    @lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }.flat_map do |f|
+    @lines ||= framework_files.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       RuspLint.code_lines(File.read(f, encoding: "UTF-8")).map { |n, code, _raw| [rel, n, code] }
     end
@@ -47,7 +56,7 @@ module FrameworkSource
   # Like lines, but each line as written (only whole-line comments
   # dropped): a regexp literal's "#" is not a comment.
   def self.raw_lines
-    @raw_lines ||= Dir.glob(File.join(ROOT, "lib/**/*.rb")).sort.reject { |f| f.match?(%r{/lib/rusp/integrations/[^/]+/test/|/lib/rusp/provided/}) }.flat_map do |f|
+    @raw_lines ||= framework_files.flat_map do |f|
       rel = f.delete_prefix(ROOT + "/")
       out = []
       heredoc = nil
@@ -140,13 +149,16 @@ class FrameworkRulesTest < Minitest::Test
   # require_relative of a file of lib/.
   def test_lib_requires_only_rusps_own_files
     io_buffer = ->(l) { l[0] == "lib/rusp/server/native.rb" && l[2].strip == 'require "io/buffer"' }
-    assert_none FrameworkSource.offenders(/(\A|;)\s*(Kernel\.)?(require|load|autoload)\s*\(?\s*[:"']/, allow: [io_buffer]),
+    # a tool gem requires Rusp's core by name (rusp's lib/ is on its load path: cli/modules.rb)
+    tool_core = ->(l) { (m = l[2].match(/\A\s*require "(rusp\/[\w\/]+)"/)) && l[0].start_with?("gems/") && File.file?(File.join(ROOT, "lib", m[1] + ".rb")) }
+    assert_none FrameworkSource.offenders(/(\A|;)\s*(Kernel\.)?(require|load|autoload)\s*\(?\s*[:"']/, allow: [io_buffer, tool_core]),
                 "a package required in lib/ (implement it in Rusp over the OS API, or require_relative a Rusp file)"
     missing = FrameworkSource.lines.filter_map do |path, n, code|
       m = code.match(/\brequire_relative\s*\(?\s*["']([^"']+)["']/)
       next unless m
       target = File.expand_path(m[1] + ".rb", File.dirname(File.join(ROOT, path)))
-      "#{path}:#{n}: #{m[1]}" unless target.start_with?(File.join(ROOT, "lib") + "/") && File.file?(target)
+      own = path.start_with?("gems/") ? File.dirname(File.join(ROOT, path)) + "/" : File.join(ROOT, "lib") + "/" # (a tool gem: its own files)
+      "#{path}:#{n}: #{m[1]}" unless target.start_with?(own) && File.file?(target)
     end
     assert_none missing, "require_relative of something that is not a file of lib/"
   end
@@ -285,7 +297,7 @@ class FrameworkRulesTest < Minitest::Test
     ARITY => %w[stdlib/digest.rb:update stdlib/digest/sha2.rb:update controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
                 jobs/scheduler.rb:offset mailer/mailer.rb:from mailer/mailbox.rb:from
                 cable/presence.rb:self.update cable/presence.rb:self.count jobs/jobs.rb:self.lock],
-    CLASS_LEVEL => %w[admin/admin.rb:self.sort admin/admin.rb:self.readonly auth/oauth.rb:self.find
+    CLASS_LEVEL => %w[rusp_admin/admin.rb:self.sort rusp_admin/admin.rb:self.readonly rusp_auth/oauth.rb:self.find
                       jobs/batch.rb:self.find jobs/chain.rb:self.find jobs/jobs.rb:self.find mailer/mailbox.rb:self.find
                       storage/storage.rb:self.find]
   }.freeze
@@ -325,7 +337,7 @@ class FrameworkRulesTest < Minitest::Test
     used = {}
     FrameworkSource.lines.group_by(&:first).each do |path, lines|
       next if path.start_with?("lib/rusp/record/")
-      short = path.delete_prefix("lib/rusp/")
+      short = path.delete_prefix("lib/rusp/").delete_prefix("gems/")
       priv = nil # indentation of a bare `private` in force
       attr_cont = false
       lines.each do |_p, n, code|

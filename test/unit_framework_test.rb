@@ -28,7 +28,7 @@ main << "require_relative #{File.join(ROOT, "lib/rusp/testing/test_case").dump}\
 main << "require_relative #{File.join(ROOT, "lib/rusp/crypto/credentials").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/tls").dump}\n" # X25519, X.509 (test/unit/crypto_test.rb)
 main << "require_relative #{File.join(ROOT, "lib/rusp/storage/image").dump}\n" # the variant codec (test/unit/image_test.rb)
-main << "require_relative #{File.join(ROOT, "lib/rusp/auth/totp").dump}\n" # test/unit/auth_test.rb
+main << "require_relative #{File.join(ROOT, "gems/rusp_auth/totp").dump}\n" # test/unit/auth_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}\n" # (Rusp::S3 uses it)
 main << "require_relative #{File.join(ROOT, "lib/rusp/crypto/rsa").dump}\n" # test/unit/rsa_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/view/markdown").dump}\n" # test/unit/markdown_test.rb (and highlight, test/unit/highlight_test.rb)

@@ -566,7 +566,7 @@ module RuspCLI
 
   CONVERT_CONFIG_FILES = %w[config/application.rb config/routes.rb config/database.yml config/storage.yml config/cable.yml
                             config/cache.yml config/queue.yml config/importmap.rb config/schedule.rb config/telemetry.rb
-                            config/admin.rb config/vite.json]
+                            config/admin.rb config/initializers/telemetry.rb config/initializers/admin.rb config/vite.json]
 
   # The JavaScript frontend's own files at the top of an app that builds one
   # with Vite (or a package.json build script): kept, `rusp build` and

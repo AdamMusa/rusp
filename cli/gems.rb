@@ -289,6 +289,7 @@ module RuspCLI
       out << "-I"
       out << d
     end
+    out << "-I" << File.join(RUSP_HOME, "lib") if $rusp_cli_tool_lib == true # Rusp's tool gems require its core by name (cli/modules.rb)
     out
   end
 
@@ -1962,7 +1963,7 @@ module RuspCLI
     deps = found.count { |g| g.wanted_by != "Gemfile" }
     say "Gemfile: #{n} gem#{n == 1 ? "" : "s"}, #{deps} dependenc#{deps == 1 ? "y" : "ies"}#{dev > 0 ? "; #{dev} only in other groups (development, test): not compiled into the release binary" : ""}"
     gems_ok = gems_report(found, errors, notes, args.include?("--verbose") || args.include?("-v"))
-    adapter_problems.each { |pr| say((pr.include?(" does that job ") ? "  DEVGEM   " : "  ADAPTER  ") + pr) }
+    adapter_problems.each { |pr| say((pr.include?(" does that job ") ? "  DEVGEM   " : (pr.match?(/ (mounts|uses Rusp::)/) ? "  TOOL     " : "  ADAPTER  ")) + pr) }
     ok = gems_ok && adapter_problems.empty?
     used = File.exist?("config/routes.rb") ? integrations_used.map { |i| i.name + (gems_forced_integration?(i.name) ? " (Gemfile)" : "") } : $rusp_cli_forced_int.map { |n| n + " (Gemfile)" }
     say "Integrations compiled in: #{used.join(", ")} (`rusp integrations` lists them all)" unless used.empty?
@@ -1970,7 +1971,7 @@ module RuspCLI
       say fast ? "No refusals found by the source scan (--fast: Spinel was not asked; a gem passes only when Spinel compiles it)." : "All gems compile with Spinel."
     else
       say "Rusp supports a gem only if Spinel can compile it into the binary: the gems above are refused." unless gems_ok
-      say "rusp gems:check --fix adds the adapter gem lines and puts Rusp's gems in place of the driver and development gems they replace." unless adapter_problems.empty?
+      say "rusp gems:check --fix adds the adapter and tool gem lines and puts Rusp's gems in place of the driver and development gems they replace." unless adapter_problems.empty?
       exit(1)
     end
   end
@@ -2275,6 +2276,8 @@ module RuspCLI
       next unless names.include?(d[0])
       problems << "the Gemfile names #{d[0]}, a C extension Spinel cannot compile: gem \"#{d[1]}\" takes its place (rusp gems:check --fix replaces the line)"
     end
+    # Rusp's tools: a mount line (or the app's use of rusp_auth) whose gem is missing (cli/modules.rb)
+    tool_gems_missing.each { |t| problems << "#{t[1]}, but the Gemfile has no gem \"#{t[0]}\": add it (rusp gems:check --fix adds it)" } if root == Dir.pwd
     DEV_GEMS.each do |d|
       next unless names.include?(d[0])
       problems << if d[1].empty?
@@ -2324,6 +2327,15 @@ module RuspCLI
       out << "gem \"#{g}\"\n"
       names << g
       done << "Gemfile: added gem \"#{g}\" (the #{f} adapter)"
+    end
+    if root == Dir.pwd && File.exist?(path)
+      tool_gems_missing.each do |t|
+        next if names.include?(t[0])
+        out << "\n" unless out.empty? || out.end_with?("\n")
+        out << (t[0] == "rusp_mail" ? "gem \"rusp_mail\", group: :development\n" : "gem \"#{t[0]}\"\n")
+        names << t[0]
+        done << "Gemfile: added gem \"#{t[0]}\" (#{t[1]})"
+      end
     end
     File.write(path, out) unless done.empty?
     done
@@ -2548,7 +2560,7 @@ module RuspCLI
   #: (String, bool) -> bool
   def self.gems_telemetry_wanted?(mode, dev)
     e = ENV["RUSP_GEM_TELEMETRY"].to_s
-    cfg = File.exist?("config/telemetry.rb") ? telemetry_config[0] : { "gems" => "" }
+    cfg = File.exist?(telemetry_config_file) ? telemetry_config[0] : { "gems" => "" }
     return cfg["gems"] == "true" if cfg["gems"].to_s != ""
     return e == "1" unless e.empty?
     return false if mode != "app"

@@ -1,4 +1,4 @@
-# Black-box test of the admin panel (lib/rusp/admin*.rb, cli/admin.rb)
+# Black-box test of the admin panel (gem rusp_admin: gems/rusp_admin/*.rb, its cli.rb)
 # through examples/shop, compiled by Spinel: the generator's output, the
 # index (search, filters, scopes, sorting, pagination), forms (validation
 # errors, belongs_to selects, file uploads, optimistic locking), delete,
@@ -31,7 +31,7 @@ def stale_binary?
   return true unless File.exist?(BIN)
   built = File.mtime(BIN)
   srcs = Dir.glob(File.join(APP, "{app,config,db,public}/**/*")) + Dir.glob(File.join(ROOT, "lib/**/*.{rb,css,js}")) +
-         [File.join(ROOT, "cli/rusp.rb"), File.join(ROOT, "cli/admin.rb")]
+         [File.join(ROOT, "cli/rusp.rb")] + Dir.glob(File.join(ROOT, "gems/rusp_{admin,auth}/*.rb"))
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
@@ -183,11 +183,11 @@ class AdminFeatureTest < Minitest::Test
       user = File.read(File.join(d, "app/admin/user_admin.rb"))
       assert_match(/^  form :email, :admin, :password$/, user)
       refute_includes user, "password_digest"
-      # who may use it: a controller of the app (config/admin.rb keeps the panel's settings)
+      # who may use it: a controller of the app (config/initializers/admin.rb keeps the panel's settings)
       ctrl = File.read(File.join(d, "app/controllers/admin/application_controller.rb"))
       assert_includes ctrl, "class Admin::ApplicationController < Rusp::Admin::Controller"
       assert_includes ctrl, "def authorize_admin(user)\n    user.admin?\n  end"
-      conf = File.read(File.join(d, "config/admin.rb"))
+      conf = File.read(File.join(d, "config/initializers/admin.rb"))
       assert_includes conf, "Rusp::Admin.brand"
       refute_includes conf, "Rusp::Admin.authorize"
       out, = Open3.capture2e(RUSP, "generate", "admin", "Product", chdir: d)
@@ -224,7 +224,7 @@ class AdminFeatureTest < Minitest::Test
   end
 
   def test_no_runtime_metaprogramming_in_the_admin
-    files = Dir.glob(File.join(ROOT, "lib/rusp/admin/*.rb"))
+    files = Dir.glob(File.join(ROOT, "gems/rusp_admin/*.rb")) - [File.join(ROOT, "gems/rusp_admin/cli.rb")]
     assert_equal 5, files.size # admin, access (login, groups), controller, views, audit_migration (the db: tasks load it alone)
     files.each do |f|
       refute_match(/method_missing|send\(|public_send|const_get|define_method|instance_variable_[gs]et/, File.read(f, encoding: "UTF-8"), f) # rusp:disable spinel/const-get spinel/define-method (a pattern asserting their absence)

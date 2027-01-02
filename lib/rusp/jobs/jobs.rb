@@ -27,7 +27,7 @@
 # process runs the scheduler (rusp/scheduler), queued event listeners
 # and the presence sweeper: they register RUNNER_HOOKS.
 require_relative "../server/peer" # development's /rusp/jobs: clients on this machine only
-$rusp_jobs_history = false # finished jobs kept for the job monitor (rusp/jobs/monitor sets it)
+$rusp_jobs_history = false # finished jobs kept for the job monitor (gem rusp_jobs's monitor.rb sets it)
 
 module Rusp
   JOB_CLASSES = []
@@ -356,11 +356,11 @@ module Rusp
       JobsNative.rusp_jobs_wake if $rusp_jobs_lazy # a lazily started runner: ask the master for it
       Telemetry.job_enqueued(class_name, queue.to_s) if $rusp_telemetry # telemetry hook
       RequestLog.enqueued(class_name, id, queue.to_s, json) if $rusp_rl_on
-      Jobs.rusp_changed if $rusp_jobs_history # open job monitors show it (rusp/jobs/monitor)
+      Jobs.rusp_changed if $rusp_jobs_history # open job monitors show it (gem rusp_jobs)
       id
     end
 
-    # A job was enqueued, started, finished or failed: rusp/jobs/monitor
+    # A job was enqueued, started, finished or failed: gem rusp_jobs's monitor
     # redefines these (its live view renders again); no-ops without it.
     def self.rusp_changed
       nil
