@@ -7,6 +7,10 @@ specification, children belong to groups, and each group has a restart
 strategy and a restart intensity. A crash is contained to one process and
 handled by rules you can read, instead of being retried blindly forever.
 
+Inside a process, the same model applies to actors (links, monitors,
+`trap_exit`, supervisors with strategies and a restart intensity): see
+[concurrency.md](concurrency.md).
+
 - [The tree](#the-tree)
 - [Child specifications](#child-specifications)
 - [Strategies](#strategies)

@@ -1,0 +1,1218 @@
+[
+  {
+    "stack": "C",
+    "case": "spawn 10k",
+    "bytes_per_unit": 45.9,
+    "spawn_ns_per_unit": 15.4,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 10.5,
+    "instructions": 20750855,
+    "peak_footprint_kb": 1648,
+    "instr_per_op": 519.7,
+    "runs": [
+      19004797,
+      20750855,
+      21331292
+    ]
+  },
+  {
+    "stack": "C",
+    "case": "spawn 100k",
+    "bytes_per_unit": 48.0,
+    "spawn_ns_per_unit": 15.4,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 13.6,
+    "instructions": 57481548,
+    "peak_footprint_kb": 5888,
+    "instr_per_op": 419.3,
+    "runs": [
+      57481548,
+      59461286,
+      57288861
+    ]
+  },
+  {
+    "stack": "C",
+    "case": "spawn 1M",
+    "bytes_per_unit": 48.2,
+    "spawn_ns_per_unit": 19.1,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 13.4,
+    "instructions": 449603315,
+    "peak_footprint_kb": 48288,
+    "instr_per_op": 434.0,
+    "runs": [
+      449787459,
+      449539658,
+      449603315
+    ]
+  },
+  {
+    "stack": "C",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 21.2,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 51725205,
+    "peak_footprint_kb": 5872,
+    "instr_per_op": 388.7,
+    "runs": [
+      51725871,
+      51725205,
+      51628341
+    ]
+  },
+  {
+    "stack": "C",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 5.5,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 66943215,
+    "peak_footprint_kb": 1120,
+    "instr_per_op": 54.0,
+    "runs": [
+      66943215,
+      66785224,
+      67393495
+    ]
+  },
+  {
+    "stack": "C",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 2.9,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 38178833,
+    "peak_footprint_kb": 1216,
+    "instr_per_op": 25.0,
+    "runs": [
+      38200027,
+      38178371,
+      38178833
+    ]
+  },
+  {
+    "stack": "C",
+    "case": "monitor 100k",
+    "bytes_per_unit": 48.0,
+    "spawn_ns_per_unit": 15.4,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 15.0,
+    "wake_ns_per_unit": null,
+    "instructions": 60706992,
+    "peak_footprint_kb": 5888,
+    "instr_per_op": 459.7,
+    "runs": [
+      58027284,
+      61261432,
+      60706992
+    ]
+  },
+  {
+    "stack": "C",
+    "case": "link 100k",
+    "bytes_per_unit": 48.2,
+    "spawn_ns_per_unit": 15.5,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 13.0,
+    "wake_ns_per_unit": null,
+    "instructions": 58185790,
+    "peak_footprint_kb": 5872,
+    "instr_per_op": 408.2,
+    "runs": [
+      60234129,
+      57764158,
+      58185790
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "spawn 10k",
+    "bytes_per_unit": 301.5,
+    "spawn_ns_per_unit": 150.9,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 117.0,
+    "instructions": 62742891,
+    "peak_footprint_kb": 4800,
+    "instr_per_op": 3683.4,
+    "runs": [
+      63069137,
+      62742891,
+      61054318
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "spawn 100k",
+    "bytes_per_unit": 326.4,
+    "spawn_ns_per_unit": 154.4,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 135.1,
+    "instructions": 404561708,
+    "peak_footprint_kb": 33680,
+    "instr_per_op": 3786.5,
+    "runs": [
+      404561708,
+      411997523,
+      403622492
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "spawn 1M",
+    "bytes_per_unit": 329.0,
+    "spawn_ns_per_unit": 168.4,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 172.2,
+    "instructions": 3870929168,
+    "peak_footprint_kb": 323232,
+    "instr_per_op": 3845.0,
+    "runs": [
+      3870929168,
+      3569020599,
+      3924584741
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 223.0,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 253666131,
+    "peak_footprint_kb": 1568,
+    "instr_per_op": 2345.4,
+    "runs": [
+      253666131,
+      252542737,
+      259065029
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 185.6,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 2962378794,
+    "peak_footprint_kb": 1536,
+    "instr_per_op": 2943.2,
+    "runs": [
+      2962378794,
+      2942983064,
+      2978253498
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 97.4,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1529818228,
+    "peak_footprint_kb": 3472,
+    "instr_per_op": 1501.4,
+    "runs": [
+      1560276636,
+      1529818228,
+      1473591474
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "monitor 100k",
+    "bytes_per_unit": 334.6,
+    "spawn_ns_per_unit": 164.5,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 3442.3,
+    "wake_ns_per_unit": null,
+    "instructions": 25903194838,
+    "peak_footprint_kb": 35824,
+    "instr_per_op": 256212.9,
+    "runs": [
+      25901929428,
+      25931061825,
+      25903194838
+    ]
+  },
+  {
+    "stack": "Rust",
+    "case": "link 100k",
+    "bytes_per_unit": 334.6,
+    "spawn_ns_per_unit": 156.3,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 3356.5,
+    "wake_ns_per_unit": null,
+    "instructions": 25891979491,
+    "peak_footprint_kb": 35808,
+    "instr_per_op": 256117.1,
+    "runs": [
+      25930809597,
+      25887128730,
+      25891979491
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "spawn 10k",
+    "bytes_per_unit": 2601.8,
+    "spawn_ns_per_unit": 548.5,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 254.2,
+    "instructions": 223874951,
+    "peak_footprint_kb": 31248,
+    "instr_per_op": 19000.3,
+    "runs": [
+      223874951,
+      242934923,
+      165030508
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "spawn 100k",
+    "bytes_per_unit": 2773.3,
+    "spawn_ns_per_unit": 616.6,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 265.3,
+    "instructions": 1654659968,
+    "peak_footprint_kb": 276992,
+    "instr_per_op": 16207.9,
+    "runs": [
+      1748943158,
+      1641389858,
+      1654659968
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "spawn 1M",
+    "bytes_per_unit": 2239.2,
+    "spawn_ns_per_unit": 1013.3,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 579.8,
+    "instructions": 19036868122,
+    "peak_footprint_kb": 2727602,
+    "instr_per_op": 19003.0,
+    "runs": [
+      19036868122,
+      17160424057,
+      21865465292
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 119.6,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 243949779,
+    "peak_footprint_kb": 5904,
+    "instr_per_op": 2249.8,
+    "runs": [
+      243949779,
+      243101129,
+      244376335
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 288.4,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 3515821543,
+    "peak_footprint_kb": 2544,
+    "instr_per_op": 3496.9,
+    "runs": [
+      3529829980,
+      3515821543,
+      3460682805
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 136.1,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1821105022,
+    "peak_footprint_kb": 5552,
+    "instr_per_op": 1794.2,
+    "runs": [
+      1782133191,
+      1824244886,
+      1821105022
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "monitor 100k",
+    "bytes_per_unit": 2765.9,
+    "spawn_ns_per_unit": 710.7,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 522.4,
+    "wake_ns_per_unit": null,
+    "instructions": 2064368335,
+    "peak_footprint_kb": 276368,
+    "instr_per_op": 20272.3,
+    "runs": [
+      2039371203,
+      2064368335,
+      2187642646
+    ]
+  },
+  {
+    "stack": "Go",
+    "case": "link 100k",
+    "bytes_per_unit": 2764.3,
+    "spawn_ns_per_unit": 765.2,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 484.4,
+    "wake_ns_per_unit": null,
+    "instructions": 2267335000,
+    "peak_footprint_kb": 276128,
+    "instr_per_op": 22315.5,
+    "runs": [
+      2267335000,
+      2168990990,
+      2277478529
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "spawn 10k",
+    "bytes_per_unit": 2364.2,
+    "spawn_ns_per_unit": 712.3,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 610.3,
+    "instructions": 2737882016,
+    "peak_footprint_kb": 137024,
+    "instr_per_op": 25548.3,
+    "runs": [
+      2749325288,
+      2737882016,
+      2711273132
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "spawn 100k",
+    "bytes_per_unit": 2843.6,
+    "spawn_ns_per_unit": 1132.0,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 644.4,
+    "instructions": 5096326668,
+    "peak_footprint_kb": 390864,
+    "instr_per_op": 26139.3,
+    "runs": [
+      5256413020,
+      4876847434,
+      5096326668
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "spawn 1M",
+    "bytes_per_unit": 884.4,
+    "spawn_ns_per_unit": 1009.2,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 759.3,
+    "instructions": 31623613322,
+    "peak_footprint_kb": 2984082,
+    "instr_per_op": 29141.2,
+    "runs": [
+      33091847145,
+      30958103409,
+      31623613322
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 633.6,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 3903787460,
+    "peak_footprint_kb": 134032,
+    "instr_per_op": 15209.5,
+    "runs": [
+      3903787460,
+      3533213095,
+      4109945142
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 459.6,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 8028903990,
+    "peak_footprint_kb": 111808,
+    "instr_per_op": 5687.2,
+    "runs": [
+      7973307951,
+      8028903990,
+      8057125015
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 255.4,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 5497836682,
+    "peak_footprint_kb": 115408,
+    "instr_per_op": 3061.6,
+    "runs": [
+      5563205355,
+      5445963923,
+      5497836682
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "monitor 100k",
+    "bytes_per_unit": 2902.3,
+    "spawn_ns_per_unit": 1691.0,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 1178.1,
+    "wake_ns_per_unit": null,
+    "instructions": 5063639690,
+    "peak_footprint_kb": 397296,
+    "instr_per_op": 25354.8,
+    "runs": [
+      5356642118,
+      5043652139,
+      5063639690
+    ]
+  },
+  {
+    "stack": "Elixir",
+    "case": "link 100k",
+    "bytes_per_unit": 2935.0,
+    "spawn_ns_per_unit": 1241.2,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 808.4,
+    "wake_ns_per_unit": null,
+    "instructions": 5333965437,
+    "peak_footprint_kb": 400256,
+    "instr_per_op": 28878.7,
+    "runs": [
+      5523225981,
+      5174823745,
+      5333965437
+    ]
+  },
+  {
+    "stack": "Bun",
+    "case": "spawn 10k",
+    "bytes_per_unit": 806.1,
+    "spawn_ns_per_unit": 139,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 183.7,
+    "instructions": 299828773,
+    "peak_footprint_kb": 23920,
+    "instr_per_op": 12497.2,
+    "runs": [
+      273881481,
+      300025220,
+      299828773
+    ]
+  },
+  {
+    "stack": "Bun",
+    "case": "spawn 100k",
+    "bytes_per_unit": 567.9,
+    "spawn_ns_per_unit": 213.2,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 168.5,
+    "instructions": 977660208,
+    "peak_footprint_kb": 82944,
+    "instr_per_op": 8028.0,
+    "runs": [
+      808687343,
+      987162228,
+      977660208
+    ]
+  },
+  {
+    "stack": "Bun",
+    "case": "spawn 1M",
+    "bytes_per_unit": 461.8,
+    "spawn_ns_per_unit": 167.4,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 165.4,
+    "instructions": 6299251718,
+    "peak_footprint_kb": 607937,
+    "instr_per_op": 6124.4,
+    "runs": [
+      6299251718,
+      6325232347,
+      6229416934
+    ]
+  },
+  {
+    "stack": "Bun",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 116.1,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 375247953,
+    "peak_footprint_kb": 53152,
+    "instr_per_op": 2513.7,
+    "runs": [
+      383180805,
+      373741337,
+      375247953
+    ]
+  },
+  {
+    "stack": "Bun",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 166.9,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 3161815552,
+    "peak_footprint_kb": 53920,
+    "instr_per_op": 3036.2,
+    "runs": [
+      3161815552,
+      3166378514,
+      3160602352
+    ]
+  },
+  {
+    "stack": "Bun",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 94.3,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1762977414,
+    "peak_footprint_kb": 55040,
+    "instr_per_op": 1596.5,
+    "runs": [
+      1762733706,
+      1762977414,
+      1767324759
+    ]
+  },
+  {
+    "stack": "Node",
+    "case": "spawn 10k",
+    "bytes_per_unit": 1153.4,
+    "spawn_ns_per_unit": 483.6,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 78.9,
+    "instructions": 660001547,
+    "peak_footprint_kb": 26772,
+    "instr_per_op": 10090.4,
+    "runs": [
+      647500890,
+      663664888,
+      660001547
+    ]
+  },
+  {
+    "stack": "Node",
+    "case": "spawn 100k",
+    "bytes_per_unit": 1311.4,
+    "spawn_ns_per_unit": 513.9,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 92.3,
+    "instructions": 2146275583,
+    "peak_footprint_kb": 155397,
+    "instr_per_op": 15871.8,
+    "runs": [
+      2157807410,
+      2104991486,
+      2146275583
+    ]
+  },
+  {
+    "stack": "Node",
+    "case": "spawn 1M",
+    "bytes_per_unit": 622.3,
+    "spawn_ns_per_unit": 375.2,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 168,
+    "instructions": 15887819533,
+    "peak_footprint_kb": 786420,
+    "instr_per_op": 15328.7,
+    "runs": [
+      16329669124,
+      15887819533,
+      15586245632
+    ]
+  },
+  {
+    "stack": "Node",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 260.2,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1070170184,
+    "peak_footprint_kb": 88908,
+    "instr_per_op": 5480.8,
+    "runs": [
+      1070170184,
+      1063591020,
+      1073313702
+    ]
+  },
+  {
+    "stack": "Node",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 97.4,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 2291852655,
+    "peak_footprint_kb": 16562,
+    "instr_per_op": 1768.3,
+    "runs": [
+      2295590397,
+      2291852655,
+      2290765556
+    ]
+  },
+  {
+    "stack": "Node",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 52.3,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1414024850,
+    "peak_footprint_kb": 32997,
+    "instr_per_op": 864.0,
+    "runs": [
+      1410093666,
+      1414024850,
+      1414089949
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "spawn 10k",
+    "bytes_per_unit": 183.5,
+    "spawn_ns_per_unit": 48.1,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 102.6,
+    "instructions": 46298309,
+    "peak_footprint_kb": 4880,
+    "instr_per_op": 2686.1,
+    "runs": [
+      46298309,
+      46662199,
+      46148687
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "spawn 100k",
+    "bytes_per_unit": 149.1,
+    "spawn_ns_per_unit": 53.1,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 114.8,
+    "instructions": 305138476,
+    "peak_footprint_kb": 30144,
+    "instr_per_op": 2857.0,
+    "runs": [
+      305138476,
+      306911691,
+      304912266
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "spawn 1M",
+    "bytes_per_unit": 124.7,
+    "spawn_ns_per_unit": 55.0,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 136.3,
+    "instructions": 2827365425,
+    "peak_footprint_kb": 232448,
+    "instr_per_op": 2807.9,
+    "runs": [
+      2833278703,
+      2827365425,
+      2824842191
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 125.5,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 223589616,
+    "peak_footprint_kb": 24960,
+    "instr_per_op": 2057.0,
+    "runs": [
+      221794366,
+      223589616,
+      223652709
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 35.0,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 811611991,
+    "peak_footprint_kb": 1648,
+    "instr_per_op": 793.7,
+    "runs": [
+      811559024,
+      811611991,
+      813872796
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 23.3,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 532469673,
+    "peak_footprint_kb": 1888,
+    "instr_per_op": 513.8,
+    "runs": [
+      532320240,
+      532469673,
+      533032299
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "monitor 100k",
+    "bytes_per_unit": 277.4,
+    "spawn_ns_per_unit": 96.3,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 286.0,
+    "wake_ns_per_unit": null,
+    "instructions": 554307502,
+    "peak_footprint_kb": 77760,
+    "instr_per_op": 5274.5,
+    "runs": [
+      554370429,
+      554307502,
+      550348713
+    ]
+  },
+  {
+    "stack": "Rusp::Actor",
+    "case": "link 100k",
+    "bytes_per_unit": 323.1,
+    "spawn_ns_per_unit": 122.5,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": 318.4,
+    "wake_ns_per_unit": null,
+    "instructions": 641072814,
+    "peak_footprint_kb": 79664,
+    "instr_per_op": 6154.4,
+    "runs": [
+      641151026,
+      641072814,
+      639896788
+    ]
+  },
+  {
+    "stack": "Rusp.spawn",
+    "case": "spawn 10k",
+    "bytes_per_unit": 1415.6,
+    "spawn_ns_per_unit": 305.9,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 166.8,
+    "instructions": 63007369,
+    "peak_footprint_kb": 15488,
+    "instr_per_op": 4355.2,
+    "runs": [
+      62542432,
+      63834877,
+      63007369
+    ]
+  },
+  {
+    "stack": "Rusp.spawn",
+    "case": "spawn 100k",
+    "bytes_per_unit": 1275.7,
+    "spawn_ns_per_unit": 258.1,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 187.8,
+    "instructions": 457255918,
+    "peak_footprint_kb": 126272,
+    "instr_per_op": 4378.0,
+    "runs": [
+      462512527,
+      456755354,
+      457255918
+    ]
+  },
+  {
+    "stack": "Rusp.spawn",
+    "case": "spawn 1M",
+    "bytes_per_unit": 1265.7,
+    "spawn_ns_per_unit": 276.5,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 227.8,
+    "instructions": 4730212246,
+    "peak_footprint_kb": 1238305,
+    "instr_per_op": 4710.8,
+    "runs": [
+      5056745765,
+      4690322904,
+      4730212246
+    ]
+  },
+  {
+    "stack": "Rusp.spawn",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 207.6,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 237195658,
+    "peak_footprint_kb": 49088,
+    "instr_per_op": 2194.0,
+    "runs": [
+      237367027,
+      237195658,
+      237168774
+    ]
+  },
+  {
+    "stack": "Rusp.spawn",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 105.9,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1561970578,
+    "peak_footprint_kb": 1664,
+    "instr_per_op": 1544.0,
+    "runs": [
+      1561937767,
+      1561977242,
+      1561970578
+    ]
+  },
+  {
+    "stack": "Rusp.spawn",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 135.4,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1477958630,
+    "peak_footprint_kb": 5808,
+    "instr_per_op": 1451.2,
+    "runs": [
+      1477993338,
+      1477958630,
+      1477905771
+    ]
+  },
+  {
+    "stack": "Rusp.spawn (before)",
+    "case": "spawn 10k",
+    "bytes_per_unit": 1410.7,
+    "spawn_ns_per_unit": 243.3,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 122.7,
+    "instructions": 60330044,
+    "peak_footprint_kb": 15488,
+    "instr_per_op": 4161.2,
+    "runs": [
+      60330044,
+      60469428,
+      60272680
+    ]
+  },
+  {
+    "stack": "Rusp.spawn (before)",
+    "case": "spawn 100k",
+    "bytes_per_unit": 1274.7,
+    "spawn_ns_per_unit": 238.3,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 145.6,
+    "instructions": 437865899,
+    "peak_footprint_kb": 126240,
+    "instr_per_op": 4191.5,
+    "runs": [
+      437865899,
+      438811639,
+      437831695
+    ]
+  },
+  {
+    "stack": "Rusp.spawn (before)",
+    "case": "spawn 1M",
+    "bytes_per_unit": 1265.7,
+    "spawn_ns_per_unit": 388.7,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": 217.8,
+    "instructions": 4811904223,
+    "peak_footprint_kb": 1238321,
+    "instr_per_op": 4793.2,
+    "runs": [
+      4964817457,
+      4765638994,
+      4811904223
+    ]
+  },
+  {
+    "stack": "Rusp.spawn (before)",
+    "case": "spawn+exit 100k",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": 183.4,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 233897986,
+    "peak_footprint_kb": 49104,
+    "instr_per_op": 2167.9,
+    "runs": [
+      233897986,
+      233895591,
+      233966615
+    ]
+  },
+  {
+    "stack": "Rusp.spawn (before)",
+    "case": "ping-pong 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": 105.3,
+    "ns_per_hop": null,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1553331085,
+    "peak_footprint_kb": 1680,
+    "instr_per_op": 1536.2,
+    "runs": [
+      1553339671,
+      1553252643,
+      1553331085
+    ]
+  },
+  {
+    "stack": "Rusp.spawn (before)",
+    "case": "ring 1000 x 1M",
+    "bytes_per_unit": null,
+    "spawn_ns_per_unit": null,
+    "ns_per_unit": null,
+    "ns_per_roundtrip": null,
+    "ns_per_hop": 138.7,
+    "down_ns_per_unit": null,
+    "wake_ns_per_unit": null,
+    "instructions": 1473937141,
+    "peak_footprint_kb": 5808,
+    "instr_per_op": 1447.5,
+    "runs": [
+      1473888844,
+      1473937141,
+      1474317832
+    ]
+  }
+]

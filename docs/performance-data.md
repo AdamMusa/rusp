@@ -1038,3 +1038,35 @@ restarts crashed tasks one-for-one, one-for-all or rest-for-one, within
 a restart intensity. A password hash (bcrypt) in a request that runs on a
 coroutine goes to a small thread pool (`RUSP_CPU_THREADS`) while the
 request parks, instead of holding its worker for a quarter of a second.
+
+## Lightweight processes
+
+`bench/procs_run.rb` runs the same programs on Rusp (`Rusp::Actor` and
+`Rusp.spawn`), C, Rust (tokio), Go, Elixir (the BEAM), Bun and Node:
+memory per parked unit at 10k, 100k and 1M units (each waits for one
+message), spawn + exit, ping-pong (1M round trips), a ring of 1,000 units
+passing a token 1M hops, and monitor and link (100k units watched by one,
+each then crashes and the watcher takes the Down or Exit). Each cell is the
+median of three runs under `/usr/bin/time -l`, with every build lane held;
+instructions per operation are net of the same program run with one unit.
+Full tables: [bench/procs_results.md](../bench/procs_results.md).
+
+| | Rusp::Actor | Rusp.spawn | C | Rust | Go | Elixir | Bun | Node |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Memory per parked unit, 100k (B) | 149 | 1,276 | 48 | 326 | 2,773 | 2,844 | 568 | 1,311 |
+| Memory per parked unit, 1M (B) | 125 | 1,266 | 48 | 329 | 2,239 | 884 | 462 | 622 |
+| Memory per monitored unit, 100k (B) | 277 | - | 48 | 335 | 2,766 | 2,902 | - | - |
+| Memory per linked unit, 100k (B) | 323 | - | 48 | 335 | 2,764 | 2,935 | - | - |
+| Spawn, park, wake, end (instructions, 100k) | 2,857 | 4,378 | 419 | 3,787 | 16.2k | 26.1k | 8,028 | 15.9k |
+| Spawn and end (instructions, 100k) | 2,057 | 2,194 | 389 | 2,345 | 2,250 | 15.2k | 2,514 | 5,481 |
+| Ping-pong, a round trip (instructions) | 794 | 1,544 | 54 | 2,943 | 3,497 | 5,687 | 3,036 | 1,768 |
+| Ring of 1,000, a hop (instructions) | 514 | 1,451 | 25 | 1,501 | 1,794 | 3,062 | 1,597 | 864 |
+| Monitor: crash and Down (instructions) | 5,275 | - | 460 | 256k | 20.3k | 25.4k | - | - |
+| Link: crash and Exit (instructions) | 6,154 | - | 408 | 256k | 22.3k | 28.9k | - | - |
+
+An actor keeps its object and a table slot while it waits: the rest of
+the 125-149 B is the handles array the program holds (8 B a unit), the
+ring's slot, and the allocator's and collector's slack. A monitored or
+linked actor adds its box (128 B) and, for a link, the watcher's entry
+(about 16 B). Rust's crash rows are a panic caught at the task's boundary;
+C's programs are step functions with no runtime at all, the floor.

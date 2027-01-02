@@ -1,9 +1,12 @@
 # Rusp's side of the concurrency and supervision micro-benchmarks
 # (bench/sup_run.rb runs it beside the Go, Rust, Elixir and C programs,
 # with the same command line and one JSON line out):
-#   spawn N | pingpong M | ring N M | fanout N R | restart STRATEGY N R | storm MAXR WITHIN_MS [UNLIMITED]
+#   spawn N | spawnexit N | pingpong M | ring N M | fanout N R | restart STRATEGY N R | storm MAXR WITHIN_MS [UNLIMITED]
 # A unit is a Rusp::Task on a C coroutine; messages go through
 # Rusp::TaskChannel; supervision is Rusp::TaskSupervisor.
+# The a-modes run the same programs on Rusp::Actor (no stack while one
+# waits; messages are its mailbox; monitor and link are its own):
+#   aspawn N | aspawnexit N | apingpong M | aring N M | amonitor N | alink N
 #   $SPINEL bench/conc-rusp/conc.rb -o build/conc-rusp
 require_relative "../../lib/rusp/server/coroutine"
 
@@ -38,6 +41,122 @@ def pct(sorted, p)
   i = (p * sorted.size).ceil - 1
   i = 0 if i < 0
   sorted[i]
+end
+
+# ---- the actor programs (Rusp::Actor: no stack while waiting) ----
+$ready = 0
+$done = 0
+$hops = 0
+$ring_m = 0
+CRASH = RuntimeError.new("crash")
+
+# spawn: announces itself, waits for one message, ends
+class BenchWaiter < Rusp::Actor
+  def started
+    $ready += 1
+  end
+
+  def receive(message)
+    $done += 1
+    stop
+  end
+end
+
+# spawnexit: ends as soon as it starts
+class BenchQuick < Rusp::Actor
+  def started
+    $done += 1
+    stop
+  end
+end
+
+class BenchPong < Rusp::Actor
+  attr_accessor :peer
+
+  def receive(message)
+    @peer << message
+  end
+end
+
+class BenchPing < Rusp::Actor
+  def initialize(peer, m)
+    super()
+    @peer = peer
+    @m = m
+    @i = 0
+  end
+
+  def started
+    @peer << 0
+  end
+
+  def receive(message)
+    @i += 1
+    if @i < @m
+      @peer << @i
+    else
+      $done = 1
+    end
+  end
+end
+
+class BenchNode < Rusp::Actor
+  attr_accessor :nxt
+
+  def receive(tok)
+    $hops += 1
+    @nxt << tok + 1 if $hops < $ring_m
+  end
+end
+
+# monitor / link: parked until told to crash
+class BenchCrasher < Rusp::Actor
+  def started
+    $ready += 1
+  end
+
+  def receive(message)
+    raise CRASH
+  end
+end
+
+class BenchWatcher < Rusp::Actor
+  def receive(message)
+    $done += 1 if message.is_a?(Rusp::Actor::Down) || message.is_a?(Rusp::Actor::Exit)
+  end
+end
+
+# (amonitor / alink: n crashers watched by one actor, parked, then crashed)
+def watch_wave(k, measure, link)
+  $ready = 0
+  $done = 0
+  w = BenchWatcher.spawn
+  w.trap_exit = true if link
+  kids = [BenchCrasher.new].first(0)
+  t0 = now_ns
+  i = 0
+  while i < k
+    c = BenchCrasher.spawn
+    if link
+      w.link(c)
+    else
+      w.monitor(c)
+    end
+    kids << c
+    i += 1
+  end
+  Rusp::Co.run_all
+  t1 = now_ns
+  rss = measure ? BenchNative.bench_rss_kb : 0
+  abort("only #{$ready} of #{k} started") if $ready != k
+  t2 = now_ns
+  kids.each { |c| c << :crash }
+  Rusp::Co.run_all
+  t3 = now_ns
+  abort("only #{$done} of #{k} exits seen") if $done != k
+  w.stop
+  Rusp::Co.run_all
+  [t1 - t0, t3 - t2, rss]
 end
 
 Rusp::Co.on? || abort("coroutines unavailable")
@@ -79,6 +198,98 @@ when "spawn"
           "\"struct_b\":#{st["parked_struct_bytes"] / n},\"handlers\":#{fmt(st["parked_handlers"].to_f / n)}"
   puts "{\"mode\":\"spawn\",\"n\":#{n},\"spawn_ns_per_unit\":#{fmt((t1 - t0).to_f / n)},\"bytes_per_unit\":#{fmt((after - before) * 1024.0 / n)}," \
        "\"rss_before_kb\":#{before},\"rss_after_kb\":#{after},\"wake_ns_per_unit\":#{fmt((t3 - t2).to_f / n)},#{parts}}"
+when "spawnexit"
+  n = ARGV[1].to_i
+  done = 0
+  Rusp.spawn { done += 1 }
+  Rusp::Co.run_ready
+  done = 0
+  t0 = now_ns
+  i = 0
+  while i < n
+    Rusp.spawn { done += 1 }
+    i += 1
+  end
+  Rusp::Co.run_ready
+  t1 = now_ns
+  abort("only #{done} of #{n} ended") if done != n
+  puts "{\"mode\":\"spawnexit\",\"n\":#{n},\"ns_per_unit\":#{fmt((t1 - t0).to_f / n)},\"note\":\"Rusp.spawn\"}"
+when "aspawn"
+  n = ARGV[1].to_i
+  w = [BenchWaiter.spawn] # warm-up
+  Rusp::Co.run_all
+  w.each { |a| a << 1 }
+  Rusp::Co.run_all
+  $ready = 0
+  $done = 0
+  before = BenchNative.bench_rss_kb
+  actors = [BenchWaiter.new].first(0)
+  t0 = now_ns
+  i = 0
+  while i < n
+    actors << BenchWaiter.spawn
+    i += 1
+  end
+  Rusp::Co.run_all # every actor starts and waits
+  t1 = now_ns
+  after = BenchNative.bench_rss_kb
+  abort("only #{$ready} of #{n} started") if $ready != n
+  t2 = now_ns
+  actors.each { |a| a << 1 }
+  Rusp::Co.run_all
+  t3 = now_ns
+  abort("only #{$done} of #{n} ended") if $done != n
+  puts "{\"mode\":\"spawn\",\"n\":#{n},\"spawn_ns_per_unit\":#{fmt((t1 - t0).to_f / n)},\"bytes_per_unit\":#{fmt((after - before) * 1024.0 / n)}," \
+       "\"rss_before_kb\":#{before},\"rss_after_kb\":#{after},\"wake_ns_per_unit\":#{fmt((t3 - t2).to_f / n)},\"note\":\"Rusp::Actor\"}"
+when "aspawnexit"
+  n = ARGV[1].to_i
+  BenchQuick.spawn
+  Rusp::Co.run_all
+  $done = 0
+  t0 = now_ns
+  i = 0
+  while i < n
+    BenchQuick.spawn
+    i += 1
+  end
+  Rusp::Co.run_all
+  t1 = now_ns
+  abort("only #{$done} of #{n} ended") if $done != n
+  puts "{\"mode\":\"spawnexit\",\"n\":#{n},\"ns_per_unit\":#{fmt((t1 - t0).to_f / n)},\"note\":\"Rusp::Actor\"}"
+when "apingpong"
+  m = ARGV[1].to_i
+  pong = BenchPong.spawn
+  $done = 0
+  t0 = now_ns
+  ping = BenchPing.spawn(pong, m)
+  pong.peer = ping
+  Rusp::Co.run_all
+  t1 = now_ns
+  abort("pingpong did not finish") if $done != 1
+  puts "{\"mode\":\"pingpong\",\"m\":#{m},\"ns_per_roundtrip\":#{fmt((t1 - t0).to_f / m)},\"note\":\"two Rusp::Actors\"}"
+when "aring"
+  n = ARGV[1].to_i
+  m = ARGV[2].to_i
+  nodes = [BenchNode.new].first(0)
+  n.times { nodes << BenchNode.spawn }
+  n.times { |i| nodes[i].nxt = nodes[(i + 1) % n] }
+  Rusp::Co.run_all
+  $ring_m = m
+  $hops = 0
+  t0 = now_ns
+  nodes[0] << 0
+  Rusp::Co.run_all
+  t1 = now_ns
+  abort("ring: #{$hops} hops") if $hops != m
+  puts "{\"mode\":\"ring\",\"n\":#{n},\"m\":#{m},\"ns_per_hop\":#{fmt((t1 - t0).to_f / m)},\"note\":\"Rusp::Actor\"}"
+when "amonitor", "alink"
+  n = ARGV[1].to_i
+  link = mode == "alink"
+  watch_wave(1000, false, link)
+  before = BenchNative.bench_rss_kb
+  r = watch_wave(n, true, link)
+  puts "{\"mode\":\"#{link ? "link" : "monitor"}\",\"n\":#{n},\"spawn_ns_per_unit\":#{fmt(r[0].to_f / n)},\"bytes_per_unit\":#{fmt((r[2] - before) * 1024.0 / n)}," \
+       "\"down_ns_per_unit\":#{fmt(r[1].to_f / n)},\"note\":\"Rusp::Actor\"}"
 when "pingpong"
   m = ARGV[1].to_i
   a = Rusp::TaskChannel.new
@@ -224,5 +435,6 @@ when "storm"
   puts "{\"mode\":\"storm\",\"maxr\":#{maxr},\"within_ms\":#{within},\"restarts_before_giveup\":#{restarts},\"giveup_us\":#{fmt(giveup_us)}," \
        "\"unlimited_restarts\":#{unlimited},\"unlimited_restarts_per_s\":#{fmt(rate)}}"
 else
-  abort("usage: conc spawn N | pingpong M | ring N M | fanout N R | restart STRATEGY N R | storm MAXR WITHIN_MS [UNLIMITED]")
+  abort("usage: conc spawn N | spawnexit N | pingpong M | ring N M | fanout N R | restart STRATEGY N R | storm MAXR WITHIN_MS [UNLIMITED]\n" \
+        "       conc aspawn N | aspawnexit N | apingpong M | aring N M | amonitor N | alink N   (Rusp::Actor)")
 end

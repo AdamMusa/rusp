@@ -57,6 +57,7 @@ bench/conc-go/
 bench/conc-rust/
 bench/conc-elixir/
 bench/conc-c/
+bench/conc-js/
 bench/fault-go/
 bench/fault-rust/
 bench/fault-phoenix/

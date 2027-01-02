@@ -82,6 +82,7 @@ module Rusp
       static void sp_Rusp_s_co_entry(sp_int lv_slot);
       static void sp_Rusp_s_co_entry_spawn(sp_int lv_slot);
       static void sp_Rusp_s_co_entry_task(sp_int lv_slot);
+      static void sp_Rusp_s_co_entry_runner(sp_int lv_slot);
 
       intptr_t rusp_co_clock_ms(void) {
         struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -663,7 +664,7 @@ module Rusp
          entry is inlined into rusp_co_boot and its frame -- which every
          parked coroutine carries -- holds no other kind's locals (a Task's
          rescue buffer, a request's). */
-      static void (*volatile rusp_co_entries[3])(sp_int);
+      static void (*volatile rusp_co_entries[4])(sp_int);
 
       /* The first code a coroutine runs. Never returns: it ends by
          switching back to its resumer for good. */
@@ -777,6 +778,7 @@ module Rusp
         rusp_co_entries[0] = sp_Rusp_s_co_entry;
         rusp_co_entries[1] = sp_Rusp_s_co_entry_spawn;
         rusp_co_entries[2] = sp_Rusp_s_co_entry_task;
+        rusp_co_entries[3] = sp_Rusp_s_co_entry_runner;
         /* Spinel installs its own suspended-fibers hook only when there is
            none, at its first fiber: make one now (it is collected), so its
            hook is in place to be chained before this one goes in. */
@@ -792,7 +794,7 @@ module Rusp
          Rusp.co_entry, 1 Rusp.co_entry_spawn, 2 Rusp.co_entry_task) with
          slot at its first resume: its handle, or -1 (no memory for a stack). */
       intptr_t rusp_co_spawn_kind(intptr_t slot, intptr_t kind) {
-        if (!rusp_co_ready_flag || kind < 0 || kind > 2) return -1;
+        if (!rusp_co_ready_flag || kind < 0 || kind > 3) return -1;
         rusp_co *c = rusp_co_pool;
         if (c) { rusp_co_pool = c->next_free; rusp_co_pooled--; }
         else {
@@ -1136,10 +1138,15 @@ module Rusp
         RUSP_CO_ROOTS_OUT(c, k > 0 ? (size_t)k * sizeof(rusp_co_xframe) : 0);
         return rusp_co_park_rest(c, k);
       }
+      /* (actors, below: the runner that drains their queue) */
+      static rusp_co *rusp_ac_runner;
+      static rusp_co *rusp_ac_deferred;       /* the runner in charge, parked until the loop's next pass (rusp_ac_yield) */
+      static void rusp_ac_parked(rusp_co *c);
       /* Parks c, the running coroutine (every way in reaches it by a tail call) */
       static __attribute__((noinline)) intptr_t rusp_co_park_c(rusp_co *c) {
         if (sp_fiber_current != rusp_co_root_fiber) return 0;
         if (c->cancel) { c->cancel = 0; return CO_CANCELLED; }
+        if (c == rusp_ac_runner) rusp_ac_parked(c);
         c->why = CO_WOKEN;
         /* plain: only its base handler and frames above it armed, the rest
            at rest -- those frames are kept after its roots */
@@ -1438,6 +1445,7 @@ module Rusp
         rusp_co_home_stale = 0;
       }
       intptr_t rusp_co_run(intptr_t budget) {
+        if (rusp_ac_deferred && !rusp_co_cur) { rusp_co *d = rusp_ac_deferred; rusp_ac_deferred = NULL; rusp_co_ready(d, CO_WOKEN); }
         rusp_co_timers_due();
         int nested = rusp_co_cur != NULL; /* (from a coroutine: no batching) */
         if (!nested) rusp_co_batch = 1;
@@ -1498,7 +1506,7 @@ module Rusp
 
       /* Milliseconds until the first timer (-1: none; 0: something is ready). */
       intptr_t rusp_co_next_ms(void) {
-        if (rusp_co_rq_head < rusp_co_rq_tail || rusp_co_xq_head < rusp_co_xq_n) return 0;
+        if (rusp_co_rq_head < rusp_co_rq_tail || rusp_co_xq_head < rusp_co_xq_n || rusp_ac_deferred) return 0;
         while (rusp_co_th_n) {
           rusp_co *c = rusp_co_get(rusp_co_th[0].h);
           if (c && c->gen == rusp_co_th[0].gen && c->state == CO_PARKED) break;
@@ -1507,6 +1515,144 @@ module Rusp
         if (!rusp_co_th_n) return -1;
         intptr_t d = rusp_co_th[0].at - rusp_co_now_ms();
         return d < 0 ? 0 : d;
+      }
+
+      /* ---- actors (lib/rusp/server/actor.rb) ---------------------------------
+         An actor has no stack while it waits for a message: it is its Ruby
+         object and an id. A message to an idle actor puts its id on the
+         actors' ready ring; one coroutine, the runner (kind 3), pops ids and
+         runs each actor's handler for what its mailbox holds, one actor
+         after another on the same stack, with no switch between them. A
+         handler that parks (a channel, a timer, an ask) parks the runner
+         with it: that runner is then that actor's until the handler ends,
+         and the ring goes on in a new runner. A runner that finds the ring
+         empty, or another runner in charge, ends. */
+      static int32_t *rusp_ac_q; static intptr_t rusp_ac_qh, rusp_ac_qt, rusp_ac_qcap; /* the ring: absolute positions, masked */
+      /* A dead actor's id is reused only once every ring entry made before
+         it died has been popped (a stale entry never reaches the id's next
+         owner): freed ids wait here with the ring's tail at their death. */
+      typedef struct { int32_t id; intptr_t at; } rusp_ac_limbo_t;
+      static rusp_ac_limbo_t *rusp_ac_lim; static intptr_t rusp_ac_limh, rusp_ac_limt, rusp_ac_limcap;
+      static intptr_t rusp_ac_n = 1, rusp_ac_live, rusp_ac_runs, rusp_ac_runners; /* (id 0 is never made: a state word of 0 means "not started") */
+      static int rusp_ac_yielding;
+      /* (the ring and the limbo double when full: positions stay absolute) */
+      static __attribute__((noinline)) int rusp_ac_q_grow(void) {
+        intptr_t nc = rusp_ac_qcap ? rusp_ac_qcap * 2 : 1024;
+        int32_t *nq = (int32_t *)malloc(sizeof(int32_t) * (size_t)nc);
+        if (!nq) return 0;
+        for (intptr_t i = rusp_ac_qh; i < rusp_ac_qt; i++) nq[i & (nc - 1)] = rusp_ac_q[i & (rusp_ac_qcap - 1)];
+        free(rusp_ac_q); rusp_ac_q = nq; rusp_ac_qcap = nc;
+        return 1;
+      }
+      static __attribute__((noinline)) int rusp_ac_lim_grow(void) {
+        intptr_t nc = rusp_ac_limcap ? rusp_ac_limcap * 2 : 256;
+        rusp_ac_limbo_t *nl = (rusp_ac_limbo_t *)malloc(sizeof(rusp_ac_limbo_t) * (size_t)nc);
+        if (!nl) return 0;
+        for (intptr_t i = rusp_ac_limh; i < rusp_ac_limt; i++) nl[i & (nc - 1)] = rusp_ac_lim[i & (rusp_ac_limcap - 1)];
+        free(rusp_ac_lim); rusp_ac_lim = nl; rusp_ac_limcap = nc;
+        return 1;
+      }
+      /* A new runner, ready: it drains the ring when the scheduler gets to it. */
+      static void rusp_ac_start(void) {
+        intptr_t h = rusp_co_spawn_kind(0, 3);
+        if (h < 0) return; /* (no coroutines: Rusp::Co.run_ready drains the ring on the loop's stack) */
+        rusp_ac_runner = rusp_co_tab[h];
+        rusp_ac_runners++;
+        rusp_co_ready(rusp_ac_runner, CO_WOKEN);
+      }
+      /* The runner in charge parks (in a handler): the ring goes on in
+         another, unless it is only letting the loop run (rusp_ac_yield). */
+      static void rusp_ac_parked(rusp_co *c) {
+        (void)c;
+        if (rusp_ac_yielding) return;
+        rusp_ac_runner = NULL;
+        if (rusp_ac_qh < rusp_ac_qt) rusp_ac_start();
+      }
+      /* An id for a new actor. */
+      intptr_t rusp_ac_alloc(void) {
+        rusp_ac_live++;
+        if (rusp_ac_limh < rusp_ac_limt) {
+          rusp_ac_limbo_t *l = &rusp_ac_lim[rusp_ac_limh & (rusp_ac_limcap - 1)];
+          if (l->at <= rusp_ac_qh) { rusp_ac_limh++; return l->id; }
+        }
+        return rusp_ac_n++;
+      }
+      /* A dead actor's id (reused once the ring has passed it). */
+      intptr_t rusp_ac_free(intptr_t id) {
+        if (rusp_ac_limt - rusp_ac_limh == rusp_ac_limcap && !rusp_ac_lim_grow()) return 0; /* (the id is lost, not reused) */
+        rusp_ac_limbo_t *l = &rusp_ac_lim[rusp_ac_limt & (rusp_ac_limcap - 1)];
+        l->id = (int32_t)id; l->at = rusp_ac_qt;
+        rusp_ac_limt++;
+        rusp_ac_live--;
+        return 1;
+      }
+      /* The actor id goes on the ring (its Ruby side knows it is not there
+         yet); a runner is started if none is in charge. */
+      intptr_t rusp_ac_push(intptr_t id) {
+        if (rusp_ac_qt - rusp_ac_qh == rusp_ac_qcap && !rusp_ac_q_grow()) return 0;
+        rusp_ac_q[rusp_ac_qt & (rusp_ac_qcap - 1)] = (int32_t)id;
+        rusp_ac_qt++;
+        if (!rusp_ac_runner && rusp_co_ready_flag) rusp_ac_start();
+        return 1;
+      }
+      /* A runner's next actor id: -1 when the ring is empty or another
+         runner is in charge (the caller ends), -2 when it should let the
+         loop run first (rusp_ac_yield). Off any runner (no coroutines) it
+         just pops. */
+      intptr_t rusp_ac_next(void) {
+        rusp_co *c = rusp_co_cur;
+        if (c) {
+          if (c != rusp_ac_runner) {
+            if (rusp_ac_runner) return -1;
+            rusp_ac_runner = c;
+          }
+          if ((++rusp_ac_runs & 4095) == 0 && rusp_co_batch) return -2;
+        }
+        if (rusp_ac_qh == rusp_ac_qt) {
+          if (c) rusp_ac_runner = NULL; /* (positions stay absolute: the limbo compares them) */
+          return -1;
+        }
+        int32_t id = rusp_ac_q[rusp_ac_qh & (rusp_ac_qcap - 1)];
+        rusp_ac_qh++;
+        if (c) c->slot = id;
+        return id;
+      }
+      /* The runner in charge lets the rest of the loop run (its other
+         coroutines, its sockets, timers): it parks, still in charge, and
+         the loop's next rusp_co_run resumes it first. */
+      intptr_t rusp_ac_yield(void) {
+        rusp_co *c = rusp_co_cur;
+        if (!c || c != rusp_ac_runner || rusp_ac_deferred) return 0;
+        rusp_ac_deferred = c;
+        rusp_ac_yielding = 1;
+        intptr_t r = rusp_co_park_c(c);
+        rusp_ac_yielding = 0;
+        return r;
+      }
+      /* The actor whose handler the running coroutine runs (-1: none). */
+      intptr_t rusp_ac_self(void) {
+        rusp_co *c = rusp_co_cur;
+        return c && c->kind == 3 && c->state == CO_RUNNING ? c->slot : -1;
+      }
+      /* Ends the handler actor id is parked in (a runner parked with it is
+         cancelled: Rusp::Cancelled at its park point). 1 when one was. */
+      intptr_t rusp_ac_cancel(intptr_t id) {
+        for (intptr_t i = 0; i < rusp_co_n; i++) {
+          rusp_co *c = rusp_co_tab[i];
+          if (c && c->kind == 3 && c->state == CO_PARKED && c->slot == id && c != rusp_ac_runner) {
+            c->cancel = 1;
+            rusp_co_ready(c, CO_CANCELLED);
+            return 1;
+          }
+        }
+        return 0;
+      }
+      /* 0 ids queued, 1 live actors, 2 ids ever made, 3 runners started */
+      intptr_t rusp_ac_stat(intptr_t k) {
+        switch (k) {
+        case 0: return rusp_ac_qt - rusp_ac_qh; case 1: return rusp_ac_live; case 2: return rusp_ac_n; case 3: return rusp_ac_runners;
+        default: return -1;
+        }
       }
 
       /* ---- wakes from other threads ------------------------------------------
@@ -1615,6 +1761,46 @@ module Rusp
       intptr_t rusp_co_notify_next(void) { return -1; }
       intptr_t rusp_co_preempt_init(intptr_t us) { (void)us; return 0; }
       intptr_t rusp_co_preempt_built(void) { return 0; }
+      /* actors without coroutines: the ring only (drained on the loop's stack) */
+      static int32_t *rusp_ac_q; static intptr_t rusp_ac_qh, rusp_ac_qt, rusp_ac_qcap, rusp_ac_n = 1, rusp_ac_live;
+      typedef struct { int32_t id; intptr_t at; } rusp_ac_limbo_t; /* (as with coroutines: reused once the ring passed it) */
+      static rusp_ac_limbo_t *rusp_ac_lim; static intptr_t rusp_ac_limh, rusp_ac_limt, rusp_ac_limcap;
+      intptr_t rusp_ac_alloc(void) {
+        rusp_ac_live++;
+        if (rusp_ac_limh < rusp_ac_limt && rusp_ac_lim[rusp_ac_limh & (rusp_ac_limcap - 1)].at <= rusp_ac_qh)
+          return rusp_ac_lim[rusp_ac_limh++ & (rusp_ac_limcap - 1)].id;
+        return rusp_ac_n++;
+      }
+      intptr_t rusp_ac_free(intptr_t id) {
+        rusp_ac_live--;
+        if (rusp_ac_limt - rusp_ac_limh == rusp_ac_limcap) {
+          intptr_t nc = rusp_ac_limcap ? rusp_ac_limcap * 2 : 256;
+          rusp_ac_limbo_t *nl = (rusp_ac_limbo_t *)malloc(sizeof(rusp_ac_limbo_t) * (size_t)nc);
+          if (!nl) return 0;
+          for (intptr_t i = rusp_ac_limh; i < rusp_ac_limt; i++) nl[i & (nc - 1)] = rusp_ac_lim[i & (rusp_ac_limcap - 1)];
+          free(rusp_ac_lim); rusp_ac_lim = nl; rusp_ac_limcap = nc;
+        }
+        rusp_ac_lim[rusp_ac_limt & (rusp_ac_limcap - 1)].id = (int32_t)id;
+        rusp_ac_lim[rusp_ac_limt & (rusp_ac_limcap - 1)].at = rusp_ac_qt;
+        rusp_ac_limt++;
+        return 1;
+      }
+      intptr_t rusp_ac_push(intptr_t id) {
+        if (rusp_ac_qt - rusp_ac_qh == rusp_ac_qcap) {
+          intptr_t nc = rusp_ac_qcap ? rusp_ac_qcap * 2 : 1024;
+          int32_t *nq = (int32_t *)malloc(sizeof(int32_t) * (size_t)nc);
+          if (!nq) return 0;
+          for (intptr_t i = rusp_ac_qh; i < rusp_ac_qt; i++) nq[i & (nc - 1)] = rusp_ac_q[i & (rusp_ac_qcap - 1)];
+          free(rusp_ac_q); rusp_ac_q = nq; rusp_ac_qcap = nc;
+        }
+        rusp_ac_q[rusp_ac_qt++ & (rusp_ac_qcap - 1)] = (int32_t)id;
+        return 1;
+      }
+      intptr_t rusp_ac_next(void) { return rusp_ac_qh == rusp_ac_qt ? -1 : rusp_ac_q[rusp_ac_qh++ & (rusp_ac_qcap - 1)]; }
+      intptr_t rusp_ac_yield(void) { return 0; }
+      intptr_t rusp_ac_self(void) { return -1; }
+      intptr_t rusp_ac_cancel(intptr_t id) { (void)id; return 0; }
+      intptr_t rusp_ac_stat(intptr_t k) { return k == 0 ? rusp_ac_qt - rusp_ac_qh : k == 1 ? rusp_ac_live : k == 2 ? rusp_ac_n : 0; }
       #endif
     C
 
@@ -1645,6 +1831,14 @@ module Rusp
     ffi_func :rusp_co_notify_next, [], :long
     ffi_func :rusp_co_preempt_init, [:long], :long
     ffi_func :rusp_co_preempt_built, [], :long
+    ffi_func :rusp_ac_alloc, [], :long
+    ffi_func :rusp_ac_free, [:long], :long
+    ffi_func :rusp_ac_push, [:long], :long
+    ffi_func :rusp_ac_next, [], :long
+    ffi_func :rusp_ac_yield, [], :long
+    ffi_func :rusp_ac_self, [], :long
+    ffi_func :rusp_ac_cancel, [:long], :long
+    ffi_func :rusp_ac_stat, [:long], :long
 
     WOKEN = 1
     CANCELLED = 2
@@ -1718,7 +1912,10 @@ module Rusp
     # Rusp::Co.run_all.
     #: () -> Integer
     def self.run_ready
-      return 0 unless $rusp_co_state == 1
+      unless $rusp_co_state == 1
+        Rusp.co_entry_runner(0) if Co.rusp_ac_stat(0) > 0 # (actors, without coroutines: on this stack)
+        return 0
+      end
       n = Co.rusp_co_run(1 << 20)
       while (s = Co.rusp_co_failed_slot) >= 0
         Co.release_slot(s)
@@ -1730,7 +1927,10 @@ module Rusp
     # (a program whose only "loop" is its tasks: a script, a benchmark).
     #: () -> void
     def self.run_all
-      return nil unless $rusp_co_state == 1
+      unless $rusp_co_state == 1
+        Co.run_ready while Co.rusp_ac_stat(0) > 0 # (actors, without coroutines)
+        return nil
+      end
       loop do
         Co.run_ready
         d = Co.rusp_co_next_ms
@@ -2357,3 +2557,4 @@ module Rusp
     nil
   end
 end
+require_relative "actor"
