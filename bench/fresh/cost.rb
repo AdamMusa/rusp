@@ -10,10 +10,11 @@
 #   ROUNDS=1 ONLY=Rusp,C CELLS=json64 ruby bench/fresh/cost.rb
 #   REPORT_ONLY=1 ruby bench/fresh/cost.rb    # COST.md from cost.jsonl
 #
-# Each cell runs the load twice, for SHORT and LONG seconds after the same
-# warm-up, and charges the difference (instructions of the long run minus
-# the short one, over its extra operations): connection setup and warm-up
-# cancel out. Build the helpers first:
+# Each cell warms up for WARM seconds, then runs the load twice, for SHORT
+# and LONG seconds, and charges the difference (instructions of the long
+# run minus the short one, over its extra operations): connection setup
+# cancels out, and every request counted is one paid for. Build the
+# helpers first:
 #   cc -O2 -pthread -o bench/fresh/bin/fload bench/fresh/loadgen/fload.c
 #   cc -O2 -o bench/fresh/bin/pidstat bench/pidstat/pidstat.c
 require "json"
@@ -90,9 +91,13 @@ def counters(pid)
   IO.popen([PIDSTAT, *tree.map(&:to_s)], &:read).split.map(&:to_i).first(3)
 end
 
-def fload(kind, port, c, secs, args)
+# Every request fload counts in ok= is one the counters paid for: the runs
+# measured warm up for 0 s (a warm-up's requests are paid for but not
+# counted, and two runs' warm-ups differ by thousands of requests on a busy
+# machine); the warm-up is a run of its own before the first count.
+def fload(kind, port, c, secs, args, warm = 0)
   out = IO.popen(["nice", "-n", "10", FLOAD, kind, "-addr", "127.0.0.1:#{port}", "-c", c.to_s, "-t", "4",
-                  "-d", secs.to_s, "-w", WARM.to_s, *args], err: %i[child out], &:read)
+                  "-d", secs.to_s, "-w", warm.to_s, *args], err: %i[child out], &:read)
   h = {}
   out.scan(/(\w+)=(\S+)/) { |k, v| h[k] = v.to_f }
   [h, out]
@@ -124,6 +129,7 @@ def measure
                       procs: tree.size, size_mb: (sh_size(s[:size]) / 1048576.0).round(3), load: load_avg))
       PICK.each do |cell|
         kind, c, *args = CELLS.fetch(cell)
+        fload(kind, s[:port], c, WARM, args) if WARM > 0
         a0 = counters(pid)
         ha, = fload(kind, s[:port], c, SHORT, args)
         a1 = counters(pid)
