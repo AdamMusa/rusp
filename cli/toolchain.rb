@@ -390,15 +390,16 @@ module RuspCLI
   # holds them loads; the objects are named by their C, so the cache is the
   # interpreter's and Rusp's, not an app's. Each program the development
   # commands run is loaded once, one after the other so that the objects
-  # they share compile once (the budget is CPU time): the app's (with
-  # `routes`: the web side, the models, the database adapter) and the db:
-  # tasks' (with an unknown task, `db:warm`: loaded, no database opened, no
-  # migration run). In an app they are the app's own programs; outside one,
-  # those of a new app written in a temporary directory and removed after.
+  # they share compile once (the budget is CPU time): the app's (`rusp
+  # routes`: the web side, the models, the database adapter; in the app, or
+  # outside one in a new app written in a temporary directory) and the db:
+  # tasks' (`rusp db:version` in that scratch app, on an empty database of
+  # its own: loaded, nothing migrated). Each is a rusp command of its own,
+  # so each program is written exactly as `rusp server` and `rusp
+  # db:migrate` write it (about 0.15 s of CPU to load the command).
   #
-  # fluxpinel_warm_start forks (no second rusp command to load): the child
-  # writes the programs' sources as `rusp build --sources` does and runs
-  # the two interpreters. Outside an app it starts as soon as
+  # fluxpinel_warm_start forks a child that runs them in the background:
+  # outside an app it starts as soon as
   # Spinel and SQLite are there, while the language server downloads and
   # the checks run; fluxpinel_warm_finish waits for it. Its failure is a
   # note, not a stop: the commands that run the app are not locked out (the
@@ -426,20 +427,21 @@ module RuspCLI
       begin
         $stdout.reopen(log, "w")
         $stderr.reopen($stdout)
-        $rusp_nested = true
-        unless in_app
-          Dir.chdir(scratch)
-          ENV["DATABASE_PATH"] = File.join(scratch, "warm.sqlite3") # (the scratch app's own database)
-          ENV.delete("DATABASE_URL")
-          $rusp_new_summary_quiet = true
-          new_app("warm") # (into scratch/warm)
+        cli = self_command # (each program written by a rusp command of its own: as `rusp server` writes it)
+        env = { "RUSP_TOOLCHAIN_FIX" => "1" }
+        scratch_env = { "RUSP_TOOLCHAIN_FIX" => "1", "DATABASE_PATH" => File.join(scratch, "warm.sqlite3"), "DATABASE_URL" => nil }
+        run = ->(e, dir, args) { Process.wait(Process.spawn(e, *cli, *args, chdir: dir, out: $stdout, err: $stdout)) }
+        run.call(env, Dir.pwd, ["routes"]) if in_app
+        # (an app on PostgreSQL or MySQL only: no scratch app on SQLite,
+        # which would need SQLite for an app that does not use it)
+        if !in_app || app_uses_sqlite?
+          app = File.join(scratch, "warm")
+          run.call(scratch_env, scratch, ["new", "warm"])
+          if File.exist?(File.join(app, "config/routes.rb"))
+            run.call(scratch_env, app, ["routes"]) unless in_app
+            run.call(scratch_env, app, ["db:version"]) # (the db: tasks' program: loaded, its own empty database, nothing migrated)
+          end
         end
-        main = File.expand_path(build("app", true, false))
-        db = File.expand_path(build("db", true, false))
-        interpreter_env(interp)
-        # one after the other: the objects both programs share compile once
-        Process.wait(Process.spawn(interp, main, "routes"))
-        Process.wait(Process.spawn(interp, db, "db:warm"))
         exit!(0)
       rescue SystemExit, StandardError => e
         $stderr.puts("warm: #{e.message}") unless e.is_a?(SystemExit)
@@ -460,6 +462,7 @@ module RuspCLI
     cpu = (t2.cutime + t2.cstime - t.cutime - t.cstime).round(2)
     dir = $rusp_warm_dir
     last = File.exist?($rusp_warm_log) ? File.read($rusp_warm_log).lines.map(&:strip).reject(&:empty?).last.to_s : ""
+    FileUtils.cp($rusp_warm_log, File.join(RUSP_CACHE_DIR, "fluxpinel-warm.log")) if File.exist?($rusp_warm_log) # (what it printed, kept)
     FileUtils.rm_rf($rusp_warm_scratch) unless $rusp_warm_scratch.empty?
     if Dir.exist?(dir)
       done << "Fluxpinel: Rusp's C compiled (#{dir}; #{cpu} s of CPU)"
