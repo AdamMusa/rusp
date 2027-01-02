@@ -154,6 +154,53 @@ module RuspTiers
     SUITES << { name: File.basename(f, ".rb").sub(/(_feature)?_test\z/, ""), tier: :full, cmd: ["ruby", "-Itest", rel], needs: [], env: {} }
   end
 
+  # Files a suite covers beyond what its own file names (touched).
+  COVERS = {
+    "unit_framework" => %w[test/unit/** lib/rusp/integrations/*/test/unit/**],
+    "devloop" => %w[cli/devloop.rb lib/rusp/server/dev_*.rb],
+    "dev_boot" => %w[cli/devloop.rb cli/iseq_cache.rb],
+    "dev_checks" => %w[cli/check.rb gems/rusp_lsp/lsp/checks.rb],
+    "ports" => %w[test/support/ports.rb],
+    "framework_rules" => %w[test/framework_comparison_allowlist.txt],
+    "notes_app_tests" => %w[examples/notes/**]
+  }.freeze
+
+  # The suites a change touches: a suite whose own file changed; one whose
+  # file names a changed file (suites name what they cover: cli/devloop,
+  # lib/rusp/server/dev_loop, examples/ui, fixtures/threads...); one whose
+  # COVERS match. script/gate runs them beside the quick tier.
+  #: (Array[String]) -> Array[String]
+  def self.touched(paths)
+    texts = SUITES.to_h do |s|
+      f = s[:cmd].find { |c| c.end_with?(".rb") }
+      [s[:name], f && File.exist?(File.join(ROOT, f)) ? File.read(File.join(ROOT, f), encoding: "UTF-8").scrub : ""]
+    end
+    out = []
+    paths.each do |p|
+      SUITES.each do |s|
+        name = s[:name]
+        own = s[:cmd].include?(p)
+        covered = COVERS.fetch(name, []).any? { |g| File.fnmatch?(g, p, File::FNM_PATHNAME | File::FNM_EXTGLOB) }
+        out << name if own || covered || mentions?(texts[name], p)
+      end
+    end
+    out.uniq
+  end
+
+  # Does a suite's text name the changed file? By the path that reads as
+  # one thing: examples/APP and test/fixtures/NAME as a whole; a file under
+  # cli/, lib/ or gems/ by its path without .rb, as a whole word
+  # ("lib/rusp/view/live" is not "lib/rusp/view/live_diff").
+  def self.mentions?(text, path)
+    key = if (m = path.match(%r{\A(examples/[^/]+)/})) then m[1]
+          elsif (m = path.match(%r{\Atest/fixtures/([^/]+)/})) then "fixtures/#{m[1]}"
+          elsif path.match?(%r{\A(cli|lib|gems)/.+\.rb\z}) then path.delete_suffix(".rb")
+          end
+    return false if key.nil? || key == "lib/rusp" # (the framework itself: every suite loads it)
+
+    text.match?(/(?<![\w\/])#{Regexp.escape(key)}(?![\w\/])/)
+  end
+
   def self.quick = SUITES.select { |s| %i[static flux smoke].include?(s[:tier]) }
   def self.full = SUITES
   def self.find(name) = SUITES.find { |s| s[:name] == name || s[:cmd].include?(name) || s[:name] == File.basename(name.to_s, ".rb").sub(/(_feature)?_test\z/, "") }

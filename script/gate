@@ -6,7 +6,8 @@
 # gate passed.
 #
 #   script/gate BRANCH            merge BRANCH into alpha6 in the gate's own
-#                                 worktree, run `script/test quick` and
+#                                 worktree, run `script/test quick` (plus the
+#                                 suites the branch touches, in any tier) and
 #                                 `script/budgets` there, print PASS or FAIL
 #   script/gate --base NAME BRANCH   another base than alpha6
 #   script/gate alpha6            the base itself (its baseline)
@@ -132,13 +133,42 @@ env = { "RUSP_TEST_BUILD_CACHE" => nil, "RUSP_BUDGETS_FILE" => budget_file }
 log_dir = File.join(gate_dir, "tmp/gate")
 FileUtils.mkdir_p(log_dir)
 
+# ---- the suites the branch touches, beside the quick tier: a suite whose
+# file changed, one that names a changed file, one whose COVERS match
+# (test/tiers.rb, RuspTiers.touched). At most MAX_COMPILED compiled ones
+# (each may wait for builds); the rest are named in the verdict.
+MAX_COMPILED = 6
+changed = git("diff", "--name-only", "#{base_sha}...#{branch_sha}")[0].split("\n")
+touched = []
+skipped = []
+unless changed.empty?
+  probe = <<~RUBY
+    require "tiers"
+    exit 0 unless RuspTiers.respond_to?(:touched)
+    RuspTiers.touched(ARGV).each do |n|
+      s = RuspTiers.find(n)
+      quick = RuspTiers.quick.include?(s) && !(s[:engines] || []).include?("compiled")
+      puts "\#{n} \#{quick ? "quick" : (s[:tier] == :full || s[:tier] == :smoke || (s[:engines] || []).include?("compiled") ? "compiled" : "flux")}"
+    end
+  RUBY
+  out, = Open3.capture2e("ruby", "-I", File.join(gate_dir, "test"), "-e", probe, *changed, chdir: gate_dir)
+  rows_t = out.lines.map(&:split).select { |r| r.size == 2 }
+  compiled = rows_t.select { |_, k| k == "compiled" }.map(&:first)
+  touched = rows_t.select { |_, k| k == "flux" }.map(&:first) + compiled.first(MAX_COMPILED)
+  skipped = compiled.drop(MAX_COMPILED)
+  say.("gate: the branch touches #{changed.size} file(s); suites run beside quick: #{touched.empty? ? "none" : touched.join(", ")}")
+  say.("gate: touched but not run (more than #{MAX_COMPILED} compiled): #{skipped.join(", ")}") unless skipped.empty?
+end
+
 # ---- the quick tier
 say.("gate: script/test quick ...")
 quick_log = File.join(log_dir, "quick.txt")
 # (--retry 1: a suite that fails once and then passes is flaky on this busy
 # machine, reported, not a failure of the branch)
 retry_args = File.read(File.join(gate_dir, "script/test")).include?('"--retry"') ? ["--retry", "1"] : []
-system(env, File.join(gate_dir, "script/test"), "quick", "-j", "6", *retry_args, chdir: gate_dir, out: quick_log, err: [:child, :out])
+also_ok = File.read(File.join(gate_dir, "script/test")).include?('"--also"')
+also_args = also_ok && !touched.empty? ? ["--also", touched.join(",")] : []
+system(env, File.join(gate_dir, "script/test"), "quick", "-j", "6", *retry_args, *also_args, chdir: gate_dir, out: quick_log, err: [:child, :out])
 quick = File.read(quick_log)
 rows = quick.lines.grep(/\A\| /).drop(2).map { |l| l.split("|").map(&:strip).reject(&:empty?) }
 logs = quick[%r{Logs: (\S+)/}, 1]
@@ -178,11 +208,13 @@ if reasons.empty?
 else
   say.("FAIL: #{branch} (#{branch_sha[0, 10]}) into #{base} (#{base_sha[0, 10]}), #{mins} min")
   reasons.each { |r| say.("  - #{r}") }
+  say.("  (touched, not run: #{skipped.join(", ")}: run script/test #{skipped.join(" ")})") unless skipped.empty?
   say.("  logs: #{quick_log}, #{budgets_log}")
 end
 File.write(File.join(log_dir, "last.json"), JSON.pretty_generate(
   "branch" => branch, "branch_sha" => branch_sha, "base" => base, "base_sha" => base_sha,
-  "merged_sha" => merged_sha, "pass" => reasons.empty?, "reasons" => reasons, "minutes" => mins
+  "merged_sha" => merged_sha, "pass" => reasons.empty?, "reasons" => reasons, "minutes" => mins,
+  "touched" => touched, "touched_not_run" => skipped
 ))
 exit 1 unless reasons.empty?
 
