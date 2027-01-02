@@ -622,19 +622,19 @@ module RuspCLI
     end
     had = File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) && File.exist?(sqlite_shared_path) &&
           File.exist?(File.join(sqlite_dir, "nofts/librusp_sqlite3.a"))
-    if !$rusp_check_all && !File.exist?("config/routes.rb")
-      done << "SQLite: built (#{sqlite_dir})" if had # (outside an app: Spinel only)
-    elsif !$rusp_check_all && !app_uses_sqlite?
+    if !$rusp_check_all && File.exist?("config/routes.rb") && !app_uses_sqlite?
       # PostgreSQL or MySQL only: Rusp's stand-in, which no other command compiles
       die("could not compile vendor/sqlite/stub.c (see above)") unless build_sqlite("stub") && build_sqlite("stub shared")
       done << "SQLite: Rusp's stand-in ready (the app's databases are PostgreSQL or MySQL)"
     else
       # every library a later command links or loads (with FTS5, without,
-      # shared): none of them compiles SQLite afterwards
+      # shared): none of them compiles SQLite afterwards. Outside an app
+      # too: a new app's database is SQLite unless `rusp new -d` says so.
       ok = !sqlite_archive(true).empty? && build_sqlite("shared") && build_sqlite("nofts")
       die("could not compile the vendored SQLite (see above)") unless ok
       done << (had ? "SQLite: built (#{sqlite_dir})" : "SQLite: compiled into #{sqlite_dir}")
     end
+    fluxpinel_warm(done) unless File.exist?("config/routes.rb") # (outside an app: for the apps `rusp new` makes)
     return unless File.exist?("config/routes.rb")
     fix_tool_deprecations(done) # the tools' settings moved to the routes and the admin's controller (cli/modules.rb)
     # An older Rusp's generated sources (build/main.rb...): they live in

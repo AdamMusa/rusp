@@ -116,7 +116,7 @@ step "$STEP: downloads nothing (in $APPS)"
 rusp new demo > "$WORK/new.log" 2>&1 || { cat "$WORK/new.log"; fail "$STEP"; }
 grep -v '^ *create ' "$WORK/new.log"
 if grep -q "Downloading\|sign_up\|sign_in\|sign_out\|bin/setup" "$WORK/new.log"; then fail "rusp new downloaded, or listed the auth routes or bin/setup"; fi
-grep -q "rusp check --fix" "$WORK/new.log" || fail "rusp new's next steps do not say rusp check --fix"
+grep -q "│  rusp server" "$WORK/new.log" || fail "rusp new's next steps do not say rusp server"
 expect sqlite no; expect spinel no
 
 cd demo
