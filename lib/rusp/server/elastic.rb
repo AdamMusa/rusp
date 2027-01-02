@@ -1327,6 +1327,11 @@ module Rusp
       @db_probe = false
       @p99_before = -1
       @verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
+      # WebSockets over every worker at the last tick, and the ticks since
+      # that number last grew (ws_settled in tick).
+      @ws_all = 0
+      @ws_still = 0
+      @ws_added_before = 0 # (what the slots a probe adds held when it began)
     end
 
     DB_STEP_GAIN = 1.10
@@ -1337,6 +1342,9 @@ module Rusp
     # undo it: under load the first probe after a start fell from 81.6k
     # to 69.7k/s that way and was undone, at 64 connections.
     PROBE_MS = 600
+    # Ticks without a new WebSocket after which a load of them counts as
+    # settled (ElasticControl#tick: no worker is added for it).
+    WS_STILL_TICKS = 2
     # After a change of the active workers, the work rate (a mean over the
     # last three ticks) shows the connections it moved for this long.
     SETTLE_MS = 1000
@@ -1400,6 +1408,20 @@ module Rusp
       # 6-8 processes and 22-26 MB for 1,000 requests a second.
       starving = !acc.empty? && rate > 0 && run >= Elastic::STARVED * acc.size && sum + run >= Elastic::SATURATED * acc.size
       sat = true if starving
+      ws_all = 0
+      j = 0
+      while j < @workers
+        ws_all += ElasticNative.rusp_el_ws(base, j)
+        j += 1
+      end
+      @ws_still = ws_all > @ws_all ? 0 : @ws_still + 1
+      @ws_all = ws_all
+      # A load of WebSockets that are all open already: they stay on the
+      # worker that holds them (a socket is never moved), so a worker added
+      # now would take none of them and sit idle at a process's footprint
+      # (1,000 echoing sockets: four more workers forked, kept and idle,
+      # 2.4 MB each). More workers are tried only while sockets arrive.
+      ws_settled = ws > http && @ws_still >= WS_STILL_TICKS
       if @probing
         return if now < @probe_until
         @probing = false
@@ -1423,8 +1445,9 @@ module Rusp
           @low_ticks = 0
           return
         end
-        # More workers paid off, or the load is WebSockets (they do not
-        # move, so only new ones can use the added worker): keep it.
+        # More workers paid off, or the load is WebSockets and the added
+        # workers took some of the new ones (sockets do not move, so only
+        # new ones can use an added worker): keep it.
         # (Or the rate rose a little and every active worker is still
         # saturated: the added one is carrying its share.)
         added = k - @k_before
@@ -1439,7 +1462,7 @@ module Rusp
         # every back-off period (the p99 of the 256- and 1,000-connection
         # cells); the active workers' low load retires it later if it was
         # not needed.
-        if rate >= @rate_before * 1.15 || (rate >= @rate_before * 1.03 && sat) || ws > http ||
+        if rate >= @rate_before * 1.15 || (rate >= @rate_before * 1.03 && sat) || (ws > http && ws_placed?(base)) ||
            ((@starved || http >= 128) && rate >= @rate_before * 0.95)
           @backoff_ms = 5000
           # Close to linear (a CPU-bound app): next time add twice as many,
@@ -1476,6 +1499,7 @@ module Rusp
         @backoff_until = 0
         @backoff_ms = 5000
       end
+      @short = 0 if ws_settled
       if @short > k && live > k
         # The last step stopped at the workers that were running: the
         # others it meant to add were forked with it and have booted since
@@ -1488,6 +1512,7 @@ module Rusp
         @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
         @rate_before = rate
         @k_before = k
+        @ws_added_before = ws_from(base, k)
         @probing = true
         @probe_until = now + PROBE_MS
         @sat_ticks = 0
@@ -1496,13 +1521,14 @@ module Rusp
       end
       # (k < @workers, not k < live: with on-demand workers the ones a step
       # adds may not run yet, and the supervisor forks them for the step.)
-      if @sat_ticks >= 3 && k < @workers && now >= @backoff_until
+      if @sat_ticks >= 3 && k < @workers && now >= @backoff_until && !ws_settled
         # Starved: the active loops were ready to run for a fifth of the
         # wall clock longer than they ran (another process had the core),
         # or waited that long for one after a wake-up.
         @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
         @rate_before = rate
         @k_before = k
+        @ws_added_before = ws_from(base, k)
         @probing = true
         @probe_until = now + PROBE_MS
         @sat_ticks = 0
@@ -1555,6 +1581,24 @@ module Rusp
         @short = 0
         set(k - 1)
       end
+    end
+
+    # The WebSockets the workers from slot `from` on hold.
+    #: (Integer, Integer) -> Integer
+    def ws_from(base, from)
+      n = 0
+      j = from
+      while j < @workers
+        n += ElasticNative.rusp_el_ws(base, j)
+        j += 1
+      end
+      n
+    end
+
+    # Did the workers the probe added take WebSockets during it?
+    #: (Integer) -> bool
+    def ws_placed?(base)
+      ws_from(base, @k_before) > @ws_added_before
     end
 
     #: (Integer) -> void

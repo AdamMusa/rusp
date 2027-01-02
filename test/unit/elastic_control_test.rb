@@ -150,4 +150,66 @@ class ElasticControlTest < Rusp::TestCase
     assert now - undone < 5000, "before the back-off would have ended (#{now - undone} ms)"
     done
   end
+
+  # Eight workers, the first four holding WebSockets (250 each, placed at
+  # the upgrade) and saturated, all four active. While no socket arrives
+  # no worker is added: an added worker would take none of them (a socket
+  # never moves) and sit idle. Sockets arriving again: a probe is tried.
+  def test_websockets_that_are_all_open_add_no_worker
+    n = 8
+    base = Rusp::ElasticNative.rusp_el_create(n, 4)
+    assert base != 0, "the board is mapped"
+    $rusp_el_base = base
+    $rusp_el_workers = n
+    $rusp_el_pinned = false
+    j = 0
+    while j < n
+      Rusp::ElasticNative.rusp_el_set_accepting(base, j, 1)
+      j += 1
+    end
+    Rusp::ElasticNative.rusp_el_set_want(base, 4)
+    ctl = Rusp::ElasticControl.new(n)
+    work = [0, 0, 0, 0, 0, 0, 0, 0]
+    socks = [250, 250, 250, 250, 0, 0, 0, 0]
+    now = 10_000
+    while now < 14_000
+      now += 100
+      ws_tick(base, work, socks, 80_000)
+      ctl.tick(now)
+      assert_equal 4, Rusp::ElasticNative.rusp_el_active(base), "no worker added for sockets already open (#{now - 10_000} ms)"
+      assert_equal 4, Rusp::ElasticNative.rusp_el_want(base), "none forked for them (#{now - 10_000} ms)"
+    end
+    # New sockets every tick on the busy workers: more workers are tried.
+    k = 4
+    while k == 4 && now < 17_000
+      now += 100
+      j = 0
+      while j < 4
+        socks[j] += 20
+        j += 1
+      end
+      ws_tick(base, work, socks, 80_000)
+      ctl.tick(now)
+      k = Rusp::ElasticNative.rusp_el_want(base)
+    end
+    assert k > 4, "a probe while sockets arrive (want #{k})"
+    $rusp_el_base = 0
+    $rusp_el_workers = 0
+  end
+
+  # The workers holding sockets saturated and starved, the rest idle.
+  def ws_tick(base, work, socks, rate)
+    busy = 0
+    socks.each { |x| busy += 1 if x > 0 }
+    j = 0
+    while j < socks.size
+      on = socks[j] > 0
+      work[j] += on ? rate / 10 / busy : 0
+      Rusp::ElasticNative.rusp_el_publish(base, j, on ? 1000 : 0, socks[j], 0, work[j])
+      Rusp::ElasticNative.rusp_el_set_cpu(base, j, on ? 600 : 0)
+      Rusp::ElasticNative.rusp_el_set_run(base, j, on ? 400 : 0)
+      j += 1
+    end
+    nil
+  end
 end
