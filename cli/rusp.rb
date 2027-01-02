@@ -1216,7 +1216,8 @@ module RuspCLI
         app_defs ||= live_app_defs
         track = LiveTrack.for_class(cls, classes, app_defs)
       end
-      diff = tpl && live ? compile_live_diff(File.read(tpl), tpl, "live." + base, track) : "" # statics and slots (cli/live.rb)
+      tsrc = tpl ? live_strip_hooks(File.read(tpl), tpl, [[""]].first(0)) : "" # (colocated hooks go to rusp.js: compile_assets)
+      diff = tpl && live ? compile_live_diff(tsrc, tpl, "live." + base, track) : "" # statics and slots (cli/live.rb)
       code << "class #{cls}\n"
       if live
         names << cls
@@ -1241,7 +1242,7 @@ module RuspCLI
       end
       if tpl
         count += 1
-        body = compile_erb(File.read(tpl), tpl, live ? "live" : "component", (live ? "live." : "components.") + base)
+        body = compile_erb(tsrc, tpl, live ? "live" : "component", (live ? "live." : "components.") + base)
         code << "  def rusp_template(__o)\n#{body}    __o\n  end\n"
         code << diff
       end
@@ -1552,6 +1553,21 @@ module RuspCLI
     end
   end
 
+  # Rusp's client as served: lib/rusp/assets/rusp.js, or, when the live
+  # templates hold colocated hooks (cli/live.rb), tmp/rusp/rusp.js, the
+  # hooks ahead of it.
+  #: () -> String
+  def self.rusp_js_source
+    lib = File.join(RUSP_HOME, "lib/rusp/assets/rusp.js")
+    hooks = live_hooks_js
+    return lib if hooks.empty?
+    mkdir_p(gen_dir)
+    out = "#{gen_dir}/rusp.js"
+    body = hooks + File.read(lib)
+    File.write(out, body) unless File.exist?(out) && File.read(out) == body
+    out
+  end
+
   # public/** -> tmp/rusp/assets.rb (embedded in the binary). Each file is also
   # served under a fingerprinted name (app-<sha>.css, cached forever); the
   # tag helpers emit that name. Rusp's own client (rusp.js, and the
@@ -1562,7 +1578,7 @@ module RuspCLI
     srcs = (app_glob("app/**/*.erb") + app_glob("app/**/*.rb")).map { |f| File.read(f) }.join("\n")
     builtin = []
     if dashboard || $rusp_cli_tool_live == true || Dir.exist?("app/live") || srcs.match?(/rusp_javascript_tag|live_render|turbo_stream_from|data-rusp-stream/)
-      builtin << ["/rusp.js", File.join(RUSP_HOME, "lib/rusp/assets/rusp.js")]
+      builtin << ["/rusp.js", rusp_js_source]
     end
     if dashboard
       builtin << ["/rusp/dashboard.js", File.join(RUSP_HOME, "lib/rusp/assets/dashboard.js")]
@@ -1584,7 +1600,7 @@ module RuspCLI
     end
     if admin_used? # rusp.js for the panel's live view and Turbo Streams
       unless builtin.any? { |b| b[0] == "/rusp.js" }
-        builtin << ["/rusp.js", File.join(RUSP_HOME, "lib/rusp/assets/rusp.js")]
+        builtin << ["/rusp.js", rusp_js_source]
       end
     end
     entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin

@@ -206,11 +206,13 @@ class WSClient
 
   # Joins a live view as rusp.js does: a short identifier, then the token
   # in a message. Answers [identifier, the first render].
-  def live_join(token, url = "http://ui.example.com/live")
+  def live_join(token, url = "http://ui.example.com/live", flash: nil)
     @live_n = (@live_n || 0) + 1
     id = JSON.generate(channel: "Live", n: @live_n)
     json(command: "subscribe", identifier: id)
-    json([@live_n, { action: "j", t: token, u: url }])
+    j = { action: "j", t: token, u: url }
+    j[:f] = flash if flash
+    json([@live_n, j])
     m = message
     m = message if m && m["type"] == "confirm_subscription"
     [id, m && m["message"]]
@@ -1108,6 +1110,54 @@ class LiveParityTest < Minitest::Test
     assert_equal [["\u0001#srv", [["add_class", { "names" => "from-server" }]]], ["hello", { "n" => 1 }]], m["e"]
     assert_equal({ "r" => '{"pong":"7"}' }, ws.live(id, action: "e", e: "ping", v: { n: "7" }))
     ws.close
+  end
+
+  # put_flash shows at once (only the flash's slot is sent), lv:clear-flash
+  # takes it away, and a redirect hands it to the next page, whose
+  # rusp-flash carries it into the connected view.
+  def test_live_flash
+    ws = WSClient.new
+    id, doc = join(ws)
+    assert_equal "", by_id(doc.html, "flash")
+    m = ws.live(id, action: "e", e: "save")
+    assert_equal 1, m.keys.size, "only the flash's slot: #{m.inspect}"
+    assert_equal "Saved", by_id(doc.apply(m).html, "flash")
+    m = ws.live(id, action: "e", e: "touch_a")
+    refute_includes m.values.join, "Saved", "an event that leaves the flash alone does not send it: #{m.inspect}"
+    assert_equal "", by_id(doc.apply(ws.live(id, action: "e", e: "lv:clear-flash", v: { key: "notice" })).html, "flash")
+    m = ws.live(id, action: "e", e: "save_and_leave")
+    assert_equal "/live/parity", m["redirect"]
+    rf = m["rf"]
+    refute_nil rf, m.inspect
+    ws.close
+    # the next page: the flash cookie rusp.js sets before it goes there
+    uri = URI("http://127.0.0.1:#{PORT}/live/parity")
+    res = Net::HTTP.start(uri.host, uri.port) { |h| h.get(uri.path, { "Cookie" => "_rusp_flash=#{rf}" }) }
+    html = res.body.force_encoding("UTF-8")
+    assert_equal "Saved, then left", by_id(html, "flash")
+    assert_includes res.get_fields("set-cookie").to_a.join("\n"), "_rusp_flash=; Path=/; Max-Age=0"
+    token = html[/rusp-live="ParityLive" rusp-token="([^"]+)"/, 1]
+    pflash = html[/rusp-flash="([^"]+)"/, 1]
+    refute_nil pflash, "the page hands its flash to the socket"
+    ws = WSClient.new
+    _, first = ws.live_join(token, URL, flash: pflash)
+    assert_equal "Saved, then left", by_id(LiveDoc.new.apply(first).html, "flash"), "the connected view keeps the page's flash"
+    ws.close
+    ws = WSClient.new
+    _, first = ws.live_join(token, URL, flash: "forged--00")
+    assert_equal "", by_id(LiveDoc.new.apply(first).html, "flash"), "a flash that does not verify is dropped"
+    ws.close
+  end
+
+  # A hook in the template's <script type="rusp/hook"> goes to rusp.js,
+  # under the view's name; the page keeps only the markup.
+  def test_colocated_hooks
+    html = get("/live/parity").body
+    assert_includes html, 'rusp-hook="ParityLive.Colo"'
+    refute_includes html, "rusp/hook"
+    js = get(html[%r{<script src="(/rusp[^"]*\.js)"}, 1]).body
+    assert_includes js, 'H["ParityLive.Colo"] = (function () {'
+    assert_includes js, 'return { mounted() { this.el.textContent = "colocated" } }'
   end
 
   def test_in_a_browser

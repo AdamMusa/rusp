@@ -60,6 +60,7 @@ module Rusp
     # @rbs @streams: Rusp::LiveStreams?
     # @rbs @rusp_uploads: Array[Rusp::LiveUpload]?
     # @rbs @rusp_conn: Rusp::CableConnection?
+    # @rbs @rusp_flash: Rusp::LiveFlash?
 
     def self.events(*names)
       LIVE_EVENTS[name.to_s] = names.map(&:to_s)
@@ -298,8 +299,10 @@ module Rusp
       rusp_ops << [replace ? "navr" : "nav", url_for(to)]
     end
 
-    # A full page load.
+    # A full page load (the flash goes along: the next page's flash).
     def redirect(to:)
+      ft = rusp_flash_table
+      rusp_ops << ["rf", LiveView.sign_flash(ft)] unless ft.nil?
       rusp_ops << ["redirect", url_for(to)]
     end
 
@@ -335,6 +338,45 @@ module Rusp
     # document.title.
     def page_title=(title)
       rusp_ops << ["title", title.to_s]
+    end
+
+    # ---- flash ----------------------------------------------------------------
+
+    # The view's flash: `put_flash(:notice, "Saved")` in a handler shows at
+    # once where the template reads `flash[:notice]` (or `notice`);
+    # `clear_flash` and a `rusp-click="lv:clear-flash"` (with
+    # `rusp-value-key="notice"`, or none for all) take it away. The page's
+    # flash (a redirect's notice) is the first render's, and stays when the
+    # view connects; a live navigation takes the flash along, and a
+    # redirect hands it to the next page's flash.
+    #: () -> Rusp::Flash
+    def flash
+      f = @rusp_flash
+      return f if f
+      f = LiveFlash.new(LIVE_FLASH_SESSION)
+      @rusp_flash = f
+      f
+    end
+
+    def put_flash(kind, message)
+      flash[kind] = message.to_s
+    end
+
+    def clear_flash(kind = nil)
+      f = @rusp_flash
+      return if f.nil?
+      if kind.nil?
+        f.clear
+      else
+        f.delete(kind)
+      end
+    end
+
+    # The flash, when it holds anything (nil otherwise: no table made).
+    #: () -> Hash[String, String]?
+    def rusp_flash_table
+      f = @rusp_flash
+      f.nil? || !f.any? ? nil : f.now_table
     end
 
     # ---- streams ------------------------------------------------------------
@@ -471,6 +513,32 @@ module Rusp
   LIVE_REQUEST = Rusp.synthetic_request
 
   # One file of a live upload: its bytes arrive in chunks.
+  # A live view's flash (Rusp::Live#flash): messages the view holds, never
+  # a session's. Setting one shows it now; clear and delete take it away.
+  class LiveFlash < Flash
+    #: (Rusp::Session) -> void
+    def initialize(session)
+      super(session)
+      @now = Params.table # (the session is never read)
+    end
+
+    def []=(k, v)
+      now_table[Params.key_s(k)] = v.to_s
+    end
+
+    def delete(k)
+      now_table.delete(Params.key_s(k))
+    end
+
+    def clear
+      now_table.clear
+    end
+
+    def commit; end
+  end
+
+  LIVE_FLASH_SESSION = Session.new(Cookies.new(LIVE_REQUEST, LIVE_RESPONSE))
+
   class LiveUploadEntry
     attr_reader :ref #: String
     attr_reader :name #: String
@@ -916,6 +984,30 @@ module Rusp
       nil
     end
 
+    # A flash carried by the page (rusp-flash) or a redirect: signed, for
+    # this purpose only.
+    #: (Hash[String, String]) -> String
+    def self.sign_flash(table)
+      mp = { "" => "" }
+      mp.delete("")
+      table.each { |k, v| mp[k] = v }
+      data = Base64.urlsafe_encode64(JSON.generate(mp), padding: false)
+      data + "--" + Rusp.hmac_sha256_hex(Rusp.secret + "liveflash", data)
+    end
+
+    # ... its messages (nil when it does not verify).
+    #: (String) -> Hash[String, String]?
+    def self.verify_flash(token)
+      sep = token.rindex("--")
+      return nil unless sep
+      data = token[0, sep].to_s
+      mac = token[(sep + 2)..].to_s
+      return nil unless Rusp.secure_compare(mac, Rusp.hmac_sha256_hex(Rusp.secret + "liveflash", data))
+      table_of(JSON.parse(Base64.urlsafe_decode64(data).force_encoding(Encoding::UTF_8)))
+    rescue ArgumentError, JSON::ParserError
+      nil
+    end
+
     # A JSON object of strings -> a String => String table.
     def self.table_of(v)
       t = Params.table
@@ -1207,13 +1299,30 @@ module Rusp
         $rusp_live_no_params = ps
       end
       begin
-        live.rusp_dispatch(ev, ps)
+        rusp_run_event(live, ev, ps)
       rescue => e
         rusp_fail(e, "#{live.class.name}##{ev}")
         return true
       end
       rusp_reply(nil)
       true
+    end
+
+    # An event's handler; `lv:clear-flash` (rusp-value-key: one message,
+    # none: all) clears the flash.
+    #: (Rusp::Live, String, Rusp::Params) -> void
+    def rusp_run_event(live, ev, ps)
+      if ev == "lv:clear-flash"
+        live.rusp_mark(4)
+        k = ps["key"]
+        if k.nil? || k.empty?
+          live.clear_flash
+        else
+          live.clear_flash(k)
+        end
+      else
+        live.rusp_dispatch(ev, ps)
+      end
     end
 
     # Explicit dispatch of the client commands.
@@ -1266,12 +1375,13 @@ module Rusp
     def join(data)
       @diff.clear # a new client (or one that reconnected) holds no statics
       @comps = nil
-      @cp = data if data.size > 3 # (connect params: the one key a join has beyond action, t and u)
-      rusp_join(data["t"].to_s, data["u"].to_s, false)
+      @cp = data if data.key?("cp") # (connect params)
+      rusp_join(data["t"].to_s, data["u"].to_s, false, data["f"].to_s)
     end
 
-    #: (String, String, bool) -> void
-    def rusp_join(token, url, legacy)
+    # `flash`: the page's flash (its rusp-flash, sent with the first join).
+    #: (String, String, bool, String) -> void
+    def rusp_join(token, url, legacy, flash = "")
       v = LiveView.verify(token)
       if v.nil?
         legacy ? reject : rusp_error("the live view's token does not verify (reload the page)")
@@ -1286,6 +1396,10 @@ module Rusp
       begin
         live.rusp_connect(self, connection, name)
         live.rusp_set_id(v["i"].to_s)
+        unless flash.empty?
+          ft = LiveView.verify_flash(flash)
+          ft.each { |k, x| live.put_flash(k, x) } unless ft.nil?
+        end
         live.mount(Params.wrap(LiveView.table_of(v["p"])))
         live.handle_params(Params.wrap(LiveView.url_table(url)), url) if !url.empty? && live.rusp_handles_params?
       rescue => e
@@ -1312,7 +1426,7 @@ module Rusp
         return
       end
       begin
-        live.rusp_dispatch(ev.to_s, Params.wrap(LiveView.table_of(val)))
+        rusp_run_event(live, ev.to_s, Params.wrap(LiveView.table_of(val)))
       rescue => e
         rusp_fail(e, "#{live.class.name}##{ev}")
         return
@@ -1385,6 +1499,7 @@ module Rusp
       end
       cur = @live
       id = cur.nil? ? "live-" + Record.underscore(name).tr("/_", "--") : cur.live_id
+      ft = cur.nil? ? nil : cur.rusp_flash_table
       stop_all_streams
       rusp_unlisten
       @diff.reset
@@ -1394,6 +1509,7 @@ module Rusp
       begin
         live.rusp_connect(self, connection, name)
         live.rusp_set_id(id)
+        ft.each { |k, x| live.put_flash(k, x) } unless ft.nil?
         live.mount(Params.wrap(t))
         live.handle_params(Params.wrap(LiveView.url_table(url)), url) if live.rusp_handles_params?
       rescue => e
@@ -1634,6 +1750,11 @@ module Rusp
       dom = (id || "live-" + Record.underscore(name).tr("/_", "--")).to_s
       live.rusp_adopt(self)
       live.rusp_set_id(dom)
+      # the page's flash (a redirect's notice): the view's first render
+      # shows it, and its rusp-flash hands it to the connected view
+      if RUSP_SESSIONS && main
+        flash.each { |k, x| live.put_flash(k, x) }
+      end
       live.mount(Params.wrap(table))
       if live.rusp_handles_params?
         rq = request
@@ -1643,6 +1764,8 @@ module Rusp
       live.rusp_take_ops.each { |op| content_for(:title, op[1].to_s) if op[0] == "title" } # page_title in the first render's layout
       ticks = LIVE_TICKS[name]
       every = ticks.nil? ? "" : " rusp-every=\"#{Rusp.escape_html(ticks)}\""
+      ft = live.rusp_flash_table
+      every += " rusp-flash=\"#{LiveView.sign_flash(ft)}\"" unless ft.nil?
       Rusp.raw("<#{tag} id=\"#{Rusp.escape_html(dom)}\" rusp-live=\"#{Rusp.escape_html(name)}\" " \
                 "rusp-token=\"#{LiveView.sign(name, table, dom)}\"#{every}#{main ? " rusp-main" : ""}#{attrs.empty? ? "" : Rusp.tag_attributes(attrs)}>#{html}</#{tag}>")
     end

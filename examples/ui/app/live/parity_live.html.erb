@@ -38,6 +38,14 @@
   <% if @rm %><div id="rm" rusp-remove="<%= Rusp::JS.transition(["rm-run", "rm-start", "rm-end"], time: 400) %>">leaving</div><% end %>
   <button id="drop-rm" rusp-click="drop_rm">drop</button>
   <div id="hook" rusp-hook="Pinger"></div>
+  <p id="flash"><%= flash[:notice] %></p>
+  <button id="save" rusp-click="save">save</button>
+  <button id="save-leave" rusp-click="save_and_leave">save and leave</button>
+  <button id="clear-flash" rusp-click="lv:clear-flash" rusp-value-key="notice">dismiss</button>
+  <div id="colo" rusp-hook=".Colo"></div>
+  <script type="rusp/hook" name=".Colo">
+    export default { mounted() { this.el.textContent = "colocated" } }
+  </script>
   <ul id="items"><% @items.each do |it| %><li id="it-<%= it.id %>"><%= it.label %>: <%= it.n %></li><% end %></ul>
   <ul id="enc">
     <li data-js="<%= Rusp::JS.show(to: "#x", transition: ["a", "b", "c"], time: 100, display: "flex") %>"></li>

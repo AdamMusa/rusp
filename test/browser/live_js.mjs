@@ -137,6 +137,15 @@ try {
   check(await evaluate(page, "window.__pages.join()") === "start:initial,stop:initial", "page loading events around the join")
   await waitFor(page, $("#hook", ".dataset.pong === '7'"), "the hook's pushEvent reply")
   check(true, "a hook's pushEvent promise resolves to the server's reply")
+  await waitFor(page, $("#colo", ".textContent === 'colocated'"), "the colocated hook mounted")
+  check(true, "a colocated hook (<script type=\"rusp/hook\"> in the template) mounts")
+
+  step("flash")
+  await click(page, "#save")
+  await waitFor(page, $("#flash", ".textContent === 'Saved'"), "put_flash shown")
+  await click(page, "#clear-flash")
+  await waitFor(page, $("#flash", ".textContent === ''"), "lv:clear-flash")
+  check(true, "put_flash shows at once and lv:clear-flash takes it away")
 
   step("change tracking")
   await click(page, "#touch-b")

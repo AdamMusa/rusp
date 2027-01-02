@@ -184,6 +184,9 @@ module RuspCLI
     DYNAMIC = %w[send __send__ public_send instance_variable_get instance_variable_set instance_variables
                  instance_eval instance_exec eval binding method define_method remove_instance_variable]
     STREAMS = %w[stream stream_insert stream_delete stream_delete_by_dom_id streams]
+    # The view's flash (Rusp::Live#flash): read as the variable "flash".
+    FLASH_READS = %w[flash notice alert]
+    FLASH_WRITES = %w[flash put_flash clear_flash]
     MUTATORS = %w[<< push append unshift prepend insert concat store replace add update merge! []=]
     # The result of these is a new value, never an object another variable holds.
     SCALAR = %w[size length count to_s to_i to_f to_sym to_r inspect round floor ceil abs zero? empty? any? none?
@@ -432,6 +435,8 @@ module RuspCLI
           v = method_reads(n, seen)
           return nil if v.nil?
           v.each { |x| out << x unless out.include?(x) }
+        elsif FLASH_READS.include?(n)
+          out << "flash" unless out.include?("flash")
         elsif PURE.include?(n) || n.match?(/_(path|url)\z/)
           next
         else
@@ -500,6 +505,8 @@ module RuspCLI
             end
           elsif STREAMS.include?(n)
             r << "streams" unless r.include?("streams")
+          elsif FLASH_WRITES.include?(n)
+            r << "flash" unless r.include?("flash")
           elsif @app_defs.include?(n)
             r = nil
           end
@@ -1091,12 +1098,14 @@ module RuspCLI
 
   # The handlers' marks: rusp_dispatch's lines mark what each event's
   # method may change; rusp_mark(kind) what handle_info (1), handle_params
-  # (2) and update_assigns (3) may.
+  # (2), update_assigns (3) and lv:clear-flash (4, the flash) may.
   #: (untyped) -> String
   def self.live_mark_method(track)
-    m = [track.write_mask("handle_info"), track.write_mask("handle_params"), track.write_mask("update_assigns")]
+    fb = track.bits["flash"]
+    m = [track.write_mask("handle_info"), track.write_mask("handle_params"), track.write_mask("update_assigns"),
+         fb.nil? ? 0 : 1 << fb]
     return "" if m.all?(&:zero?)
-    "  def rusp_mark(k)\n    @rusp_dirty = @rusp_dirty.to_i | (k == 1 ? #{m[0]} : k == 2 ? #{m[1]} : #{m[2]})\n  end\n"
+    "  def rusp_mark(k)\n    @rusp_dirty = @rusp_dirty.to_i | (k == 1 ? #{m[0]} : k == 2 ? #{m[1]} : k == 3 ? #{m[2]} : #{m[3]})\n  end\n"
   end
 
   # `temporary_assign :name, value` lines of a live class -> the reset
@@ -1113,5 +1122,82 @@ module RuspCLI
       resets << "    @rusp_dirty = @rusp_dirty.to_i | #{1 << bit}\n" unless bit.nil?
     end
     resets.empty? ? "" : "  def rusp_after_render\n#{resets}  end\n"
+  end
+
+  # ---- colocated hooks ---------------------------------------------------------
+  #
+  # A live template may hold its hooks beside the markup that uses them:
+  #
+  #   <div id="chart" rusp-hook=".Chart"></div>
+  #   <script type="rusp/hook" name=".Chart">
+  #     export default { mounted() { draw(this.el) } }
+  #   </script>
+  #
+  # `rusp build` takes each such script out of the template and puts it in
+  # the embedded rusp.js, ahead of the client (window.RuspHooks). A name
+  # starting with a dot belongs to its template: `.Chart` in
+  # app/live/stats_live.html.erb is registered as `StatsLive.Chart`, and the
+  # template's `rusp-hook=".Chart"` attributes say so. Other names are
+  # global. The script is a module body without imports: `export default`
+  # gives the hook.
+
+  LIVE_HOOK_OPEN = "<script type=\"rusp/hook\""
+
+  # The scope of a template's dotted hook names: its path under app/live or
+  # app/components (or app/views/live, app/views/components), camelized.
+  #: (String) -> String
+  def self.live_hook_scope(tpl)
+    rel = app_rel(tpl).delete_prefix("views/")
+    rel = rel.delete_prefix("live/").delete_prefix("components/").delete_suffix(".html.erb")
+    camelize(rel)
+  end
+
+  # [name, body] of each hook script in `src`, and `src` without them (the
+  # template's dotted rusp-hook names scoped). `out`: where the hooks go.
+  #: (String, String, Array[Array[String]]) -> String
+  def self.live_strip_hooks(src, tpl, out)
+    return src unless src.include?(LIVE_HOOK_OPEN)
+    scope = live_hook_scope(tpl)
+    res = +""
+    at = 0
+    names = [""].first(0)
+    loop do
+      i = src.index(LIVE_HOOK_OPEN, at)
+      break if i.nil?
+      gt = src.index(">", i)
+      close = gt.nil? ? nil : src.index("</script>", gt)
+      raise "#{tpl}: a <script type=\"rusp/hook\"> without </script>" if close.nil? || gt.nil?
+      head = src[i...gt].to_s
+      m = head.match(/name="([^"]+)"/)
+      raise "#{tpl}: a <script type=\"rusp/hook\"> needs name=\"...\"" if m.nil?
+      name = m[1].to_s
+      names << name if name.start_with?(".")
+      full = name.start_with?(".") ? scope + name : name
+      out << [full, src[(gt + 1)...close].to_s]
+      res << src[at...i].to_s
+      at = close + "</script>".length
+      at += 1 if src[at] == "\n"
+    end
+    res << src[at..].to_s
+    names.each { |n| res = res.gsub("rusp-hook=\"#{n}\"", "rusp-hook=\"#{scope}#{n}\"") }
+    res
+  end
+
+  # The app's colocated hooks as a script for the front of rusp.js ("" when
+  # there are none).
+  #: () -> String
+  def self.live_hooks_js
+    hooks = [[""]].first(0)
+    tpls = app_glob("app/live/**/*.html.erb") + app_glob("app/components/**/*.html.erb") +
+           app_glob("app/views/live/**/*.html.erb") + app_glob("app/views/components/**/*.html.erb")
+    tpls.sort.each { |t| live_strip_hooks(File.read(t), t, hooks) }
+    return "" if hooks.empty?
+    js = +"// The app's colocated hooks (rusp build, from its live templates).\n(function () {\n  var H = (window.RuspHooks = window.RuspHooks || {});\n"
+    hooks.each do |h|
+      body = h[1].to_s.sub(/export\s+default\s/, "return ")
+      js << "  H[" << h[0].to_s.dump << "] = (function () {\n" << body << "\n  })();\n"
+    end
+    js << "})();\n"
+    js
   end
 end

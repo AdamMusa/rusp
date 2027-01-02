@@ -1084,10 +1084,23 @@ module Rusp
         return f if f
         f = Flash.new(session)
         @flash = f
+        rusp_live_flash_into(f)
         f
       else
         raise Error, NO_SESSIONS
       end
+    end
+
+    # A live view's flash through its redirect (Rusp::Live#redirect: a
+    # signed cookie rusp.js sets before it goes): this request's flash.
+    #: (Rusp::Flash) -> void
+    def rusp_live_flash_into(f)
+      return unless RUSP_LIVE
+      lf = cookies["_rusp_flash"]
+      return if lf.nil? || lf.empty?
+      ft = LiveView.verify_flash(lf)
+      ft.each { |k, v| f.set_now(k, v) } unless ft.nil?
+      cookies.delete("_rusp_flash")
     end
 
     def reset_session

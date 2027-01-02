@@ -631,6 +631,39 @@ window.addEventListener("rusp:page-loading-start", (e) => topbar.show())
 window.addEventListener("rusp:page-loading-stop", (e) => topbar.hide())
 ```
 
+### Flash
+
+A live view has a flash of its own, read as in any view:
+
+```erb
+<% if flash[:notice] %>
+  <p class="notice"><%= flash[:notice] %>
+    <button rusp-click="lv:clear-flash" rusp-value-key="notice">x</button></p>
+<% end %>
+```
+
+```ruby
+def save(params)
+  @product.update(params.require(:product).permit(:name))
+  put_flash :notice, "Saved"       # shown at once
+end
+
+def dismiss = clear_flash(:notice) # clear_flash alone: every message
+```
+
+`put_flash(kind, message)` shows the message in the reply to the event;
+`clear_flash`, or an element with `rusp-click="lv:clear-flash"`
+(`rusp-value-key="notice"`: that message; without it, all), takes it away.
+The flash is tracked like an instance variable: only the parts that read
+it render when it changes, and an event that leaves it alone does not
+render them. The page's flash (the notice of the redirect that led there)
+is the live view's first render's, and its `rusp-flash` attribute (signed)
+hands it to the connected view, so it does not flicker away on the join.
+A live navigation (`push_navigate`, a `rusp-navigate` link) takes the
+flash to the next view; `redirect(to:)` hands it to the next page's
+`flash` (through a short-lived signed cookie rusp.js sets). A live
+component's `put_flash` fills the component's own flash.
+
 ### Live navigation and URL state
 
 ```ruby
@@ -901,6 +934,29 @@ handler), `this.pushEventTo(selectorOrElement, event, value, cb)`,
 `this.uploadTo(target, name, files)` (files into `live_file_input :name`)
 and `this.js()`. Hooks added later go in `Rusp.hooks.Name = {...}`.
 
+A hook can live in the template beside the markup that uses it (as
+Phoenix's colocated hooks):
+
+```erb
+<canvas id="chart" rusp-hook=".Chart"></canvas>
+<script type="rusp/hook" name=".Chart">
+  export default {
+    mounted() { this.chart = draw(this.el) },
+    updated() { this.chart.refresh() },
+  }
+</script>
+```
+
+`rusp build` takes each `<script type="rusp/hook">` out of the template
+and puts it at the front of the embedded rusp.js, so the page and every
+diff carry only the markup, and the hook costs no request of its own. A
+name that starts with a dot belongs to its template: `.Chart` in
+`app/live/stats_live.html.erb` is registered as `StatsLive.Chart`, and the
+template's `rusp-hook=".Chart"` says so; other names are global. The
+script is a module body without imports: `export default` gives the hook.
+In development an edited hook is served at the next reload of the page
+(the first hook of an app needs a restart of `rusp server`).
+
 The client (`window.Rusp`): `connect()`, `disconnect()`, `isConnected()`,
 `execJS(el, encoded)`, `js()`, `enableDebug()` / `disableDebug()` (every
 live message logged in the console, kept for the tab's session),
@@ -1028,9 +1084,9 @@ bindings and JS interop guides) and its Rusp name. *done*: Rusp had it;
 | JS from the server (`push_event` + `liveSocket.execJS`) | `exec_js(js, to:)`, `Rusp.execJS` | added |
 | `liveSocket.enableDebug`, `enableLatencySim`, `connect`, `disconnect`, `isConnected`, `js()` | `Rusp.` same | latency done; the rest added |
 | LiveSocket `params` (`get_connect_params`), `metadata`, `dom.onBeforeElUpdated` | `Rusp.connectParams` (`connect_params`), `Rusp.metadata`, `Rusp.dom.onBeforeElUpdated` | added |
-| `lv:clear-flash` | -- | gap: live views have no flash of their own (`push_event` or a slot does it) |
+| `put_flash`, `clear_flash`, `lv:clear-flash`, the flash across `push_navigate` and `redirect` | same names (Flash, above) | added; the flash is change-tracked |
 | `phx-track-static` | -- | gap: a deploy restarts the server and the client joins again; stale assets are not detected in open tabs |
-| Colocated hooks (`ColocatedHook`) | -- | gap: live templates have no JavaScript build step; hooks live in `window.RuspHooks` or an importmap module |
+| Colocated hooks (`ColocatedHook`) | `<script type="rusp/hook" name=".Name">` in the template (Client hooks, above) | added; embedded in rusp.js, no bundler |
 | `bindingPrefix` | -- | gap: the prefix is `rusp-` |
 | Uploaders (direct to cloud storage) | -- | gap: live uploads go over the socket (`direct_upload` exists for plain forms) |
 | `enableProfiling` | -- | gap: `enableDebug` logs each message; no timing profile |

@@ -429,7 +429,10 @@ module RuspCLI
   def self.dev_compile_views(cli, log)
     dev_in_fork(cli, ["build", "--views"], log) do
       compile_views
-      compile_live(dashboard_compiled?("app", true)) if File.exist?("#{gen_dir}/live.rb")
+      if File.exist?("#{gen_dir}/live.rb")
+        compile_live(dashboard_compiled?("app", true))
+        rusp_js_source if File.exist?("#{gen_dir}/rusp.js") # (colocated hooks edited: the rusp.js served from disk)
+      end
     end
   end
 

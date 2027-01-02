@@ -7,6 +7,7 @@
 #   ruby test/live_track_feature_test.rb
 require "minitest/autorun"
 require "tmpdir"
+require "fileutils"
 require "stringio"
 # the whole CLI (the template compiler calls into it); its main runs as
 # `rusp --version`, quietly
@@ -161,5 +162,66 @@ class LiveTrackTest < Minitest::Test
     code = RuspCLI.compile_live_diff("<% @rows.each do |r| %><i><%= r.n %><% if r.on %>on<% end %></i><% end %>", "v.html.erb", "live.v", nil)
     refute_includes code, "__d.memo("
     assert_match(/__d\.slot\(1, __s\)\n    __d\.item_end\n    end\n    __d\.close_comp/, code)
+  end
+
+  # The view's flash is tracked as a variable: put_flash, clear_flash and
+  # flash[...] = change it; flash, notice and alert read it; lv:clear-flash
+  # marks it (rusp_mark(4)).
+  def test_flash_is_tracked
+    t = track(<<~RUBY)
+      class ViewLive < Rusp::Live
+        def mount(params)
+          @count = 0
+        end
+
+        def save
+          put_flash :notice, "Saved"
+        end
+
+        def wipe
+          clear_flash
+        end
+
+        def inc
+          @count += 1
+        end
+      end
+    RUBY
+    assert_equal ["flash"], t.reads("flash[:notice]", {})
+    assert_equal ["flash"], t.reads("notice", {})
+    t.mask(["count"])
+    t.mask(["flash"])
+    assert_equal mask(t, "flash"), t.write_mask("save")
+    assert_equal mask(t, "flash"), t.write_mask("wipe")
+    assert_equal mask(t, "count"), t.write_mask("inc"), "an event that leaves the flash alone does not render it"
+    assert_includes RuspCLI.live_mark_method(t), ": #{1 << t.bits["flash"]})"
+  end
+
+  # Colocated hooks: the scripts leave the template, dotted names are
+  # scoped to it, and rusp.js gets them ahead of the client.
+  def test_colocated_hooks
+    src = <<~ERB
+      <div id="chart" rusp-hook=".Chart"></div>
+      <script type="rusp/hook" name=".Chart">
+        export default { mounted() { this.el.textContent = "drawn" } }
+      </script>
+      <p rusp-hook="Shared"></p>
+      <script type="rusp/hook" name="Shared">export default { updated() {} }</script>
+    ERB
+    hooks = []
+    out = RuspCLI.live_strip_hooks(src, "app/live/admin/stats_live.html.erb", hooks)
+    assert_equal "<div id=\"chart\" rusp-hook=\"Admin::StatsLive.Chart\"></div>\n<p rusp-hook=\"Shared\"></p>\n", out
+    assert_equal ["Admin::StatsLive.Chart", "Shared"], hooks.map(&:first)
+    Dir.mktmpdir("rusp-hooks") do |dir|
+      Dir.chdir(dir) do
+        FileUtils.mkdir_p("app/live/admin")
+        File.write("app/live/admin/stats_live.html.erb", src)
+        js = RuspCLI.live_hooks_js
+        assert_includes js, 'H["Admin::StatsLive.Chart"] = (function () {'
+        assert_includes js, "return { mounted() { this.el.textContent = \"drawn\" } }"
+        refute_includes js, "export default"
+      end
+    end
+    assert_equal "<p>no hooks</p>", RuspCLI.live_strip_hooks("<p>no hooks</p>", "app/live/x_live.html.erb", hooks)
   end
 end

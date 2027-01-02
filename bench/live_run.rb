@@ -21,7 +21,10 @@
 # the event's), the server's instructions and the round trip per event
 # (EVENTS sequential events over one socket; instructions of every server
 # process, kernel included: bench/bin/pidstat), the join (mount) time and
-# its bytes; then the memory per connected view with CONNS counters joined.
+# its bytes, and a reconnect (a new socket and the join); then LOADS (1, 100
+# and 1,000) counters all sending events at once, joining at once and
+# reconnecting at once (bench/bin/liveload, a C client: `bench/build.sh
+# liveload`); then the memory per connected view with CONNS counters joined.
 # Rounds are interleaved (ROUNDS, servers in turn), medians reported.
 #
 #   ruby bench/live_run.rb                     # both, 3 rounds
@@ -48,6 +51,9 @@ ROUNDS = (ENV["ROUNDS"] || "3").to_i
 CONNS = (ENV["CONNS"] || "10000").to_i
 MOUNTS = (ENV["MOUNTS"] || "15").to_i
 BCAST = (ENV["BCAST"] || "100").to_i
+LOADS = (ENV["LOADS"] || "1,100,1000").split(",").map(&:to_i)
+LOAD_SECS = (ENV["LOAD_SECS"] || "5").to_f
+LIVELOAD = File.join(ROOT, "bench/bin/liveload")
 VIEWS = (ENV["VIEWS"] || "counter,rows,rows-stream,form,dashboard").split(",")
 PB = (ENV["PORT_BASE"] || "8940").to_i
 ONLY = (i = ARGV.index("-only")) ? ARGV[i + 1].to_s.split(",") : nil
@@ -192,6 +198,14 @@ class RuspClient
 
   def close = @ws.close
 
+  # bench/bin/liveload's spec of many views of `page` sending `event`.
+  def self.spec(port, page, event)
+    ["port #{port}", "path /cable", "header Sec-WebSocket-Protocol: actioncable-v1-json",
+     "join " + JSON.generate({ command: "subscribe", identifier: JSON.generate({ channel: "Live", n: 1 }) }),
+     "join " + JSON.generate([1, { action: "j", t: page[:token], u: page[:url] }]),
+     "event " + JSON.generate([1, { action: "e", e: event }]), "end"]
+  end
+
   # The ticker view: [bytes down, bytes up] until this view holds its next
   # count (pushed; a server that sends the broadcast itself gets it handed
   # back, as rusp.js of an earlier version did).
@@ -267,6 +281,15 @@ class PhoenixClient
   end
 
   def close = @ws.close
+
+  def self.spec(port, page, event)
+    topic = "lv:#{page[:id]}"
+    ["port #{port}", "path /live/websocket?_csrf_token=#{URI.encode_www_form_component(page[:csrf])}&vsn=2.0.0",
+     "header Cookie: #{page[:cookie]}",
+     "join " + JSON.generate(["1", "1", topic, "phx_join", { url: page[:url], params: { "_csrf_token" => page[:csrf], "_mounts" => 0 },
+                                                            session: page[:session], static: page[:static] }]),
+     "event " + JSON.generate(["1", "2", topic, "event", { type: "click", event: event, value: {} }]), "end"]
+  end
 end
 
 CLIENTS = { "Rusp" => RuspClient, "Phoenix" => PhoenixClient }
@@ -353,6 +376,17 @@ def cell(s, pid, view)
     t
   end
   mount_ms = median(mounts.drop(1))
+  # a reconnect: a new socket (connect, upgrade) and the join, as a browser
+  # does after a drop
+  reconnects = (0..MOUNTS).map do
+    t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    m = klass.new(s[:port], page)
+    m.join
+    t = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000
+    m.close
+    t
+  end
+  reconnect_ms = median(reconnects.drop(1))
   c = klass.new(s[:port], page)
   _, mount_bytes = c.join
   # one update to measure its size: the counter adds one; a row changes;
@@ -377,8 +411,37 @@ def cell(s, pid, view)
   end
   i1 = instructions(tree(pid))
   c.close
-  { up_bytes: up_bytes, up_sent: up_sent, mount_bytes: mount_bytes, mount_ms: mount_ms,
+  { up_bytes: up_bytes, up_sent: up_sent, mount_bytes: mount_bytes, mount_ms: mount_ms, reconnect_ms: reconnect_ms,
     ins: (i1 - i0) / EVENTS, p50: median(lat), p99: pct(lat, 0.99) }
+end
+
+# N counters at once (bench/bin/liveload, a C client): all join at once;
+# each sends an event, waits for its reply and sends the next for LOAD_SECS;
+# then all drop their sockets and reconnect at once. The server's
+# instructions per event are those of the events phase.
+def load(s, pid, n)
+  klass = CLIENTS[s[:name]]
+  page = klass.page(s[:port], "/counter")
+  r = {}
+  IO.popen([LIVELOAD, "-n", n.to_s, "-t", [n, 4].min.to_s, "-d", LOAD_SECS.to_s], "r+") do |io|
+    io.puts klass.spec(s[:port], page, "inc")
+    io.flush
+    parse = ->(line) { line.to_s.split[1..].to_h { |kv| k, v = kv.split("="); [k.to_sym, v.to_f] } }
+    j = parse.(io.gets)
+    i0 = instructions(tree(pid))
+    io.puts "go"
+    io.flush
+    e = parse.(io.gets)
+    i1 = instructions(tree(pid))
+    io.puts "go"
+    io.flush
+    rc = parse.(io.gets)
+    r = { join_wall: j[:wall_ms], join_p50: j[:p50_us], join_p99: j[:p99_us], p50: e[:p50_us], p99: e[:p99_us],
+          per_sec: e[:per_sec], ins: e[:n] > 0 ? ((i1 - i0) / e[:n]).round : 0,
+          rc_wall: rc[:wall_ms], rc_p50: rc[:p50_us], rc_p99: rc[:p99_us] }
+  end
+  sleep 1 # (the server lets the dropped views go)
+  r
 end
 
 # BCAST ticker views and one more that broadcasts: per view and broadcast,
@@ -467,6 +530,7 @@ ROUNDS.times do |r|
       results[[s[:name], view]][:runs] << cell(s, pid, view)
     end
     results[[s[:name], "broadcast"]][:runs] << broadcast(s, pid) if BCAST > 0 && s[:name] == "Rusp"
+    LOADS.each { |n| results[[s[:name], "load#{n}"]][:runs] << load(s, pid, n) } if File.executable?(LIVELOAD)
     stop(pid)
     if CONNS > 0
       # on a fresh server: memory the views above freed would be reused
@@ -482,14 +546,27 @@ def med(runs, key)
   median(runs.map { |x| x[key] })
 end
 
-out = +"| View | Server | update bytes (reply) | event bytes | mount bytes | mount ms | instructions/event | p50 µs | p99 µs |\n"
-out << "|---|---|---:|---:|---:|---:|---:|---:|---:|\n"
+out = +"| View | Server | update bytes (reply) | event bytes | mount bytes | join ms | reconnect ms | instructions/event | p50 µs | p99 µs |\n"
+out << "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
 VIEWS.each do |view|
   SERVERS.each do |s|
     runs = results[[s[:name], view]][:runs]
     next if runs.empty?
     out << "| #{view} | #{s[:name]} | #{med(runs, :up_bytes)} | #{med(runs, :up_sent)} | #{med(runs, :mount_bytes)} | " \
-           "#{format("%.2f", med(runs, :mount_ms))} | #{med(runs, :ins)} | #{med(runs, :p50).round} | #{med(runs, :p99).round} |\n"
+           "#{format("%.2f", med(runs, :mount_ms))} | #{format("%.2f", med(runs, :reconnect_ms))} | #{med(runs, :ins)} | #{med(runs, :p50).round} | #{med(runs, :p99).round} |\n"
+  end
+end
+unless LOADS.empty? || !File.executable?(LIVELOAD)
+  out << "\n| Counters connected, all sending | Server | event p50 µs | p99 µs | events/s | instructions/event | join all: wall ms | join p50 µs | p99 µs | reconnect all: wall ms | reconnect p50 µs | p99 µs |\n"
+  out << "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+  LOADS.each do |n|
+    SERVERS.each do |s|
+      runs = results[[s[:name], "load#{n}"]][:runs]
+      next if runs.empty?
+      out << "| #{n} | #{s[:name]} | #{med(runs, :p50).round} | #{med(runs, :p99).round} | #{med(runs, :per_sec).round} | #{med(runs, :ins)} | " \
+             "#{format("%.1f", med(runs, :join_wall))} | #{med(runs, :join_p50).round} | #{med(runs, :join_p99).round} | " \
+             "#{format("%.1f", med(runs, :rc_wall))} | #{med(runs, :rc_p50).round} | #{med(runs, :rc_p99).round} |\n"
+    end
   end
 end
 bc = results[["Rusp", "broadcast"]][:runs]

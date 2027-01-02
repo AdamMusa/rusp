@@ -82,4 +82,15 @@ class ParityLive < Rusp::Live
   def ping(params)
     reply({ "pong" => params[:n].to_s })
   end
+
+  # The view's flash: shown at once, cleared by lv:clear-flash, handed to
+  # the next page by a redirect.
+  def save
+    put_flash :notice, "Saved"
+  end
+
+  def save_and_leave
+    put_flash :notice, "Saved, then left"
+    redirect to: "/live/parity"
+  end
 end
