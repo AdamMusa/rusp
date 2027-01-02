@@ -1424,6 +1424,31 @@ harnesses' peak page 77.3 -> 54.7 MB and CRUD 71.2 -> 55.3 (medians of
 three rounds), CPU per request unchanged on page (50-53 us) and lower on
 CRUD (68.6 -> 67.0 us, 16.4k -> 21.2k requests a second in those rounds).
 
+**WebSockets: no worker that can take no socket** (`ElasticControl#tick`).
+A WebSocket stays on the worker that holds it, and upgrades are placed on
+the first `RUSP_WS_WORKERS` (4) workers (`EventLoop#ws_target`), which all
+accept while sockets are open. The controller still probed a saturated
+WebSocket load like an HTTP one, to every worker at once, and kept the
+step whatever the rate did: on bench/fresh's app with 1,000 echoing
+sockets the server went from 2 processes to 9, four of them at 2.4 MB
+holding no socket (the rate went 36.8k -> 35.6k/s across the probe). Now a
+WebSocket load is probed only while sockets arrive, no further than the
+workers they go to, and a step counts only if the rate rose or the slots
+past those took new sockets. Footprint 4.5 s into each load (busy machine),
+0.1.0.alpha6 -> now, with Bun's peak beside it:
+
+| | echo1k | echo10k | fanout1k | fanout10k |
+|---|--:|--:|--:|--:|
+| 0.1.0.alpha6 | 25.4-26.4 MB (9 processes) | 31.5 | 26.4 | 32.6 |
+| now | 14.3-15.2 MB (5 processes) | 20.2-20.6 | 15.5-15.7 | 22.0 |
+| Bun (bench/fresh COST.md) | 17.8 | 33.9 | 17.4 | 24.0 |
+
+What is left is the four socket workers a WebSocket load gets at once,
+~3.6 MB each under echo load (2.4 MB of process after boot, the rest the
+collector's room and buffers). With fewer of them (echo1k, three runs
+each, messages in 6 s): two workers ~10 MB and 444-578k messages, one
+worker 6.2 MB and 370-426k, against 557-626k with four.
+
 **Not kept.** A 256 KB collector room (`RUSP_GC_HEADROOM_KB=256`): hello
 36.21-36.36 MB and CRUD 69.99-73.69 against 36.19-36.33 and 69.47-72.93,
 page 73.6-77.25 against 75.52-77.05: within the rounds' spread.
