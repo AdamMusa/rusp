@@ -2202,6 +2202,7 @@ from the cache and the ones compiled, and the time.
 script/test quick       # before a push: static, Fluxpinel and cached compiled smoke suites
 script/test full        # every suite (what run_all.sh runs), in parallel
 script/test smoke       # the compiled smoke apps, building what the cache lacks
+script/test dev         # the development server's suites
 script/test views http  # named suites
 script/test --list      # which tier runs which suite (test/tiers.rb)
 ```
@@ -2209,13 +2210,22 @@ script/test --list      # which tier runs which suite (test/tiers.rb)
 | Tier | What | In |
 |---|---|---|
 | static | source rules, docs, lint, the CLI with stand-in toolchains, JavaScript under node: no Spinel, no Fluxpinel | quick, full |
-| flux | suites that run on Fluxpinel, Spinel's interpreter, with nothing compiled (the unit tests, `rusp test`, the development commands) | quick, full |
-| smoke | compiled apps that prove the behaviour also compiles | quick (from cached builds only), full |
+| flux | behaviour suites on Fluxpinel, Spinel's interpreter, with nothing compiled: the unit tests, views, http, record, admin, platform, services, multidb, storage services, request logs, Active Record parity, `rusp test` compatibility | quick, full |
+| smoke | the same assertions on compiled binaries: views and http compiled, the blog app's black-box suite | quick (from cached builds only), full |
+| dev | the development server and commands on Fluxpinel (`rusp server`, the checks, the footprint, the Rails-named commands): nothing compiled, but minutes each | full, `script/test dev` |
 | full | every other compiled suite, the fuzzers, the integrations' and first-party gems' suites | full |
 
-Every assertion runs in `full`; `quick` leaves out the compiled suites that
-have no cached build. A suite that runs on both engines (the unit tests)
-runs on Fluxpinel in `quick` and both ways in `full`.
+Every assertion runs in `full`. `quick` leaves out the development server's
+suites and the compiled suites that have no cached build.
+
+A behaviour suite runs its app on either engine (`test/support/engine.rb`):
+with `RUSP_TEST_ENGINE=flux` it skips the compile and serves
+`rusp build --interpreted` (the release program as Ruby, production
+defaults, the features the app uses switched on in Ruby instead of by `-D`;
+`--dev` for the development build's) on Fluxpinel, the same requests and
+assertions. A test that checks a compiled path only (a JSON body decoded in
+C, the hub's shared ring) says so and runs compiled only: the unit tests'
+compiled run is in `full`, views' and http's in `smoke`.
 
 The build cache (`test/support/spinel_cache.rb`): `script/test` puts a copy
 of the Spinel directory first as `SPINEL` (`tmp/spinel-shim/<revision>/`,
