@@ -69,10 +69,17 @@ class Api::PostsController < ApplicationController
   rate_limit to: 60, within: 60                  # per client IP and route
   rate_limit to: 5, within: 600, only: [:create]
 end
+
+class SessionsController < ApplicationController
+  rate_limit to: 10, within: 3.minutes, only: :create, with: -> { redirect_to new_session_path, alert: "Try again later." }
+end
 ```
 
 Counted in shared memory by every worker, so the limit holds across the
-whole server. Over it: `429` with `Retry-After` and `X-RateLimit-Limit`.
+whole server. Over it: `429` with `Retry-After` and `X-RateLimit-Limit`,
+or what `with:` does (a lambda on one line, as Rails takes it: `rusp build`
+makes it a method of the controller). `by:`, `store:` and `name:` are
+accepted; the count is per client IP and route.
 
 ## JSON errors
 

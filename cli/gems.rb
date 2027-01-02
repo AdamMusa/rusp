@@ -144,7 +144,7 @@ module RuspCLI
     "ransack" => "filters and search are built in (scopes, searchable)",
     "discard" => "soft deletes are built in (soft_deletes)",
     "paranoia" => "soft deletes are built in (soft_deletes)",
-    "jbuilder" => "JSON serializers are built in (Rusp::Resource, rusp generate serializer)",
+    "jbuilder" => "Jbuilder templates are built in: rusp build compiles app/views/**/*.json.jbuilder (or render json:, Rusp::Resource)",
     "active_model_serializers" => "JSON serializers are built in (Rusp::Resource)",
     "blueprinter" => "JSON serializers are built in (Rusp::Resource)",
     "rack-cors" => "CORS is built in (Rusp.cors)",
@@ -216,7 +216,7 @@ module RuspCLI
 
   # The version of that API Rusp answers a gemspec's requirement with
   # (`railties >= 7.0` is met; `< 7` is a conflict).
-  GEMS_RUSP_API_VERSION = "8.1.0"
+  GEMS_RUSP_API_VERSION = "8.1.4"
   # ...and of Zeitwerk's loader API.
   GEMS_RUSP_ZEITWERK_VERSION = "2.7.0"
   # ...and of Rack's.
@@ -1547,6 +1547,15 @@ module RuspCLI
      Dir.glob(File.join(root, "lib/**/*.rb"))).sort
   end
 
+  # Does the app's own code use the provided concern or current
+  # attributes API (as an authentication generator writes them)?
+  #: (String) -> bool
+  def self.gems_app_provided?(root)
+    gems_app_sources(root).any? do |f|
+      File.read(f).each_line.any? { |l| !l.lstrip.start_with?("#") && l.match?(/\bActiveSupport::(Concern|CurrentAttributes)\b/) }
+    end
+  end
+
   # The -I roots of the found third-party gems (a first-party gem is an
   # integration: its manifest loads it, with require_relative), and when a
   # gem depends on a library whose API Rusp provides, lib/rusp/provided and
@@ -1788,11 +1797,19 @@ module RuspCLI
     ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
     # (--verbose: Spinel's own output, where its refusal lines are, comes
     # back with the stages)
-    out = with_spinner("Probing the gems with Spinel (a scratch app that requires each one)") { capture(self_command + ["build", app, "-o", out_c, "--verbose"]) }
+    limit = gems_probe_timeout
+    res = with_spinner("Probing the gems with Spinel (a scratch app that requires each one)") { capture_limited(self_command + ["build", app, "-o", out_c, "--verbose"], limit) }
+    out = res[0].to_s
     ENV.delete("RUSP_GEMS_PROBE")
     ENV.delete("RUSP_GEMS_PROBE_DIRS")
-    ok = File.exist?(out_c)
     File.write(File.join(dir, "probe.log"), out)
+    if res[1] == "timeout"
+      # (not cached: a later run, or a longer RUSP_GEMS_PROBE_TIMEOUT, probes it again)
+      g.probe = "refused"
+      gems_attribute([["", "", "Spinel did not finish compiling it within #{duration_text(limit.to_f)} (RUSP_GEMS_PROBE_TIMEOUT, in seconds; 0 for no limit)"]], found, g)
+      return
+    end
+    ok = File.exist?(out_c)
     refusals = gems_spinel_refusals(out)
     if !ok && refusals.empty?
       tail = out.split("\n").last(3).join(" / ")
@@ -1808,6 +1825,53 @@ module RuspCLI
       g.probe = "refused"
       gems_attribute(refusals, found, g)
     end
+  end
+
+  # How long one gem's probe may run (RUSP_GEMS_PROBE_TIMEOUT seconds,
+  # default 1800; 0: no limit): a gem of hundreds of files can keep Spinel's
+  # analysis going for hours, and `rusp convert` or `rusp build` with it.
+  #: () -> Integer
+  def self.gems_probe_timeout
+    v = ENV["RUSP_GEMS_PROBE_TIMEOUT"].to_s
+    v.match?(/\A\d+\z/) ? v.to_i : 1800
+  end
+
+  # capture with a time limit (seconds; 0: none): [output, "timeout" or ""].
+  # The command's whole process group is stopped when the time is up.
+  #: (Array[String], Integer) -> Array[String]
+  def self.capture_limited(argv, secs)
+    return [capture(argv), ""] if secs <= 0 || windows_host?
+    r, w = IO.pipe
+    pid = Process.spawn(*argv, out: w, err: w, pgroup: true)
+    w.close
+    buf = +""
+    reader = Thread.new { buf << r.read.to_s }
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + secs
+    timed_out = false
+    while Process.wait(pid, Process::WNOHANG).nil?
+      if Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        timed_out = true
+        begin
+          Process.kill("-TERM", pid)
+          sleep 2
+          Process.kill("-KILL", pid)
+        rescue SystemCallError
+          nil
+        end
+        begin
+          Process.wait(pid)
+        rescue SystemCallError
+          nil
+        end
+        break
+      end
+      sleep 0.5
+    end
+    reader.join(5)
+    r.close unless r.closed?
+    [buf, timed_out ? "timeout" : ""]
+  rescue SystemCallError
+    ["", ""]
   end
 
   # The feature that loads a gem (`require "x"`), "" when it has no entry file.
@@ -2045,6 +2109,13 @@ module RuspCLI
     # once the app is loaded (after config/initializers; a single-file app
     # right after its gems)
     $rusp_cli_provided_boot = gems_rails_provided?(found)
+    # The app's own concerns (`extend ActiveSupport::Concern`, `included do`)
+    # and Current (`< ActiveSupport::CurrentAttributes`), with no gem on the
+    # provided API: lib/rusp/provided/active_support.rb alone (Current's reset as each request
+    # begins: lower_current_reset_lines)
+    if !$rusp_cli_provided_boot && gems_app_provided?(root)
+      lines << "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/active_support").dump}\n"
+    end
     lines << lower_boot_lines if $rusp_cli_provided_boot && !File.exist?(File.join(root, "config/routes.rb"))
     unless File.exist?(File.join(root, "config/routes.rb"))
       # a single-file app (no integrations_requires): the Gemfile's

@@ -273,6 +273,18 @@ module Rusp
 
     # allow_browser versions: :modern -- accepted; every browser is served
     # (there is no browser-version gate).
+    # helper_method :authenticated? / helper SomeHelper (in a controller, or a
+    # concern's `included do`): a view renders with the controller as its
+    # context, so the controller's methods are already the view's (nothing
+    # to declare).
+    def self.helper_method(*names)
+      nil
+    end
+
+    def self.helper(*mods)
+      nil
+    end
+
     def self.allow_browser(versions: nil, block: nil, only: nil, except: nil)
       nil
     end
@@ -383,8 +395,11 @@ module Rusp
       raise Error, "#{self.class.name}: callback #{id} has no method (is the app built with `rusp build`?)"
     end
 
+    # only: :create / only: %i[new create]: the names as Strings.
     def self.names(list)
-      list.nil? ? [] : list.map(&:to_s)
+      return [] if list.nil?
+      return [list.to_s] if list.is_a?(Symbol) || list.is_a?(String)
+      list.map(&:to_s)
     end
 
     # ---- per-request entry point (called by the server) --------------------
@@ -494,12 +509,23 @@ module Rusp
       default_render
     end
 
+    # Does this request want JSON (a format.json branch, a .json path, an
+    # Accept of application/json first)? Then a template name with a
+    # Jbuilder template renders that one.
+    def rusp_json_wanted?
+      f = @rusp_format
+      return f == :json unless f.nil?
+      req = @request
+      !req.nil? && req.format == :json
+    end
+
     # The implicit render, when the action rendered nothing: posts#index
-    # renders posts/index, else 204. A controller (or a concern it
-    # includes) may define its own default_render; `super` renders as here.
+    # renders posts/index (or its .json.jbuilder), else 204. A controller
+    # (or a concern it includes) may define its own default_render; `super`
+    # renders as here.
     def default_render
       vn = @route.view_name
-      if rusp_view?(vn)
+      if rusp_view?(vn) || rusp_jbuilder?(vn)
         render(vn)
       else
         head(:no_content)
@@ -678,6 +704,14 @@ module Rusp
         name = (template || @action_name).to_s
         name = @controller_path + "/" + name unless name.include?("/")
         sc = @request.nil? ? nil : @request.rusp_scratch
+        if rusp_jbuilder?(name) && (rusp_json_wanted? || !rusp_view?(name))
+          # the JSON template (app/views/<name>.json.jbuilder)
+          r.body = rusp_jbuilder_render(name)
+          r.content_type = content_type.nil? ? "application/json; charset=utf-8" : content_type.to_s
+          r.headers["Location"] = url_for(location) unless location.nil? # (a record: its path)
+          @performed = true
+          return r
+        end
         if sc
           # Served by the event loop: the page is written into its scratch
           # buffer (copied into the output right after, then reused), not a
@@ -693,7 +727,7 @@ module Rusp
         r.content_type = "text/html; charset=utf-8"
       end
       r.content_type = content_type.to_s unless content_type.nil?
-      r.headers["Location"] = location.to_s unless location.nil?
+      r.headers["Location"] = url_for(location) unless location.nil? # (a record: its path)
       @performed = true
       r
     end
@@ -824,6 +858,8 @@ module Rusp
         blk.call
       elsif fmt == :html || (fmt == :any && rusp_view?(@controller_path + "/" + @action_name))
         render(@action_name) if rusp_view?(@controller_path + "/" + @action_name)
+      elsif fmt == :json && rusp_jbuilder?(@controller_path + "/" + @action_name)
+        render(@action_name) # format.json with no block: the action's .json.jbuilder
       elsif RUSP_TURBO && fmt == :turbo_stream
         # format.turbo_stream with no block: the action's .turbo_stream.erb
         render_turbo_stream if rusp_view?(@controller_path + "/" + @action_name + ".turbo_stream")
@@ -1347,7 +1383,12 @@ module Rusp
   end
 
   # "/posts/:post_id/comments/:id" + [post, comment] -> "/posts/1/comments/7"
+  # A last Hash: a segment by name (`post_path(id: 5)`),
+  # format: (`note_url(note, format: :json)` -> "/notes/1.json"), anchor:,
+  # and the other keys as the query (`posts_path(page: 2)` -> "/posts?page=2").
   def self.fill_route(pattern, args)
+    last = args.empty? ? nil : args[args.size - 1]
+    return Rusp.fill_route_opts(pattern, args, last) if last.is_a?(Hash)
     i = 0
     segs = pattern.split("/").map do |seg|
       if seg.start_with?(":") || seg.start_with?("*")
@@ -1360,6 +1401,48 @@ module Rusp
     end
     p = segs.join("/")
     p.empty? ? "/" : p
+  end
+
+  #: (String, Array[untyped], Hash[untyped, untyped]) -> String
+  def self.fill_route_opts(pattern, args, opts)
+    npos = args.size - 1
+    i = 0
+    used = ["format", "anchor"]
+    segs = pattern.split("/").map do |seg|
+      if seg.start_with?(":") || seg.start_with?("*")
+        name = seg[1..].to_s
+        v = nil
+        if i < npos
+          v = args[i]
+          i += 1
+        else
+          opts.each { |k, x| v = x if k.to_s == name }
+          used << name
+        end
+        v.is_a?(Record) ? v.to_param : Params.escape(v.to_s)
+      else
+        seg
+      end
+    end
+    p = segs.join("/")
+    p = "/" if p.empty?
+    query = [""].first(0)
+    fmt = ""
+    anchor = ""
+    opts.each do |k, x|
+      key = k.to_s
+      if key == "format"
+        fmt = x.to_s
+      elsif key == "anchor"
+        anchor = x.to_s
+      elsif !used.include?(key) && !x.nil?
+        query << Params.escape(key) + "=" + Params.escape(x.to_s)
+      end
+    end
+    p = p + "." + fmt unless fmt.empty?
+    p = p + "?" + query.join("&") unless query.empty?
+    p = p + "#" + anchor unless anchor.empty?
+    p
   end
 
   # A record's canonical path: Post 5 -> /posts/5

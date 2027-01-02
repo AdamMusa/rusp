@@ -537,8 +537,9 @@ module Rusp
       head << "Content-Type: #{ctype}\r\n" unless ctype.empty?
       head << "Content-Length: #{body.bytesize}\r\n" unless body.empty?
       head << "X-CSRF-Token: #{extra_csrf}\r\n" unless extra_csrf.empty?
-      unless jar.empty?
-        head << "Cookie: " << jar.map { |k, v| "#{k}=#{v}" }.join("; ") << "\r\n"
+      sent = jar.reject { |_k, v| v.empty? } # (a deleted cookie stays in the jar as "", not sent)
+      unless sent.empty?
+        head << "Cookie: " << sent.map { |k, v| "#{k}=#{v}" }.join("; ") << "\r\n"
       end
       if extra
         extra.each { |k, v| head << k.to_s << ": " << v.to_s << "\r\n" }
@@ -619,7 +620,9 @@ module Rusp
       end
     end
 
-    # Applies one Set-Cookie line to the jar (Max-Age=0 deletes).
+    # Applies one Set-Cookie line to the jar. A deleted cookie (Max-Age=0)
+    # reads as "" afterwards (`assert_empty cookies[:session_id]` after
+    # signing out), and is not sent.
     #: (Hash[String, String], String) -> void
     def self.store_cookie(jar, line)
       first = line.split(";").first.to_s
@@ -627,11 +630,7 @@ module Rusp
       return if eq.nil?
       name = first[0, eq].to_s.strip
       value = first[(eq + 1)..].to_s
-      if line.include?("Max-Age=0") || value.empty?
-        jar.delete(name)
-      else
-        jar[name] = value
-      end
+      jar[name] = line.include?("Max-Age=0") ? "" : value
     end
 
     # The session cookie's data, verified with the app's secret.
@@ -876,9 +875,77 @@ module ActiveSupport
   TestCase = Rusp::TestCase
 end
 
+module Rusp
+  # The cookie jar of ActionDispatch::TestRequest.create: a test signs a
+  # cookie with it and puts the value in the session's jar, as
+  # an authentication generator's SessionTestHelper does:
+  #   ActionDispatch::TestRequest.create.cookie_jar.tap do |cookie_jar|
+  #     cookie_jar.signed[:session_id] = Current.session.id
+  #     cookies["session_id"] = cookie_jar[:session_id]
+  #   end
+  class TestCookieJar
+    def initialize
+      @values = Params.table
+    end
+
+    # The cookie's value as it goes on the wire.
+    def [](name)
+      @values[name.to_s]
+    end
+
+    def []=(name, value)
+      @values[name.to_s] = Cookies.escape(value.to_s)
+    end
+
+    # jar.signed[:id] = 5: signed with the app's secret, as cookies.signed sets it.
+    def signed
+      TestSignedCookieJar.new(self)
+    end
+
+    def permanent
+      self
+    end
+
+    def delete(name)
+      @values.delete(name.to_s)
+    end
+  end
+
+  class TestSignedCookieJar
+    #: (Rusp::TestCookieJar) -> void
+    def initialize(jar)
+      @jar = jar
+    end
+
+    def []=(name, value)
+      n = name.to_s
+      @jar[n] = Cookies.signed_value(n, (value.is_a?(Hash) ? value[:value] : value).to_s)
+    end
+
+    def permanent
+      self
+    end
+  end
+end
+
 module ActionDispatch
   IntegrationTest = Rusp::IntegrationTest
   SystemTestCase = Rusp::SystemTest
+
+  # ActionDispatch::TestRequest.create.cookie_jar (Rusp::TestCookieJar).
+  class TestRequest
+    def self.create(env = nil)
+      new
+    end
+
+    def initialize
+      @cookie_jar = Rusp::TestCookieJar.new
+    end
+
+    def cookie_jar
+      @cookie_jar
+    end
+  end
 end
 
 # (controller tests are integration tests: requests by path or URL helper,

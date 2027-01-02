@@ -3813,6 +3813,15 @@ module Rusp
       h
     end
 
+    # An attribute's value as JSON shows it: a datetime column in ISO 8601
+    # with milliseconds (as as_json), else `value`, what its reader
+    # returned. Jbuilder's extract! reads attributes through it.
+    def rusp_json_attribute(name, value)
+      s = @info.slot(name)
+      return value if s < 0 || !@info.time_at?(s)
+      Record.json_time(read_slot(s))
+    end
+
     # #<Post id: 1, title: "Hello", created_at: "2026-12-29 22:41:32.368044000 +0000">,
     # each attribute as the console shows it: a time to the nanosecond
     # with its zone, a String past 50 characters cut with "...".
@@ -4436,5 +4445,13 @@ module Rusp
 
   def self.write_batch_failed?
     DB.batch_take_failed
+  end
+
+  # A mailer call's arguments as text (a record as Class/id): what
+  # `UserMailer.welcome(user)` records on its message, for
+  # assert_enqueued_email_with's args: (build/mailers.rb).
+  #: (Array[untyped]) -> String
+  def self.mailer_args_key(list)
+    list.map { |a| a.is_a?(Record) ? a.class.name.to_s + "/" + a.id.to_s : a.to_s }.join("\u001f")
   end
 end

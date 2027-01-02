@@ -14,7 +14,7 @@ files, code Spinel refuses).
 ## `rusp convert`
 
 ```
-rusp convert PATH/TO/RAILS_APP PATH/TO/NEW_APP [--force] [--no-check]
+rusp convert PATH/TO/RAILS_APP PATH/TO/NEW_APP [--force] [--no-check] [--verbose]
 ```
 
 (`rusp migrate-from-rails` is the same command.) It writes a new Rusp app
@@ -27,6 +27,12 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
 1. **A fresh app.** `NEW_APP` starts as what `rusp new` writes (named
    after the directory), so `bin/rusp`, the credentials, the error pages
    and anything else the app has no version of come from Rusp.
+   An app with its own users (`app/models/user.rb`, a `create_users`
+   migration or an `Authentication` concern, as `bin/rails generate
+   authentication` writes them) keeps its own sign-in: the new app is
+   what `rusp new --skip-auth` writes, so there is no second users table,
+   no second set of sign-in controllers and views, and the admin panel
+   (when the routes mount it) is behind HTTP Basic (`config/admin.rb`).
 2. **The app's own code and data are copied:** `app/` (models,
    controllers, views, helpers, jobs, mailers, channels, assets,
    javascript, components), `config/routes.rb`, `config/locales`,
@@ -38,14 +44,20 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    its documentation (`README.md`, `docs/`). The app's version of a file
    replaces the one `rusp new` wrote, except for `Dockerfile`,
    `.dockerignore`, `.gitignore` and a stock `bin/setup` / `bin/dev`.
-   No empty folder and no `.keep` is copied.
+   No empty folder and no `.keep` is copied. Jbuilder templates
+   (`*.json.jbuilder`, the JSON views of a scaffold) are copied as they
+   are: `rusp build` compiles them, and the `jbuilder` gem line goes.
 3. **Left out, each with its reason in the report:** what only the old
    stack reads (`config.ru`, `config/boot.rb`, `config/environment.rb`,
    `config/puma.rb`, bootsnap and spring files, `Rakefile`, `bin/rails`,
    `bin/rake`, `bin/bundle`, `Procfile`, `Gemfile.lock`, `.ruby-version`),
    tool configuration (RuboCop, Brakeman, bundler-audit, Thruster, Kamal,
    CI), Solid Cache/Queue/Cable schemas and `config/recurring.yml`,
-   Jbuilder templates, `app/views/pwa`, `public/assets` (precompiled),
+   Active Storage's migrations (`*.active_storage.rb`: Rusp creates its
+   own `storage_blobs` and `storage_attachments` tables),
+   `app/views/pwa` (unless the routes serve it: `rails/pwa#manifest` is
+   Rusp's PWA controller too, and `rusp-offline` is pinned for its service
+   worker), `public/assets` (precompiled),
    `node_modules`, `vendor/bundle`, and the contents of `tmp/`, `log/`
    and `storage/` (copy `storage/` yourself to keep the data). The
    credentials are copied as they are (`config/credentials.yml.enc`,
@@ -56,10 +68,10 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
 
    | File | Rewrite |
    |---|---|
-   | `config/application.rb` | `require` lines (boot, `rails/all`, `Bundler.require`) removed; `< Rails::Application` becomes `< Rusp::Application`; settings Rusp has kept, the others removed (with the comment lines above them) and listed |
+   | `config/application.rb` | `require` lines (boot, `rails/all`, `Bundler.require`) removed; `< Rails::Application` becomes `< Rusp::Application`; settings Rusp has kept, the others removed (with the comment lines above them) and listed; the code paths (`config.paths`, `autoload_paths`, `autoload_lib`) stay as written: `rusp build` reads them |
    | `config/environments/*.rb` | `Rails.application.configure do` becomes `Rusp.configure do \|config\|`; same filtering (the `tmp/caching-dev.txt` toggle goes too); where `rusp new` wrote the environment's file, its settings are added for those the app's file does not make |
    | `config/initializers/*.rb` | same filtering; an initializer is left out (and named under "Needs a human") when nothing is left, when it uses a hook Rusp has no counterpart for (`ActiveSupport.on_load`, `to_prepare`, `after_initialize`, `Dir[...]` requires), configures Active Storage's or Action Text's classes, or configures a gem the Gemfile no longer has |
-   | `config/routes.rb` | the `rails/health#show` route is commented out (`GET /up` is built in) |
+   | `config/routes.rb` | the `rails/health#show` route is commented out (`GET /up` is built in); `cable "/cable"` is added when the app has channels or Turbo Stream broadcasts (Rails mounts Action Cable there by itself) |
    | `config/database.yml` | the databases of Solid Cache, Queue and Cable are removed |
    | `config/importmap.rb` | a pin to a file that is not in `app/javascript` or `vendor/javascript` is vendored from the gem of the local install that ships it (stimulus, turbo, actioncable); otherwise the pin is commented out and listed |
    | `test/test_helper.rb` | `ENV["RAILS_ENV"]`, `require_relative "../config/environment"`, `require "rails/test_help"` removed |
@@ -78,7 +90,7 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    Rusp does under its own API are commented out with a `# rusp:` note
    naming it: `devise` (`rusp generate authentication`), `sidekiq` and
    `resque` (Rusp jobs), `kaminari` and `pagy` (pagination), `pundit`
-   (policies), `jbuilder` (`Rusp::Resource`), `redis`, `image_processing`,
+   (policies), `redis`, `image_processing`,
    ... Every other gem goes through `rusp gems:check`'s resolver, scan and
    Spinel probe: kept when Spinel compiles it, commented out with the
    reason otherwise (not installed, a C extension, a plugin that depends
@@ -98,25 +110,41 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    kept / removed / commented gems, the settings removed (file:line of the
    old app), every path left out with its reason, the files where Rusp's
    own version was kept, the copied files by folder, and the next steps.
-   The terminal gets the same counts and the first items.
+   "To check" lists what works differently or was not carried over,
+   though nothing stops the app from running: `storage/` not copied, attachments in Rusp's
+   own tables, the admin panel behind HTTP Basic when the app has its own
+   sign-in, the settings removed and the gems commented out.
+   The terminal gets one line per step, with its time (a spinner while
+   it runs), then what needs a human (file:line and the fix, the first
+   12), what to check, and what to run. `--verbose` (`-v`) prints every file each step
+   writes instead, and `rusp build`'s own output.
 
 ```
 $ rusp convert ~/src/blog ~/src/blog-rusp
-...
-Converted to /Users/me/src/blog-rusp (the old app is unchanged):
-  49 files converted automatically (38 copied, 11 rewritten)
-  32 left out, 5 replaced by Rusp's own
-  Gemfile: 0 kept, 20 removed (built in), 2 commented out, 1 adapter gem line
-  33 settings Rusp does not use, removed
-  rusp build: builds
-Report: /Users/me/src/blog-rusp/CONVERSION.md
-$ cd ~/src/blog-rusp && bin/rusp db:migrate && bin/rusp server
+Converting ~/src/blog to a Rusp app in ~/src/blog-rusp (~/src/blog is only read)
+
+         new  ~/src/blog-rusp, as `rusp new blog-rusp` writes it  0.9s
+     gemfile  0 kept, 20 removed (built in), 2 commented out  0.4s
+        copy  49 files (38 as they were, 11 rewritten), 32 left out, 33 settings Rusp does not use removed, gem "sqlite3" -> "rusp_sqlite"  0.2s
+        scan  nothing for a human  0.8s
+       build  builds  6m 12s
+        boot  bin/blog-rusp routes: every class loads  0.3s
+      create  ~/src/blog-rusp/CONVERSION.md (every file, gem and setting, and why)
+
+Converted ~/src/blog to ~/src/blog-rusp in 6m 15s: it builds.
+  Nothing needs a human.
+
+  ╭─ Next steps ─────────────╮
+  │  cd ~/src/blog-rusp      │
+  │  bin/rusp db:migrate     │
+  │  bin/rusp server         │
+  ╰──────────────────────────╯
 ```
 
 What `rusp convert` does not do: port code that calls a gem it commented
 out, turn the Content-Security-Policy or CORS DSL into `Rusp.content_security_policy`
-or `Rusp.cors`, move credentials, or rewrite `.haml` / `.slim` / Jbuilder
-templates. Those are the "Needs a human" lines. `test/convert_feature_test.rb`
+or `Rusp.cors`, move credentials, or rewrite `.haml` / `.slim`
+templates (Jbuilder templates are copied: `rusp build` compiles them). Those are the "Needs a human" lines. `test/convert_feature_test.rb`
 converts `test/fixtures/rails_app` and builds and serves the result.
 
 What does not move is what an ahead-of-time compiled program cannot do:

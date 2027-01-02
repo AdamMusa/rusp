@@ -1,4 +1,5 @@
 class PostsController < ApplicationController
+  allow_unauthenticated_access
   include Summaries
 
   def index

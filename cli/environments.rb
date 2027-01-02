@@ -31,7 +31,7 @@ module RuspCLI
 
   # The keys of the app's path settings that the build itself reads
   # (rails_path_config); in a config file they do nothing at run time.
-  PATH_SETTING_KEYS = %w[paths autoload_paths eager_load_paths autoload_once_paths]
+  PATH_SETTING_KEYS = %w[paths autoload_paths eager_load_paths autoload_once_paths autoload_lib autoload_lib_once]
 
   # A loop over a directory listing in a config file:
   #   Dir[Rails.root.join("packs/*")].select { |path| File.directory?(path) }.sort.each do |pack|
@@ -121,9 +121,11 @@ module RuspCLI
   #   config.paths["config/routes.rb"] << "x/config/routes.rb" more routes
   #   config.paths.add "app/services", eager_load: true       a folder of plain code
   #   config.autoload_paths << Rails.root.join("extras")      (also eager_load_paths, +=, push)
+  #   config.autoload_lib(ignore: %w[assets tasks])           lib/ but those folders, as code ("lib")
   # with loops over a directory listing expanded first. Answers [kind, path]
-  # pairs, kind "app", "code", "migrate" or "routes", for paths that exist.
-  # lib/ is left to the lib/ handling.
+  # pairs, kind "app", "code", "migrate" or "routes", for paths that exist;
+  # ["lib", the folders it ignores] for autoload_lib (any other lib/ path
+  # is left to the lib/ handling: `require` resolves there).
   #: (String) -> Array[Array[String]]
   def self.rails_path_config(root)
     out = [["", ""]].first(0)
@@ -147,6 +149,12 @@ module RuspCLI
           with = m[2].to_s[/\bwith:\s*([^,)]+(?:\([^)]*\))?)/, 1].to_s
           v = with.empty? ? key : config_path_expr(with)
           rails_path_add(out, key.start_with?("app/") || key == "app" || key == "db/migrate" || key.start_with?("config/routes") ? key : "code", v, root) unless v.empty?
+        elsif (m = line.match(/\A(?:Rails\.application\.)?config\.autoload_lib(?:_once)?\b\s*\(?(.*?)\)?\z/))
+          # lib/ is code, as app/services is, but for the folders it ignores
+          # (assets, tasks...): ["lib", "assets tasks"]
+          ign = m[1].to_s[/ignore:\s*(.*)\z/, 1].to_s
+          names = ign.match?(/\A%[wi]/) ? ign.sub(/\A%[wi]./, "").sub(/.\z/, "").split : ign.scan(/["':](\w[\w\/.-]*)/).map { |x| x[0].to_s }
+          out << ["lib", names.join(" ")] if File.directory?(File.join(root, "lib")) && out.none? { |o| o[0] == "lib" }
         elsif (m = line.match(/\A(?:Rails\.application\.)?config\.(?:autoload_paths|eager_load_paths|autoload_once_paths)\b(.*)\z/))
           config_path_values(m[1].to_s).each { |v| rails_path_add(out, "code", v, root) }
         end
@@ -297,8 +305,8 @@ module RuspCLI
       j = config_statement_end(lines, i)
       stmt = +""
       (i..j).each { |k| stmt << lines[k].to_s }
-      if PATH_SETTING_KEYS.include?(key.split(".").first.to_s)
-        # code paths: read by the build itself (rails_path_config)
+      if PATH_SETTING_KEYS.include?(key.split(".").first.to_s) || key.split(".").first.to_s == "middleware"
+        # code paths and Rack middleware: read by the build itself (rails_path_config, cli/rack.rb)
         stmt.each_line { |l| out << "# (read by rusp build) " << l.lstrip }
       elsif CONFIG_SETTINGS.include?(key)
         stmt = config_durations(stmt)

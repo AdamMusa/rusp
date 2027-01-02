@@ -21,9 +21,9 @@ module Rails
   module VERSION
     MAJOR = 8
     MINOR = 1
-    TINY = 0
+    TINY = 4
     PRE = nil
-    STRING = "8.1.0"
+    STRING = "8.1.4"
   end
 
   def self.version

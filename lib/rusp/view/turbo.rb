@@ -210,6 +210,41 @@ module Rusp
       rusp_broadcast(streamables, "remove", target, nil, nil, nil)
     end
 
+    # (the _later_ forms render here at once, after the commit)
+    def broadcast_append_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "append", target, partial, locals, nil)
+    end
+
+    def broadcast_prepend_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "prepend", target, partial, locals, nil)
+    end
+
+    def broadcast_replace_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "replace", target, partial, locals, nil)
+    end
+
+    def broadcast_update_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "update", target, partial, locals, nil)
+    end
+
+    # Turbo 8's page refresh: the pages subscribed to the stream reload (morph).
+    def broadcast_refresh_to(*streamables)
+      Rusp.broadcast(Turbo.stream_name(streamables), "<turbo-stream action=\"refresh\"></turbo-stream>")
+    end
+
+    def broadcast_refresh_later_to(*streamables)
+      broadcast_refresh_to(*streamables)
+    end
+
+    # To the record's own stream (turbo_stream_from @record).
+    def broadcast_replace(target: nil, partial: nil, locals: nil)
+      rusp_broadcast([self], "replace", target, partial, locals, nil)
+    end
+
+    def broadcast_remove
+      rusp_broadcast([self], "remove", nil, nil, nil, nil)
+    end
+
     def rusp_broadcast(streamables, action, target, partial, locals, html)
       v = Turbo.renderer
       tgt = target.nil? ? (action == "append" || action == "prepend" ? self.class.table_name.to_s : v.dom_id(self)) : Turbo.target_of(v, target)

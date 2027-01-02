@@ -127,7 +127,7 @@ has a `config.<tool>.*` setting that writes the variable.
 | `RUSP_CSRF_STRATEGY` | `token` | default CSRF strategy: `token`, `header_only`, `header_or_legacy_token` |
 | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` | , `1` | use `X-Forwarded-For`/`-Proto` from a proxy you control |
 | `RUSP_TLD_LENGTH` | `1` | labels in the top-level domain, for `request.subdomain` |
-| `RUSP_BCRYPT_COST` | `12` | bcrypt cost of new password digests |
+| `RUSP_BCRYPT_COST` | `12` (`4` under `rusp test`) | bcrypt cost of new password digests |
 | `RUSP_CABLE_ORIGINS` | the app's own scheme and host | other WebSocket origins allowed (`*`: any); the scheme is https with `RUSP_FORCE_SSL=1` or an `X-Forwarded-Proto: https` |
 | `RUSP_CABLE_MAX_SUBSCRIPTIONS` | `100` | subscriptions per WebSocket connection |
 | `RUSP_HTTP_PUBLIC_ONLY`, `RUSP_HTTP_MAX_BODY` | , 64 MiB | outbound `Rusp::HTTP`: refuse private addresses; largest response body |
@@ -224,6 +224,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_BUILD_JOBS` | `1` | `rusp build` (a release build) compiles the C as one unit: the smallest binary (hello 50 KB, page and CRUD 233 KB smaller than split), 1.1-3x the compile time; `N`: in N parts in parallel, `0`: split when the C is 4 MB or more. `rusp server`, development and test builds always compile in parallel, so the edit-reload loop is not slowed |
 | `RUSP_TASKS_BINARY` | unset: `1` for an app with `Rusp::DB.readonly = true`, else `0` | `1`: a database app's release build is two binaries, the server without migrations and `bin/<app>-tasks` with them and the `db:` commands ([deploy.md](deploy.md)) |
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
+| `RUSP_GEMS_PROBE_TIMEOUT` | how long one gem's Spinel probe may run, in seconds (`rusp gems:check`, the first `rusp build` with the gem, `rusp convert`; default `1800`, `0`: no limit): a gem Spinel has not finished with by then is commented out (in `rusp convert`) or refused, as "did not finish", and probed again next time |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_TLS` | `1`: compile TLS termination into the server (it loads the system's OpenSSL when started with `RUSP_TLS_CERT`) |
 | `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |

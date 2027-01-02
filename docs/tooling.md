@@ -367,6 +367,7 @@ conventional layout and what `rusp new` does with it.
   | `config.paths["config/routes.rb"] << ...` | more routes, loaded after config/routes.rb |
   | `config.paths["db/migrate"] << ...` | more migrations, in version order with db/migrate's |
   | `config.autoload_paths << ...`, `eager_load_paths +=`, `config.paths.add "x", eager_load: true` | a folder of plain Ruby, loaded after the models |
+  | `config.autoload_lib(ignore: %w[assets tasks])` (what `rails new` writes since 7.1) | lib/'s Ruby files but those in the folders it ignores, loaded after the models, as Rails eager-loads them; a lib/ file the app also `require`s is compiled once |
 
   `packs/*/app` needs no setting, and `Rusp.app_folders "components/*/app"`
   (literal globs; nothing at run time) is Rusp's own spelling of the first
@@ -374,7 +375,8 @@ conventional layout and what `rusp new` does with it.
   `db/migrate/` and `test/` beside it (packs/blog/test runs with `rusp test`).
   Any folder of app/ (or of another app folder) Rusp does not compile by
   kind, such as app/services/, is plain Ruby loaded after the models.
-  lib/ keeps its own handling.
+  Without `autoload_lib`, lib/ keeps its own handling: `require "x"` finds
+  lib/x.rb.
 * **Implicit rendering** goes through `default_render`, which a controller
   or a concern it includes may define (`super` renders the action's
   template, else 204); `view_assigns` answers the instance variables the
@@ -706,7 +708,7 @@ each problem, errors in red with a hint; colour only on a terminal
 | Command | |
 |---|---|
 | `rusp new NAME [--api] [-d DB] [--skip-...]` | an app in the conventional layout, with only the files a fresh app uses ([The app's layout](#the-apps-layout)); `.env` and `config/master.key` are git-ignored. `-d`/`--database` picks the adapter; `--skip-git` (`-G`), `--skip-docker`, `--skip-ci`, `--skip-test` (`-T`), `--skip-javascript` (`-J`), `--skip-hotwire` (no Turbo or Stimulus), `--skip-active-record` (`-O`) leave those files out; the other `--skip-*` options are accepted with a note (a fresh app has none of those files) |
-| `rusp convert APP NEW_APP [--force] [--no-check]` (or `rusp migrate-from-rails`) | an existing app in the conventional layout (a Rails app) as a Rusp app in `NEW_APP`: starts from `rusp new`, copies the app's code, rewrites settings files, migrations, requires and script commands, keeps the gems Spinel compiles, runs `rusp build`, and writes `CONVERSION.md` (what was copied, rewritten, left out, and what needs a human, file:line); `APP` is only read ([migrating.md](migrating.md#rusp-convert)) |
+| `rusp convert APP NEW_APP [--force] [--no-check] [--verbose]` (or `rusp migrate-from-rails`) | an existing app in the conventional layout (a Rails app) as a Rusp app in `NEW_APP`: starts from `rusp new`, copies the app's code, rewrites settings files, migrations, requires and script commands, keeps the gems Spinel compiles, runs `rusp build`, and writes `CONVERSION.md` (what was copied, rewritten, left out, and what needs a human, file:line); one line per step with its time (`--verbose`: every file); `APP` is only read ([migrating.md](migrating.md#rusp-convert)) |
 | `rusp generate scaffold/model/controller/api/channel NAME ...` | tests in the conventional places: `test/models`, `test/fixtures`, `test/controllers` (scaffold, controller), `test/system` (scaffold), `test/channels`; a channel inherits `ApplicationCable::Channel` (`app/channels/application_cable/*` written when missing) |
 | `rusp generate migration AddPinnedToNotes pinned:boolean` | `AddXToTable`, `RemoveXFromTable` (with a `# down:` line), `CreateTable`, or an empty migration |
 | `rusp generate mailer Orders confirmation` / `job Restock` | with a test each; the mailer inherits `ApplicationMailer` and renders `app/views/orders_mailer/confirmation.{html,text}.erb`, the job inherits `ApplicationJob` (both base classes written when missing) |
@@ -1667,7 +1669,7 @@ framework. A dependency on one of `rails`, `railties`, `activesupport`,
 `actionpack`, `actionview`, `activemodel`, `activerecord`, `activejob`,
 `actionmailer`, `actioncable`, `activestorage`, `actiontext`,
 `actionmailbox` (or `zeitwerk`, below) resolves against Rusp's implementation of its API
-(version 8.1.0 for the gemspec's requirement: `>= 7.0` is met, `< 7` is
+(version 8.1.4 for the gemspec's requirement: `>= 7.0` is met, `< 7` is
 a conflict), its dependencies are not followed, and `rusp gems:check`
 lists it as `provided by Rusp`. The gem's requires then find
 `lib/rusp/provided` (a feature root of such a build only):
@@ -1683,9 +1685,13 @@ requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
 | `Rails.version`, `Rails::VERSION`, `Rails.configuration`, `Rails.error`, `Rails.application` (its `config`, `env`, `root`), `Rails.env/root/logger` | Rusp's environment, directory and logger |
 | `ActiveSupport::Concern` | the concern shape Spinel compiles: dependencies, `ClassMethods`, `included do`, `class_methods do` |
 | `ActiveSupport::Deprecation`, `Notifications` (`instrument`, `subscribe`), `OrderedOptions`, `SecurityUtils`, `Inflector`, `JSON` | small implementations over Rusp's logger, JSON and comparisons; an `OrderedOptions` setting is read and written by method (`config.my_gem.enabled = true`, `opts.key!`) through accessors `rusp build` generates for the names the app and its gems use on one (no `method_missing`: a hook is a candidate of every call Spinel cannot type, and widens what it answers) |
-| `ActiveSupport::CurrentAttributes` (a gem's) | `attribute :a, :b` becomes readers and writers on the instance and the class at build time (cli/lowering.rb); each request starts with the class's attributes empty |
+| `ActiveSupport::CurrentAttributes` (a gem's, or the app's own `class Current < ActiveSupport::CurrentAttributes`, as `bin/rails generate authentication` writes it) | `attribute :a, :b` becomes readers and writers on the instance and the class at build time (cli/lowering.rb), `delegate :user, to: :session, allow_nil: true` methods on both; each request starts with the class's attributes empty |
 | `ActionDispatch::Request.new(env)` | in a Rack middleware: `session` (the controller's), `headers["X-Name"]`, `path`, method predicates, `xhr?` |
 | core extensions | `blank?`/`present?`/`presence` and Array/Hash `compact_blank` (Rusp's), String inflections (`underscore`, `camelize`, `demodulize`, `constantize`, `safe_constantize`...). Not the Array, Hash and Object ones yet: a method added to every Array or Hash changes the types Spinel infers for Rusp's own |
+
+The app's own code gets this ActiveSupport too, with no gem that needs it,
+when it uses `ActiveSupport::Concern` (a concern's `included do` and
+`class_methods do`) or `ActiveSupport::CurrentAttributes`.
 
 **bcrypt: provided by Rusp, compatible with bcrypt-ruby 3.1.** `gem
 "bcrypt"` (or a gem depending on it, devise's `~> 3.0`) resolves to

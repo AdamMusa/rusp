@@ -36,6 +36,8 @@ module RuspCLI
   $rusp_cli_hook_mixins = [""].first(0)
   # The gems' CurrentAttributes classes (reset as each request begins).
   $rusp_cli_gem_current = [""].first(0)
+  # The app's own (app/models/current.rb), lowered the same way.
+  $rusp_cli_app_current = [""].first(0)
 
   #: (String) -> String
   def self.lower_hook_target(hook)
@@ -836,6 +838,16 @@ module RuspCLI
           "def #{a}; @#{a}; end; def #{a}=(v); @#{a} = v; end; def self.#{a}; instance.#{a}; end; def self.#{a}=(v); instance.#{a} = v; end"
         end
         raw = (" " * ind) + defs.join("; ") + "\n"
+      elsif cur_ind >= 0 && (dm = code.match(/\A\s*delegate\s+((?::\w+[?!]?\s*,\s*)+)to:\s*:(\w+)(.*)\z/))
+        # delegate :user, to: :session, allow_nil: true: on the instance and the class
+        to = dm[2].to_s
+        nil_ok = dm[3].to_s.match?(/allow_nil:\s*true/)
+        defs = dm[1].to_s.scan(/:(\w+[?!]?)/).map do |x|
+          a = x[0].to_s
+          body = nil_ok ? "t = #{to}; t.nil? ? nil : t.#{a}" : "#{to}.#{a}"
+          "def #{a}; #{body}; end; def self.#{a}; instance.#{a}; end"
+        end
+        raw = (" " * ind) + defs.join("; ") + "\n"
       end
       out << raw
     end
@@ -879,16 +891,22 @@ module RuspCLI
   #: () -> String
   def self.lower_mixin_lines
     out = +""
-    unless $rusp_cli_gem_current.empty?
-      # each request starts with them empty (Rusp.request_begin runs first)
-      out << "module Rusp\n  class << self\n    alias_method :rusp_request_begin_own, :request_begin\n  end\n\n"
-      out << "  def self.request_begin(get)\n"
-      $rusp_cli_gem_current.each { |c| out << "    #{c}.reset\n" }
-      out << "    rusp_request_begin_own(get)\n  end\nend\n"
-    end
+    out << lower_current_reset_lines($rusp_cli_gem_current + $rusp_cli_app_current)
     $rusp_cli_hook_mixins.uniq.each do |l|
       out << lower_placement(l) unless l.start_with?("after:")
     end
+    out
+  end
+
+  # Each request starts with the CurrentAttributes classes empty
+  # (Rusp.request_begin runs first); "" for none.
+  #: (Array[String]) -> String
+  def self.lower_current_reset_lines(classes)
+    return "" if classes.empty?
+    out = +"module Rusp\n  class << self\n    alias_method :rusp_request_begin_own, :request_begin\n  end\n\n"
+    out << "  def self.request_begin(get)\n"
+    classes.uniq.each { |c| out << "    #{c}.reset\n" }
+    out << "    rusp_request_begin_own(get)\n  end\nend\n"
     out
   end
 
@@ -974,7 +992,8 @@ module RuspCLI
 
   #: (String, String) -> String
   def self.lower_controller_blocks(src, key)
-    return src unless src.match?(/_action\b|rescue_from|^\s*etag\b/)
+    return src unless src.match?(/_action\b|rescue_from|^\s*etag\b|^\s*rate_limit\b/)
+    rl_names = [""].first(0) # the file's rate_limit with: handlers (rusp_rate_limit_with)
     words = CB_WORDS.join("|")
     n = 0
     out = +""
@@ -1040,6 +1059,15 @@ module RuspCLI
         prm = m[2].to_s.empty? ? m[3].to_s : m[2].to_s
         prm = "rusp_error" if prm.empty?
         line = "#{ind}rescue_from #{m[1]}, with: :#{name}; def #{name}(#{prm}) = (#{m[4].to_s.strip})\n"
+      elsif (m = code.match(/\A\s*rate_limit\b\s*\(?(.*?),\s*with:\s*(?:->|proc|lambda)\s*(?:\(\s*\))?\s*\{(.*)\}\s*(,.*?)?\)?\s*\z/))
+        # rate_limit to: 10, within: 3.minutes, with: -> { redirect_to ... }: the
+        # handler a method, run by name over the limit (Controller#rusp_rate_limit_with)
+        n += 1
+        name = "rusp_rl_#{key}_#{n}"
+        rl_names << name
+        cases = rl_names.map { |x| "h == #{x.dump} ? (#{x}; true) : " }.join
+        line = "#{ind}rate_limit #{m[1]}, with: :#{name}#{m[3]}; def #{name}; #{m[2].to_s.strip}; end; " \
+               "def rusp_rate_limit_with(h) = (#{cases}super)\n"
       elsif (m = code.match(/\A\s*etag\s*(?:\{\s*(.*)\}\s*|do\s*)\z/))
         n += 1
         name = "rusp_etag_#{key}_#{n}"

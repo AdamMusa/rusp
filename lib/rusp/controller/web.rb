@@ -434,22 +434,66 @@ module Rusp
 
     # cookies.signed[:user_id] = 5 / cookies.signed[:user_id]
     def signed
-      SignedCookieJar.new(self)
+      SignedCookieJar.new(self, nil)
     end
 
     # cookies.encrypted[:token] = "..." / cookies.encrypted[:token]
     def encrypted
-      EncryptedCookieJar.new(self)
+      EncryptedCookieJar.new(self, nil)
+    end
+
+    # cookies.permanent[:theme] = "dark", cookies.signed.permanent[:id] = 5,
+    # cookies.permanent.signed[...]: set to expire in 20 years.
+    def permanent
+      PermanentCookieJar.new(self)
+    end
+
+    # Twenty years, in seconds: what a permanent cookie's Max-Age is.
+    PERMANENT = 20 * 365 * 86400
+
+    # A jar's `[]=`: a plain value, or the Hash form, { value: x,
+    # expires_in: s, expires: a Time, httponly: b, secure: b, same_site:
+    # :lax, path: "/" }; kind "plain", "signed" or "encrypted"; expires
+    # (seconds) the jar's own (a permanent jar's), nil for a session cookie.
+    #: (String, String, untyped, Integer?) -> void
+    def jar_set(kind, name, opts, expires)
+      value = opts.to_s
+      exp = expires
+      httponly = true
+      secure = false
+      same_site = "Lax"
+      path = "/"
+      if opts.is_a?(Hash)
+        value = opts[:value].to_s
+        exp = opts[:expires_in].to_i if opts.key?(:expires_in)
+        t = opts[:expires]
+        exp = t.to_i - Time.now.to_i if t.is_a?(Time)
+        httponly = opts[:httponly] != false
+        secure = opts[:secure] == true
+        same_site = (opts[:same_site] || "Lax").to_s.capitalize
+        path = (opts[:path] || "/").to_s
+      end
+      if kind == "signed"
+        signed_set(name, value, expires_in: exp, httponly: httponly, secure: secure, same_site: same_site, path: path)
+      elsif kind == "encrypted"
+        encrypted_set(name, value, expires_in: exp, httponly: httponly, secure: secure, same_site: same_site, path: path)
+      else
+        set(name, value, expires_in: exp, httponly: httponly, secure: secure, same_site: same_site, path: path)
+      end
     end
 
     def signed_set(name, value, **opts)
-      if RailsCompat.enabled?
-        exp = opts[:expires_in]
-        set(name, RailsCompat.sign_cookie(name, value, exp.nil? ? 0 : exp.to_i), **opts)
-        return
-      end
+      exp = opts[:expires_in]
+      set(name, Cookies.signed_value(name, value, exp.nil? ? 0 : exp.to_i), **opts)
+    end
+
+    # A signed cookie's value: value--HMAC (see signed_mac), or
+    # RailsCompat's format when it is on.
+    #: (String, String, ?Integer) -> String
+    def self.signed_value(name, value, expires_in = 0)
+      return RailsCompat.sign_cookie(name, value, expires_in) if RailsCompat.enabled?
       data = Base64.urlsafe_encode64(value, padding: false)
-      set(name, data + "--" + Cookies.signed_mac(Rusp.secret, name, data), **opts)
+      data + "--" + Cookies.signed_mac(Rusp.secret, name, data)
     end
 
     # A cookie value as it goes on the wire: bytes outside the cookie-octet
@@ -484,18 +528,26 @@ module Rusp
 
   class SignedCookieJar
     # @rbs @cookies: Rusp::Cookies
+    # @rbs @expires: Integer?
 
-    #: (Rusp::Cookies) -> void
-    def initialize(cookies)
+    #: (Rusp::Cookies, Integer?) -> void
+    def initialize(cookies, expires = nil)
       @cookies = cookies
+      @expires = expires
     end
 
     def [](name)
       @cookies.signed_get(name.to_s)
     end
 
+    # cookies.signed[:id] = 5, or the Hash form: { value: 5, httponly: true, same_site: :lax }
     def []=(name, value)
-      @cookies.signed_set(name.to_s, value.to_s)
+      @cookies.jar_set("signed", name.to_s, value, @expires)
+    end
+
+    # cookies.signed.permanent[:id] = 5
+    def permanent
+      SignedCookieJar.new(@cookies, Cookies::PERMANENT)
     end
 
     def set(name, value, expires_in: nil, httponly: true, secure: false, same_site: "Lax", path: "/")
@@ -510,6 +562,42 @@ module Rusp
 
   class EncryptedCookieJar
     # @rbs @cookies: Rusp::Cookies
+    # @rbs @expires: Integer?
+
+    #: (Rusp::Cookies, Integer?) -> void
+    def initialize(cookies, expires = nil)
+      @cookies = cookies
+      @expires = expires
+    end
+
+    def [](name)
+      @cookies.encrypted_get(name.to_s)
+    end
+
+    # cookies.encrypted[:token] = "...", or the Hash form (see SignedCookieJar#[]=)
+    def []=(name, value)
+      @cookies.jar_set("encrypted", name.to_s, value, @expires)
+    end
+
+    # cookies.encrypted.permanent[:token] = "..."
+    def permanent
+      EncryptedCookieJar.new(@cookies, Cookies::PERMANENT)
+    end
+
+    # cookies.encrypted.set(:remember, token, expires_in: 30 * 86400)
+    def set(name, value, expires_in: nil, httponly: true, secure: false, same_site: "Lax", path: "/")
+      @cookies.encrypted_set(name.to_s, value.to_s, expires_in: expires_in, httponly: httponly, secure: secure,
+                                                    same_site: same_site, path: path)
+    end
+
+    def delete(name)
+      @cookies.delete(name)
+    end
+  end
+
+  # cookies.permanent: cookies set to expire in 20 years.
+  class PermanentCookieJar
+    # @rbs @cookies: Rusp::Cookies
 
     #: (Rusp::Cookies) -> void
     def initialize(cookies)
@@ -517,17 +605,19 @@ module Rusp
     end
 
     def [](name)
-      @cookies.encrypted_get(name.to_s)
+      @cookies[name]
     end
 
     def []=(name, value)
-      @cookies.encrypted_set(name.to_s, value.to_s)
+      @cookies.jar_set("plain", name.to_s, value, Cookies::PERMANENT)
     end
 
-    # cookies.encrypted.set(:remember, token, expires_in: 30 * 86400)
-    def set(name, value, expires_in: nil, httponly: true, secure: false, same_site: "Lax", path: "/")
-      @cookies.encrypted_set(name.to_s, value.to_s, expires_in: expires_in, httponly: httponly, secure: secure,
-                                                    same_site: same_site, path: path)
+    def signed
+      SignedCookieJar.new(@cookies, Cookies::PERMANENT)
+    end
+
+    def encrypted
+      EncryptedCookieJar.new(@cookies, Cookies::PERMANENT)
     end
 
     def delete(name)

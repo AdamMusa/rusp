@@ -153,5 +153,54 @@ module Rusp
       assert(got == 0, "Expected no email to be delivered, got #{got}")
       r
     end
+
+    # The mail waiting in the job queue (deliver_later): for each, the
+    # mailer action ("PasswordsMailer#reset") and its arguments as text.
+    #: () -> Array[Array[String]]
+    def enqueued_emails
+      out = [["", ""]].first(0)
+      TestDB.enqueued.each do |j|
+        next unless j[0].end_with?("MailDeliveryJob")
+        a = JSON.parse(j[1])
+        a = a[0] if a.is_a?(Array)
+        out << (a.is_a?(Hash) ? [a["mailer"].to_s, a["mailer_args"].to_s] : ["", ""])
+      end
+      out
+    end
+
+    # assert_enqueued_emails 1 (waiting now) | assert_enqueued_emails(2) { ... } (enqueued by the block)
+    def assert_enqueued_emails(n)
+      if block_given?
+        before = enqueued_emails.size
+        r = yield
+        got = enqueued_emails.size - before
+        assert(got == n, "Expected #{n} email(s) to be enqueued, got #{got}")
+        return r
+      end
+      got = enqueued_emails.size
+      assert(got == n, "Expected #{n} email(s) to be enqueued, got #{got}")
+      nil
+    end
+
+    def assert_no_enqueued_emails
+      before = block_given? ? enqueued_emails.size : 0
+      r = block_given? ? yield : nil
+      got = enqueued_emails.size - before
+      assert(got == 0, "Expected no email to be enqueued, got #{got}")
+      r
+    end
+
+    # assert_enqueued_email_with PasswordsMailer, :reset, args: [user]
+    # (waiting now, or enqueued by the block)
+    def assert_enqueued_email_with(mailer, method, args: nil, params: nil, queue: nil)
+      want = mailer.name.to_s + "#" + method.to_s
+      key = args.nil? ? nil : Rusp.mailer_args_key(args.is_a?(Array) ? args : [args])
+      before = block_given? ? enqueued_emails.size : 0
+      r = block_given? ? yield : nil
+      list = enqueued_emails.drop(before).select { |e| e[0] == want && (key.nil? || e[1] == key) }
+      assert(!list.empty?, "Expected #{want}#{key.nil? ? "" : " with #{args.inspect}"} to be enqueued; " \
+                           "enqueued: #{enqueued_emails.map { |e| e[0] }.inspect}")
+      r
+    end
   end
 end

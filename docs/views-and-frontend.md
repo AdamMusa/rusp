@@ -95,6 +95,35 @@ and the locale; the session's CSRF token is cut out of a kept fragment and
 each hit puts its own viewer's token back. Fragments live in `Rusp.cache`
 ([caching.md](caching.md)).
 
+### JSON templates (Jbuilder)
+
+`app/views/<controller>/<action>.json.jbuilder` and `_partial.json.jbuilder`
+are compiled like ERB templates ([Jbuilder's
+README](https://github.com/rails/jbuilder), what `rails generate scaffold`
+writes): `json.extract! record, :a, :b` and `json.(record, :a, :b)`,
+`json.key value`, `json.key do ... end`, `json.key collection do |x| ... end`,
+`json.key record_or_collection, :a, :b`,
+`json.key record_or_collection, partial: "users/user", as: :user`,
+`json.array!` (with a block, attribute names, `partial:` and `as:`, or a
+plain array), `json.partial! "products/product", product: @product` and
+its `collection:`, `object:` and `locals:` forms, `json.set!`,
+`json.merge!`, `json.child!`, `json.nil!`, `json.ignore_nil!` and
+`json.key_format! camelize: :lower`. The document is the one the jbuilder
+gem builds, key order included (`test/jbuilder_test.rb` renders every
+form with both): a block that sets nothing leaves its key out, `nil` given
+to a partial is `[]`, `json.merge!` merges deeply, and a Time, or a
+datetime column read by `extract!`, is ISO 8601 with milliseconds
+(`"2026-01-02T03:04:05.000Z"`).
+
+A `.json` path, a `format.json` branch (`render :show, status: :created,
+location: @product`, or no block) or an Accept of `application/json`
+renders the action's JSON template; `/products` in a browser still renders
+its HTML one. A partial gets one local, its object (named after the
+partial, or by `as:`). `json.cache!` runs its block (JSON fragments are
+not cached yet). Each `json.name` is compiled to a call by name
+(`json.set!("name", ...)`): no `method_missing`, so a statement is one
+line. No gem is needed (`rusp convert` removes the `jbuilder` line).
+
 ## Helpers
 
 The view helpers Rusp has (each as in Rails unless noted):
