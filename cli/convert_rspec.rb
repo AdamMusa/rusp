@@ -144,8 +144,9 @@ module RuspCLI
   #: (String, Array[String]) -> void
   def self.convert_rspec_helper(dest, includes)
     helper = File.join(dest, "test/test_helper.rb")
-    return unless File.exist?(helper)
-    t = File.read(helper)
+    # (rusp new writes none: the helpers go in a new one, which rusp test loads first)
+    t = File.exist?(helper) ? File.read(helper) : "# Loaded before the tests (rusp test).\n"
+    mkdir_p(File.dirname(helper))
     return if t.include?("module RSpecAssertions")
     add = RSPEC_HELPERS.dup
     supp = Dir.glob(File.join(dest, "test/support/**/*.rb")).sort.map { |f| f.delete_prefix(File.join(dest, "test") + "/").delete_suffix(".rb") }

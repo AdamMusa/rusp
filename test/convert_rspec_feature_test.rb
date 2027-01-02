@@ -290,7 +290,7 @@ class ConvertRspecTest < Minitest::Test
     assert STATUS.success?, OUT
     model = read("test/models/book_test.rb")
     assert_includes model, "class BookTest < ActiveSupport::TestCase"
-    assert_includes model, "test 'classic? with the classic trait is true' do"
+    assert_includes model, "test '#classic? with the classic trait is true' do"
     assert_includes model, "create(:book_classic)"
     assert_includes model, "assert_raises(ArgumentError) do"
     assert_includes model, 'skip "rusp convert: RSpec mocks'

@@ -5015,7 +5015,7 @@ module RuspCLI
     until rest.empty?
       progress = false
       rest.each do |f|
-        needs = (sups[f] || gen_strings).map { |x| defs[x] || defs[x.split("::").last.to_s] || gen_strings }.flatten.uniq - [f]
+        needs = (sups[f] || gen_strings).map { |x| superclass_defining(defs, x) }.flatten.uniq - [f]
         next unless needs.all? { |x| placed.include?(x) || !files.include?(x) }
         placed << f
         progress = true
@@ -5025,6 +5025,21 @@ module RuspCLI
       placed << rest.shift.to_s # (a cycle: the first of them, then the rest in order again)
     end
     placed
+  end
+
+  # The files defining constant X (Tag::NAME_RE: Tag's, when no file
+  # defines Tag::NAME_RE itself): X, then its shorter prefixes, each also
+  # by its last segment.
+  #: (Hash[String, Array[String]], String) -> Array[String]
+  def self.superclass_defining(defs, x)
+    parts = x.split("::")
+    while !parts.empty?
+      n = parts.join("::")
+      hit = defs[n] || defs[parts.last.to_s]
+      return hit if hit
+      parts.pop
+    end
+    gen_strings
   end
 
   # A file of an app folder as an absolute path (an integration's folder
@@ -5363,7 +5378,8 @@ module RuspCLI
     services_app(m, root, uses_db)
     # (symbolize_keys, of the collection conveniences, turns keys into the program's Symbols)
     $rusp_cli_rt_used[2] = true if gen_uses_as_ext?
-    rtn = rt_generate((app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort)
+    rt_files = (app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort
+    rtn = rt_generate(rt_files, mode == "test" ? rt_files + Dir.glob("test/**/*.rb").sort : rt_files)
     unless rtn.empty?
       File.write("#{gen_dir}/runtime_names.rb", rtn)
       m << "require_relative #{File.join(root, "#{gen_dir}/runtime_names").dump}\n"
