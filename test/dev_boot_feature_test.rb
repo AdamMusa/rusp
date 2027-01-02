@@ -68,9 +68,11 @@ def boot(tag)
   # (once it serves, the server writes the sources again if its boot changed
   # what they come from -- db/schema.rb after the pending migrations -- so the
   # next start finds them current: a server left running a moment)
-  stamp = File.join(APP, "tmp/rusp/dev_sources.stamp")
+  # (the checks start right after that: their output file marks it done)
+  checks = File.join(APP, "tmp/rusp_dev/check.out")
+  started = Time.now - (now - t0)
   t1 = now
-  sleep 0.1 until File.exist?(stamp) || now - t1 > 30
+  sleep 0.1 until (File.exist?(checks) && File.mtime(checks) >= started) || now - t1 > 60
   begin
     Process.kill("INT", -pid)
     Timeout.timeout(20) { Process.wait(pid) }
