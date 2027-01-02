@@ -4350,11 +4350,14 @@ module RuspCLI
 
   # Every `*_path` / `*_url` helper the sources call (a bare call, not a
   # method of another object), less the ones they or Rusp define as
-  # methods: each becomes a real method on Rusp::Controller.
+  # methods: each becomes a real method on Rusp::Controller. (Rusp's own:
+  # lib/ and its first-party gems' compiled files, oauth_authorize_url in
+  # gems/rusp_auth/oauth.rb say.)
   def self.route_helper_code(sources)
     defined = { "" => true }
     defined.delete("")
-    (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + sources).each do |f|
+    own = Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + Dir.glob(File.join(RUSP_HOME, "gems/rusp_*/*.rb")).reject { |f| File.basename(f) == "cli.rb" }
+    (own + sources).each do |f|
       next unless f.end_with?(".rb")
       File.read(f).scan(/\bdef\s+(?:self\.)?(\w+)/).each { |x| defined[x[0].to_s] = true }
     end
