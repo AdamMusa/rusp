@@ -1,0 +1,237 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Runs Rusp's own test suites by tier, in parallel, with every Spinel build
+# served from a cache when its inputs were built before
+# (test/support/spinel_cache.rb), and prints a summary table.
+#
+#   script/test quick            static + Fluxpinel suites + cached compiled smoke apps
+#   script/test dev              the development server's suites (Fluxpinel, minutes each)
+#   script/test full             every suite (compiles what the cache lacks)
+#   script/test smoke            the compiled smoke apps (building them if needed)
+#   script/test NAME...          the named suites (views, test/http_feature_test.rb, ...)
+#   script/test --list           the suites and their tiers
+#
+# Options: -j N (suites at once; default: half the cores), --timeout MIN
+# (per suite, default 60), --engine flux|compiled (the flux suites' engine;
+# full runs both where a suite supports both).
+# test/tiers.rb says which tier runs which suite; docs/testing.md has the
+# tiers and the cache. Logs: tmp/test-logs/<run>/, the table in summary.md.
+#
+# Environment: SPINEL (the real Spinel), RUSP_TEST_BUILD_CACHE (the cache,
+# default tmp/test-builds; 0 turns it off), RUSP_TEST_OPT (Spinel's -O for
+# test builds, default 0), RUSP_TEST_BUILD_WRAP (a command a real compile
+# runs under, such as a shared machine's build-slot lock), RUSP_TEST_PORT
+# (the first port; each suite gets 50 of its own).
+require "etc"
+require "fileutils"
+require "json"
+require "timeout"
+require "tmpdir"
+require "digest"
+ROOT = File.expand_path("..", __dir__)
+$LOAD_PATH.unshift(File.join(ROOT, "test"))
+require "tiers"
+require "support/spinel_shim"
+
+args = ARGV.dup
+jobs = [Etc.nprocessors / 2, 1].max
+timeout_min = 60
+engine = nil
+names = []
+while (a = args.shift)
+  case a
+  when "-j" then jobs = args.shift.to_i
+  when /\A-j(\d+)\z/ then jobs = Regexp.last_match(1).to_i
+  when "--timeout" then timeout_min = args.shift.to_f
+  when "--engine" then engine = args.shift
+  when "--list"
+    RuspTiers::SUITES.group_by { |s| s[:tier] }.each do |t, ss|
+      puts "#{t}:"
+      ss.each do |s|
+        also = if s[:engines].nil? then ""
+               elsif s[:engines].include?("compiled") then " (Fluxpinel; compiled in #{s[:compiled] || :full})"
+               else " (Fluxpinel)"
+               end
+        puts "  #{s[:name].ljust(28)} #{s[:cmd].join(" ")}#{also}"
+      end
+    end
+    exit 0
+  when "-h", "--help"
+    puts File.read(__FILE__).lines[3..24].map { |l| l.sub(/\A# ?/, "") }.join
+    exit 0
+  else names << a
+  end
+end
+names = ["quick"] if names.empty?
+
+mode = names.size == 1 && %w[quick full smoke dev].include?(names[0]) ? names[0] : "named"
+# Each run of a suite with a given engine is a job, in the tier of that
+# run: a suite on both engines runs on Fluxpinel in its own tier and
+# compiled in the tier its entry names (compiled: :smoke or :full).
+all_runs = RuspTiers::SUITES.flat_map do |s|
+  engines = s[:engines] || [nil]
+  engines.map do |e|
+    tier = e == "compiled" ? (s[:compiled] || :full) : s[:tier]
+    s.merge(engine: e, tier: tier, label: e && engines.size > 1 ? "#{s[:name]} (#{e})" : s[:name])
+  end
+end
+runs = case mode
+       when "quick" then all_runs.select { |r| %i[static flux smoke].include?(r[:tier]) }
+       when "full" then all_runs
+       when "smoke", "dev" then all_runs.select { |r| r[:tier] == mode.to_sym }
+       else
+         names.flat_map do |n|
+           s = RuspTiers.find(n) || abort("script/test: no suite #{n} (script/test --list)")
+           got = all_runs.select { |r| r[:name] == s[:name] }
+           got = got.select { |r| r[:engine] == engine } if engine && s[:engines]
+           got
+         end
+       end
+
+real = ENV["SPINEL"].to_s
+real = File.join(Dir.home, ".cache/rusp/spinel", File.read(File.join(ROOT, "SPINEL_VERSION")).strip, "spinel") if real.empty?
+abort "script/test: no Spinel at #{real} (set SPINEL)" unless File.exist?(real)
+cache = ENV["RUSP_TEST_BUILD_CACHE"].to_s
+cache = File.join(ROOT, "tmp/test-builds") if cache.empty?
+spinel = cache == "0" ? real : SpinelShim.for(real)
+run_id = Time.now.strftime("%Y%m%d-%H%M%S")
+logs = File.join(ROOT, "tmp/test-logs", run_id)
+FileUtils.mkdir_p(logs)
+latest = File.join(ROOT, "tmp/test-logs/latest")
+FileUtils.rm_f(latest) # (ln over a link to a folder would link inside it)
+File.symlink(logs, latest)
+port0 = (ENV["RUSP_TEST_PORT"] || (20_000 + rand(700) * 50)).to_i
+
+base_env = {
+  "SPINEL" => spinel, "LANG" => "en_US.UTF-8", "SECRET_KEY_BASE_DUMMY" => "1",
+  "RUSP_BUILD_JOBS" => ENV["RUSP_BUILD_JOBS"] || "2", "RUSP_TEST_OPT" => ENV["RUSP_TEST_OPT"] || "0",
+  "RUSP_TEST_BUILD_CACHE" => cache
+}
+base_env["RUSP_TEST_CACHED_ONLY"] = "1" if mode == "quick"
+# a new app's credentials from a fixture (RUSP_NEW_CREDENTIALS), and
+# temporary directories named alike on every run (test/support/stable_tmp.rb):
+# an app a suite generates builds from the same files at the same path, so
+# from the cache
+base_env["RUSP_NEW_CREDENTIALS"] = File.join(ROOT, "test/fixtures/new_app_credentials")
+base_env["RUBYOPT"] = "#{ENV["RUBYOPT"]} -r#{File.join(ROOT, "test/support/stable_tmp.rb")}".strip
+
+def sh!(env, *cmd, log:)
+  system(env, *cmd, chdir: ROOT, out: [log, "a"], err: [log, "a"])
+end
+
+t_start = Time.now
+# bin/rusp, then the example binaries the listed suites take
+prep_log = File.join(logs, "_prep.log")
+sh!(base_env, "cli/build.sh", log: prep_log) || abort("script/test: cli/build.sh failed (#{prep_log})")
+needed = runs.flat_map { |r| r[:needs] }.uniq
+prep_fail = {}
+needed.each do |ex|
+  a = RuspTiers::EXAMPLES.fetch(ex)
+  ok = if a.size == 1
+         system(base_env.merge("RUSP_TEST_SUITE" => "prep:#{ex}"), File.join(ROOT, "bin/rusp"), "build",
+                chdir: File.join(ROOT, a[0]), out: [prep_log, "a"], err: [prep_log, "a"])
+       else
+         sh!(base_env.merge("RUSP_TEST_SUITE" => "prep:#{ex}"), File.join(ROOT, "bin/rusp"), "build", *a, log: prep_log)
+       end
+  prep_fail[ex] = true unless ok
+end
+
+# the longest first, by the last run's times
+times_file = File.join(ROOT, "tmp/test-logs/times.json")
+times = File.exist?(times_file) ? (JSON.parse(File.read(times_file)) rescue {}) : {}
+queue = runs.sort_by { |r| -(times[r[:label]] || 600).to_f }
+results = {}
+mutex = Mutex.new
+pids = {}
+trap("INT") { pids.each_key { |p| Process.kill("TERM", -p) rescue nil }; exit 130 }
+
+workers = Array.new([jobs, queue.size].min) do |w|
+  Thread.new do
+    loop do
+      r = mutex.synchronize { queue.shift }
+      break unless r
+
+      log = File.join(logs, r[:label].tr(" ()", "_") + ".log")
+      work = File.join(Dir.tmpdir, "rusp-t-" + Digest::SHA256.hexdigest("#{ROOT} #{r[:label]}")[0, 8])
+      env = base_env.merge("RUSP_TEST_SUITE" => r[:label], "RUSP_TEST_PORT" => (port0 + w * 50).to_s, "RUSP_TEST_WORK" => work)
+      env.merge!(r[:env] || {})
+      env["RUSP_TEST_ENGINE"] = r[:engine] if r[:engine]
+      t0 = Time.now
+      status = nil
+      missing = r[:needs].select { |n| prep_fail[n] }
+      if missing.empty?
+        pid = Process.spawn(env, *r[:cmd], chdir: ROOT, out: log, err: log, pgroup: true)
+        mutex.synchronize { pids[pid] = true }
+        begin
+          Timeout.timeout(timeout_min * 60) { Process.wait(pid) }
+          status = $?.exitstatus
+        rescue Timeout::Error
+          Process.kill("TERM", -pid) rescue nil
+          sleep 5
+          Process.kill("KILL", -pid) rescue nil
+          Process.wait(pid) rescue nil
+          status = :timeout
+        end
+        mutex.synchronize { pids.delete(pid) }
+      else
+        File.write(log, "not run: the build of #{missing.join(", ")} failed (_prep.log)\n")
+        status = :prep
+        # (quick compiles nothing: an example not in the cache yet is not built, not broken)
+        status = :not_built if base_env["RUSP_TEST_CACHED_ONLY"] == "1"
+      end
+      mutex.synchronize { results[r[:label]] = [r, status, Time.now - t0, log, t0] }
+      $stderr.puts format("%-34s %-8s %6.1fs", r[:label], status == 0 ? "ok" : status, Time.now - t0)
+    end
+  end
+end
+workers.each(&:join)
+
+# the build log: hits, misses and compile seconds per suite
+builds = Hash.new { |h, k| h[k] = [0, 0, 0.0] }
+bl = File.join(cache, "builds.jsonl")
+if File.exist?(bl)
+  File.foreach(bl) do |line|
+    b = JSON.parse(line) rescue next
+    next if b["t"].to_i < t_start.to_i || b["skipped"]
+
+    e = builds[b["suite"]]
+    b["hit"] ? e[0] += 1 : e[1] += 1
+    e[2] += b["s"].to_f
+  end
+end
+
+rows = results.values.sort_by { |r, *| [%i[static flux smoke dev full].index(r[:tier]), r[:label]] }.map do |r, status, secs, log, _|
+  text = File.read(log, encoding: "BINARY") rescue ""
+  m = text.scan(/(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/).last
+  cached_only = text.include?("spinel-cache: not cached")
+  res = if status == 0 then "ok"
+        elsif cached_only || status == :not_built then "not built"
+        elsif status == :timeout then "TIMEOUT"
+        elsif status == :prep then "NO BUILD"
+        else "FAIL"
+        end
+  b = builds[r[:label]]
+  [r[:label], r[:tier].to_s + (r[:engine] ? "/#{r[:engine]}" : ""), res, m ? m[0] : "-", m ? m[1] : "-",
+   m ? (m[2].to_i + m[3].to_i).to_s : "-", m ? m[4] : "-", "#{b[0]}/#{b[1]}", b[2].round(1).to_s, secs.round(1).to_s]
+end
+prep = builds.select { |k, _| k.start_with?("prep:") }
+header = %w[suite tier result runs assertions fail+err skips builds(hit/miss) build_s wall_s]
+table = [header, header.map { |h| "-" * h.size }] + rows
+widths = header.each_index.map { |i| table.map { |t| t[i].to_s.size }.max }
+lines = table.map { |t| "| " + t.each_with_index.map { |c, i| c.to_s.ljust(widths[i]) }.join(" | ") + " |" }
+wall = Time.now - t_start
+tot = builds.values.transpose.map(&:sum) rescue [0, 0, 0]
+summary = lines.join("\n") +
+          format("\n\n%s: %d suites in %.1f min (-j %d). Builds: %d from the cache, %d compiled (%.0f s)%s.\n",
+                 mode, rows.size, wall / 60, jobs, tot[0].to_i, tot[1].to_i, tot[2].to_f,
+                 prep.empty? ? "" : ", of which examples prepared first: #{prep.keys.map { |k| k.delete_prefix("prep:") }.join(", ")}")
+bad = rows.reject { |r| %w[ok].include?(r[2]) }
+nb = rows.count { |r| r[2] == "not built" }
+summary << "#{nb} smoke suite(s) not built yet: `script/test smoke` compiles them.\n" if nb.positive?
+summary << "Logs: #{logs.delete_prefix(ROOT + "/")}/\n"
+puts summary
+File.write(File.join(logs, "summary.md"), summary)
+results.each { |label, (_, status, secs)| times[label] = secs.round(1) if status == 0 }
+File.write(times_file, JSON.pretty_generate(times))
+exit(bad.any? { |r| r[2] != "not built" } ? 1 : 0)

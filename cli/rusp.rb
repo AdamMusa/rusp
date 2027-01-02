@@ -8089,7 +8089,7 @@ module RuspCLI
                   "--skip-fixture, --skip-template-engine (no views), --parent=Class (model: no migration),\n" \
                   "-f/--force (overwrite). Existing files are never overwritten otherwise (-s).",
     "destroy" => "rusp destroy KIND NAME   (alias: d)\n\nRemoves what `rusp generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin,\nresource policy notification listener middleware component live serializer validator,\nintegration_test system_test, helper mailbox scaffold_controller script stimulus application_record.\nRoll the migration back first if it was applied (rusp db:rollback).",
-    "build" => "rusp build [--report] [--verbose]\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).\nEach phase of the compile is a line with its time; what Spinel and the C\ncompiler print goes to log/build.log (--verbose: to the terminal too).\nWarnings about the app's own files are listed after the build; a\nconstruct Spinel refuses is shown at its line, with the fix.\nA JavaScript frontend (frontend/package.json with a Vite config or a build\nscript) is built once with the machine's Node or Bun and embedded: the\nserver needs no Node and no node_modules (docs/views-and-frontend.md).\nconfig/environments/*.rb are compiled in; RUSP_ENV picks one at boot\n(production when unset).\n--report: then the code size Rusp, the app and each gem add (docs/tooling.md#gems).",
+    "build" => "rusp build [--report] [--verbose]\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).\nEach phase of the compile is a line with its time; what Spinel and the C\ncompiler print goes to log/build.log (--verbose: to the terminal too).\nWarnings about the app's own files are listed after the build; a\nconstruct Spinel refuses is shown at its line, with the fix.\nA JavaScript frontend (frontend/package.json with a Vite config or a build\nscript) is built once with the machine's Node or Bun and embedded: the\nserver needs no Node and no node_modules (docs/views-and-frontend.md).\nconfig/environments/*.rb are compiled in; RUSP_ENV picks one at boot\n(production when unset).\n--report: then the code size Rusp, the app and each gem add (docs/tooling.md#gems).\n--interpreted [--dev]: the release (or development) program as Ruby for\nFluxpinel instead, nothing compiled; tmp/rusp/interpreter.env says how to run\nit (Rusp's own test suites).",
     "server" => "rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P PIDFILE]]   (alias: s)\n\n-e sets RUSP_ENV. -d runs it in the background: output appended to log/<env>.log,\nthe pid in tmp/pids/server.pid (or -P FILE); kill <pid> stops it.\nRuns the app on Spinel's interpreter, Fluxpinel (nothing compiled; a saved change\nreloads it), with RUSP_ENV=development: request logs, exception pages, .env.\n-p/--port and -b/--binding set PORT and HOST. When the default port 3000 is\nin use, the next free one is used and printed; a port you chose that is in\nuse stops with how to pick another. RUSP_WORKERS etc. come from the environment.\nWith a Vite frontend, also starts Vite's dev server (RUSP_VITE_PORT, default\n5173; RUSP_VITE=0 to skip) in its own process group: HMR in the browser.\nCtrl-C stops the app and the dev server.",
     "config" => "rusp config [ENV]\n\nPrints the settings of config/environments/<ENV>.rb (default development)\nas the app sees them, each with its environment variable and where the value\ncame from (the environment wins over the file). On a server: bin/<app> config.",
     "test" => "rusp test [FILE[:LINE]|DIR...] [-n NAME|/REGEX/] [--seed N] [-v]   (alias: t)\n\nRuns the app with test/**/*_test.rb on Fluxpinel, nothing compiled\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.\nOne folder each: test:system, test:models, test:controllers, test:integration, test:jobs,\ntest:mailers, test:channels, test:helpers, test:mailboxes (test:all, test:db: every test).",
@@ -8771,6 +8771,22 @@ module RuspCLI
     [interp, File.join(Dir.pwd, script)]
   end
 
+  # rusp build --interpreted [--dev]: the release program (production
+  # defaults, the features the app uses switched on in Ruby instead of by
+  # -D), or with --dev the development build's, as Ruby for Fluxpinel,
+  # nothing compiled, and tmp/rusp/interpreter.env: the interpreter, the
+  # program, then the settings it runs with, one per line. Rusp's own test
+  # suites run an app's behaviour on it (docs/tooling.md#tiers-and-the-build-cache).
+  #: (bool) -> void
+  def self.build_interpreted(dev)
+    interp = dev_runner
+    interpreter_env(interp)
+    script = build("app", dev, false)
+    env = %w[DYLD_LIBRARY_PATH LD_LIBRARY_PATH RUSP_INTERPRETER FLUXPINEL_CACHE SPINEL_GC_FULL_INTERVAL SPINEL_GC_THRESHOLD_KB].map { |k| "#{k}=#{ENV[k]}" }
+    File.write(File.join(gen_dir, "interpreter.env"), "#{interp}\n#{File.join(Dir.pwd, script)}\n#{env.join("\n")}\n")
+    status("fluxpinel", "#{script}: the #{dev ? "development" : "release"} program, to run on #{interp} (#{gen_dir}/interpreter.env)")
+  end
+
   # What the db: tasks' sources are written from, as a digest: the app's
   # files (app/, config/, db/ but its databases, lib/, public/,
   # vendor/javascript, the Gemfile, rusp.lock, .env) and Rusp's own (cli/,
@@ -8976,6 +8992,8 @@ module RuspCLI
         build("app", true) # a compiled development build
       elsif argv[1].to_s == "--sources"
         build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
+      elsif argv[1].to_s == "--interpreted"
+        build_interpreted(argv.include?("--dev")) # the release (or development) program on Fluxpinel, nothing compiled
       elsif argv[1].to_s == "--views"
         compile_views # rusp server after a template edit: tmp/rusp/views.rb alone (cli/devloop.rb)
         compile_live(dashboard_compiled?("app", true)) if File.exist?("#{gen_dir}/live.rb") # and the live views' (tmp/rusp/live.rb)

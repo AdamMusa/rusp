@@ -197,6 +197,20 @@ module RuspCLI
   # rusp new: config/master.key and config/credentials.yml.enc with a secret_key_base.
   #: () -> void
   def self.credentials_new_app
+    # RUSP_NEW_CREDENTIALS: a directory whose master.key and
+    # credentials.yml.enc every new app gets instead of fresh ones, so two
+    # apps generated alike are the same files (Rusp's test suites: their
+    # builds are then served from the test build cache)
+    fixed = ENV["RUSP_NEW_CREDENTIALS"].to_s
+    if !fixed.empty? && File.file?(File.join(fixed, "master.key")) && File.file?(File.join(fixed, "credentials.yml.enc"))
+      Dir.mkdir("config") unless Dir.exist?("config")
+      File.binwrite(Rusp::Credentials::MASTER_KEY, File.binread(File.join(fixed, "master.key")))
+      File.chmod(0o600, Rusp::Credentials::MASTER_KEY)
+      File.binwrite(Rusp::Credentials::MAIN, File.binread(File.join(fixed, "credentials.yml.enc")))
+      status("create", "config/master.key (keep it secret; it is in .gitignore)")
+      status("create", "config/credentials.yml.enc")
+      return
+    end
     key = credentials_key_value(Rusp::Credentials::MASTER_KEY)
     if key.empty?
       key = Rusp::Credentials.generate_key

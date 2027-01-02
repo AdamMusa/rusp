@@ -17,6 +17,7 @@ require "tmpdir"
 require "timeout"
 require "uri"
 require "open3"
+require_relative "support/engine"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/ui")
@@ -30,12 +31,14 @@ def stale?(bin)
   srcs.any? { |f| File.file?(f) && File.mtime(f) > t }
 end
 
-if BIN == File.join(APP_DIR, "bin/ui") && stale?(BIN)
+if RuspTestEngine.compile? && BIN == File.join(APP_DIR, "bin/ui") && stale?(BIN)
   rusp = File.join(ROOT, "bin/rusp")
   system(File.join(ROOT, "cli/build.sh")) || abort("cannot build bin/rusp") unless File.exist?(rusp)
   system(rusp, "build", chdir: APP_DIR) || abort("rusp build failed in examples/ui")
 end
 
+# the binary, or the release program on Fluxpinel (RUSP_TEST_ENGINE=flux)
+CMD = RuspTestEngine.command(APP_DIR, BIN)
 PORT = (ENV["RUSP_TEST_PORT"] || (8330 + rand(60))).to_i
 DIR = Dir.mktmpdir("rusp-ui")
 LOG = File.join(DIR, "server.log")
@@ -47,8 +50,8 @@ MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "DATABASE_P
                          "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "z" * 64, "RUSP_MAIL_DELIVERY" => "file",
                          "RUSP_MAIL_PREVIEWS" => "1", "RUSP_HOST" => "ui.example.com", "RUSP_ELASTIC" => "0",
                          "RUSP_SHARED_CONNECTIONS" => "0" },
-                       [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(10) do
+                       *CMD, out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(10)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED

@@ -2,6 +2,12 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### Testing Rusp itself: tiers and a build cache
+
+- **`script/test quick|full|smoke|NAME...`** runs the suites by tier, several at once, with a summary table (result, runs, assertions, builds from the cache and compiled, time). `quick` is for before a push: the static suites, the Fluxpinel suites and the compiled smoke apps that are already built; `full` is everything `test/run_all.sh` runs. `test/tiers.rb` lists which tier runs which suite ([tooling.md](docs/tooling.md#tiers-and-the-build-cache)).
+- **Every test build comes from a cache when its inputs were built before** (`tmp/test-builds/`): the key is Spinel, its arguments and the contents of every file the program loads, so a suite run again, or another suite building the same app, compiles nothing. Suites' temporary directories keep their names between runs and `rusp new` can take fixed credentials (`RUSP_NEW_CREDENTIALS`), so the apps the suites generate hit the cache too. Test builds use `-O0`, except in the suites that measure the binary.
+- **The framework's unit tests also run on Fluxpinel** (`RUSP_TEST_ENGINE=flux`), with nothing compiled; `full` still runs them compiled.
+
 ### The tools are gems
 
 - Rusp's battery-included tools are first-party gems in `gems/`, versioned

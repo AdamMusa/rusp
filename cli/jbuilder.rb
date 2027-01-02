@@ -64,7 +64,7 @@ module RuspCLI
     if !app_glob("app/models/**/*.rb").empty? || !migration_files.empty?
       # with the ORM: a relation is a collection; extract! writes datetimes as JSON does
       code << "class Rusp::Jbuilder\n  def collection?(v)\n    v.is_a?(Array) || v.is_a?(Rusp::Relation)\n  end\n\n" \
-              "  def attr_value(obj, name, value)\n    obj.is_a?(Rusp::Record) ? obj.rusp_json_attribute(name, value) : value\n  end\nend\n\n"
+              "  def attr_value(obj, name, value)\n    obj.is_a?(Rusp::Record) ? obj.rusp_json_attribute_value(name, value) : value\n  end\nend\n\n"
     end
     code << "class Rusp::Controller\n"
     views.each do |v|
