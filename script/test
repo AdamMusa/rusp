@@ -212,7 +212,7 @@ workers = Array.new([jobs, queue.size].min) do |w|
         mutex.synchronize { pids[pid] = true }
         begin
           Timeout.timeout(timeout_min * 60) { Process.wait(pid) }
-          status = $?.exitstatus
+          status = $?.exitstatus || :"signal #{$?.termsig}" # (killed: which signal)
         rescue Timeout::Error
           Process.kill("TERM", -pid) rescue nil
           sleep 5
@@ -259,6 +259,7 @@ rows = results.values.sort_by { |r, *| [%i[static flux smoke dev full].index(r[:
         elsif status == 0 then "ok"
         elsif cached_only || status == :not_built then "not built"
         elsif status == :timeout then "TIMEOUT"
+        elsif status.to_s.start_with?("signal") then "KILLED (#{status})"
         elsif status == :prep then "NO BUILD"
         else "FAIL"
         end
