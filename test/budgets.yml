@@ -18,6 +18,15 @@
 #   db:migrate 2,624 -> 2,437, nothing pending 2,659 -> 2,452, routes
 #   5,181 -> 4,821, routes again 987.
 # Instructions, bytes and size: 3%; footprint: 5%.
+# Build time (compile-speed, spinel-compile-speed; no metric here yet, the
+#   numbers for the record): a fresh full `rusp new` app, release build.
+#   C compile: every database app fell back to one unit on one core (two
+#   top-level asm blocks kept Spinel's split from running); now one part per
+#   core. Same load, same C (2 parts, kept split, replayed): one unit wall
+#   108.3 s / CPU 82.9 s; 2 parts -j2 wall 90.1 s / CPU 79.9 s. 8 parts:
+#   quiet-machine run pending. `spinel --dump-load-graph` runs per build:
+#   6 -> 1. Spinel's analysis is unchanged at the pinned Spinel (the
+#   matz/spinel#21934 fix halves it: 1,424 G -> 774 G instructions, -c).
 cpu_check_fix_ms:
   budget: 904.2
   tolerance: 10
