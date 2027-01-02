@@ -14,35 +14,37 @@ https://github.com/AdamMusa/rusp/issues.
    and by no other command, each piece checked against the checksums the
    gem carries.
 
-2. Create a new application, where `myapp` is its name. `rusp new` only
-   writes the app: it downloads and builds nothing.
+2. Install the toolchain, once, from any directory:
+
+   ```sh
+   rusp check --fix
+   ```
+
+   It downloads [Spinel](https://github.com/matz/spinel) (from Rusp's
+   fork, github.com/AdamMusa/spinel), the compiler Rusp apps are built
+   with, at the revision this Rusp is verified with, together with its
+   interpreter for instant reloads (22-26 MB), into `~/.cache/rusp/spinel`;
+   SQLite (2 MB), the default database; and the editor's language server.
+   It compiles Rusp's C for the interpreter too (a minute or more, once per
+   version).
+
+3. Create a new application, where `myapp` is its name, and start the
+   server. `rusp new` only writes the app: it downloads and builds nothing,
+   and neither does `rusp server` once the toolchain is installed.
 
    ```sh
    rusp new myapp
-   ```
-
-3. Change into the application's directory and install the toolchain, once:
-   `rusp check --fix` downloads [Spinel](https://github.com/matz/spinel)
-   (from Rusp's fork, github.com/AdamMusa/spinel), the compiler Rusp apps
-   are built with, at the revision this Rusp is verified with, together
-   with its interpreter for instant reloads (22-26 MB), into
-   `~/.cache/rusp/spinel`; the app's database pieces (SQLite, 2 MB, by
-   default, or the `rusp_pg` / `rusp_mysql` gem with `--database
-   postgresql` / `--database mysql`); and the editor's language server.
-   It compiles Rusp's C for the interpreter too (a minute or more, once
-   per version). Then start the server:
-
-   ```sh
    cd myapp
-   rusp check --fix
    rusp server
    ```
 
-   Every other command -- `rusp server`, `rusp db:create`, `rusp build`
-   and the rest -- downloads and builds nothing: when a piece is missing it
-   stops with one line saying what, and to run `rusp check --fix`.
-   (`rusp check --fix --all` installs every piece and adapter gem, for CI
-   images and offline use.)
+   An app on PostgreSQL or MySQL (`rusp new myapp --database postgresql`)
+   also needs its adapter gem, `rusp_pg` or `rusp_mysql`: run `rusp check
+   --fix` in the app once. Every command but `rusp check --fix` --
+   `rusp server`, `rusp db:create`, `rusp build` and the rest -- downloads
+   and builds nothing: when a piece is missing it stops with one line
+   saying what, and to run `rusp check --fix`. (`rusp check --fix --all`
+   installs every piece and adapter gem, for CI images and offline use.)
 
 4. Open http://localhost:3000 and you'll see the welcome page.
 
