@@ -247,8 +247,8 @@ class InstallerTest < Minitest::Test
     refute File.exist?(File.join(Inst.cache(h), "fluxpinel")), "rusp new compiles nothing"
     # no auth routes listed (`rusp routes` shows them); no bin/setup
     refute_match(/sign_up|sign_in|sign_out/, out, "rusp new lists no auth routes")
-    assert_match "get \"/sign_up\"", File.read(File.join(h, "demo/config/routes.rb")), "the routes are written"
-    assert_match "create  app/controllers/sessions_controller.rb", out, "the file-creation lines stay"
+    assert_match "mount Rusp::Auth => \"/\"", File.read(File.join(h, "demo/config/routes.rb")), "the routes are written (the authentication engine's mount)"
+    assert_match "create  app/models/user.rb", out, "the file-creation lines stay"
     refute File.exist?(File.join(h, "demo/bin/setup")), "no bin/setup"
     refute_match "bin/setup", out
     assert_match(/Next steps ─+╮\n +│  cd demo +│\n +│  rusp check --fix +│\n +│  rusp server +│\n +╰─+╯\n/, out, "the next steps: cd, rusp check --fix, rusp server")

@@ -6204,9 +6204,7 @@ module RuspCLI
     ERB
     write("app/assets/stylesheets/application.css", APP_CSS)
     new_app_tools(name, $rusp_new_skip_tools) # authentication, config/initializers/admin.rb, app/admin (cli/modules.rb)
-    steps = new_app_steps(name)
-    steps.insert(2, "rusp admin:create you@example.com   # the first admin, for /admin") unless $rusp_new_skip_tools.include?("admin") || $rusp_new_skip_tools.include?("auth")
-    new_summary(name, "", steps)
+    new_summary(name, "", new_app_steps(name))
   end
 
   # What to run after `rusp new NAME`: into the app, `rusp check --fix`
