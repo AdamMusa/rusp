@@ -440,6 +440,10 @@ module RuspCLI
     out.sort
   end
 
+  # Does the build compile the app's own settings store (config.x:
+  # custom_settings_code)? Then a provided configuration's x is that store.
+  $rusp_cli_custom_settings = false
+
   # The accessors, reopening the provided class ("" for none).
   #: (Array[String]) -> String
   def self.lower_options_code(names)
@@ -448,7 +452,10 @@ module RuspCLI
     names.each do |n|
       next if OPTIONS_KEYWORDS.include?(n)
       # (config.x: the app's own namespace, made on first use)
-      out << (n == "x" ? "  def x = (self[\"x\"] ||= ActiveSupport::OrderedOptions.new)\n" : "  def #{n} = self[#{n.dump}]\n")
+      # (Rails.application.config.x with Rusp's store compiled in: that one
+      # store, which the app's config files write: lib/rusp/support/custom_settings.rb)
+      x = $rusp_cli_custom_settings ? "Rusp::Application.config.x" : "(self[\"x\"] ||= ActiveSupport::OrderedOptions.new)"
+      out << (n == "x" ? "  def x = #{x}\n" : "  def #{n} = self[#{n.dump}]\n")
       out << "  def #{n}=(v)\n    self[#{n.dump}] = v\n  end\n"
       out << "  def #{n}!\n    v = self[#{n.dump}]\n    raise KeyError, #{(":" + n + " is blank").dump} if v.nil?\n    v\n  end\n"
     end
