@@ -282,8 +282,9 @@ module RuspPreload
     idle = ENV["RUSP_PRELOAD_IDLE"].to_s.empty? ? 1800 : ENV["RUSP_PRELOAD_IDLE"].to_i
     until @stopping && @running.empty?
       fork_spare if @spare.nil? && !@stopping
-      refresh_answers if @dirty && @running.empty? && @refresh.nil? && !@stopping && RuspPreloadServer.settled?
+      # (the waiting `rusp server` app first; the kept answers once it waits)
       RuspPreloadServer.prepare(@last_env) if @running.empty? && @refresh.nil? && !@stopping
+      refresh_answers if @dirty && @running.empty? && @refresh.nil? && !@stopping && RuspPreloadServer.settled?
       ready = IO.select([@srv, @wake_r, RuspPreloadServer.waiting_io].compact, nil, nil, 1.0)
       if ready
         @wake_r.read_nonblock(64, exception: false) if ready[0].include?(@wake_r)

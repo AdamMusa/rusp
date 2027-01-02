@@ -666,6 +666,7 @@ module RuspCLI
   # rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]
   #: (Array[String]) -> void
   def self.routes_command(args)
+    ENV["RUSP_ENV"] ||= "development" # (as `rusp server`: the same program, whose sources it writes or reuses)
     grep = ""
     ctrl = ""
     expanded = false

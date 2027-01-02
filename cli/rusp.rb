@@ -8790,10 +8790,19 @@ module RuspCLI
     if mode == "db" && File.exist?("#{gen_dir}/db_main.rb") && File.exist?(stamp_file) && File.read(stamp_file) == stamp
       return [interp, File.join(Dir.pwd, "#{gen_dir}/db_main.rb")]
     end
+    # The app's program is the one `rusp server` writes (build --sources):
+    # run as it is when `rusp server` or an earlier command wrote it from
+    # the app as it is (dev_sources_fresh?), else written with its stamp
+    return [interp, File.join(Dir.pwd, "#{gen_dir}/main.rb")] if mode == "app" && dev_sources_fresh?
+    app_stamp = mode == "app" ? dev_sources_stamp : ""
     File.delete(stamp_file) if mode == "db" && File.exist?(stamp_file)
     what = mode == "db" ? "models, migrations" : "views, routes, models"
     script = with_spinner("Writing the app's Ruby for Fluxpinel (#{what})") { build(mode, mode == "app" || mode == "db", false) }
     File.write(stamp_file, stamp) if mode == "db"
+    if mode == "app"
+      dev_state_write("sources.log", "")
+      File.write(DEV_SOURCES_STAMP, app_stamp)
+    end
     [interp, File.join(Dir.pwd, script)]
   end
 
@@ -8820,7 +8829,8 @@ module RuspCLI
   # settings (but those that change on every command). Any change gives
   # another digest; no setting's value is written anywhere.
   DB_STAMP_VOLATILE = %w[RUSP_STARTED_AT RUSP_CLI_REPORT RUSP_NESTED RUSP_TOOLCHAIN_FIX RUSP_TRACE RUSP_ADMIN_CREATE_PASSWORD RUSP_CONSOLE_ENV RUSP_CONSOLE_ARGV
-                         RUSP_PRELOAD RUSP_PRELOADED RUSP_PRELOAD_EXE RUSP_PRELOAD_FALLBACK RUSP_MIGRATE_DRY RUSP_MIGRATE_NEXT RUSP_LAUNCHER].freeze
+                         RUSP_PRELOAD RUSP_PRELOADED RUSP_PRELOAD_EXE RUSP_PRELOAD_FALLBACK RUSP_MIGRATE_DRY RUSP_MIGRATE_NEXT RUSP_LAUNCHER
+                         RUSP_PRELOAD_DEBUG RUSP_PRELOAD_SERVER RUSP_LIVE_RELOAD RUSP_CABLE_PING_MS RUSP_DEV_CHECK_LOG].freeze
 
   #: () -> String
   def self.db_sources_stamp
