@@ -816,8 +816,16 @@ class LspTest < Minitest::Test
     assert_operator cold, :<, 1000.0, "first diagnostics #{cold.round}ms after the server started"
   end
 
+  # Mistakes an example makes on purpose, as "<app>: <file>:<line>: ... [rule]"
+  # patterns: rails_parity runs `Post.new(nope: 1)` and `Post.where(nope: 1)`
+  # to compare the error for an unknown attribute and column with Rails'.
+  EXPECTED_EXAMPLE_ERRORS = [
+    %r{\Arails_parity: app/models/parity_script\.rb:20[34]:\d+: error: Post has no column nope .*\[rusp/unknown-column\]\z}
+  ].freeze
+
   # Every example app, and a new app with what the generators write: no
-  # errors (apps that build have no mistakes to find).
+  # errors (apps that build have no mistakes to find), apart from the ones
+  # an example makes on purpose (EXPECTED_EXAMPLE_ERRORS).
   def test_l_no_false_positives_on_the_examples
     gen = File.join(WORK, "gen")
     FileUtils.mkdir_p(gen)
@@ -831,8 +839,10 @@ class LspTest < Minitest::Test
     dirs.each do |dir|
       next unless File.exist?(File.join(dir, "config/routes.rb")) || File.exist?(File.join(dir, "app.rb"))
       out, = Open3.capture2e(*LSP, "--check", dir)
+      app = File.basename(dir)
       errors = out.lines.select { |l| l.include?(": error: ") }
-      assert_empty errors, "#{File.basename(dir)}:\n#{out}"
+      errors.reject! { |l| EXPECTED_EXAMPLE_ERRORS.any? { |re| re.match?("#{app}: #{l.chomp}") } }
+      assert_empty errors, "#{app}:\n#{out}"
     end
   end
 
