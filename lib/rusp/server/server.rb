@@ -2609,6 +2609,16 @@ module Rusp
       WsNative.rusp_ws_send(ws, fd, cid, payload, n)
     end
 
+    # A live view's reply as [n, payload] (Rusp::LiveChannel#rusp_out).
+    #: (Rusp::CableConnection, Integer, String) -> void
+    def cable_send_live(conn, n, payload)
+      return if conn.rusp_closed?
+      ws = @ws
+      fd = conn.fd
+      len = payload.bytesize
+      WsNative.rusp_ws_send_live(ws, fd, n, payload, len)
+    end
+
     # Corking: output for a connection accumulates during one pass of the
     # event loop and leaves in one write at its end. (WebSockets cork on
     # the C side.)

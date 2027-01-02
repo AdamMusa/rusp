@@ -851,6 +851,27 @@ module Rusp
         return 1;
       }
 
+      /* A live view's reply in the short form its client asked for at its
+         join, [n,payload] (Rusp::LiveChannel#rusp_out): no cable envelope. */
+      intptr_t rusp_ws_send_live(intptr_t h, intptr_t fd, intptr_t n, const char *s, intptr_t len) {
+        wsk_l *l = WSK_L(h);
+        wsk *k = wsk_get(l, fd);
+        if (!k || len < 0 || n < 0 || (k->flags & WSK_DEAD)) return 0;
+        char num[24];
+        int nl = 0;
+        do { num[nl++] = (char)('0' + n % 10); n /= 10; } while (n > 0 && nl < 20);
+        uint64_t tot = (uint64_t)nl + (uint64_t)len + 3;
+        unsigned char *o = wsk_room(l, k, wsk_hdr_len(tot) + tot);
+        if (!o) return 0;
+        o += wsk_hdr(o, 1, tot);
+        *o++ = '[';
+        while (nl > 0) *o++ = (unsigned char)num[--nl];
+        *o++ = ',';
+        if (len) memcpy(o, s, (size_t)len);
+        o[len] = ']';
+        return 1;
+      }
+
       /* A frame of opcode op around len bytes. */
       intptr_t rusp_ws_send_frame(intptr_t h, intptr_t fd, intptr_t op, const char *s, intptr_t len) {
         wsk_l *l = WSK_L(h);
@@ -2100,6 +2121,7 @@ module Rusp
     ffi_func :rusp_ws_take_bin, [:long], :binstr
     ffi_func :rusp_ws_end, [:long], :long
     ffi_func :rusp_ws_send, [:long, :long, :long, :str, :long], :long
+    ffi_func :rusp_ws_send_live, [:long, :long, :long, :str, :long], :long
     ffi_func :rusp_ws_send_frame, [:long, :long, :long, :str, :long], :long
     ffi_func :rusp_ws_send_raw, [:long, :long, :str, :long], :long
     ffi_func :rusp_ws_frame, [:long, :str, :long], :long

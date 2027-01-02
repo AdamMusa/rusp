@@ -1099,10 +1099,11 @@ sends its live messages in a short form, `[n, data]`, which the server
 routes to that subscription: the join `[1,{"action":"j","t":token,"u":url}]`,
 then events such as `[1,{"action":"e","e":"inc"}]` (28 bytes for a click).
 The cable's own `message` command works too, and so does a client of the
-first protocol (the token in the identifier). A reply is the diff inside
-the cable envelope: a counter's update, `{"0":"11"}`, is 67 bytes. A diff
-that `handle_info` caused answers no message and comes as a one-element
-array, `[{"0":"11"}]`.
+first protocol (the token in the identifier). A join with `"s":1` (rusp.js
+sends it) gets its replies in the short form too, `[n, diff]`: a counter's
+update is `[1,{"0":"11"}]`, 14 bytes (67 inside the cable envelope, which
+a join without `s` still gets). A diff that `handle_info` caused answers
+no message and comes as a one-element array, `[1,[{"0":"11"}]]`.
 
 `bench/live_run.rb` compares Rusp with Phoenix LiveView on the same views
 (a counter; 1,000 table rows of which each event changes one, as a loop

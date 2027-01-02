@@ -176,7 +176,10 @@ class WSClient
       f = read_frame(deadline - Time.now)
       return nil if f.nil?
       next unless f[0] == 1
+      @last_raw = f[1]
       m = JSON.parse(f[1])
+      # (a live view's reply in the short form its join asked for: [n, data])
+      return { "identifier" => JSON.generate(channel: "Live", n: m[0]), "message" => m[1] } if m.is_a?(Array)
       next if m["type"] == "ping" || m["type"] == "welcome"
       return m
     end
@@ -202,16 +205,17 @@ class WSClient
     json(command: "message", identifier: id, data: JSON.generate(data))
   end
 
-  attr_reader :last_frame_size
+  attr_reader :last_frame_size, :last_raw
 
   # Joins a live view as rusp.js does: a short identifier, then the token
   # in a message. Answers [identifier, the first render].
-  def live_join(token, url = "http://ui.example.com/live", flash: nil)
+  def live_join(token, url = "http://ui.example.com/live", flash: nil, short: false)
     @live_n = (@live_n || 0) + 1
     id = JSON.generate(channel: "Live", n: @live_n)
     json(command: "subscribe", identifier: id)
     j = { action: "j", t: token, u: url }
     j[:f] = flash if flash
+    j[:s] = 1 if short
     json([@live_n, j])
     m = message
     m = message if m && m["type"] == "confirm_subscription"
@@ -1146,6 +1150,25 @@ class LiveParityTest < Minitest::Test
     ws = WSClient.new
     _, first = ws.live_join(token, URL, flash: "forged--00")
     assert_equal "", by_id(LiveDoc.new.apply(first).html, "flash"), "a flash that does not verify is dropped"
+    ws.close
+  end
+
+  # A join with "s" (rusp.js's) gets its replies as [n, data], without the
+  # cable's envelope; one without keeps the envelope.
+  def test_short_replies
+    html = get("/live/parity").body
+    token = html[/rusp-live="ParityLive" rusp-token="([^"]+)"/, 1]
+    ws = WSClient.new
+    id, first = ws.live_join(token, URL, short: true)
+    assert ws.last_raw.start_with?("[1,{"), ws.last_raw[0, 80]
+    doc = LiveDoc.new.apply(first)
+    m = ws.live(id, action: "e", e: "touch_a")
+    assert_equal %([1,{"0":"1"}]), ws.last_raw.sub(/"\d+":"1"/, '"0":"1"'), "a counter's patch is its diff and the view's number"
+    assert_includes doc.apply(m).html, '<output id="a">1</output>'
+    ws.close
+    ws = WSClient.new
+    ws.live_join(token, URL)
+    assert ws.last_raw.start_with?('{"identifier":'), "no s: the envelope"
     ws.close
   end
 

@@ -8,14 +8,13 @@
 #   rows-stream  the same as a stream: the event inserts the changed row again
 #   form     a form validated on each change (an error appears, then goes)
 #
-# Rusp alone: dashboard, a counter beside the 1,000 rows; each event adds
-# one to the counter (change tracking leaves the rows' loop unevaluated);
-# noop, an event of the counter that changes nothing (the round trip
-# without a render: socket, parse, dispatch, reply).
+#   dashboard  a counter beside the 1,000 rows; each event adds one to the
+#            counter (change tracking leaves the rows' loop unevaluated)
+#   noop     an event of the counter that changes nothing (the round trip
+#            without a render: socket, parse, dispatch, reply)
 #
-# Rusp alone (the rival app has no such view): a broadcast, BCAST views
-# subscribed to one topic (bench/live-rusp's /ticker); per view and
-# broadcast, the bytes down and up and the server's instructions.
+# And a broadcast: BCAST views subscribed to one topic (/ticker); per view
+# and broadcast, the bytes down and up and the server's instructions.
 #
 # Per view: bytes on the wire per update (the reply's WebSocket payload, and
 # the event's), the server's instructions and the round trip per event
@@ -171,7 +170,7 @@ class RuspClient
 
   def join
     @ws.send_text(JSON.generate({ command: "subscribe", identifier: @id }))
-    sent = msg({ action: "j", t: @page[:token], u: @page[:url] })
+    sent = msg({ action: "j", t: @page[:token], u: @page[:url], s: 1 }) # (s: replies as [n, data], as rusp.js asks)
     loop do
       f = @ws.read_text
       next if f.include?('"type"')
@@ -202,7 +201,7 @@ class RuspClient
   def self.spec(port, page, event)
     ["port #{port}", "path /cable", "header Sec-WebSocket-Protocol: actioncable-v1-json",
      "join " + JSON.generate({ command: "subscribe", identifier: JSON.generate({ channel: "Live", n: 1 }) }),
-     "join " + JSON.generate([1, { action: "j", t: page[:token], u: page[:url] }]),
+     "join " + JSON.generate([1, { action: "j", t: page[:token], u: page[:url], s: 1 }]),
      "event " + JSON.generate([1, { action: "e", e: event }]), "end"]
   end
 
@@ -216,7 +215,8 @@ class RuspClient
       f = @ws.read_text
       down += f.bytesize
       next if f.start_with?('{"type"')
-      m = JSON.parse(f)["message"]
+      j = JSON.parse(f)
+      m = j.is_a?(Array) ? j[1] : j["message"]
       if m.is_a?(Hash) && m["rusp_info"]
         up += msg({ action: "i", info: m["rusp_info"] })
         next
@@ -281,6 +281,18 @@ class PhoenixClient
   end
 
   def close = @ws.close
+
+  # The ticker view: [bytes down, bytes up] until this view's count is
+  # pushed (a "diff" message).
+  def ticked
+    down = 0
+    loop do
+      f = @ws.read_text
+      down += f.bytesize
+      m = JSON.parse(f)
+      return [down, 0] if m[3] == "diff" && m[4].is_a?(Hash) && m[4]["0"]
+    end
+  end
 
   def self.spec(port, page, event)
     topic = "lv:#{page[:id]}"
@@ -447,13 +459,14 @@ end
 # BCAST ticker views and one more that broadcasts: per view and broadcast,
 # the bytes down and up and the server's instructions.
 def broadcast(s, pid)
-  page = RuspClient.page(s[:port], "/ticker")
+  klass = CLIENTS[s[:name]]
+  page = klass.page(s[:port], "/ticker")
   views = (0...BCAST).map do
-    c = RuspClient.new(s[:port], page)
+    c = klass.new(s[:port], page)
     c.join
     c
   end
-  b = RuspClient.new(s[:port], page)
+  b = klass.new(s[:port], page)
   b.join
   round = lambda do
     b.event("bump") # (its reply; its own count comes as every view's does)
@@ -526,10 +539,9 @@ ROUNDS.times do |r|
   order.each do |s|
     pid = start(s)
     VIEWS.each do |view|
-      next if %w[dashboard noop].include?(view) && s[:name] != "Rusp" # (the rival app has no such view)
       results[[s[:name], view]][:runs] << cell(s, pid, view)
     end
-    results[[s[:name], "broadcast"]][:runs] << broadcast(s, pid) if BCAST > 0 && s[:name] == "Rusp"
+    results[[s[:name], "broadcast"]][:runs] << broadcast(s, pid) if BCAST > 0
     LOADS.each { |n| results[[s[:name], "load#{n}"]][:runs] << load(s, pid, n) } if File.executable?(LIVELOAD)
     stop(pid)
     if CONNS > 0
@@ -569,10 +581,12 @@ unless LOADS.empty? || !File.executable?(LIVELOAD)
     end
   end
 end
-bc = results[["Rusp", "broadcast"]][:runs]
-unless bc.empty?
+if BCAST > 0
   out << "\n| Broadcast to #{BCAST} views | bytes down per view | bytes up per view | instructions per view | ms per broadcast |\n|---|---:|---:|---:|---:|\n"
-  out << "| Rusp | #{med(bc, :down)} | #{med(bc, :up)} | #{med(bc, :ins)} | #{format("%.2f", med(bc, :ms))} |\n"
+  SERVERS.each do |s|
+    bc = results[[s[:name], "broadcast"]][:runs]
+    out << "| #{s[:name]} | #{med(bc, :down)} | #{med(bc, :up)} | #{med(bc, :ins)} | #{format("%.2f", med(bc, :ms))} |\n" unless bc.empty?
+  end
 end
 if CONNS > 0
   out << "\n| Server | memory per view, cold (0 to #{CONNS} counters): footprint | RSS | growth (#{CONNS / 2} to #{CONNS}): footprint | RSS |\n|---|---:|---:|---:|---:|\n"

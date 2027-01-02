@@ -1193,9 +1193,11 @@ module Rusp
     # @rbs @comps: Rusp::LiveComponents?
     # @rbs @topics: Array[String]?
     # @rbs @cp: Hash[String, untyped]?
+    # @rbs @short: Integer
 
     def initialize
       super
+      @short = 0 # n of a client that takes replies as [n, data] (its join's "s")
       @live = nil
       @diff = LiveDiff.new
       @url = ""
@@ -1344,7 +1346,7 @@ module Rusp
     def upload_start(data)
       live = @live
       if live.nil?
-        transmit("{}")
+        rusp_out("{}")
         return
       end
       r = live.rusp_upload_start(data["n"].to_s, data["f"].to_s, data["s"].to_s.to_i, data["t"].to_s)
@@ -1359,7 +1361,7 @@ module Rusp
     def upload_chunk(data)
       live = @live
       if live.nil?
-        transmit("{}")
+        rusp_out("{}")
         return
       end
       live.rusp_ops << ["uerr", "upload refused"] unless live.rusp_upload_chunk(data["r"].to_s, data["d"].to_s)
@@ -1373,6 +1375,7 @@ module Rusp
     end
 
     def join(data)
+      @short = data.key?("s") ? rusp_live_n : 0
       @diff.clear # a new client (or one that reconnected) holds no statics
       @comps = nil
       @cp = data if data.key?("cp") # (connect params)
@@ -1440,7 +1443,7 @@ module Rusp
       cs = @comps
       i = cs.nil? ? -1 : cs.index_of(cid)
       if cs.nil? || i < 0
-        transmit("{}")
+        rusp_out("{}")
         return
       end
       comp = cs.objs[i]
@@ -1466,7 +1469,7 @@ module Rusp
       msg << "{"
       rusp_tail(msg, w, parts, comp.rusp_take_ops)
       msg << "}"
-      transmit(msg)
+      rusp_out(msg)
     end
 
     def patch(data)
@@ -1494,7 +1497,7 @@ module Rusp
       name = LiveView.route_class(url)
       live = name.empty? ? nil : Rusp.live_build(name)
       if live.nil?
-        transmit("{\"redirect\":" + JSON.generate(url) + "}")
+        rusp_out("{\"redirect\":" + JSON.generate(url) + "}")
         return
       end
       cur = @live
@@ -1563,13 +1566,45 @@ module Rusp
 
     # ---- replies --------------------------------------------------------------
 
+    # A reply: as [n, data] to a client that asked for the short form at
+    # its join (rusp.js: the cable's envelope, {"identifier":...,
+    # "message":...}, was most of a patch's bytes), else in the envelope.
+    #: (String) -> void
+    def rusp_out(msg)
+      n = @short
+      if n > 0
+        c = connection
+        c.rusp_loop.cable_send_live(c, n, msg)
+      else
+        transmit(msg)
+      end
+    end
+
+    # The n of the subscription's identifier ({"channel":"Live","n":3});
+    # 0 when it has none.
+    #: () -> Integer
+    def rusp_live_n
+      id = identifier
+      i = id.index("\"n\":")
+      return 0 if i.nil?
+      j = i + 4
+      v = 0
+      while j < id.bytesize
+        b = id.getbyte(j).to_i
+        break if b < 48 || b > 57
+        v = v * 10 + b - 48
+        j += 1
+      end
+      v
+    end
+
     # The reply: the diff of a new render and the pushes queued. `token`:
     # a live navigation mounted another view (the client's new token).
     #: (String?) -> void
     def rusp_reply(token)
       live = @live
       if live.nil?
-        transmit("{}")
+        rusp_out("{}")
         return
       end
       w = $rusp_live_w
@@ -1617,7 +1652,7 @@ module Rusp
     #: (String) -> void
     def rusp_send(msg)
       unless $rusp_live_push
-        transmit(msg)
+        rusp_out(msg)
         return
       end
       return if msg.bytesize <= 2
@@ -1626,7 +1661,7 @@ module Rusp
       b << "["
       LiveNative.append(b, msg, 0, msg.bytesize)
       b << "]"
-      transmit(b)
+      rusp_out(b)
     end
 
     # The components' diffs, the pushes and the statics, after the view's
