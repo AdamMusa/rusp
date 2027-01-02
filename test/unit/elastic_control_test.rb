@@ -152,9 +152,9 @@ class ElasticControlTest < Rusp::TestCase
   end
 
   # Eight workers, the first four holding WebSockets (250 each, placed at
-  # the upgrade) and saturated, all four active. While no socket arrives
-  # no worker is added: an added worker would take none of them (a socket
-  # never moves) and sit idle. Sockets arriving again: a probe is tried.
+  # the upgrade) and saturated, all four active. No worker is added: one
+  # would take none of the open sockets (a socket never moves) nor the new
+  # ones (placed on those four), and sit idle.
   def test_websockets_that_are_all_open_add_no_worker
     n = 8
     base = Rusp::ElasticNative.rusp_el_create(n, 4)
@@ -179,9 +179,26 @@ class ElasticControlTest < Rusp::TestCase
       assert_equal 4, Rusp::ElasticNative.rusp_el_active(base), "no worker added for sockets already open (#{now - 10_000} ms)"
       assert_equal 4, Rusp::ElasticNative.rusp_el_want(base), "none forked for them (#{now - 10_000} ms)"
     end
-    # New sockets every tick on the busy workers: more workers are tried.
-    k = 4
-    while k == 4 && now < 17_000
+    # New sockets every tick: they are placed on those four workers
+    # (EventLoop#ws_target), so still none past them.
+    t = now
+    while now < t + 2000
+      now += 100
+      j = 0
+      while j < 4
+        socks[j] += 20
+        j += 1
+      end
+      ws_tick(base, work, socks, 80_000)
+      ctl.tick(now)
+      assert_equal 4, Rusp::ElasticNative.rusp_el_want(base), "none past the workers sockets are placed on (#{now - t} ms)"
+    end
+    # One of them active while sockets arrive: the others are tried.
+    Rusp::ElasticNative.rusp_el_set_active(base, 1)
+    Rusp::ElasticNative.rusp_el_set_want(base, 1)
+    k = 1
+    t = now
+    while k == 1 && now < t + 3000
       now += 100
       j = 0
       while j < 4
@@ -192,7 +209,8 @@ class ElasticControlTest < Rusp::TestCase
       ctl.tick(now)
       k = Rusp::ElasticNative.rusp_el_want(base)
     end
-    assert k > 4, "a probe while sockets arrive (want #{k})"
+    assert k > 1, "a probe while sockets arrive (want #{k})"
+    assert k <= 4, "within the workers sockets are placed on (want #{k})"
     $rusp_el_base = 0
     $rusp_el_workers = 0
   end

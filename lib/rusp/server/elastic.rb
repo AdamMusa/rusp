@@ -1421,7 +1421,10 @@ module Rusp
       # now would take none of them and sit idle at a process's footprint
       # (1,000 echoing sockets: four more workers forked, kept and idle,
       # 2.4 MB each). More workers are tried only while sockets arrive.
-      ws_settled = ws > http && @ws_still >= WS_STILL_TICKS
+      # Nor past the workers WebSockets are placed on (Elastic.ws_workers:
+      # an upgrade accepted by any other worker is passed to one of them,
+      # EventLoop#ws_target), which every one accepts while sockets are open.
+      ws_settled = ws > http && (@ws_still >= WS_STILL_TICKS || k >= Elastic.ws_workers)
       if @probing
         return if now < @probe_until
         @probing = false
@@ -1512,7 +1515,7 @@ module Rusp
         @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
         @rate_before = rate
         @k_before = k
-        @ws_added_before = ws_from(base, k)
+        @ws_added_before = ws_from(base, k > Elastic.ws_workers ? k : Elastic.ws_workers)
         @probing = true
         @probe_until = now + PROBE_MS
         @sat_ticks = 0
@@ -1528,7 +1531,7 @@ module Rusp
         @starved = !acc.empty? && (sum - cpu > 200 * acc.size || run > 200 * acc.size)
         @rate_before = rate
         @k_before = k
-        @ws_added_before = ws_from(base, k)
+        @ws_added_before = ws_from(base, k > Elastic.ws_workers ? k : Elastic.ws_workers)
         @probing = true
         @probe_until = now + PROBE_MS
         @sat_ticks = 0
@@ -1542,6 +1545,8 @@ module Rusp
         # the cores the machine's other processes are taking.
         @step = @workers - 1 if k == 1 && @step == 1 && (cost >= 20.0 || http >= 512 || starving)
         n = k + @step
+        # (a WebSocket load: no further than the workers its sockets go to)
+        n = Elastic.ws_workers if ws > http && n > Elastic.ws_workers
         if @db_grow
           # Up to one worker per core as any app (the first step goes
           # straight there); past it one more per core, kept only if it
@@ -1595,10 +1600,13 @@ module Rusp
       n
     end
 
-    # Did the workers the probe added take WebSockets during it?
+    # Did the workers the probe added take WebSockets during it? (Past the
+    # ones sockets are placed on, which took them whatever the probe did.)
     #: (Integer) -> bool
     def ws_placed?(base)
-      ws_from(base, @k_before) > @ws_added_before
+      from = Elastic.ws_workers
+      from = @k_before if @k_before > from
+      ws_from(base, from) > @ws_added_before
     end
 
     #: (Integer) -> void
