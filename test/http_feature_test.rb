@@ -8,6 +8,7 @@
 #   ruby test/http_feature_test.rb [examples/files/bin/files]
 # Builds the example first if its binary is missing or older than the sources.
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -22,7 +23,7 @@ ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/files")
 BIN = File.expand_path(ARGV.first.to_s.start_with?("-") || ARGV.empty? ? File.join(APP_DIR, "bin/files") : ARGV.shift)
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
-if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
+if RuspTestEngine.compile? && (!File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) })
   warn "building #{APP_DIR} ..."
   system(File.join(ROOT, "bin/rusp"), "build", chdir: APP_DIR) || abort("build failed")
 end
@@ -41,8 +42,8 @@ ENVS = {
   "RUSP_MAX_MULTIPART_PARTS" => "40", "TMPDIR" => DIR, "RUSP_HOSTS" => "127.0.0.1,localhost,.example.com",
   "ADMIN_PASSWORD" => "s3cret", "RUSP_STORAGE_PATH" => File.join(DIR, "storage")
 }
-MASTER = Process.spawn(ENVS, [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(15) do
+MASTER = Process.spawn(ENVS, *RuspTestEngine.command(APP_DIR, BIN), out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED
@@ -244,8 +245,8 @@ S3_MASTER = Process.spawn(ENVS.merge("PORT" => S3_APP_PORT.to_s, "DATABASE_PATH"
                                      "S3_BUCKET" => "rusp-test", "S3_ENDPOINT" => "http://127.0.0.1:#{S3_PORT}",
                                      "S3_FORCE_PATH_STYLE" => "1", "S3_ACCESS_KEY_ID" => FakeS3::ACCESS,
                                      "S3_SECRET_ACCESS_KEY" => FakeS3::SECRET, "S3_PREFIX" => "app/"),
-                          [BIN, BIN], out: File.join(S3_DIR, "server.log"), err: File.join(S3_DIR, "server.log"), chdir: S3_DIR)
-Timeout.timeout(15) do
+                          *RuspTestEngine.command(APP_DIR, BIN), out: File.join(S3_DIR, "server.log"), err: File.join(S3_DIR, "server.log"), chdir: S3_DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
   begin
     TCPSocket.new("127.0.0.1", S3_APP_PORT).close
   rescue Errno::ECONNREFUSED
@@ -1233,9 +1234,9 @@ class StreamingTest < Minitest::Test
   def test_broadcasts_cross_servers_through_the_database
     port_b = BASE_PORT + 8
     log_b = File.join(DIR, "server-b.log")
-    pid_b = Process.spawn(ENVS.merge("PORT" => port_b.to_s, "RUSP_WORKERS" => "1"), [BIN, BIN], out: log_b, err: log_b, chdir: DIR)
+    pid_b = Process.spawn(ENVS.merge("PORT" => port_b.to_s, "RUSP_WORKERS" => "1"), *RuspTestEngine.command(APP_DIR, BIN), out: log_b, err: log_b, chdir: DIR)
     begin
-      Timeout.timeout(15) do
+      Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
         begin
           TCPSocket.new("127.0.0.1", port_b).close
         rescue Errno::ECONNREFUSED

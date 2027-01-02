@@ -160,6 +160,8 @@ workers = Array.new([jobs, queue.size].min) do |w|
       else
         File.write(log, "not run: the build of #{missing.join(", ")} failed (_prep.log)\n")
         status = :prep
+        # (quick compiles nothing: an example not in the cache yet is not built, not broken)
+        status = :not_built if base_env["RUSP_TEST_CACHED_ONLY"] == "1"
       end
       mutex.synchronize { results[r[:label]] = [r, status, Time.now - t0, log, t0] }
       $stderr.puts format("%-34s %-8s %6.1fs", r[:label], status == 0 ? "ok" : status, Time.now - t0)
@@ -174,7 +176,7 @@ bl = File.join(cache, "builds.jsonl")
 if File.exist?(bl)
   File.foreach(bl) do |line|
     b = JSON.parse(line) rescue next
-    next if b["t"].to_i < t_start.to_i
+    next if b["t"].to_i < t_start.to_i || b["skipped"]
 
     e = builds[b["suite"]]
     b["hit"] ? e[0] += 1 : e[1] += 1
@@ -187,7 +189,7 @@ rows = results.values.sort_by { |r, *| [%i[static flux smoke full].index(r[:tier
   m = text.scan(/(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/).last
   cached_only = text.include?("spinel-cache: not cached")
   res = if status == 0 then "ok"
-        elsif cached_only then "not built"
+        elsif cached_only || status == :not_built then "not built"
         elsif status == :timeout then "TIMEOUT"
         elsif status == :prep then "NO BUILD"
         else "FAIL"

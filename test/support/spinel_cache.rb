@@ -96,7 +96,7 @@ module SpinelCache
       end
       if ENV["RUSP_TEST_CACHED_ONLY"] == "1"
         warn "spinel-cache: not cached (RUSP_TEST_CACHED_ONLY): #{src}"
-        log(src, rel_key, false, t0)
+        log(src, rel_key, false, t0, skipped: true)
         exit(75)
       end
       entry_key, status = build(real, args, out, roots, dir, rel_key, abs_key)
@@ -251,9 +251,9 @@ module SpinelCache
     exit(File.read(File.join(entry, "status")).to_i)
   end
 
-  def log(src, key, hit, t0)
+  def log(src, key, hit, t0, skipped: false)
     line = { "t" => Time.now.to_i, "suite" => ENV["RUSP_TEST_SUITE"].to_s, "src" => src, "cwd" => Dir.pwd,
-             "key" => key.to_s, "hit" => hit,
+             "key" => key.to_s, "hit" => hit, "skipped" => skipped,
              "s" => (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0).round(2) }
     File.open(File.join(cache_dir, "builds.jsonl"), "a") { |f| f.puts(JSON.generate(line)) }
   rescue SystemCallError

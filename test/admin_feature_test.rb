@@ -12,6 +12,7 @@
 # Builds the app first when the binary is missing or older than its
 # sources (RUSP_SKIP_BUILD=1 to never build).
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -35,7 +36,7 @@ def stale_binary?
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
-if ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
+if RuspTestEngine.compile? && ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
   unless File.exist?(RUSP)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
     abort "could not build bin/rusp" unless ok
@@ -49,11 +50,11 @@ LOG = File.join(DIR, "server.log")
 ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "shop.sqlite3"), "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "a" * 64,
              "RUSP_BCRYPT_COST" => "4", "RUSP_STORAGE_PATH" => File.join(DIR, "storage") }
 
-out, st = Open3.capture2e(ENV_VARS, BIN, "db:seed", chdir: DIR)
+out, st = Open3.capture2e(ENV_VARS, *RuspTestEngine.argv(APP, BIN), "db:seed", chdir: DIR)
 abort "db:seed failed: #{out}" unless st.success?
 
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(15) do
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), *RuspTestEngine.command(APP, BIN), out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED
@@ -591,13 +592,13 @@ class AdminFeatureTest < Minitest::Test
     dir = Dir.mktmpdir("rusp-lazy-jobs")
     env = ENV_VARS.merge("DATABASE_PATH" => File.join(dir, "shop.sqlite3"), "RUSP_STORAGE_PATH" => File.join(dir, "storage"),
                          "RUSP_MAIL_DELIVERY" => "file", "PORT" => port.to_s, "RUSP_WORKERS" => "2")
-    out, st = Open3.capture2e(env, BIN, "db:seed", chdir: dir)
+    out, st = Open3.capture2e(env, *RuspTestEngine.argv(APP, BIN), "db:seed", chdir: dir)
     assert st.success?, out
     log = File.join(dir, "server.log")
     boot = lambda do
       File.write(log, "")
-      pid = Process.spawn(env, [BIN, BIN], out: log, err: log, chdir: dir)
-      Timeout.timeout(15) do
+      pid = Process.spawn(env, *RuspTestEngine.command(APP, BIN), out: log, err: log, chdir: dir)
+      Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
         sleep 0.05 until File.read(log).include?("worker 1 booted")
       end
       pid
@@ -645,9 +646,9 @@ class AdminFeatureTest < Minitest::Test
   def test_http_basic_in_front_of_the_panel
     port = PORT + 1
     pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "RUSP_WORKERS" => "0", "SHOP_ADMIN_PASSWORD" => "s3cret"),
-                        [BIN, BIN], out: File::NULL, err: File::NULL, chdir: DIR)
+                        *RuspTestEngine.command(APP, BIN), out: File::NULL, err: File::NULL, chdir: DIR)
     begin
-      Timeout.timeout(10) do
+      Timeout.timeout(RuspTestEngine.boot_timeout(10)) do
         begin
           TCPSocket.new("127.0.0.1", port).close
         rescue Errno::ECONNREFUSED

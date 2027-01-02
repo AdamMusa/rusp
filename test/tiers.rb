@@ -57,6 +57,7 @@ module RuspTiers
     feature("rails_commands", :flux, env: FRESH_CREDENTIALS),
     feature("dev_footprint", :flux, env: RELEASE_OPT),
     feature("devloop", :flux),
+    feature("views", :flux, engines: %w[flux compiled]),
     # ---- smoke (compiled; cached builds in quick)
     feature("integration", :smoke, needs: %w[blog], args: ["build/blog"]),
     # ---- full (compiled)
@@ -114,7 +115,6 @@ module RuspTiers
     feature("tls_server", :full),
     feature("typing", :full),
     feature("upgrade", :full),
-    feature("views", :full),
     feature("welcome", :full),
     feature("ws_placement", :full),
     { name: "notes_app_tests", tier: :flux, cmd: ["sh", "-c", "cd examples/notes && ../../bin/rusp test"], needs: [] },

@@ -14,6 +14,7 @@
 # Builds the example first when its binary is missing or older than its
 # sources or the framework.
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -38,7 +39,7 @@ def services_stale?
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
-if services_stale?
+if RuspTestEngine.compile? && services_stale?
   rusp = File.join(ROOT, "bin/rusp")
   unless File.exist?(rusp)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
@@ -94,8 +95,8 @@ MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "4", "RUSP_WORKE
                          "RUSP_QUEUES" => "critical,default,mailers,notifications,events,maintenance,webhooks,mailboxes",
                          "RUSP_MAILBOX_PASSWORD" => "relay-secret",
                          "HOOK_URL" => "http://127.0.0.1:#{HOOK_PORT}", "RUSP_WEBHOOK_ALLOW_PRIVATE" => "1" },
-                       [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(15) do
+                       *RuspTestEngine.command(APP_DIR, BIN), out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED
