@@ -377,10 +377,11 @@ module RuspCLI
     die("could not install what the app's database needs (see above)") unless need_database(fams, why)
   end
 
-  # Output of a command run in `dir` (argv form, no shell), "" if it cannot run.
-  #: (String, Array[String]) -> String
-  def self.capture_in(dir, argv)
-    IO.popen(argv, chdir: dir, err: [:child, :out]) { |io| io.read }.to_s
+  # Output of a command run in `dir` with `env` added (argv form, no
+  # shell), "" if it cannot run.
+  #: (Hash[String, String?], String, Array[String]) -> String
+  def self.capture_in(env, dir, argv)
+    IO.popen(env, argv, chdir: dir, err: [:child, :out]) { |io| io.read }.to_s
   rescue SystemCallError
     ""
   end
@@ -388,14 +389,15 @@ module RuspCLI
   # `rusp check --fix`: Rusp's C compiled for Fluxpinel now, once per Rusp
   # and Spinel version, so that no other command compiles it. The
   # interpreter compiles each piece of the framework's C as the file that
-  # holds it loads: `rusp routes` loads an app's development program (the
-  # web side, the models, the database adapter) and prints the routes,
-  # changing nothing. In an app it runs there; outside one, in a new app
-  # made for it in a temporary directory and removed after (the cache is
-  # keyed by the interpreter and Rusp's version, not by the app). Its
-  # failure is a note, not a stop: the checks that follow say what is wrong
-  # with the app, and the commands that run it are not locked out (the
-  # cache directory is made).
+  # holds it loads, and the cache is keyed by the interpreter and Rusp's
+  # version, not by the app. So the programs the development commands run
+  # are loaded once each: the app's (`rusp routes`: the web side, the
+  # models, the database adapter; in the app, or outside one in a new app
+  # made for it in a temporary directory) and the db: tasks' (`rusp
+  # db:migrate` in that scratch app, on a database of its own, removed
+  # after with the app; not for an app on PostgreSQL or MySQL only). Its failure is a note, not a stop: the checks that
+  # follow say what is wrong with the app, and the commands that run it are
+  # not locked out (the cache directory is made).
   #: (Array[String]) -> void
   def self.fluxpinel_warm(done)
     return unless ENV["FLUXPINEL_CACHE"].to_s.empty?
@@ -405,19 +407,22 @@ module RuspCLI
     return if Dir.exist?(dir)
     require "tmpdir"
     in_app = File.exist?("config/routes.rb")
-    scratch = in_app ? "" : Dir.mktmpdir("rusp-warm")
-    ENV["RUSP_TOOLCHAIN_FIX"] = "1"
+    scratch = Dir.mktmpdir("rusp-warm")
+    app = File.join(scratch, "warm")
+    # (the scratch app's own database, whatever the environment names)
+    env = { "RUSP_TOOLCHAIN_FIX" => "1", "DATABASE_PATH" => File.join(scratch, "warm.sqlite3"), "DATABASE_URL" => nil }
     out = with_spinner("Compiling Rusp's C for Fluxpinel, once per Rusp and Spinel version (a minute or more)") do
-      if in_app
-        capture(self_command + ["routes"])
-      else
-        app = File.join(scratch, "warm")
-        made = capture_in(scratch, self_command + ["new", "warm"])
-        File.exist?(File.join(app, "config/routes.rb")) ? capture_in(app, self_command + ["routes"]) : made
+      o = capture_in({ "RUSP_TOOLCHAIN_FIX" => "1" }, Dir.pwd, self_command + ["routes"]) if in_app
+      # (a PostgreSQL or MySQL app: no scratch app on SQLite, which would
+      # install SQLite for an app that does not use it)
+      made = !in_app || app_uses_sqlite? ? capture_in(env, scratch, self_command + ["new", "warm"]) : ""
+      if File.exist?(File.join(app, "config/routes.rb"))
+        o = capture_in(env, app, self_command + ["routes"]) unless in_app
+        capture_in(env, app, self_command + ["db:migrate"])
       end
+      o.to_s.empty? ? made : o.to_s
     end
-    ENV["RUSP_TOOLCHAIN_FIX"] = ""
-    FileUtils.rm_rf(scratch) unless scratch.empty?
+    FileUtils.rm_rf(scratch)
     if Dir.exist?(dir)
       done << "Fluxpinel: Rusp's C compiled (#{dir})"
     else

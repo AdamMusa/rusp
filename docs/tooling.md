@@ -454,8 +454,10 @@ rusp server              # downloads and compiles nothing
 `rusp check --fix` also compiles what the development commands would
 otherwise compile on their first run: Rusp's C for Fluxpinel
 (`FLUXPINEL_CACHE`, a minute or more, once per Rusp and Spinel version:
-it runs `rusp routes` to load an app's program, in the app, or outside one
-in a new app made for it in a temporary directory and removed after) and, for an app
+it loads each program the development commands run: the app's, with
+`rusp routes` in the app or, outside one, in a new app made for it in a
+temporary directory, and the `db:` tasks', with `rusp db:migrate` in that
+scratch app on a database of its own, removed after) and, for an app
 whose databases are all PostgreSQL or MySQL, Rusp's stand-in for SQLite
 (`vendor/sqlite/stub.c`, compiled in a second: the SQLite binding's calls
 resolve, and opening a SQLite database fails with a message saying why).
