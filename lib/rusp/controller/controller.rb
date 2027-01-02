@@ -68,7 +68,7 @@ module Rusp
     SPARE = [] #: Array[Rusp::FormatCollector]
 
     #: () -> Rusp::FormatCollector
-    def self.take
+    def self.rusp_take
       c = SPARE.pop
       c.nil? ? FormatCollector.new : c
     end
@@ -916,7 +916,7 @@ module Rusp
     # The format comes from a path suffix (/posts/1.json) or the Accept
     # header; one nobody declared is a 406.
     def respond_to
-      c = FormatCollector.take
+      c = FormatCollector.rusp_take
       yield c
       pf = request.rusp_path_format
       fmt = pf.nil? ? c.pick_format(request.path_format_or_accept) : c.pick_one(pf)
