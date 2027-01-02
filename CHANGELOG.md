@@ -5,6 +5,7 @@
 ### Benchmarks: a brand-new app against every rival
 
 - **`bench/fresh`**: an app made with `rusp new` (one scaffolded SQLite resource, one Action Cable channel) against the same app in hand-written C, Rust (axum), Go (net/http), Bun, Node (cluster) and Phoenix, every server alone through one load generator (`bench/fresh/loadgen/fload.c`: HTTP keep-alive, WebSocket echo and broadcast fan-out, p50/p99/p99.9), with idle and peak memory of the whole process tree, cold start, deploy size and compile times. Results and the Rusp/C ratio of every row: `bench/fresh/RESULTS.md`.
+- **`bench/fresh/cost.rb`**: what a request costs every server in numbers a busy machine barely moves: instructions, cycles and CPU time per operation for the whole process tree (the difference between a short and a long run, so connection setup cancels out), footprint idle and at each load's peak, instructions to the first answer and deploy size, with the Rusp/C ratio and the best non-C rival of every row: `bench/fresh/COST.md`.
 - **`RUSP_PROFILE_BUILD=1`**: `rusp build` makes Spinel's profiling build (symbols, frame pointers) for sample, Instruments or perf.
 
 ### Development: memory and `db:` task time
