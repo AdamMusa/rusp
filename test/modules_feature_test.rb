@@ -937,7 +937,8 @@ class ModulesNewOptionsTest < Minitest::Test
     "lib/rusp/telemetry/native.rb" => "private memory per process",
     "lib/rusp/telemetry/db.rb" => "the telemetry's heartbeat of the job runner starts no runner (a quiet hook)",
     "lib/rusp/record/migration.rb" => "a database app: one web worker in development",
-    "lib/rusp/jobs/jobs.rb" => "the job runner at the first enqueue when only the telemetry's heartbeat hooks it"
+    "lib/rusp/jobs/jobs.rb" => "the job runner at the first enqueue when only the telemetry's heartbeat hooks it",
+    "lib/rusp/server/lean_master.rb" => "one malloc magazine for the master and its workers (MallocMaxMagazines, lm_one_magazine)"
   }.freeze
   CORE_CHANGES["v0.1.0.alpha5"] = ALPHA6_CORE
   CORE_CHANGES["v0.1.0.alpha5.1"] = ALPHA6_CORE

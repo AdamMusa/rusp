@@ -819,6 +819,10 @@ module Rusp
         else if (mode == SOLO_JOBS) out[k++] = "RUSP_LM_FROM=jobs";
         /* (solo again: the watchdog goes on watching this process) */
         if ((mode == SOLO_RELOAD || mode == SOLO_FRESH) && lm_wd_fd >= 0) { snprintf(v, sizeof v, "RUSP_LM_WATCHDOG=%d", lm_wd_fd); out[k++] = strdup(v); }
+        /* (one malloc magazine for the master and every process it forks: lm_one_magazine) */
+      #if defined(__APPLE__)
+        if (!getenv("MallocMaxMagazines")) out[k++] = "MallocMaxMagazines=1";
+      #endif
         out[k] = NULL;
         return out;
       }
@@ -1504,6 +1508,29 @@ module Rusp
         _exit(0);
       }
 
+      /* One malloc magazine (macOS). The system allocator keeps a magazine
+         per CPU, chosen by the CPU the thread runs on: a worker's one
+         thread, moved from core to core by the scheduler, touches all
+         eight, each with its own regions and metadata -- 0.6 MB of malloc
+         pages a hello worker under load, against 0.4 MB with one magazine
+         (Malloc Metadata alone: 3.3 -> 1.5 MB over a server of nine
+         processes). The allocator reads MallocMaxMagazines once, when the
+         process starts, so the master runs the program again with it set
+         before it forks anything (a solo process passes it in the
+         environment it hands over with: lm_solo_env). An operator's own
+         MallocMaxMagazines is kept. */
+      static void lm_one_magazine(void) {
+      #if defined(__APPLE__)
+        if (getenv("MallocMaxMagazines")) return;
+        char path[4096];
+        uint32_t len = sizeof path;
+        if (_NSGetExecutablePath(path, &len) != 0) return;
+        setenv("MallocMaxMagazines", "1", 1);
+        execv(path, lm_argv);
+        unsetenv("MallocMaxMagazines"); /* (the exec failed: on as before) */
+      #endif
+      }
+
       /* Before the runtime's own constructors: fork, and stay behind as the master. */
       #if defined(__APPLE__)
       __attribute__((constructor(101))) static void rusp_lm_start(void) {
@@ -1563,6 +1590,7 @@ module Rusp
           return;
         }
       #endif
+        if (lm_from_mode == 0) lm_one_magazine(); /* (run again by a solo process: lm_solo_env passed it) */
         /* 4 GB of address space holds the hub of 64 workers; a larger shared
            mapping makes each fork dearer (64 GB doubled it: 2.0 M instructions
            against 1.1 M). */

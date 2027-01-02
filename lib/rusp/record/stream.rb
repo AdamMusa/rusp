@@ -207,6 +207,8 @@ module Rusp
       at = sj.at
       head_cols = sj.head_cols
       out = +"["
+      hint = sj.size_hint
+      Escape.rusp_reserve(out, hint + 64) if hint > 0 && !Native::INTERPRETED
       n = 0
       rd = sj.row_desc
       rusp_stream_each(heads, plan.slots, head_cols) do |st|
@@ -236,6 +238,8 @@ module Rusp
         end
       end
       out << "]"
+      sj.size_hint = out.bytesize < 4_194_304 ? out.bytesize : 0
+      out
     end
   end
 
@@ -250,6 +254,14 @@ module Rusp
   # array), compared by same_heads?.
   class StreamJson
     attr_reader :info, :uses, :plan, :keys, :at, :head_cols, :row_desc
+    # The size of the last document written with this plan: the next one
+    # reserves it (Escape.rusp_reserve), one payload of about its size
+    # instead of a chain of doublings from a few bytes. The chain's
+    # blocks are retired, freed by a full collection only and counted
+    # nowhere until then: a 12 KB document per request left a 1-20 KB
+    # chain (39 KB) each, 25 of them at a time in a worker's malloc zone,
+    # which macOS keeps resident (docs/performance-memory.md, section 19).
+    attr_accessor :size_hint #: Integer
 
     # @rbs @uses: Array[String]
     # @rbs @keys: Array[String]
@@ -297,6 +309,7 @@ module Rusp
         h += 1
       end
       @row_desc = whole_row_desc
+      @size_hint = 0
     end
 
     # Were `heads` the associations this plan was made for (the same

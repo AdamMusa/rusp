@@ -1367,6 +1367,79 @@ rose to 72 MB against 61-65.) Every second cycle stays full
 at 50 MB, the runtime's adaptive cadence at 65-113 MB (promoted
 in-flight garbage).
 
+### 19. Under load on 0.1.0.alpha6: one malloc magazine, JSON at its size, and what is left
+
+Measured on 0.1.0.alpha6 (a78cce59) against C and Rust with the
+harnesses' own 64-connection cells (`bench/run.rb`, `page_run.rb`,
+`crud_run.rb`; p=1 and p=16), three interleaved rounds with the
+machine's three build lanes held (load average 21-44 from work outside
+them; the last row from a second set of three rounds at 45-98, where
+0.1.0.alpha6 measured 35.89-36.43, 78.85-79.97 and 75.50-78.28 MB and
+one magazine 36.08-36.41, 74.75-77.80 and 69.69-71.66):
+
+| peak footprint, MB | hello | page | CRUD |
+|---|--:|--:|--:|
+| C (threads) | 2.88-3.42 | 6.72-7.02 | 4.33-4.61 |
+| Rust (threads) | 7.98-8.58 | 6.95-7.16 | 7.70-7.84 |
+| Rusp 0.1.0.alpha6 | 37.35-37.75 | 77.97-79.64 | 74.38-75.88 |
+| + one malloc magazine | 36.19-36.33 | 75.52-77.05 | 69.47-72.93 |
+| + JSON documents at their last size | 36.27-36.38 | 53.68-55.68 | 54.66-55.64 |
+
+Every rival here is one process with threads; Rusp is a master and
+eight workers under these cells (the controller's probes keep each step
+that raises the rate). A worker under load (hello, `footprint -p`):
+the slab 0.8-2.6 MB, the binary's statics 0.5 MB (23 dirty 16 KB pages
+holding 253 KB of small globals between large zero-fill arrays), malloc
+0.4-0.6 MB, page tables 0.26 MB, the system libraries' data and the dyld
+cache's unused area 0.35 MB. An empty forked process is 1.1-1.3 MB (the
+lean master: 1.13): nine processes are 10 MB before they hold anything.
+
+**One malloc magazine** (`lean_master.rb`, `lm_one_magazine`). macOS's
+allocator keeps a magazine per CPU and picks it by the CPU the thread is
+on; a worker's one thread, moved from core to core, used all eight, each
+with its own regions and metadata. With `MallocMaxMagazines=1` Malloc
+Metadata went 3.2-3.3 -> 1.6-1.7 MB over nine processes and Malloc Tiny
+0.9-1.3 -> 0.7-0.9 (Malloc Small +0.4-0.6): 2.5 MB on page and 4.5 MB
+on CRUD at the peak (2-5 MB in the second set), at the same requests a
+second; hello 1.4 MB in the first set and nothing in the second (its peak
+is the collector's room, below). The
+allocator reads the setting once, when the process starts, so the
+master runs the program again with it before it forks (one exec before
+the first child; a solo process passes it in the environment it hands
+over with, and stays as it was started). An operator's own
+`MallocMaxMagazines` is kept.
+
+**JSON documents at their last size** (`StreamJson#size_hint`,
+`JsonPlan#array_hint` and `#record_hint`). `Relation#to_json_with` built
+the page app's 12 KB document from a few bytes by doubling: every request
+left a chain of 1.25, 2.5, 5, 10 and 20 KB payloads, retired, freed only
+by a full collection, and not counted toward the collector's trigger (the
+pinned Spinel counts retired payloads against a 16 MB budget). `heap` on a
+worker found 25 such chains at a time, 2.1 MB live in a malloc zone of 5
+MB that macOS does not give back. Each document now reserves the size of
+the last one written with its plan, as templates already did
+(`Escape.view_begin`): the JSON cell alone, 8 workers, 56.9 -> 35 MB
+(Malloc Small 36.3 -> 14.1 MB) at the same requests a second; at the
+harnesses' peak page 77.3 -> 54.7 MB and CRUD 71.2 -> 55.3 (medians of
+three rounds), CPU per request unchanged on page (50-53 us) and lower on
+CRUD (68.6 -> 67.0 us, 16.4k -> 21.2k requests a second in those rounds).
+
+**Not kept.** A 256 KB collector room (`RUSP_GC_HEADROOM_KB=256`): hello
+36.21-36.36 MB and CRUD 69.99-73.69 against 36.19-36.33 and 69.47-72.93,
+page 73.6-77.25 against 75.52-77.05: within the rounds' spread.
+
+**What is left** on hello: the p=16 cells, where each worker serves
+~140k requests a second and its collector room is paced to its 2 MB
+ceiling (collections would take more than 1.5% of the loop's CPU in
+less): the slab goes from ~1.1 to ~2.6 MB a worker. A pipelined hello
+request allocates ~800 bytes (its controller 256, the Request 208, a
+`Hash(Symbol)` 128, the Response 72, strings): half of that would halve
+the room the pace asks for. Beyond it the floor is structural: nine
+processes' page tables, statics and allocator metadata are ~10 MB,
+twice Rust's whole peak; a Rust-sized peak needs one process serving
+every core, which Spinel's threaded runtime does at two thirds of the
+throughput today ("Threads instead of processes").
+
 ### Spinel proposal: one body for an inherited class method that calls an override
 
 In the page app, every model class has its own copy of dozens of the

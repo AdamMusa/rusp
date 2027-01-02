@@ -163,6 +163,12 @@ module Rusp
   # What to write for the records of one model under one set of options.
   class JsonPlan
     attr_reader :info, :slots, :keys, :enums, :enum_at, :includes, :cell_keys, :plain_at, :cells_desc, :time_at
+    # The size of the last array (json_array) and of the last single record
+    # (to_json_with) written with this plan: the next one reserves it, one
+    # payload instead of a chain of doublings whose retired blocks only a
+    # full collection frees (StreamJson#size_hint).
+    attr_accessor :array_hint #: Integer
+    attr_accessor :record_hint #: Integer
 
     # @rbs @cell_keys: Array[String]
     # @rbs @plain_at: Array[bool]
@@ -202,6 +208,8 @@ module Rusp
       @time_at = c.time_at
       @cells_desc = c.cells_desc
       @includes = JsonPlan.includes_of(include)
+      @array_hint = 0
+      @record_hint = 0
     end
 
     KEPT = [JsonPlanKey.allocate]
@@ -435,7 +443,11 @@ module Rusp
     # post.to_json_with(only: [...], except: [...], include: ...): the JSON text.
     def to_json_with(only: nil, except: nil, include: nil)
       out = +""
-      rusp_json_into(out, JsonPlan.for(self.class, @info, only, except, include))
+      plan = JsonPlan.for(self.class, @info, only, except, include)
+      hint = plan.record_hint
+      Escape.rusp_reserve(out, hint + 64) if hint > 0 && !Native::INTERPRETED
+      rusp_json_into(out, plan)
+      plan.record_hint = out.bytesize < 4_194_304 ? out.bytesize : 0
       out
     end
 
@@ -445,6 +457,9 @@ module Rusp
       list = records.to_a
       return out << "]" if list.empty?
       plan = JsonPlan.for(list[0].class, list[0].table_info, only, except, include)
+      first = plan
+      hint = plan.array_hint
+      Escape.rusp_reserve(out, hint + 64) if hint > 0 && !Native::INTERPRETED
       i = 0
       while i < list.size
         r = list[i]
@@ -454,6 +469,8 @@ module Rusp
         i += 1
       end
       out << "]"
+      first.array_hint = out.bytesize < 4_194_304 ? out.bytesize : 0
+      out
     end
 
     # The extra (select-ed) values of rusp_json_into, after its columns;
