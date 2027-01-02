@@ -162,6 +162,9 @@ class RouterTest < Rusp::TestCase
     assert_equal "categories", Rusp::Inflect.pluralize("category")
     assert_equal "days", Rusp::Inflect.pluralize("day")
     assert_equal "boxes", Rusp::Inflect.pluralize("box")
+    assert_equal "progresses", Rusp::Inflect.pluralize("progress")
+    assert_equal "progress", Rusp::Inflect.singularize("progresses")
+    assert_equal "news", Rusp::Inflect.pluralize("news")
     assert_equal "Admin::UserProfiles", Rusp::Inflect.camelize("admin/user_profiles")
   end
 
@@ -267,6 +270,32 @@ class RouterTest < Rusp::TestCase
     assert_equal "/login/new", Rusp::NAMED_ROUTES["new_login"]
     assert_equal "/votes", Rusp::NAMED_ROUTES["votes"]
     assert_equal "/pings/:id", Rusp::NAMED_ROUTES["ping"]
+  end
+
+  # Routes declared in a resource's block are named as the old stack names
+  # them: the action first on a record or a singular resource, nested
+  # otherwise; `action:` picks the controller's action.
+  def test_routes_in_a_resource_block_are_named
+    r = Rusp::Router.new
+    r.draw do
+      scope "courses/:language/:course", as: :course do
+        resource :workspace, only: [:show] do
+          get :status
+          delete :preview, action: :stop_preview, as: :stop_preview
+        end
+      end
+      resources :photos do
+        get :preview
+        member { get :crop }
+        collection { get :search }
+      end
+    end
+    assert_equal "/courses/:language/:course/workspace/status", Rusp::NAMED_ROUTES["status_course_workspace"]
+    assert_equal "/courses/:language/:course/workspace/preview", Rusp::NAMED_ROUTES["stop_preview_course_workspace"]
+    assert_equal "workspaces#stop_preview", find(r, "DELETE", "/courses/ruby/x/workspace/preview")[0]
+    assert_equal "/photos/:photo_id/preview", Rusp::NAMED_ROUTES["photo_preview"]
+    assert_equal "/photos/:id/crop", Rusp::NAMED_ROUTES["crop_photo"]
+    assert_equal "/photos/search", Rusp::NAMED_ROUTES["search_photos"]
   end
 
   def test_scope_options_and_helper_names

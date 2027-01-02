@@ -463,7 +463,8 @@ module Rusp
       @path_scope = []
       @module_scope = []
       @resource_stack = []
-      @member_mode = []
+      @member_mode = [""] # "member" / "collection" inside those blocks
+      @member_mode.pop
       @as_scope = [""]
       @as_scope.pop
       @constraint_scope = []
@@ -728,7 +729,7 @@ module Rusp
 
     # Inside `resources ... do`: routes on one record (`/posts/:id/publish`).
     def member(&block)
-      @member_mode.push(true)
+      @member_mode.push("member")
       @path_scope.pop
       top = @resource_stack.last
       @path_scope.push("\0" + top[5] + (top[4].empty? ? "" : "/:" + top[4]))
@@ -740,7 +741,7 @@ module Rusp
 
     # Inside `resources ... do`: routes on the collection (`/posts/search`).
     def collection(&block)
-      @member_mode.push(true)
+      @member_mode.push("collection")
       @path_scope.pop
       top = @resource_stack.last
       @path_scope.push(top[3])
@@ -978,17 +979,21 @@ module Rusp
 
     # A route given as `"/x" => "a#b"`: the pair is its path and target.
     def map_pair(verb, path, to, as, cons, pair)
+      action = ""
       if path.nil?
         raise ArgumentError, "route #{verb}: give a path (\"/x\", to: \"a#b\" or \"/x\" => \"a#b\")" unless pair.size == 1
         pair.each do |k, v|
           path = k.to_s
           to = v
         end
+      else
+        # `delete :preview, action: :stop_preview` (inside a resource: its controller's action)
+        pair.each { |k, v| action = v.to_s if k.to_s == "action" }
       end
-      map(verb, path, to, as, cons)
+      map(verb, path, to, as, cons, action)
     end
 
-    def map(verb, path, to, as, cons = nil)
+    def map(verb, path, to, as, cons = nil, action = "")
       top = @resource_stack.last
       p = path.to_s
       if to.is_a?(RouteRedirect)
@@ -1008,8 +1013,20 @@ module Rusp
         target = @module_scope.join("/") + "/" + target unless @module_scope.empty?
         as = segs.join("_") if as.nil? && !Rusp::NAMED_ROUTES.key?(segs.join("_"))
       elsif target.nil?
-        # `get :preview` inside member/collection -> posts#preview
-        target = top[2] + "#" + p.delete_prefix("/")
+        # `get :preview` inside member/collection -> posts#preview, named as
+        # the old stack names it: crop_photo (member, or any route of a
+        # singular resource: status_workspace), search_photos (collection),
+        # photo_preview (nested in a resource's block)
+        word = p.delete_prefix("/")
+        target = top[2] + "#" + (action.empty? ? word : action)
+        nm = as.nil? ? word : as.to_s
+        if nm.match?(/\A[a-z_][a-z0-9_]*\z/)
+          mode = @member_mode.empty? ? "" : @member_mode.last.to_s
+          as = if mode == "member" || top[4].to_s.empty? then "@" + nm
+               elsif mode == "collection" then "@@" + nm
+               else nm
+               end
+        end
       elsif !@module_scope.empty? && !target.include?("/")
         target = @module_scope.join("/") + "/" + target
       end
@@ -1026,6 +1043,17 @@ module Rusp
       add(verb, scoped_path(normalize(p)), target.to_s, as.nil? ? nil : as.to_s, cons)
     end
 
+    # "@crop" -> crop_photo (a route on a resource's record, or any of a
+    # singular resource's), "@@search" -> search_photos (on its collection):
+    # the action first, then the scopes' and the resources' names.
+    #: (String) -> String
+    def action_first_name(marked)
+      coll = marked.start_with?("@@")
+      parts = @as_scope.reject(&:empty?) + @resource_stack.map { |t| t[1].to_s }
+      parts[parts.size - 1] = @resource_stack.last[0].to_s if coll && !@resource_stack.empty?
+      ([marked.delete_prefix("@").delete_prefix("@")] + parts).join("_")
+    end
+
     # The path of a shallow member route: the scopes outside every
     # resource (namespace, scope) + this resource's segment.
     def shallow_path(seg)
@@ -1036,6 +1064,8 @@ module Rusp
     def add(verb, pattern, target, name, cons = nil, shallow_member = false)
       hash = target.index("#")
       raise ArgumentError, "bad route target #{target.inspect}, expected \"controller#action\"" if hash.nil?
+      full = name.to_s.start_with?("@")
+      name = action_first_name(name.to_s) if full
       route = Route.new(verb, pattern, target[0, hash], target[(hash + 1)..].to_s, name.to_s)
       apply_constraints(route, cons)
       hi = @health_idx
@@ -1051,7 +1081,9 @@ module Rusp
         @c_trie = 0
       end
       nm = name.to_s
-      unless nm.empty?
+      if full
+        nm = name.to_s # (named in full already: action_first_name)
+      elsif !nm.empty?
         prefix = @as_scope.reject(&:empty?)
         # the short (Rusp 0.1) names, first come: "comments" for nested
         # comments, "admin_new_user" in a namespace
@@ -1286,6 +1318,7 @@ module Rusp
       IRREGULAR.each { |s, p| return head + p if last == s }
       IRREGULAR.each { |s, p| return w if last == p }
       if w.end_with?("y") && !"aeiou".include?(w[w.length - 2].to_s) then w[0, w.length - 1] + "ies"
+      elsif w.end_with?("ss") then w + "es" # (progress -> progresses, address -> addresses)
       elsif w.end_with?("s") then w # already plural ("stats", "news")
       elsif w.end_with?("x") || w.end_with?("ch") || w.end_with?("sh") then w + "es"
       else w + "s"

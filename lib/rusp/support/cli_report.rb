@@ -10,12 +10,15 @@
 # (RUSP_CLI_REPORT=1: dev_exec, rusp console), not under `rusp server`,
 # whose error page reports a boot error itself.
 module Rusp
+  $rusp_cli_report_off = false
+
   module CliReport
     def self.install(root)
       return if ENV["RUSP_CLI_REPORT"].to_s != "1" || ENV["RUSP_TRACE"].to_s == "1"
       at_exit do
         e = $!
-        if e && !e.is_a?(SystemExit) && !e.is_a?(Interrupt)
+        # (off while a runner that reports its own errors runs: rusp test's RSpec, cli/rspec.rb)
+        if e && !e.is_a?(SystemExit) && !e.is_a?(Interrupt) && !$rusp_cli_report_off
           $stderr.puts CliReport.text(e, root)
           $stderr.flush
           exit!(1)

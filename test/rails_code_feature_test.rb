@@ -33,6 +33,8 @@
 # - config.x.payments.currency = "EUR" in an initializer, read back
 #   through Rails.application.config.x and Rails.configuration.x
 # - ActiveSupport::OrderedOptions.new in a test, with an upper-case name
+# - t.foreign_key in create_table; Rails.root.join(...).children (a
+#   Pathname); ActionController::Base.helpers.sanitize
 #
 # Fluxpinel runs the tests (no Spinel compile).
 #
@@ -337,6 +339,28 @@ write("app/helpers/stream_actions_helper.rb", <<~RUBY)
 RUBY
 # a plain class under a model's name, in the model's folder
 write("app/models/post/headline.rb", "class Post::Headline\n  def self.of(post) = post.title.to_s.upcase\nend\n")
+# a table constraint in create_table (t.foreign_key), as Rails' Active Storage migration writes it
+write("db/migrate/20270101000009_create_shelves.rb", <<~RUBY)
+  class CreateShelves < ActiveRecord::Migration[8.1]
+    def change
+      create_table :racks do |t|
+        t.string :name
+      end
+      create_table :shelves do |t|
+        t.bigint :rack_id, null: false
+        t.foreign_key :racks, column: :rack_id
+      end
+    end
+  end
+RUBY
+# Rails.root as a Pathname (its children), and the view helpers outside a request
+write("app/services/config_listing.rb", <<~RUBY)
+  class ConfigListing
+    def self.names = Rails.root.join("config").children.map { |c| c.basename.to_s }.sort
+
+    def self.clean(html) = ActionController::Base.helpers.sanitize(html)
+  end
+RUBY
 # a class body that reads a class of a file loaded after it (alphabetically)
 write("app/services/generators/a_table.rb", "module Generators\n  class ATable\n    ALL = { b: BItem }.freeze\n  end\nend\n")
 write("app/services/generators/b_item.rb", "module Generators\n  class BItem\n    NAME = \"b\"\n  end\nend\n")
@@ -386,7 +410,7 @@ write("test/models/contact_test.rb", <<~RUBY)
     test "config.root is the app's directory" do
       assert_equal Dir.pwd, Rails.configuration.root.to_s
       assert_equal File.join(Dir.pwd, "tmp/cache"), "\#{Rails.configuration.root}/tmp/cache"
-      assert Rails.configuration.root.join("app").end_with?("/app")
+      assert Rails.configuration.root.join("app").to_s.end_with?("/app")
     end
 
     test "an enum of Strings: %w[...].index_by(&:itself)" do
@@ -527,6 +551,12 @@ write("test/integration/page_test.rb", <<~RUBY)
       assert_equal "EUR", Rails.application.config.x.payments.currency
       assert_equal false, Rails.configuration.x.signups_open
       assert_nil Rails.application.config.x.payments.fee
+    end
+
+    test "Rails.root is a Pathname and the helpers work outside a request" do
+      assert_includes ConfigListing.names, "routes.rb"
+      assert_equal "<b>hi</b>", ConfigListing.clean("<b>hi</b><script>x</script>").to_s
+      assert Rusp::DB.table_exists?("shelves")
     end
 
     test "a settings object the test makes" do

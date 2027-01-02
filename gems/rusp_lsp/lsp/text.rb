@@ -340,6 +340,7 @@ module RuspLsp
       IRREGULAR.each { |s, p| return head + p if last == s }
       IRREGULAR.each { |_s, p| return w if last == p }
       if w.end_with?("y") && !"aeiou".include?(w[w.length - 2].to_s) then w[0, w.length - 1].to_s + "ies"
+      elsif w.end_with?("ss") then w + "es" # (progress -> progresses)
       elsif w.end_with?("s") then w
       elsif w.end_with?("x") || w.end_with?("ch") || w.end_with?("sh") then w + "es"
       else w + "s"

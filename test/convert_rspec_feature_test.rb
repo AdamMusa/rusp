@@ -1,22 +1,20 @@
-# `rusp convert` on an app tested with RSpec (cli/convert_rspec.rb): its
-# specs become Minitest tests and its FactoryBot factories Rusp's own, and
-# the converted tests pass under `rusp test`:
+# An app tested with RSpec, converted and tested:
 #
-# - RSpec.describe X, type: :model / :request -> class XTest < ActiveSupport::TestCase
-#   / ActionDispatch::IntegrationTest; nested describe / context flattened
-#   into the tests' names
-# - let (memoized per test; a nested group's let of the same name wins),
-#   let!, subject, before / after in nested groups, described_class
-# - matchers: eq, be, be_nil, be_<predicate>, include (a Hash's pairs too),
-#   match, contain_exactly, have_attributes, all(...), change { }.by / from /
-#   to (and compounds), raise_error with a message, have_http_status,
-#   redirect_to, shoulda's validate_presence_of, validate_inclusion_of,
-#   belong_to, have_many; one-liners (it { should ... }, is_expected)
-# - FactoryBot: sequence, association, a trait (create(:book, :classic)),
-#   a nested factory
-# - RSpec mocks and xit: kept with a skip, listed in CONVERSION.md
+# - `rusp convert` copies spec/ as it is, and `rusp test` runs the specs
+#   with the installed rspec-core, rspec-expectations and rspec-mocks on
+#   Fluxpinel (cli/rspec.rb, lib/rusp/provided/rspec.rb): request specs on
+#   Rusp's integration test, have_http_status / redirect_to, RSpec's mocks
+#   (allow ... to receive), FactoryBot's create / build over spec/factories
+#   (a trait: create(:book, :classic)), shoulda's validate_presence_of /
+#   validate_inclusion_of / belong_to, spec_helper and rails_helper as they
+#   are, the database reset before each example.
+# - `rusp convert --to-minitest` writes them as Minitest tests instead
+#   (cli/convert_rspec.rb): groups flattened, lets and hooks scoped,
+#   matchers as assertions, FactoryBot's factories as Rusp.factory; RSpec
+#   mocks and xit kept with a skip, listed in CONVERSION.md.
 #
-# Fluxpinel runs the tests (no Spinel compile).
+# Fluxpinel runs the tests (no Spinel compile). Needs the rspec gems
+# installed (gem install rspec); skipped otherwise.
 #
 #   ruby test/convert_rspec_feature_test.rb
 require "minitest/autorun"
@@ -279,38 +277,62 @@ src("spec/requests/books_spec.rb", <<~'RUBY')
   end
 RUBY
 
+MT = File.join(WORK, "shelf-minitest")
 OUT, STATUS = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "convert", SRC, DEST, "--no-check", chdir: WORK)
+MT_OUT, MT_STATUS = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "convert", SRC, MT, "--no-check", "--to-minitest", chdir: WORK)
+RSPEC = %w[rspec-core rspec-expectations rspec-mocks rspec-support diff-lcs].all? do |g|
+  Gem::Specification.find_by_name(g)
+rescue Gem::MissingSpecError
+  false
+end
 
 class ConvertRspecTest < Minitest::Test
-  def read(rel)
-    File.read(File.join(DEST, rel))
+  def read(rel, root = DEST)
+    File.read(File.join(root, rel))
   end
 
-  def test_the_conversion
+  def test_spec_is_copied_as_it_is
     assert STATUS.success?, OUT
-    model = read("test/models/book_test.rb")
+    %w[spec/models/book_spec.rb spec/requests/books_spec.rb spec/rails_helper.rb spec/spec_helper.rb spec/factories/books.rb].each do |f|
+      assert_equal File.read(File.join(SRC, f)), read(f), f
+    end
+    refute File.exist?(File.join(DEST, "test/models/book_test.rb"))
+    refute_match(/^\s*gem "rspec-rails"/, read("Gemfile"))
+    assert_includes read("CONVERSION.md"), "spec/ is copied as it is: `rusp test` runs the specs"
+  end
+
+  def test_rusp_test_runs_the_specs
+    skip "the rspec gems are not installed (gem install rspec)" unless RSPEC
+    assert STATUS.success?, OUT
+    out, st = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "test", chdir: DEST)
+    assert st.success?, out
+    assert_match "15 examples, 0 failures, 1 pending", out
+    out, st = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "test", "spec/requests/books_spec.rb", chdir: DEST)
+    assert st.success?, out
+    assert_match "3 examples, 0 failures", out
+  end
+
+  def test_to_minitest
+    assert MT_STATUS.success?, MT_OUT
+    model = read("test/models/book_test.rb", MT)
     assert_includes model, "class BookTest < ActiveSupport::TestCase"
     assert_includes model, "test '#classic? with the classic trait is true' do"
     assert_includes model, "create(:book_classic)"
     assert_includes model, "assert_raises(ArgumentError) do"
     assert_includes model, 'skip "rusp convert: RSpec mocks'
-    assert_includes read("test/integration/books_test.rb"), "class BooksTest < ActionDispatch::IntegrationTest"
-    facts = read("test/factories/books.rb")
+    assert_includes read("test/integration/books_test.rb", MT), "class BooksTest < ActionDispatch::IntegrationTest"
+    facts = read("test/factories/books.rb", MT)
     assert_includes facts, "Rusp.factory :book do"
     assert_includes facts, "title { |n| \"Book \#{n}\" }"
     assert_includes facts, "Rusp.factory :book_classic, parent: :book do"
     assert_includes facts, "Rusp.factory :poem, parent: :book do"
-    assert_includes read("test/factories/authors.rb"), "name { |n| i = n; \"Author \#{i}\" }"
-    assert_includes read("test/test_helper.rb"), "module RSpecAssertions"
-    refute File.exist?(File.join(DEST, "test/rails_helper.rb"))
-    report = read("CONVERSION.md")
+    assert_includes read("test/factories/authors.rb", MT), "name { |n| i = n; \"Author \#{i}\" }"
+    assert_includes read("test/test_helper.rb", MT), "module RSpecAssertions"
+    refute File.exist?(File.join(MT, "spec"))
+    report = read("CONVERSION.md", MT)
     assert_includes report, "2 RSpec spec files became Minitest tests"
     assert_includes report, "RSpec mocks (allow, receive, double)"
-  end
-
-  def test_the_converted_tests_pass
-    assert STATUS.success?, OUT
-    out, st = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "test", chdir: DEST)
+    out, st = Open3.capture2e(ENV_RUSP, RbConfig.ruby, RUSP, "test", chdir: MT)
     assert st.success?, out
     assert_match "15 runs", out
     assert_match " 0 failures, 0 errors, 2 skips", out

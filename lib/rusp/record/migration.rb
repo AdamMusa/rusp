@@ -127,6 +127,13 @@ module Rusp
       @checks << "CONSTRAINT " + DB.quote_name(n) + " CHECK (" + expr.to_s + ")"
     end
 
+    # t.foreign_key :active_storage_blobs, column: :blob_id (a constraint of the new table)
+    def foreign_key(to_table, column: nil, on_delete: nil, name: nil, **_o)
+      col = column.nil? ? Inflect.singularize(to_table.to_s) + "_id" : column.to_s
+      n = name.nil? ? "fk_" + @table + "_" + col : name.to_s
+      @checks << "CONSTRAINT " + DB.quote_name(n) + " FOREIGN KEY (" + DB.quote_name(col) + ")" + TableBuilder.references_sql(to_table.to_s, on_delete)
+    end
+
     # t.references :author                      author_id INTEGER, indexed (no constraint)
     # t.references :author, null: false, foreign_key: true   ... NOT NULL REFERENCES authors (a parent
     #                                            with children cannot be deleted: InvalidForeignKey)
@@ -289,6 +296,7 @@ module Rusp
     def timestamps(**_o);                 @m.add_timestamps(@t); end
     def remove_timestamps(**_o);          @m.remove_timestamps(@t); end
     def check_constraint(expr, **o);      @m.add_check_constraint(@t, expr, **o); end
+    def foreign_key(to_table, **o);       @m.add_foreign_key(@t, to_table, **o); end
     def remove_check_constraint(expr = nil, **o); @m.remove_check_constraint(@t, expr, **o); end
     def column_exists?(c, *_a);           @m.column_exists?(@t, c); end
     def index_exists?(c, **o);            @m.index_exists?(@t, c, **o); end

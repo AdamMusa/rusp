@@ -72,7 +72,7 @@ module RuspCLI
     "db/cable_migrate" => "Solid Cable's tables: Rusp creates its broadcast table itself",
     "lib/templates" => "templates for the interpreter's generators (rusp generate has its own)",
     "lib/generators" => "generators for the interpreter's command line",
-    "spec" => "RSpec specs: converted to Minitest tests in test/ (rusp test runs them), the factories to test/factories"
+    "spec" => "RSpec specs, converted to Minitest tests in test/ (rusp convert --to-minitest)"
   }
 
   # Files left out, with the reason.
@@ -259,7 +259,7 @@ module RuspCLI
     force = args.include?("--force")
     check = !args.include?("--no-check")
     pos = args.reject { |a| a.start_with?("-") }
-    die("usage: rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check] [--verbose] (rusp convert --help)") if pos.size != 2
+    die("usage: rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check] [--to-minitest] [--verbose] (rusp convert --help)") if pos.size != 2
     src = File.expand_path(pos[0].to_s)
     dest = File.expand_path(pos[1].to_s)
     die("#{pos[0]}: no such directory") unless Dir.exist?(src)
@@ -284,6 +284,7 @@ module RuspCLI
     $cv_src = src
     $cv_dest = dest
     $cv_verbose = $rusp_cli_verbose || args.include?("--verbose") || args.include?("-v") # (the rusp command takes --verbose off argv: take_cli_flags)
+    $cv_to_minitest = args.include?("--to-minitest") # (RSpec specs as Minitest tests; else rusp test runs spec/ as it is)
     here = Dir.pwd
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     say "Converting #{pos[0]} to a Rusp app in #{pos[1]} (#{pos[0]} is only read)"
@@ -304,7 +305,11 @@ module RuspCLI
       convert_walk(src, "", walked)
       walked.each { |rel| convert_file(rel) }
       convert_devise(dest) if $cv_devise
-      convert_rspec(src, dest) # (spec/ -> test/: cli/convert_rspec.rb)
+      convert_rspec(src, dest) if $cv_to_minitest # (--to-minitest: spec/ -> test/, cli/convert_rspec.rb)
+      if !$cv_to_minitest && !Dir.glob(File.join(src, "spec/**/*_spec.rb")).empty?
+        $cv_rspec_notes << "spec/ is copied as it is: `rusp test` runs the specs with the installed rspec-core, rspec-expectations and rspec-mocks " \
+                           "(rspec-rails', factory_bot's and shoulda's calls come from Rusp); `rusp convert --to-minitest` writes them as Minitest tests instead"
+      end
       convert_gem_leftovers(dest, gem_constants)
       convert_keep_authentication(dest)
       convert_adapter_gems(dest)
@@ -338,6 +343,7 @@ module RuspCLI
   end
 
   $cv_verbose = false # --verbose: every file each step writes, as rusp new and rusp build print them
+  $cv_to_minitest = false # --to-minitest: RSpec specs as Minitest tests (cli/convert_rspec.rb)
 
   # One step of the conversion: its lines muted (unless --verbose), a
   # spinner with LABEL while it runs, then one line: VERB, what the block
@@ -516,6 +522,7 @@ module RuspCLI
       path = File.join(src, r)
       if File.directory?(path)
         reason = CONVERT_SKIP_DIRS[r].to_s
+        reason = "" if r == "spec" && !$cv_to_minitest # (rusp test runs the specs as they are: cli/rspec.rb)
         reason = "" if r == "app/views/pwa" && convert_pwa_routed? # (served: Rusp's offline layer reads these files)
         if reason.empty? && convert_vite_output_dirs.include?(r)
           reason = "files the old stack's Vite gem built: `rusp build` builds the frontend and embeds it under /vite/"
@@ -525,6 +532,12 @@ module RuspCLI
         end
         if reason.empty? && rel.empty? && !CONVERT_TOP_DIRS.include?(c) && convert_app_folder_globs.any? { |g| g == c || g.start_with?(c + "/") }
           # folders of app code (Rusp.app_folders, packs/*/app): taken whole
+          convert_walk(src, r, out)
+          next
+        end
+        if reason.empty? && rel.empty? && !CONVERT_TOP_DIRS.include?(c) && convert_code_names_dir?(c)
+          # a folder of files the app's code or tests read (Rails.root.join("courses/...")): copied as it is
+          $cv_data_dirs << c
           convert_walk(src, r, out)
           next
         end
@@ -553,7 +566,7 @@ module RuspCLI
     end
   end
 
-  CONVERT_TOP_DIRS = %w[app bin config db lib public test vendor script docs]
+  CONVERT_TOP_DIRS = %w[app bin config db lib public test spec vendor script docs]
 
   #: (String) -> bool
   def self.convert_has_files?(dir)
@@ -714,7 +727,8 @@ module RuspCLI
     end
     from = File.join($cv_src, rel)
     to = File.join($cv_dest, rel)
-    unless convert_text_path?(rel)
+    # (spec/ as it was: rusp test runs it with RSpec, cli/rspec.rb; a folder the code reads, as it was)
+    unless convert_text_path?(rel) && !rel.start_with?("spec/") && !$cv_data_dirs.include?(rel.split("/").first.to_s)
       convert_copy_bytes(from, to)
       $cv_copied << rel
       convert_key_file(rel, to) if rel.end_with?(".key") && convert_credentials_file?(rel)
@@ -852,8 +866,14 @@ module RuspCLI
     return $cv_bundle_only if $cv_bundle_only_read
     $cv_bundle_only_read = true
     lock = File.join($cv_src, "Gemfile.lock")
-    return $cv_bundle_only unless File.exist?(lock)
     kept = $cv_gem_kept.map { |k| k[0].to_s }
+    unless File.exist?(lock)
+      # (no lockfile: the gems Rusp knows it does not compile, when the Gemfile does not keep them)
+      (GEMS_KNOWN_CEXT + GEM_ALTERNATIVES.keys).each do |n|
+        $cv_bundle_only << n unless kept.include?(n) || CONVERT_GEMS_REMOVED.key?(n) || CONVERT_STDLIB_GEMS.include?(n) || $cv_bundle_only.include?(n)
+      end
+      return $cv_bundle_only
+    end
     # the lockfile's tree: gem -> the gems it depends on
     deps = { "" => [""] }
     deps.delete("")
@@ -1517,6 +1537,21 @@ module RuspCLI
 
   $cv_code_text = ""
   $cv_code_text_read = false
+
+  $cv_data_dirs = [""].first(0) # top-level folders of files the code reads, copied as they are
+  $cv_code_and_tests = ""
+  $cv_code_and_tests_read = false
+
+  # Does the app's code or its tests (app/, lib/, config/, spec/, test/)
+  # name a path in this top-level folder ("courses/ruby/...")?
+  #: (String) -> bool
+  def self.convert_code_names_dir?(dir)
+    unless $cv_code_and_tests_read
+      $cv_code_and_tests_read = true
+      $cv_code_and_tests = Dir.glob(File.join($cv_src, "{app,lib,config,spec,test}/**/*.{rb,erb,rake}")).map { |f| File.read(f).scrub }.join("\n")
+    end
+    $cv_code_and_tests.match?(/["'](?:\.\/)?#{Regexp.escape(dir)}\/[\w.-]/)
+  end
 
   # Does the app's code (app/, lib/, config/*.rb) name this file: its path
   # ("config/x.json") or, in quotes, its name?

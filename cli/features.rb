@@ -360,11 +360,13 @@ module RuspCLI
   # [[name, class, parent, [[kind, attr, expr]]]] kind: "attr" / "assoc"
   def self.parse_factories
     files = Dir.glob("test/factories.rb") + Dir.glob("test/factories/**/*.rb").sort
+    # (and spec/factories' FactoryBot.define blocks, read as Rusp.factory: cli/rspec.rb)
+    sources = files.map { |f| [f, File.read(f)] } + rspec_factory_sources
     out = []
-    files.each do |f|
+    sources.each do |f, text|
       cur = nil
       indent = -1
-      File.read(f).each_line.with_index do |raw, i|
+      text.each_line.with_index do |raw, i|
         line = raw.chomp
         st = line.strip
         next if st.empty? || st.start_with?("#")

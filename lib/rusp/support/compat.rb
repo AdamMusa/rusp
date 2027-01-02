@@ -60,6 +60,14 @@ module Rusp
     end
   end
 
+  class Controller
+    # ActionController::Base.helpers.sanitize(html): the view helpers outside
+    # a request (a controller with none).
+    def self.helpers
+      new
+    end
+  end
+
   # What Application.routes answers: its draw is Rusp.routes.
   class RoutesDrawer
     def draw(&block)
