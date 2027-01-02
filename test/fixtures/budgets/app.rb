@@ -18,7 +18,7 @@ class PagesController < ApplicationController
   end
 
   def gc
-    render plain: GC.stat[:bytes].to_s
+    render plain: GC.stat(:bytes).to_s # (Spinel's GC.stat hash has string keys; GC.stat(:bytes) reads it in both)
   end
 end
 

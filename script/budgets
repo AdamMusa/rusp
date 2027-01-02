@@ -83,6 +83,7 @@ ENV["LANG"] = "en_US.UTF-8"
 ENV["SECRET_KEY_BASE_DUMMY"] = "1"
 ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
 ENV.delete("RUSP_TEST_OPT") # release settings: the budgets are the shipped build's
+ENV.delete("RUSP_BUILD_JOBS") # (its --jobs split changes the binary: size, instructions)
 ENV.delete("RUSP_TEST_CACHED_ONLY")
 LOG = File.join(WORK, "budgets.log")
 File.write(LOG, "")

@@ -23,6 +23,8 @@
 #   at a load average of 40-60 measured 151k per hello request against
 #   60-65k in every run since (outside work only adds instructions), and
 #   repeated runs then agreed within 5% per request, 2% at start.
+#   *_req_bytes (test/fixtures/budgets/app.rb): the same in every run.
+#   Built with rusp build's own --jobs (script/budgets drops RUSP_BUILD_JOBS).
 # Instructions, bytes and size: 3% (per request: 5%); footprint: 5%.
 cpu_check_fix_ms:
   budget: 904.2
@@ -60,6 +62,9 @@ dev_scaffold_minstr:
 hello_idle_footprint_kb:
   budget: 2513
   tolerance: 5
+hello_req_bytes:
+  budget: 1509
+  tolerance: 3
 hello_req_instructions:
   budget: 61568
   tolerance: 5
@@ -68,6 +73,9 @@ hello_size_bytes:
   tolerance: 3
 hello_start_instructions:
   budget: 17156083
+  tolerance: 3
+json_req_bytes:
+  budget: 1129
   tolerance: 3
 json_req_instructions:
   budget: 65356
