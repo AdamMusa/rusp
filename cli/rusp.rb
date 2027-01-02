@@ -4359,7 +4359,9 @@ module RuspCLI
     own = Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + Dir.glob(File.join(RUSP_HOME, "gems/rusp_*/*.rb")).reject { |f| File.basename(f) == "cli.rb" }
     (own + sources).each do |f|
       next unless f.end_with?(".rb")
-      File.read(f).scan(/\bdef\s+(?:self\.)?(\w+)/).each { |x| defined[x[0].to_s] = true }
+      # (instance methods only: a bare `sign_in_path` in a controller or view never
+      # reaches a class method such as Rusp::Admin.sign_in_path)
+      File.read(f).scan(/\bdef\s+(?!self\.)(\w+)/).each { |x| defined[x[0].to_s] = true }
     end
     names = [""]
     names.pop
