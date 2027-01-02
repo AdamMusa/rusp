@@ -270,7 +270,7 @@ module RuspCLI
   $rusp_cli_gem_found = [GemFound.new("")].first(0) # the build's gems (refusals are mapped back to them)
   $rusp_cli_spinel_extra = [""].first(0)              # extra Spinel flags (--profile for rusp build --report)
   $rusp_cli_folded = [""].first(0)                     # the RUSP_* parts the last build left out (spinel_compile)
-  $rusp_cli_jobs = ""                                  # --jobs for this compile when RUSP_BUILD_JOBS is unset ("": one unit)
+  $rusp_cli_jobs = ""                                  # --jobs for this compile when RUSP_BUILD_JOBS is unset ("": one part per core)
   $rusp_cli_spinel_rev = ""
   $rusp_cli_rusp_print = ""
   $rusp_cli_forced_int = [""].first(0) # integrations the Gemfile names (gem "rusp_<name>")

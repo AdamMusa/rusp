@@ -6078,16 +6078,17 @@ module RuspCLI
         ENV["SPINEL_CACHE_DIR"] = File.join(RUSP_CACHE_DIR, "spinel-units", Rusp::Digest::SHA256.hexdigest(toolchain_identity(spinel_bin))[0, 16].to_s)
       end
     end
-    # A release build (rusp build) compiles the C as one unit: Spinel splits
-    # a unit of 4 MB or more into parts compiled in parallel, and a split
-    # binary is larger (hello by 50 KB, page and CRUD by 233 KB) at the same
-    # instruction counts; one unit took 1.1-1.4x the compile time of the
-    # split build (measured at a load average of 150-200; 3x at 600). Development and test builds stay
-    # parallel. RUSP_BUILD_JOBS=N splits a release build too (0: Spinel decides).
+    # A release build (rusp build) compiles the C in one part per core, in
+    # parallel: a fresh full app's C (about 38 MB) took over a minute as one
+    # unit on an idle machine. A split binary is a little larger (hello by
+    # 50 KB, page and CRUD by 233 KB) at about the same instruction counts.
+    # RUSP_BUILD_JOBS=1 keeps one unit (the smallest binary); N compiles in N
+    # parts (0: Spinel decides, splitting only C of 4 MB or more).
     unless incremental
       jobs = ENV["RUSP_BUILD_JOBS"].to_s
       jobs = $rusp_cli_jobs if jobs.empty?
-      argv << "--jobs=#{jobs.empty? ? "1" : jobs}"
+      jobs = build_cores.to_s if jobs.empty?
+      argv << "--jobs=#{jobs}"
     end
     $rusp_cli_defines.each { |d| argv << "-D" << d }
     # A database app links Rusp's own SQLite (lib/rusp/record/adapters/sqlite.rb), built
@@ -6242,6 +6243,16 @@ module RuspCLI
     sec = File.read(tbd)[/^reexported-libraries:\n(.*?)^\S/m, 1].to_s
     names = sec.scan(%r{/usr/lib/system/([\w.+-]+)\.dylib}).flatten.uniq
     names.map { |n| File.join(sdk, "usr/lib/system", "#{n}.tbd") }.select { |f| File.exist?(f) }
+  end
+
+  # The cores a release build compiles its C on: every core the machine
+  # has (1 when Ruby cannot tell).
+  def self.build_cores
+    require "etc"
+    n = Etc.nprocessors.to_i
+    n > 0 ? n : 1
+  rescue StandardError, LoadError
+    1
   end
 
   # (the Ruby running the command says where it is: no uname, which a
