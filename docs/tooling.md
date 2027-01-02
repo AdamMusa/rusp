@@ -964,9 +964,10 @@ command and every two seconds), and another one is made; a change while
 the server runs reloads it as it always did.
 
 Rusp's own files are in the stamp too (`tmp/rusp_preload/watch`: the
-CLI's Ruby, and in a clone `lib/` and `gems/`): after an upgrade or an
-edit to Rusp, the command runs through the launcher and that preloader
-stops. It stops after `RUSP_PRELOAD_IDLE` seconds without a command (30
+launcher, the app's `rusp.lock` and Fluxpinel; in a clone every file of
+`cli/`, `lib/` and `gems/`, as an installed gem's never change): after an
+upgrade or an edit to Rusp, the command runs through the launcher and
+that preloader stops. It stops after `RUSP_PRELOAD_IDLE` seconds without a command (30
 minutes), with `rusp stop`, or when `tmp/rusp_preload/sock` is removed.
 `RUSP_PRELOAD=0` runs every command without it; with `CI` set it is off
 unless `RUSP_PRELOAD=1`, which also starts it without a terminal.

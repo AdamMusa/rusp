@@ -224,14 +224,20 @@ module RuspPreload
 
   # Rusp's files this process holds in memory: when one changes, the next
   # command runs through the launcher and this preloader stops. In a
-  # checkout Rusp's lib/ and gems/ too (their code reaches the kept
-  # answers and the held app); an installed gem's files do not change.
+  # checkout every file of Rusp's cli/, lib/ and gems/ (their code reaches
+  # the kept answers and the waiting app); an installed gem's files do not
+  # change (another version is another folder, and the app's rusp.lock,
+  # which picks it, is watched), so there only the launcher and Fluxpinel:
+  # each file costs every command a stat.
   #: () -> Array[String]
   def self.watch_list
-    home = File.expand_path(RUSP_HOME) + "/"
-    files = $LOADED_FEATURES.select { |f| f.start_with?(home) }
-    files << RUSP_CLI << File.join(RUSP_HOME, "lib/rusp.rb") << File.join(RUSP_HOME, "cli/preload_client.c")
-    files.concat(Dir.glob(File.join(RUSP_HOME, "{lib,gems}/**/*.{rb,erb,c,h,js,css}"))) if File.exist?(File.join(RUSP_HOME, "rusp.gemspec"))
+    files = [RUSP_CLI, File.expand_path("rusp.lock")]
+    if File.exist?(File.join(RUSP_HOME, "rusp.gemspec"))
+      home = File.expand_path(RUSP_HOME) + "/"
+      files.concat($LOADED_FEATURES.select { |f| f.start_with?(home) })
+      files << File.join(RUSP_HOME, "lib/rusp.rb") << File.join(RUSP_HOME, "cli/preload_client.c")
+      files.concat(Dir.glob(File.join(RUSP_HOME, "{lib,gems}/**/*.{rb,erb,c,h,js,css}")))
+    end
     interp = RuspCLI.dev_interpreter
     files << interp unless interp.empty?
     files.map { |f| File.expand_path(f) }.uniq.sort
