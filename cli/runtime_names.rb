@@ -228,9 +228,11 @@ module RuspCLI
   end
 
   # tmp/rusp/runtime_names.rb: the tables the rewritten files call ("" when
-  # no app file computes a name).
-  #: (Array[String]) -> String
-  def self.rt_generate(files)
+  # no app file computes a name). sym_files: the files whose Symbols
+  # String#rusp_to_sym knows (a test build's tests too:
+  # { "a" => 1 }.symbolize_keys == { a: 1 } in a test).
+  #: (Array[String], ?Array[String]) -> String
+  def self.rt_generate(files, sym_files = files)
     return "" unless $rusp_cli_rt_used.any? { |u| u } || !$rusp_cli_rt_ivars.empty?
     idx = rt_index(files)
     kinds = idx[0]
@@ -248,7 +250,7 @@ module RuspCLI
     end
     if $rusp_cli_rt_used[2]
       out << "class String\n  def rusp_to_sym\n    case self\n"
-      rt_symbols(files).each { |sym| out << "    when #{sym.dump} then :#{sym}\n" }
+      rt_symbols(sym_files).each { |sym| out << "    when #{sym.dump} then :#{sym}\n" }
       out << "    else raise ArgumentError, \"\#{inspect}.to_sym: no Symbol of that name in the program (rusp build compiles the Symbols the app spells)\"\n    end\n  end\nend\n\n"
     end
     all = [""].first(0)
@@ -322,12 +324,30 @@ module RuspCLI
         src.scan(/@([a-z_]\w*)\s*(?:\|\|)?=(?!=)/).each { |m| known << m[0].to_s unless known.include?(m[0].to_s) || m[0].to_s.start_with?("rusp_") }
       end
       out << "# #{owner}: its instance variables by a computed name\n"
-      out << "class #{owner}\n  def rusp_ivar_get(name)\n    n = name.to_s\n    case n\n"
-      known.sort.each { |k| out << "    when \"@#{k}\" then @#{k}\n" }
-      out << "    else\n      h = @rusp_ivars\n      h.nil? ? nil : h[n]\n    end\n  end\n\n"
-      out << "  def rusp_ivar_set(name, v)\n    n = name.to_s\n    case n\n"
-      known.sort.each { |k| out << "    when \"@#{k}\" then @#{k} = v\n" }
-      out << "    else\n      h = @rusp_ivars\n      if h.nil?\n        h = {}\n        @rusp_ivars = h\n      end\n      h[n] = v\n    end\n  end\nend\n\n"
+      get_rest = "h = @rusp_ivars\nh.nil? ? nil : h[n]\n"
+      set_rest = "h = @rusp_ivars\nif h.nil?\n  h = {}\n  @rusp_ivars = h\nend\nh[n] = v\n"
+      out << "class #{owner}\n  def rusp_ivar_get(name)\n    n = name.to_s\n"
+      # (a class that assigns none by name: the Hash alone, no `case` without a `when`)
+      if known.empty?
+        get_rest.each_line { |l| out << "    " << l }
+      else
+        out << "    case n\n"
+        known.sort.each { |k| out << "    when \"@#{k}\" then @#{k}\n" }
+        out << "    else\n"
+        get_rest.each_line { |l| out << "      " << l }
+        out << "    end\n"
+      end
+      out << "  end\n\n  def rusp_ivar_set(name, v)\n    n = name.to_s\n"
+      if known.empty?
+        set_rest.each_line { |l| out << "    " << l }
+      else
+        out << "    case n\n"
+        known.sort.each { |k| out << "    when \"@#{k}\" then @#{k} = v\n" }
+        out << "    else\n"
+        set_rest.each_line { |l| out << "      " << l }
+        out << "    end\n"
+      end
+      out << "  end\nend\n\n"
     end
     out
   end

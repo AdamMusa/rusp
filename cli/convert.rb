@@ -19,6 +19,7 @@
 require_relative "convert_devise" # (a Devise app: Rusp's authentication in its place)
 require_relative "convert_pagy" # (Pagy's calls as Rusp's pagination)
 require_relative "convert_components" # (ViewComponent's components as Rusp's)
+require_relative "convert_rspec" # (RSpec specs as Minitest tests, FactoryBot's factories as Rusp's)
 
 module RuspCLI
   # What the conversion did, for CONVERSION.md and the summary.
@@ -71,7 +72,7 @@ module RuspCLI
     "db/cable_migrate" => "Solid Cable's tables: Rusp creates its broadcast table itself",
     "lib/templates" => "templates for the interpreter's generators (rusp generate has its own)",
     "lib/generators" => "generators for the interpreter's command line",
-    "spec" => "RSpec specs: Rusp runs the Minitest-style tests in test/ (port them there)"
+    "spec" => "RSpec specs: converted to Minitest tests in test/ (rusp test runs them), the factories to test/factories"
   }
 
   # Files left out, with the reason.
@@ -303,6 +304,7 @@ module RuspCLI
       convert_walk(src, "", walked)
       walked.each { |rel| convert_file(rel) }
       convert_devise(dest) if $cv_devise
+      convert_rspec(src, dest) # (spec/ -> test/: cli/convert_rspec.rb)
       convert_gem_leftovers(dest, gem_constants)
       convert_keep_authentication(dest)
       convert_adapter_gems(dest)
@@ -2153,6 +2155,7 @@ module RuspCLI
       out << "attachments live in Rusp's storage_blobs and storage_attachments tables: an old database's active_storage_* rows are not read"
     end
     $cv_devise_notes.each { |n| out << n }
+    $cv_rspec_notes.each { |n| out << n }
     if $rusp_new_skip_tools.include?("auth")
       out << "the app keeps its own sign-in; the admin panel, when its routes mount it, is behind HTTP Basic (RUSP_ADMIN_USER, RUSP_ADMIN_PASSWORD)"
     end

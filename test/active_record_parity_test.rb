@@ -639,15 +639,17 @@ class ActiveRecordParityTest < Minitest::Test
     FileUtils.mkdir_p(File.join(dir, "config"))
     File.write(File.join(dir, "config/routes.rb"), "Rusp.routes do\nend\n")
     File.write(File.join(dir, "app/models/application_record.rb"), "class ApplicationRecord < ActiveRecord::Base\n  primary_abstract_class\nend\n")
-    # (a computed send compiles as a table of the program's names: test/runtime_names_feature_test.rb)
-    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def run(name)\n    instance_variable_get(name)\n  end\nend\n")
+    # (a computed send or an ivar by a computed name compiles as a table of
+    # the program's names: test/runtime_names_feature_test.rb; method_missing has no such form)
+    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def method_missing(name, *args)\n    nil\n  end\nend\n")
     out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?
-    assert_match(%r{app/models/post\.rb:3: instance_variable_get/set is runtime metaprogramming}, out)
-    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  has_many :comments do\n    def x; end\n  end\nend\n")
+    assert_match(%r{app/models/post\.rb:2: method_missing is runtime metaprogramming}, out)
+    # (an association extension block compiles: test/rails_code_feature_test.rb)
+    File.write(File.join(dir, "app/models/post.rb"), "class Post < ApplicationRecord\n  def respond_to_missing?(name, all = false)\n    true\n  end\nend\n")
     out, st = Open3.capture2e(RUSP, "build", chdir: dir)
     refute st.success?
-    assert_match(%r{app/models/post\.rb:2: an association extension block}, out)
+    assert_match(%r{app/models/post\.rb:2: respond_to_missing\? is runtime metaprogramming}, out)
   ensure
     FileUtils.rm_rf(dir) if dir
   end
