@@ -2999,7 +2999,7 @@ module Rusp
           ch.delete(n)
           o.delete(n)
         end
-      elsif old != v || !present || v.nil? && !typed
+      elsif !present || old != v || v.nil? && !typed # (a slot not yet set is a change: no comparison)
         original_table[n] = old
         changed_list << n
       end

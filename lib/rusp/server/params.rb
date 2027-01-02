@@ -999,7 +999,9 @@ module Rusp
 
     #: (untyped) -> bool
     def self.null?(v)
-      v.is_a?(String) && v == NULL
+      return false unless v.is_a?(String)
+      t = v.to_s # (a String now: the byte tests below, not a comparison of two untyped values)
+      t.bytesize == 5 && t.getbyte(0) == 0 && t == NULL
     end
 
     #: (untyped) -> String?
