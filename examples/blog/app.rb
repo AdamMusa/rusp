@@ -322,6 +322,17 @@ class JsonFormsController < ApplicationController
   def plain
     render json: { plain: true }
   end
+
+  def status
+    render json: { made: 1 }, status: :created
+  end
+
+  def in_block
+    respond_to do |format|
+      format.json { render json: { block: true } }
+      format.html { render json: { block: "html" }, status: :accepted }
+    end
+  end
 end
 
 # ---- routes ------------------------------------------------------------------
@@ -351,6 +362,8 @@ Rusp.routes do
   get "/json_forms/comma", to: "json_forms#comma"
   get "/json_forms/heredoc", to: "json_forms#heredoc"
   get "/json_forms/plain", to: "json_forms#plain"
+  get "/json_forms/status", to: "json_forms#status"
+  get "/json_forms/in_block", to: "json_forms#in_block"
   get "/around", to: "around#show"
   get "/signed/link/:id", to: "signed#link"
   get "/signed/:id", to: "signed#show"

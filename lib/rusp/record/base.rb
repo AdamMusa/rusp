@@ -323,45 +323,72 @@ module Rusp
     # Outside actions it is off (one global test per query). Writes by
     # other processes during the action are not seen.
     # RUSP_QUERY_CACHE=0 turns it off.
-    QC = { "" => 0 } # SQL and binds -> the C row store of its rows
-    QC.clear
-    QC_NAMES = { "" => [""] } # ... and their column names
+    # The entries are parallel arrays, newest last, looked up from the
+    # newest back: no key String built and hashed per query (an action runs
+    # a few queries; at most QC_MAX are compared).
+    QC_SQL = [""] # each entry's SQL (a copy: never the caller's String)
+    QC_SQL.clear
+    QC_BINDS = [] #: Array[Array[untyped]]
+    QC_ROWS = [0] # ... the C row store of its rows
+    QC_ROWS.clear
+    QC_NAMES = [[""]] # ... and their column names
     QC_NAMES.clear
     QC_MAX = 256 # entries per action, then it starts over
     @@qc_reader = nil
     $rusp_qc_default = ENV["RUSP_QUERY_CACHE"] != "0"
 
-    #: (String, Array[untyped]) -> String
-    def self.qc_key(sql, binds)
-      k = String.new(capacity: sql.bytesize + 16) # (a new String: never the caller's SQL)
-      k << sql
-      binds.each do |b|
-        k << "\0"
-        if b.nil?
-          k << "n"
-        elsif b.is_a?(Integer)
-          k << "i" << b.to_s
-        elsif b.is_a?(String)
-          k << "s" << b
-        else
-          k << "o" << b.class.to_s << ":" << b.to_s
-        end
+    # The entry for `sql` with `binds`, or -1.
+    #: (String, Array[untyped]) -> Integer
+    def self.qc_find(sql, binds)
+      i = QC_SQL.size - 1
+      n = sql.bytesize
+      while i >= 0
+        s = QC_SQL[i]
+        return i if s.bytesize == n && s == sql && DB.qc_same_binds(QC_BINDS[i], binds)
+        i -= 1
       end
-      k
+      -1
     end
 
-    # A statement reading the rows kept for `key`, or nil (one reader,
-    # reused: the row loop reads it to the end before anything else runs).
-    #: (String) -> Rusp::SQLite::Statement?
-    def self.qc_get(key)
-      h = QC[key]
-      return nil if h.nil?
+    # The same binds: nil, Integers and Strings by value and kind (5 is not
+    # "5"), anything else by class and to_s.
+    #: (Array[untyped], Array[untyped]) -> bool
+    def self.qc_same_binds(a, b)
+      n = a.size
+      return false unless n == b.size
+      i = 0
+      while i < n
+        x = a[i]
+        y = b[i]
+        if x.nil? || y.nil?
+          return false unless x.nil? && y.nil?
+        elsif x.is_a?(Integer)
+          return false unless y.is_a?(Integer) && x.to_i == y.to_i
+        elsif x.is_a?(String)
+          return false unless y.is_a?(String) && x.to_s == y.to_s
+        else
+          return false if y.is_a?(Integer) || y.is_a?(String)
+          return false unless x.class.to_s == y.class.to_s && x.to_s == y.to_s
+        end
+        i += 1
+      end
+      true
+    end
+
+    # A statement reading the rows kept for `sql` with `binds`, or nil (one
+    # reader, reused: the row loop reads it to the end before anything
+    # else runs).
+    #: (String, Array[untyped]) -> Rusp::SQLite::Statement?
+    def self.qc_get(sql, binds)
+      return nil if QC_SQL.empty?
+      i = DB.qc_find(sql, binds)
+      return nil if i < 0
       r = @@qc_reader
       if r.nil?
         r = SQLite::Statement.new(nil, 0, "")
         @@qc_reader = r
       end
-      r.read_rows(h, QC_NAMES[key] || NO_COLUMNS)
+      r.read_rows(QC_ROWS[i], QC_NAMES[i])
       r
     end
 
@@ -371,14 +398,19 @@ module Rusp
       SQLite.rusp_rr_new
     end
 
-    # Keeps the rows of `key` (the store `h` is the cache's from now on).
-    #: (String, Integer, Array[String]) -> void
-    def self.qc_put(key, h, names)
-      DB.qc_clear if QC.size >= QC_MAX
-      old = QC[key]
-      SQLite.rusp_rr_free(old) unless old.nil?
-      QC[key] = h
-      QC_NAMES[key] = names
+    # Keeps the rows of `sql` with `binds` (the store `h` is the cache's
+    # from now on; it follows a miss, and were the same entry there twice
+    # the newer answers and both are freed). The SQL and String binds are
+    # copied: a caller that changes its own afterwards changes nothing here.
+    #: (String, Array[untyped], Integer, Array[String]) -> void
+    def self.qc_put(sql, binds, h, names)
+      DB.qc_clear if QC_SQL.size >= QC_MAX
+      kb = [] #: Array[untyped]
+      binds.each { |b| kb << (b.is_a?(String) ? b.to_s.dup : b) }
+      QC_SQL << sql.dup
+      QC_BINDS << kb
+      QC_ROWS << h
+      QC_NAMES << names
       nil
     end
 
@@ -389,9 +421,16 @@ module Rusp
     end
 
     def self.qc_clear
-      return nil if QC.empty?
-      QC.each_value { |h| SQLite.rusp_rr_free(h) }
-      QC.clear
+      n = QC_ROWS.size
+      return nil if n == 0
+      i = 0
+      while i < n
+        SQLite.rusp_rr_free(QC_ROWS[i])
+        i += 1
+      end
+      QC_SQL.clear
+      QC_BINDS.clear
+      QC_ROWS.clear
       QC_NAMES.clear
       nil
     end
@@ -2197,10 +2236,9 @@ module Rusp
     #: (singleton(Rusp::Record), Rusp::TableInfo, String, Array[untyped]) -> Array[Rusp::Record]
     def self.rusp_rows_of(klass, info, sql, binds)
       out = Record.record_list
-      qkey = ""
-      if $rusp_qc_on && info.type_slot < 0
-        qkey = DB.qc_key(sql, binds)
-        hit = DB.qc_get(qkey)
+      cache = $rusp_qc_on && info.type_slot < 0
+      if cache
+        hit = DB.qc_get(sql, binds)
         unless hit.nil?
           Record.rusp_read_rows(klass, info, hit, out, 0)
           RequestLog.sql_cached(klass.name.to_s, sql, binds) if $rusp_rl_sqlon
@@ -2209,19 +2247,15 @@ module Rusp
       end
       $rusp_rl_load = klass.name.to_s if $rusp_rl_sqlon # (the request log names the query by its model)
       DB.query(sql, binds) do |st|
-        keep = 0
-        unless qkey.empty?
-          keep = DB.qc_rows
-          qkey = "" if keep == 0
-        end
+        keep = cache ? DB.qc_rows : 0
         kept = false
         begin
           kept = Record.rusp_read_rows(klass, info, st, out, keep)
         ensure
           # (the store is the cache's once put; otherwise -- the rows could
           # not be kept, or reading them raised -- it is freed here)
-          if kept && !qkey.empty?
-            DB.qc_put(qkey, keep, st.columns)
+          if kept && keep != 0
+            DB.qc_put(sql, binds, keep, st.columns)
           else
             DB.qc_drop(keep)
           end
@@ -2237,9 +2271,22 @@ module Rusp
     #: (singleton(Rusp::Record), Rusp::TableInfo, Rusp::SQLite::Statement, Array[Rusp::Record], Integer) -> bool
     def self.rusp_read_rows(klass, info, st, out, keep)
       map = info.load_map(st)
+      # (one loop over the map: a block given to each/any? here cost an
+      # iterator object and its GC roots on every query)
       mask = 0
-      map.each { |s| mask |= info.bit(s) if s >= 0 }
-      kept = keep != 0 && !map.any? { |s| s < 0 }
+      outside = false
+      j = 0
+      mn = map.size
+      while j < mn
+        s = map[j]
+        if s >= 0
+          mask |= info.bit(s)
+        else
+          outside = true
+        end
+        j += 1
+      end
+      kept = keep != 0 && !outside
       full = st.load_full
       ts = info.type_slot
       me = ts >= 0 ? klass.name.to_s : ""

@@ -116,17 +116,24 @@ class RoutingAndControllersTest < Minitest::Test
     {
       "chain" => [200, [1, 2, 3]], "safe" => [200, { "n" => 7 }], "operator" => [200, [1, 2]],
       "backslash" => [200, { "n" => 1, "m" => 2 }], "comma" => [201, { "made" => true }],
-      "heredoc" => [200, { "from" => "heredoc" }], "plain" => [200, { "plain" => true }]
+      "heredoc" => [200, { "from" => "heredoc" }], "plain" => [200, { "plain" => true }],
+      "status" => [201, { "made" => 1 }], "in_block" => [200, { "block" => true }]
     }.each do |action, (status, body)|
       r = http("GET", "/json_forms/#{action}")
       assert_equal status, r.status, action
       assert_match "application/json", r.headers["content-type"], action
       assert_equal body, JSON.parse(r.body), action
     end
-    main = BIN + ".main.rb" # what `rusp build` compiled: only the one-line form is rewritten
+    r = http("GET", "/json_forms/in_block", headers: { "Accept" => "text/html" })
+    assert_equal 202, r.status
+    assert_equal({ "block" => "html" }, JSON.parse(r.body))
+    main = BIN + ".main.rb" # what `rusp build` compiled: only the one-line forms are rewritten
     if File.exist?(main)
       src = File.read(main)
       assert_includes src, "rusp_render_json({ plain: true })"
+      assert_includes src, "rusp_render_json_as({ made: 1 }, :created)"
+      assert_includes src, "format.json { rusp_render_json({ block: true }) }"
+      assert_includes src, "format.html { rusp_render_json_as({ block: \"html\" }, :accepted) }"
       %w[[3,\ 1,\ 2] @rows [1]\ + {\ n:\ 1\ }\ \\ {\ made:\ true\ }, <<~JSON].each do |e|
         refute_includes src, "rusp_render_json(#{e}", "rewrote a continued line: #{e}"
         assert_includes src, "render json: #{e}"

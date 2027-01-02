@@ -2891,8 +2891,10 @@ module RuspCLI
   # `render json: x` on a line of its own -> `rusp_render_json(x)`
   # (Controller#rusp_render_json does exactly what render does for it):
   # render's keyword parameters cost a Hash for **rest and boxed defaults
-  # on every call. Only the plain form: another keyword, a modifier, a
-  # block or a comment on the line leaves it alone.
+  # on every call. `render json: x, status: :created` -> `rusp_render_json_as(x, :created)`,
+  # and either form as the whole body of a one-line block
+  # (`format.json { render json: x }`). Only these forms: another keyword,
+  # a modifier, a block or a comment on the line leaves it alone.
   def self.gen_render_json(src)
     src = gen_integration_rewrites(src) # the used integrations' `rewrite` lines (cli/integrations.rb)
     return src unless src.include?("render json:")
@@ -2901,15 +2903,31 @@ module RuspCLI
     lines = src.lines
     lines.each_with_index do |line, li|
       m = line.match(/\A(\s*)render json: (.+?)\s*\z/)
-      expr = m ? m[2].to_s : ""
-      if m && gen_plain_expr?(expr) && !gen_continued?(expr, lines, li)
-        out << m[1].to_s << "rusp_render_json(" << expr << ")\n"
+      pre = m ? m[1].to_s : ""
+      post = "\n"
+      if m.nil? && (b = line.match(/\A(\s*format\.\w+\s*\{\s*)render json: (.+?)(\s*\}\s*)\z/))
+        m = b
+        pre = b[1].to_s
+        post = b[3].to_s.rstrip + "\n"
+      end
+      call = m ? gen_render_json_call(m[2].to_s) : nil
+      if call && !gen_continued?(m[2].to_s, lines, li)
+        out << pre << call << post
         changed = true
       else
         out << line
       end
     end
     changed ? out : src
+  end
+
+  # The call a `render json:` argument list becomes, or nil: one plain
+  # expression, optionally followed by `, status: :symbol`.
+  def self.gen_render_json_call(args)
+    return "rusp_render_json(#{args})" if gen_plain_expr?(args)
+    s = args.match(/\A(.+), status: (:[a-z_]+)\z/)
+    return nil unless s && gen_plain_expr?(s[1].to_s)
+    "rusp_render_json_as(#{s[1]}, #{s[2]})"
   end
 
   # Does the expression go on past its line? It ends in an operator, a

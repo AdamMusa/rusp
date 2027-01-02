@@ -683,6 +683,16 @@ module Rusp
       r
     end
 
+    # `render json: x, status: :created` as `rusp build` writes it
+    # (gen_render_json): the same, with the status.
+    #: (untyped, Symbol) -> Rusp::Response
+    def rusp_render_json_as(json, status)
+      return render(json: json, status: status) if @rendering_view || json.nil?
+      r = rusp_render_json(json)
+      r.status = Response.code_for_symbol(status)
+      r
+    end
+
     # render :new, status: :unprocessable_entity
     # render "posts/show" / render json: {...} / render plain: "..." / render html: "..."
     # In a view: render "posts/post", post: p / render partial: "x", collection: list
@@ -876,15 +886,26 @@ module Rusp
       blk = c.block_for(fmt)
       if blk
         blk.call
-      elsif fmt == :html || (fmt == :any && rusp_view?(@controller_path + "/" + @action_name))
-        render(@action_name) if rusp_view?(@controller_path + "/" + @action_name)
-      elsif fmt == :json && rusp_jbuilder?(@controller_path + "/" + @action_name)
+      elsif fmt == :html || fmt == :any
+        vn = rusp_action_view
+        render(vn) if rusp_view?(vn)
+      elsif fmt == :json && rusp_jbuilder?(rusp_action_view)
         render(@action_name) # format.json with no block: the action's .json.jbuilder
       elsif RUSP_TURBO && fmt == :turbo_stream
         # format.turbo_stream with no block: the action's .turbo_stream.erb
-        render_turbo_stream if rusp_view?(@controller_path + "/" + @action_name + ".turbo_stream")
+        render_turbo_stream if rusp_view?(rusp_action_view + ".turbo_stream")
       end
       nil
+    end
+
+    # "posts/show": the action's template, the route's own String unless
+    # the action or controller path was changed (not concatenated per
+    # request).
+    #: () -> String
+    def rusp_action_view
+      r = @route
+      return r.view_name if !r.nil? && r.action.equal?(@action_name) && r.controller_path.equal?(@controller_path)
+      @controller_path + "/" + @action_name
     end
 
     # ---- HTTP caching ----------------------------------------------------------------
