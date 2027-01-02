@@ -255,9 +255,9 @@ class PlatformFeatureTest < Minitest::Test
     port = PORT + 40
     pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "RUSP_WORKERS" => "2", "RUSP_TELEMETRY" => "1",
                                        "DATABASE_PATH" => File.join(DIR, "telemetry.sqlite3")),
-                        [BIN, BIN], out: log, err: log, chdir: DIR)
+                        *RuspTestEngine.command(APP_DIR, BIN), out: log, err: log, chdir: DIR)
     begin
-      Timeout.timeout(15) do
+      Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
         begin
           TCPSocket.new("127.0.0.1", port).close
         rescue Errno::ECONNREFUSED
