@@ -168,12 +168,17 @@ class RuspClient
     @page = page
   end
 
-  def join
+  # reconnect: as rusp.js rejoins after a drop, with the statics its first
+  # join got (h)
+  def join(reconnect: false)
     @ws.send_text(JSON.generate({ command: "subscribe", identifier: @id }))
-    sent = msg({ action: "j", t: @page[:token], u: @page[:url], s: 1 }) # (s: replies as [n, data], as rusp.js asks)
+    j = { action: "j", t: @page[:token], u: @page[:url], s: 1 } # (s: replies as [n, data], as rusp.js asks)
+    j[:h] = @page[:held] if reconnect && @page[:held]
+    sent = msg(j)
     loop do
       f = @ws.read_text
       next if f.include?('"type"')
+      @page[:held] ||= (JSON.parse(f)[1]["t"] || {}).keys.join(",") unless reconnect
       return [sent, f.bytesize]
     end
   end
@@ -202,6 +207,8 @@ class RuspClient
     ["port #{port}", "path /cable", "header Sec-WebSocket-Protocol: actioncable-v1-json",
      "join " + JSON.generate({ command: "subscribe", identifier: JSON.generate({ channel: "Live", n: 1 }) }),
      "join " + JSON.generate([1, { action: "j", t: page[:token], u: page[:url], s: 1 }]),
+     "rejoin " + JSON.generate({ command: "subscribe", identifier: JSON.generate({ channel: "Live", n: 1 }) }),
+     "rejoin " + JSON.generate([1, { action: "j", t: page[:token], u: page[:url], s: 1, h: page[:held] }.compact]),
      "event " + JSON.generate([1, { action: "e", e: event }]), "end"]
   end
 
@@ -262,8 +269,9 @@ class PhoenixClient
     end
   end
 
-  def join
-    sent = push("phx_join", { url: @page[:url], params: { "_csrf_token" => @page[:csrf], "_mounts" => 0 },
+  # reconnect: as phoenix.js rejoins after a drop (its mount count up)
+  def join(reconnect: false)
+    sent = push("phx_join", { url: @page[:url], params: { "_csrf_token" => @page[:csrf], "_mounts" => reconnect ? 1 : 0 },
                               session: @page[:session], static: @page[:static] })
     f = reply
     raise "join failed: #{f[0, 300]}" unless f.include?('"status":"ok"')
@@ -300,6 +308,8 @@ class PhoenixClient
      "header Cookie: #{page[:cookie]}",
      "join " + JSON.generate(["1", "1", topic, "phx_join", { url: page[:url], params: { "_csrf_token" => page[:csrf], "_mounts" => 0 },
                                                             session: page[:session], static: page[:static] }]),
+     "rejoin " + JSON.generate(["1", "1", topic, "phx_join", { url: page[:url], params: { "_csrf_token" => page[:csrf], "_mounts" => 1 },
+                                                              session: page[:session], static: page[:static] }]),
      "event " + JSON.generate(["1", "2", topic, "event", { type: "click", event: event, value: {} }]), "end"]
   end
 end
@@ -390,10 +400,11 @@ def cell(s, pid, view)
   mount_ms = median(mounts.drop(1))
   # a reconnect: a new socket (connect, upgrade) and the join, as a browser
   # does after a drop
+  reconnect_bytes = 0
   reconnects = (0..MOUNTS).map do
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     m = klass.new(s[:port], page)
-    m.join
+    _, reconnect_bytes = m.join(reconnect: true)
     t = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0) * 1000
     m.close
     t
@@ -423,7 +434,7 @@ def cell(s, pid, view)
   end
   i1 = instructions(tree(pid))
   c.close
-  { up_bytes: up_bytes, up_sent: up_sent, mount_bytes: mount_bytes, mount_ms: mount_ms, reconnect_ms: reconnect_ms,
+  { up_bytes: up_bytes, up_sent: up_sent, mount_bytes: mount_bytes, mount_ms: mount_ms, reconnect_ms: reconnect_ms, reconnect_bytes: reconnect_bytes,
     ins: (i1 - i0) / EVENTS, p50: median(lat), p99: pct(lat, 0.99) }
 end
 
@@ -434,6 +445,9 @@ end
 def load(s, pid, n)
   klass = CLIENTS[s[:name]]
   page = klass.page(s[:port], "/counter")
+  one = klass.new(s[:port], page) # (a first join: the statics a reconnect keeps)
+  one.join
+  one.close
   r = {}
   IO.popen([LIVELOAD, "-n", n.to_s, "-t", [n, 4].min.to_s, "-d", LOAD_SECS.to_s], "r+") do |io|
     io.puts klass.spec(s[:port], page, "inc")
@@ -558,14 +572,14 @@ def med(runs, key)
   median(runs.map { |x| x[key] })
 end
 
-out = +"| View | Server | update bytes (reply) | event bytes | mount bytes | join ms | reconnect ms | instructions/event | p50 µs | p99 µs |\n"
-out << "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|\n"
+out = +"| View | Server | update bytes (reply) | event bytes | mount bytes | join ms | reconnect bytes | reconnect ms | instructions/event | p50 µs | p99 µs |\n"
+out << "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|\n"
 VIEWS.each do |view|
   SERVERS.each do |s|
     runs = results[[s[:name], view]][:runs]
     next if runs.empty?
     out << "| #{view} | #{s[:name]} | #{med(runs, :up_bytes)} | #{med(runs, :up_sent)} | #{med(runs, :mount_bytes)} | " \
-           "#{format("%.2f", med(runs, :mount_ms))} | #{format("%.2f", med(runs, :reconnect_ms))} | #{med(runs, :ins)} | #{med(runs, :p50).round} | #{med(runs, :p99).round} |\n"
+           "#{format("%.2f", med(runs, :mount_ms))} | #{med(runs, :reconnect_bytes)} | #{format("%.2f", med(runs, :reconnect_ms))} | #{med(runs, :ins)} | #{med(runs, :p50).round} | #{med(runs, :p99).round} |\n"
   end
 end
 unless LOADS.empty? || !File.executable?(LIVELOAD)

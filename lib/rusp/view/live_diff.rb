@@ -39,9 +39,19 @@ module Rusp
 
   def self.live_statics(list)
     LIVE_STATICS.clear
-    list.each { |s| LIVE_STATICS << s }
+    h = 0
+    list.each do |s|
+      LIVE_STATICS << s
+      h = (h * 31 + LiveNative.hash(s, 0, s.bytesize)) & 0x3FFFFFFFFFFFFFFF
+    end
+    $rusp_live_build = h.to_s(36)
     nil
   end
+
+  # What the statics of this build hash to: a client that kept the statics
+  # of an earlier join (a reconnect) may reuse them when its page's token
+  # names the same build (LiveChannel#join).
+  $rusp_live_build = "0"
 
   module LiveNative
     ffi_source <<-C

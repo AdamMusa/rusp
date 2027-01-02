@@ -5,6 +5,7 @@
  *   path <request path of the WebSocket>
  *   header <a request header line>        (any number)
  *   join <text payload sent after the upgrade>   (any number, in order)
+ *   rejoin <the same, for the reconnect phase>   (none: the join's)
  *   event <text payload of one event>
  *   end
  * A view has joined when it has read a text frame that holds no "type": key
@@ -46,8 +47,8 @@
 static int port;
 static char path[4096];
 static char headers[16384];
-static char *joins[MAXJOIN];
-static int njoins;
+static char *joins[MAXJOIN], *rejoins[MAXJOIN];
+static int njoins, nrejoins, rejoining;
 static char *event_payload;
 static int nviews = 1, nthreads = 1;
 static double secs = 5;
@@ -228,7 +229,10 @@ static void on_readable(Worker *w, View *v) {
     }
     off = (size_t)(end - v->in) + 4;
     v->state = S_JOIN;
-    for (int i = 0; i < njoins; i++) send_text(v->fd, joins[i]);
+    if (rejoining && nrejoins > 0)
+      for (int i = 0; i < nrejoins; i++) send_text(v->fd, rejoins[i]);
+    else
+      for (int i = 0; i < njoins; i++) send_text(v->fd, joins[i]);
   }
   for (;;) {
     size_t avail = v->len - off;
@@ -364,6 +368,7 @@ int main(int argc, char **argv) {
       strncat(headers, line + 7, sizeof headers - strlen(headers) - 3);
       strcat(headers, "\r\n");
     } else if (strncmp(line, "join ", 5) == 0 && njoins < MAXJOIN) joins[njoins++] = dup_line(line + 5);
+    else if (strncmp(line, "rejoin ", 7) == 0 && nrejoins < MAXJOIN) rejoins[nrejoins++] = dup_line(line + 7);
     else if (strncmp(line, "event ", 6) == 0) event_payload = dup_line(line + 6);
     else if (strcmp(line, "end") == 0) break;
   }
@@ -392,6 +397,7 @@ int main(int argc, char **argv) {
   barrier();
   report("events", now_ns() - t0, 1);
   wait_line();
+  rejoining = 1;
   t0 = now_ns();
   barrier();
   barrier();

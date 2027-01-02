@@ -968,7 +968,7 @@ module Rusp
       mp = { "" => "" }
       mp.delete("")
       table.each { |k, v| mp[k] = v }
-      data = Base64.urlsafe_encode64(JSON.generate({ "c" => name, "i" => id, "p" => mp }), padding: false)
+      data = Base64.urlsafe_encode64(JSON.generate({ "c" => name, "i" => id, "p" => mp, "b" => $rusp_live_build }), padding: false)
       data + "--" + Rusp.hmac_sha256_hex(Rusp.secret + "live", data)
     end
 
@@ -1379,18 +1379,21 @@ module Rusp
       @diff.clear # a new client (or one that reconnected) holds no statics
       @comps = nil
       @cp = data if data.key?("cp") # (connect params)
-      rusp_join(data["t"].to_s, data["u"].to_s, false, data["f"].to_s)
+      rusp_join(data["t"].to_s, data["u"].to_s, false, data["f"].to_s, data["h"].to_s)
     end
 
     # `flash`: the page's flash (its rusp-flash, sent with the first join).
-    #: (String, String, bool, String) -> void
-    def rusp_join(token, url, legacy, flash = "")
+    # `held`: the statics a reconnecting client kept ("3,7,12"), reused when
+    # the token names this build.
+    #: (String, String, bool, String, String) -> void
+    def rusp_join(token, url, legacy, flash = "", held = "")
       v = LiveView.verify(token)
       if v.nil?
         legacy ? reject : rusp_error("the live view's token does not verify (reload the page)")
         return
       end
       name = v["c"].to_s
+      rusp_hold(held) if !held.empty? && v["b"].to_s == $rusp_live_build
       live = Rusp.live_build(name)
       if live.nil?
         legacy ? reject : rusp_error("no live view #{name}")
@@ -1562,6 +1565,27 @@ module Rusp
       comp.update_assigns(assigns)
       cs.touch(i)
       comp.myself
+    end
+
+    # The statics a reconnecting client says it holds: not sent again.
+    #: (String) -> void
+    def rusp_hold(held)
+      max = LIVE_STATICS.size
+      d = @diff
+      v = -1
+      i = 0
+      n = held.bytesize
+      while i <= n
+        b = i < n ? held.getbyte(i).to_i : 44
+        if b == 44 # ","
+          d.sent?(v) if v >= 0 && v < max
+          v = -1
+        elsif b >= 48 && b <= 57
+          v = (v < 0 ? 0 : v * 10) + b - 48
+          v = max if v > max
+        end
+        i += 1
+      end
     end
 
     # ---- replies --------------------------------------------------------------

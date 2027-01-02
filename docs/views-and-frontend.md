@@ -1105,6 +1105,13 @@ update is `[1,{"0":"11"}]`, 14 bytes (67 inside the cable envelope, which
 a join without `s` still gets). A diff that `handle_info` caused answers
 no message and comes as a one-element array, `[1,[{"0":"11"}]]`.
 
+A reconnect (the socket dropped, a server restarted) keeps the statics
+the browser holds: rusp.js joins again with their numbers (`"h":"3,7"`),
+and when the page's token names the same build (a hash of the build's
+statics) the server does not send them again, so the rejoin carries only
+the view's values. After a deploy the token names the old build and every
+static comes again.
+
 `bench/live_run.rb` compares Rusp with Phoenix LiveView on the same views
 (a counter; 1,000 table rows of which each event changes one, as a loop
 and as a stream; a form validated on each change), and has two views of

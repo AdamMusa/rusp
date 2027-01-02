@@ -209,13 +209,14 @@ class WSClient
 
   # Joins a live view as rusp.js does: a short identifier, then the token
   # in a message. Answers [identifier, the first render].
-  def live_join(token, url = "http://ui.example.com/live", flash: nil, short: false)
+  def live_join(token, url = "http://ui.example.com/live", flash: nil, short: false, held: nil)
     @live_n = (@live_n || 0) + 1
     id = JSON.generate(channel: "Live", n: @live_n)
     json(command: "subscribe", identifier: id)
     j = { action: "j", t: token, u: url }
     j[:f] = flash if flash
     j[:s] = 1 if short
+    j[:h] = held if held
     json([@live_n, j])
     m = message
     m = message if m && m["type"] == "confirm_subscription"
@@ -1169,6 +1170,14 @@ class LiveParityTest < Minitest::Test
     ws = WSClient.new
     ws.live_join(token, URL)
     assert ws.last_raw.start_with?('{"identifier":'), "no s: the envelope"
+    ws.close
+    # a reconnect that kept the statics (h) gets none again, and renders the same
+    ws = WSClient.new
+    _, again = ws.live_join(token, URL, short: true, held: first["t"].keys.join(","))
+    refute again.key?("t"), "statics the client kept are not sent again: #{again.keys.inspect}"
+    redo_doc = LiveDoc.new
+    redo_doc.apply({ "t" => first["t"] })
+    assert_equal LiveDoc.new.apply(first).html, redo_doc.apply(again).html
     ws.close
   end
 
