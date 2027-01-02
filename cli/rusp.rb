@@ -5204,6 +5204,7 @@ module RuspCLI
     has_config = compile_environments
     # the settings object only for apps with config files (or the alias names, which reopen it)
     custom = custom_settings_code # config.x: the app's own settings (cli/environments.rb)
+    $rusp_cli_custom_settings = !custom.empty?
     m << "require_relative #{File.join(lib, "rusp/support/configuration").dump}\n" if has_config || !custom.empty? || compat_names_used?(".")
     m << "require_relative #{File.join(lib, "rusp/support/tool_settings").dump}\n" if has_config && tool_settings_used? # config.admin... (cli/modules.rb)
     unless custom.empty?
