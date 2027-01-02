@@ -6,6 +6,8 @@
 # (test/support/spinel_cache.rb), and prints a summary table.
 #
 #   script/test quick            static + Fluxpinel suites + cached compiled smoke apps
+#   script/test quick --also a,b quick and the named suites, whole (script/gate:
+#                                the suites a branch touches)
 #   script/test dev              the development server's suites (Fluxpinel, minutes each)
 #   script/test full             every suite (compiles what the cache lacks)
 #   script/test smoke            the compiled smoke apps (building them if needed)
@@ -41,6 +43,7 @@ args = ARGV.dup
 jobs = [Etc.nprocessors / 2, 1].max
 timeout_min = 60
 retries = 0
+also = []
 engine = nil
 names = []
 while (a = args.shift)
@@ -49,6 +52,7 @@ while (a = args.shift)
   when /\A-j(\d+)\z/ then jobs = Regexp.last_match(1).to_i
   when "--timeout" then timeout_min = args.shift.to_f
   when "--retry" then retries = args.shift.to_i
+  when "--also" then also.concat(args.shift.to_s.split(","))
   when "--engine" then engine = args.shift
   when "--list"
     RuspTiers::SUITES.group_by { |s| s[:tier] }.each do |t, ss|
@@ -82,7 +86,16 @@ all_runs = RuspTiers::SUITES.flat_map do |s|
   end
 end
 runs = case mode
-       when "quick" then all_runs.select { |r| %i[static flux smoke].include?(r[:tier]) }
+       when "quick"
+         # quick's smoke runs take cached builds only; a suite --also names
+         # (the gate: the suites a branch touches) runs whole, compiling
+         q = all_runs.select { |r| %i[static flux smoke].include?(r[:tier]) }
+         q = q.map { |r| r[:tier] == :smoke ? r.merge(cached_only: true) : r }
+         extra = also.flat_map do |n|
+           s = RuspTiers.find(n) or abort("script/test: no suite #{n} for --also (script/test --list)")
+           all_runs.select { |r| r[:name] == s[:name] }
+         end
+         q.reject { |r| extra.any? { |x| x[:label] == r[:label] } } + extra
        when "full" then all_runs
        when "smoke", "dev" then all_runs.select { |r| r[:tier] == mode.to_sym }
        else
@@ -116,7 +129,6 @@ base_env = {
   "RUSP_BUILD_JOBS" => ENV["RUSP_BUILD_JOBS"] || "2", "RUSP_TEST_OPT" => ENV["RUSP_TEST_OPT"] || "0",
   "RUSP_TEST_BUILD_CACHE" => cache
 }
-base_env["RUSP_TEST_CACHED_ONLY"] = "1" if mode == "quick"
 # a new app's credentials from a fixture (RUSP_NEW_CREDENTIALS), and
 # temporary directories named alike on every run (test/support/stable_tmp.rb):
 # an app a suite generates builds from the same files at the same path, so
@@ -136,6 +148,7 @@ sh!(base_env, "cli/build.sh", log: prep_log) || abort("script/test: cli/build.sh
 # own, first in the queue; a suite that needs one starts once it is built,
 # the others start at once.
 needed = runs.flat_map { |r| r[:needs] }.uniq
+prep_cached_only = needed.to_h { |ex| [ex, runs.select { |r| r[:needs].include?(ex) }.all? { |r| r[:cached_only] }] }
 preps = needed.map do |ex|
   a = RuspTiers::EXAMPLES.fetch(ex)
   { prep: ex, label: "build #{ex}", needs: [],
@@ -159,10 +172,11 @@ prep_threads = preps.map do |r|
   Thread.new do
     t0 = Time.now
     env = base_env.merge("RUSP_TEST_SUITE" => "prep:#{r[:prep]}")
+    env["RUSP_TEST_CACHED_ONLY"] = "1" if prep_cached_only[r[:prep]]
     ok = system(env, *r[:cmd], chdir: ROOT, out: [prep_log, "a"], err: [prep_log, "a"])
     mutex.synchronize { prep_done[r[:prep]] = ok }
     word = if ok then "built"
-           elsif base_env["RUSP_TEST_CACHED_ONLY"] == "1" then "not cached"
+           elsif prep_cached_only[r[:prep]] then "not cached"
            else "FAILED"
            end
     $stderr.puts format("%-34s %-8s %6.1fs", r[:label], word, Time.now - t0)
@@ -200,6 +214,7 @@ workers = Array.new([jobs, queue.size].min) do |w|
       env = base_env.merge("RUSP_TEST_SUITE" => r[:label], "RUSP_TEST_PORT" => port.to_s, "RUSP_TEST_WORK" => work)
       env.merge!(r[:env] || {})
       env["RUSP_TEST_ENGINE"] = r[:engine] if r[:engine]
+      env["RUSP_TEST_CACHED_ONLY"] = "1" if r[:cached_only]
       t0 = Time.now
       status = nil
       missing = r[:needs].reject { |n| prep_done[n] }
@@ -227,7 +242,7 @@ workers = Array.new([jobs, queue.size].min) do |w|
         File.write(log, "not run: the build of #{missing.join(", ")} failed (_prep.log)\n")
         status = :prep
         # (quick compiles nothing: an example not in the cache yet is not built, not broken)
-        status = :not_built if base_env["RUSP_TEST_CACHED_ONLY"] == "1"
+        status = :not_built if r[:cached_only]
       end
       mutex.synchronize { results[r[:label]] = [r, status, Time.now - t0, log, t0, tries] }
       $stderr.puts format("%-34s %-8s %6.1fs", r[:label], status == 0 ? "ok" : status, Time.now - t0)
