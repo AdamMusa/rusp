@@ -23,7 +23,8 @@
 # default tmp/test-builds; 0 turns it off), RUSP_TEST_OPT (Spinel's -O for
 # test builds, default 0), RUSP_TEST_BUILD_WRAP (a command a real compile
 # runs under, such as a shared machine's build-slot lock), RUSP_TEST_PORT
-# (the first port; each suite gets 50 of its own).
+# (the first port; each suite gets 50 of its own; unset: a block reserved
+# for real, RUSP_TEST_PORT_LOCKS the directory of the locks).
 require "etc"
 require "fileutils"
 require "json"
@@ -34,6 +35,7 @@ ROOT = File.expand_path("..", __dir__)
 $LOAD_PATH.unshift(File.join(ROOT, "test"))
 require "tiers"
 require "support/spinel_shim"
+require "support/ports"
 
 args = ARGV.dup
 jobs = [Etc.nprocessors / 2, 1].max
@@ -104,7 +106,10 @@ FileUtils.mkdir_p(logs)
 latest = File.join(ROOT, "tmp/test-logs/latest")
 FileUtils.rm_f(latest) # (ln over a link to a folder would link inside it)
 File.symlink(logs, latest)
-port0 = (ENV["RUSP_TEST_PORT"] || (20_000 + rand(700) * 50)).to_i
+# Each worker's 50 ports: RUSP_TEST_PORT + 50 per worker when given, else a
+# block reserved for real (test/support/ports.rb: a lock every script/test
+# run shares, and every port free), checked again before each suite.
+fixed_port = ENV["RUSP_TEST_PORT"].to_s.empty? ? nil : ENV["RUSP_TEST_PORT"].to_i
 
 base_env = {
   "SPINEL" => spinel, "LANG" => "en_US.UTF-8", "SECRET_KEY_BASE_DUMMY" => "1",
@@ -173,6 +178,7 @@ end
 
 workers = Array.new([jobs, queue.size].min) do |w|
   Thread.new do
+    block = nil
     loop do
       r = mutex.synchronize { take.call }
       break if r == :empty
@@ -183,7 +189,15 @@ workers = Array.new([jobs, queue.size].min) do |w|
 
       log = File.join(logs, r[:label].tr(" ()", "_") + ".log")
       work = File.join(Dir.tmpdir, "rusp-t-" + Digest::SHA256.hexdigest("#{ROOT} #{r[:label]}")[0, 8])
-      env = base_env.merge("RUSP_TEST_SUITE" => r[:label], "RUSP_TEST_PORT" => (port0 + w * 50).to_s, "RUSP_TEST_WORK" => work)
+      port = if fixed_port then fixed_port + w * 50
+             else
+               if block.nil? || !RuspTestPorts.free?(block.base)
+                 block&.release
+                 block = RuspTestPorts.reserve
+               end
+               block.base
+             end
+      env = base_env.merge("RUSP_TEST_SUITE" => r[:label], "RUSP_TEST_PORT" => port.to_s, "RUSP_TEST_WORK" => work)
       env.merge!(r[:env] || {})
       env["RUSP_TEST_ENGINE"] = r[:engine] if r[:engine]
       t0 = Time.now
