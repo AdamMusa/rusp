@@ -4329,23 +4329,72 @@ module Rusp
   # serialized attributes, the values as assigned before the column's cast,
   # the records built through its associations, the validation context.
   class RecordMore
-    # (the tables are made with the object and never replaced: a typed
-    # Array or Hash assigned across objects can be copied by Spinel)
-    attr_reader :bct, :pend_names, :pend_recs
+    # (each table is made by its own object on first use and never
+    # replaced: a typed Array or Hash assigned across objects can be copied
+    # by Spinel. Made on first use: a save sets a flag and the validation
+    # context here, and needs none of them.)
     attr_accessor :validation_context, :flags
 
-    # @rbs @typed: Hash[String, Rusp::AttrBox]
-    # @rbs @typed_orig: Hash[String, Rusp::AttrBox]
+    # @rbs @typed: Hash[String, Rusp::AttrBox]?
+    # @rbs @typed_orig: Hash[String, Rusp::AttrBox]?
+    # @rbs @bct: Hash[String, untyped]?
+    # @rbs @pend_names: Array[String]?
+    # @rbs @pend_recs: Array[Rusp::Record]?
 
     def initialize
       @flags = 0
-      @typed = RecordMore.box_table
-      @typed_orig = RecordMore.box_table
-      @bct = Record.new_table
-      @pend_names = [""]
-      @pend_names.clear
-      @pend_recs = Record.record_list
+      @typed = nil
+      @typed_orig = nil
+      @bct = nil
+      @pend_names = nil
+      @pend_recs = nil
       @validation_context = nil
+    end
+
+    #: () -> Hash[String, untyped]
+    def bct
+      t = @bct
+      return t unless t.nil?
+      t = Record.new_table
+      @bct = t
+      t
+    end
+
+    #: () -> Array[String]
+    def pend_names
+      l = @pend_names
+      return l unless l.nil?
+      l = [""]
+      l.clear
+      @pend_names = l
+      l
+    end
+
+    #: () -> Array[Rusp::Record]
+    def pend_recs
+      l = @pend_recs
+      return l unless l.nil?
+      l = Record.record_list
+      @pend_recs = l
+      l
+    end
+
+    #: () -> Hash[String, Rusp::AttrBox]
+    def typed_table
+      t = @typed
+      return t unless t.nil?
+      t = RecordMore.box_table
+      @typed = t
+      t
+    end
+
+    #: () -> Hash[String, Rusp::AttrBox]
+    def orig_table
+      t = @typed_orig
+      return t unless t.nil?
+      t = RecordMore.box_table
+      @typed_orig = t
+      t
     end
   end
 
@@ -4366,17 +4415,17 @@ module Rusp
       h
     end
 
-    def typed_key?(n); @typed.key?(n); end
-    def typed_get(n); b = @typed[n]; b.is_a?(AttrBox) ? b.value : nil; end # (is_a?: no other class's #value a candidate)
-    def typed_set(n, v); @typed[n] = AttrBox.new(v); v; end
-    def typed_clear; @typed.clear; end
-    def typed_empty?; @typed.empty?; end
-    def typed_names; @typed.keys; end
-    def orig_key?(n); @typed_orig.key?(n); end
-    def orig_get(n); b = @typed_orig[n]; b.is_a?(AttrBox) ? b.value : nil; end
-    def orig_set(n, v); @typed_orig[n] = AttrBox.new(v); v; end
-    def orig_delete(n); @typed_orig.delete(n); nil; end
-    def orig_clear; @typed_orig.clear; end
+    def typed_key?(n); t = @typed; !t.nil? && t.key?(n); end
+    def typed_get(n); t = @typed; return nil if t.nil?; b = t[n]; b.is_a?(AttrBox) ? b.value : nil; end # (is_a?: no other class's #value a candidate)
+    def typed_set(n, v); typed_table[n] = AttrBox.new(v); v; end
+    def typed_clear; t = @typed; t.clear unless t.nil?; end
+    def typed_empty?; t = @typed; t.nil? || t.empty?; end
+    def typed_names; typed_table.keys; end
+    def orig_key?(n); t = @typed_orig; !t.nil? && t.key?(n); end
+    def orig_get(n); t = @typed_orig; return nil if t.nil?; b = t[n]; b.is_a?(AttrBox) ? b.value : nil; end
+    def orig_set(n, v); orig_table[n] = AttrBox.new(v); v; end
+    def orig_delete(n); t = @typed_orig; t.delete(n) unless t.nil?; nil; end
+    def orig_clear; t = @typed_orig; t.clear unless t.nil?; end
   end
 
   # A column, as Post.columns_hash describes it.

@@ -690,7 +690,8 @@ module Rusp
     def valid?(context = nil)
       ctx = context.nil? ? (new_record? ? "create" : "update") : context.to_s
       rusp_more.validation_context = ctx
-      errors.clear
+      e = @errors
+      e.clear unless e.nil? # (a record that passes never makes its Errors)
       halted = true
       catch(:abort) do
         run_callbacks("before_validation", ctx)
@@ -707,7 +708,8 @@ module Rusp
       rusp_validate_nested(ctx)
       run_callbacks("after_validation", ctx)
       rusp_more.validation_context = nil
-      errors.empty?
+      e = @errors
+      e.nil? || e.empty?
     end
     alias validate valid?
 

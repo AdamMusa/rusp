@@ -125,6 +125,7 @@ These changes target the rows of `bench/SCOREBOARD.md` where another runtime led
 
 ### Performance
 
+- **A save allocates less**: a record's side object (`RecordMore`, where a save keeps its flags and the validation context) makes its tables on first use instead of five at once, and a record that passes validation never makes its `Errors`. On JSON creates: `valid?` 6.3% -> 4.5% of the worker's user time, the side object's construction 1.9% -> 0.1%.
 - **A dynamic route is found by verb number**: each trie node keeps its routes in a seven-entry Array by verb (filled when the C trie is built), not a Hash looked up by the verb's String on every request: the router's share of a `GET /items/:id` a quarter of what it was.
 - **Group commit (`RUSP_WRITE_BATCH=1`) takes lone writes too.** A save that is one statement (a model with no callbacks or autosave) skipped the transaction machinery, so it was never counted toward the write-heavy estimate nor batched: one WAL commit per save however many a pass made. It now counts and joins the pass's batch; the estimate counts a request once, not once per transaction. A `rusp new` app posting JSON creates, one worker, 64 connections: 202,000-209,000 instructions per create with group commit on (kernel time 12-13 µs), against 343,000-346,000 with it off; the C rival, 217,000 (27 µs).
 - **A save keeps what it changed flat**; `previous_changes` / `saved_changes` build their Hash of pairs on first use, with the values the save wrote. That line of every save: 13% -> 6.5% of the worker's user time on the creates above.
