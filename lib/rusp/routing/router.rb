@@ -45,6 +45,9 @@ module Rusp
     # not concatenated per request).
     attr_reader :view_name #: String
     attr_accessor :csrf #: bool
+    # The layout the route's controller renders with (Controller#current_layout,
+    # worked out on its first render: the declarations are made at boot).
+    attr_accessor :layout_memo #: String?
     attr_accessor :rate_limits
     attr_accessor :rescues
     attr_reader :rescue_ids #: Array[Integer]
@@ -78,6 +81,7 @@ module Rusp
       # CSRF protection is on unless the controller chain says
       # skip_forgery_protection; App#boot! settles it.
       @csrf = true
+      @layout_memo = nil
       @rate_limits = []
       # Names of the dynamic segments, in order: "/posts/:post_id/c/*rest"
       # -> ["post_id", "rest"]. Kept per route, since routes that share a

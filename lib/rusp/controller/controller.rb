@@ -825,6 +825,20 @@ module Rusp
     end
 
     def current_layout
+      r = @route
+      return rusp_find_layout if r.nil? || !r.controller_class.equal?(self.class)
+      l = r.layout_memo
+      return l unless l.nil?
+      l = rusp_find_layout
+      r.layout_memo = l
+      l
+    end
+
+    # The layout declared for this class or the nearest superclass that
+    # declares one, else "application" if there is one (the class chain and
+    # its names walked: once per route, through current_layout).
+    #: () -> String
+    def rusp_find_layout
       c = self.class
       while c
         d = LAYOUT_DECLS[c.name.to_s]
