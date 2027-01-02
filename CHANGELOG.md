@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.0.alpha6 (unreleased)
+
+### `rusp convert`: a Rails 8 app, its sign-in and its JSON views
+
+- **Jbuilder templates are compiled.** `app/views/**/*.json.jbuilder` and their partials (what `rails generate scaffold` writes) become methods at build time: `json.extract!`, `json.key value`, blocks, collections, `json.array!`, `json.partial!` (with `collection:`, `as:`, `object:`, `locals:`), `json.set!`, `json.merge!`, `json.child!`, `json.nil!`, `json.ignore_nil!`, `json.key_format! camelize:`. A `.json` path, a `format.json` branch or an Accept of `application/json` renders them. The JSON is the jbuilder gem's, key order included (`test/jbuilder_test.rb` renders each form with both); datetimes read by `extract!` are ISO 8601 with milliseconds. `rusp convert` copies the templates and removes the `jbuilder` gem (it had left them out).
+- **A converted app with `bin/rails generate authentication` builds, signs in and passes its own tests**: `include Authentication` with `helper_method`, `Current`, `rate_limit ... with: -> { redirect_to ... }`, `cookies.signed.permanent` with the Hash form, `User.authenticate_by`, the password reset token, the mailer, and the generated controller and model tests under `rusp test`.
+- **`rusp test` runs the generated tests as they are**: fixtures with ERB (`<%= BCrypt::Password.create("password") %>`, run once), `BCrypt::Password.create` and `BCrypt::Engine.cost`, digests at bcrypt's minimum cost as Rails makes them in tests, a test helper's `require_relative` files (`test/test_helpers/`), `ActiveSupport.on_load(:action_dispatch_integration_test) do include ... end`, `ActionDispatch::TestRequest.create.cookie_jar.signed`, `cookies[:name]`, a deleted cookie reading `""`, and `assert_enqueued_email_with` / `assert_enqueued_emails` / `assert_no_enqueued_emails`.
+- **Rack middleware stays where Rails keeps it**: `config.middleware.use` and the rest in `config/application.rb` are kept and compiled into the chain (they were commented out as unused); `Rack::Deflater` is left out with a note (assets are served precompressed).
+- **turbo-rails' `broadcasts_to` / `broadcasts` / `broadcasts_refreshes(_to)` run**: they expand into one commit callback per line that the build dispatches; the blocks they expanded into were refused outside a compiled build ("after_commit with a block needs rusp build").
+- One line per step with its time, what needs a human and what to check (CONVERSION.md too); rusp build's Spinel refusals read as file:line problems; an app with its own users keeps its sign-in (`rusp new --skip-auth`); Active Storage's migrations left out; `config.autoload_lib` kept and compiled; the PWA files kept when the routes serve them; `cable "/cable"` added for apps with channels or broadcasts; `ostruct` removed as built in; a time limit on each gem's Spinel probe (`RUSP_GEMS_PROBE_TIMEOUT`); the Rails API provided to gems is 8.1.4.
+- `render ..., location: @record` sends the record's path in `Location` (it sent the record's text).
+- Named route helpers take a last Hash: a segment by name, `format:` (`note_url(note, format: :json)` -> `/notes/1.json`), `anchor:` and the rest as the query (they were ignored).
+- `find_by_password_reset_token!` (and `find_by_token_for!`) raises `InvalidSignature` for a forged or expired token, `RecordNotFound` only when the record is gone (a bad reset link was a 404, not the redirect).
+
 ## 0.1.0.alpha5 (2026-12-29)
 
 Rusp 0.1.0.alpha5 makes the editor's underlines instant and the language server prebuilt, fixes `rusp console` and the commands around it, pushes live reload instead of polling, and turns the built-in tools into live views. It is still an **alpha, for testing**: please report what you find at https://github.com/AdamMusa/rusp/issues.
