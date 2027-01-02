@@ -63,8 +63,11 @@ module RuspPreloadServer
     RuspPreload.debug("server: preparing (pid #{pid})")
   end
 
-  #: () -> void
-  def self.poll
+  # periodic: the check every two seconds that the app is still as the
+  # waiting one loaded it (not on a command's path: the command's own
+  # stamps are compared there).
+  #: (?bool) -> void
+  def self.poll(periodic = true)
     s = @spare
     if !s[:ready] && IO.select([s[:sock]], nil, nil, 0)
       line = s[:sock].gets
@@ -77,7 +80,7 @@ module RuspPreloadServer
       return
     end
     return discard unless Process.wait(s[:pid], Process::WNOHANG).nil?
-    return unless s[:ready] && RuspPreload.now - @checked > 2
+    return unless periodic && s[:ready] && RuspPreload.now - @checked > 2
     @checked = RuspPreload.now
     st = RuspPreload.stamps
     discard if st[0] != s[:app] || st[1] != s[:db]
@@ -94,7 +97,7 @@ module RuspPreloadServer
     @wanted = true
     s = @spare
     return false if s.nil? || @server != 0
-    poll
+    poll(false)
     s = @spare
     fits = s && s[:ready] && plain?(argv) && req.app == s[:app] && req.db == s[:db] && env_key(req.env) == s[:env]
     RuspPreload.debug("server: #{fits ? "the waiting app" : "a new one"}")
