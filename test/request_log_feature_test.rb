@@ -9,6 +9,7 @@
 #
 #   RUSP_TEST_PORT=9600 ruby test/request_log_feature_test.rb
 require "minitest/autorun"
+require_relative "support/engine"
 Encoding.default_external = Encoding::UTF_8
 require "net/http"
 require "tmpdir"
@@ -29,6 +30,8 @@ BIN = File.join(APP, "build/#{File.basename(APP)}-dev")
 
 if SKIP_REASON.nil? && ENV["REQUEST_LOG_APP"].nil?
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/request_log_app"), APP)
+end
+if SKIP_REASON.nil? && ENV["REQUEST_LOG_APP"].nil? && RuspTestEngine.compile?
   out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_BUILD_JOBS" => ENV["RUSP_BUILD_JOBS"] || "2" },
                             RUSP, "build", "--dev", chdir: APP)
   raise "rusp build --dev failed:\n#{out}" unless st.success? && File.executable?(BIN)
@@ -47,7 +50,7 @@ class RequestLogTest < Minitest::Test
     File.write(log, "")
     pid = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "0", "SECRET_KEY_BASE" => "r" * 64,
                           "DATABASE_PATH" => File.join(WORK, "db.sqlite3"), "NO_COLOR" => nil, "RUSP_LOG_COLOR" => nil }.merge(env),
-                        BIN, chdir: APP, out: log, err: [:child, :out])
+                        *RuspTestEngine.argv(APP, BIN, dev: true), chdir: APP, out: log, err: [:child, :out])
     up = false
     80.times do
       up = (Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/up")) rescue nil)

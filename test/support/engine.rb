@@ -23,23 +23,24 @@ module RuspTestEngine
   # Should the suite compile its app first? Not under Fluxpinel.
   def self.compile? = !flux?
 
-  # What Process.spawn takes in place of [bin, bin].
-  def self.command(app_dir, bin)
-    flux? ? program(app_dir) : [[bin, bin]]
+  # What Process.spawn takes in place of [bin, bin] (dev: the development
+  # build's program, for a suite that compiles `rusp build --dev`).
+  def self.command(app_dir, bin, dev: false)
+    flux? ? program(app_dir, dev) : [[bin, bin]]
   end
 
   # The program's argv: [bin] or [fluxpinel, build/main.rb].
-  def self.argv(app_dir, bin)
-    flux? ? program(app_dir) : [bin]
+  def self.argv(app_dir, bin, dev: false)
+    flux? ? program(app_dir, dev) : [bin]
   end
 
-  # Writes app_dir's release program for Fluxpinel once per process and
-  # runs it once (`config`), so Fluxpinel's first compile of the
-  # framework's C is not part of a server's boot.
-  def self.program(app_dir)
+  # Writes app_dir's program for Fluxpinel once per process and runs it
+  # once (`config`), so Fluxpinel's first compile of the framework's C is
+  # not part of a server's boot.
+  def self.program(app_dir, dev = false)
     @programs ||= {}
-    @programs[app_dir] ||= begin
-      out, st = Open3.capture2e(File.join(ROOT, "bin/rusp"), "build", "--interpreted", chdir: app_dir)
+    @programs[[app_dir, dev]] ||= begin
+      out, st = Open3.capture2e(File.join(ROOT, "bin/rusp"), "build", "--interpreted", *(dev ? ["--dev"] : []), chdir: app_dir)
       abort "rusp build --interpreted failed in #{app_dir}:\n#{out}" unless st.success?
       lines = File.readlines(File.join(app_dir, "build/interpreter.env"), chomp: true)
       lines[2..].each do |l|
