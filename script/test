@@ -48,7 +48,13 @@ while (a = args.shift)
   when "--list"
     RuspTiers::SUITES.group_by { |s| s[:tier] }.each do |t, ss|
       puts "#{t}:"
-      ss.each { |s| puts "  #{s[:name].ljust(28)} #{s[:cmd].join(" ")}" }
+      ss.each do |s|
+        also = if s[:engines].nil? then ""
+               elsif s[:engines].include?("compiled") then " (Fluxpinel; compiled in #{s[:compiled] || :full})"
+               else " (Fluxpinel)"
+               end
+        puts "  #{s[:name].ljust(28)} #{s[:cmd].join(" ")}#{also}"
+      end
     end
     exit 0
   when "-h", "--help"
@@ -60,21 +66,28 @@ end
 names = ["quick"] if names.empty?
 
 mode = names.size == 1 && %w[quick full smoke dev].include?(names[0]) ? names[0] : "named"
-suites = case mode
-         when "quick" then RuspTiers.quick
-         when "full" then RuspTiers.full
-         when "smoke" then RuspTiers::SUITES.select { |s| s[:tier] == :smoke }
-         when "dev" then RuspTiers::SUITES.select { |s| s[:tier] == :dev }
-         else names.map { |n| RuspTiers.find(n) || abort("script/test: no suite #{n} (script/test --list)") }
-         end
-
-# Each run of a suite with a given engine is a job.
-runs = suites.flat_map do |s|
+# Each run of a suite with a given engine is a job, in the tier of that
+# run: a suite on both engines runs on Fluxpinel in its own tier and
+# compiled in the tier its entry names (compiled: :smoke or :full).
+all_runs = RuspTiers::SUITES.flat_map do |s|
   engines = s[:engines] || [nil]
-  engines = [engine] if engine && s[:engines]
-  engines = [engines.first] if mode == "quick" && s[:engines]
-  engines.map { |e| s.merge(engine: e, label: e && engines.size > 1 ? "#{s[:name]} (#{e})" : s[:name]) }
+  engines.map do |e|
+    tier = e == "compiled" ? (s[:compiled] || :full) : s[:tier]
+    s.merge(engine: e, tier: tier, label: e && engines.size > 1 ? "#{s[:name]} (#{e})" : s[:name])
+  end
 end
+runs = case mode
+       when "quick" then all_runs.select { |r| %i[static flux smoke].include?(r[:tier]) }
+       when "full" then all_runs
+       when "smoke", "dev" then all_runs.select { |r| r[:tier] == mode.to_sym }
+       else
+         names.flat_map do |n|
+           s = RuspTiers.find(n) || abort("script/test: no suite #{n} (script/test --list)")
+           got = all_runs.select { |r| r[:name] == s[:name] }
+           got = got.select { |r| r[:engine] == engine } if engine && s[:engines]
+           got
+         end
+       end
 
 real = ENV["SPINEL"].to_s
 real = File.join(Dir.home, ".cache/rusp/spinel", File.read(File.join(ROOT, "SPINEL_VERSION")).strip, "spinel") if real.empty?

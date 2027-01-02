@@ -13,9 +13,11 @@
 #   full    every other compiled suite
 #
 # quick = static + flux + smoke (cached builds only)
-# full  = every suite: all five tiers, the flux suites also compiled
-#         (RUSP_TEST_ENGINE=compiled), the example builds run_all.sh did,
-#         the fuzzers
+# full  = every suite: all five tiers, the example builds run_all.sh did,
+#         the fuzzers. A behaviour suite that moved to Fluxpinel runs there;
+#         views and http also run compiled as smoke apps (the same
+#         assertions, proving they compile), the unit tests compiled in full
+#         (their C-path tests run only compiled).
 #
 # A suite is an entry: its command (run from the checkout's root) and, for
 # a suite that runs a prebuilt binary, the builds it needs first (`needs`:
@@ -30,9 +32,11 @@ module RuspTiers
   }.freeze
 
   # env: settings of the suite's own (nil unsets one the runner sets)
-  def self.feature(name, tier, needs: [], args: [], engines: nil, env: {})
+  # engines: %w[flux compiled] for a suite that runs either way; its
+  # compiled run is in the tier `compiled` names (:smoke or :full).
+  def self.feature(name, tier, needs: [], args: [], engines: nil, compiled: nil, env: {})
     path = ["test/#{name}_test.rb", "test/#{name}_feature_test.rb"].find { |f| File.exist?(File.join(ROOT, f)) } || "test/#{name}_test.rb"
-    { name: name, tier: tier, cmd: ["ruby", "-Itest", path] + args, needs: needs, engines: engines, env: env }
+    { name: name, tier: tier, cmd: ["ruby", "-Itest", path] + args, needs: needs, engines: engines, compiled: compiled, env: env }
   end
 
   # Suites that check what a new app's credentials are made of: fresh ones.
@@ -56,7 +60,7 @@ module RuspTiers
     feature("live_track", :static),
     feature("jbuilder", :static),
     # ---- flux (Fluxpinel: no compile)
-    feature("unit_framework", :flux, engines: %w[flux compiled]),
+    feature("unit_framework", :flux, engines: %w[flux compiled], compiled: :full),
     feature("minitest_compat", :flux),
     feature("compat", :flux),
     feature("rails_commands", :dev, env: FRESH_CREDENTIALS),
@@ -65,15 +69,15 @@ module RuspTiers
     feature("dev_checks", :dev),
     feature("dev_boot", :dev),
     feature("rails_code", :flux),
-    feature("views", :flux, engines: %w[flux compiled]),
-    feature("record", :flux, engines: %w[flux compiled]),
-    feature("admin", :flux, engines: %w[flux compiled]),
-    feature("platform", :flux, engines: %w[flux compiled]),
-    feature("services", :flux, engines: %w[flux compiled]),
-    feature("multidb", :flux, engines: %w[flux compiled]),
-    feature("http", :flux, engines: %w[flux compiled]),
-    feature("storage_services", :flux, engines: %w[flux compiled]),
-    feature("request_log", :flux, engines: %w[flux compiled]),
+    feature("views", :flux, engines: %w[flux compiled], compiled: :smoke),
+    feature("record", :flux, engines: %w[flux]),
+    feature("admin", :flux, engines: %w[flux]),
+    feature("platform", :flux, engines: %w[flux]),
+    feature("services", :flux, engines: %w[flux]),
+    feature("multidb", :flux, engines: %w[flux]),
+    feature("http", :flux, engines: %w[flux compiled], compiled: :smoke),
+    feature("storage_services", :flux, engines: %w[flux]),
+    feature("request_log", :flux, engines: %w[flux]),
     # ---- smoke (compiled; cached builds in quick)
     feature("integration", :smoke, needs: %w[blog], args: ["build/blog"]),
     # ---- full (compiled)
