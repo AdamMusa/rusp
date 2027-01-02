@@ -35,6 +35,7 @@ require "socket"
 module RuspPreload
   DIR = "tmp/rusp_preload"
   SOCK = "#{DIR}/sock"
+  NO_DB = "cbf29ce484222325" # the client's db stamp when the app has no SQLite file
   NEXT_MIGRATE = "#{DIR}/migrate_next" # what the next db:migrate says, written by one that applied migrations (Rusp.run)
   # What a fork of the preloader runs: the commands that start the app's
   # code or write the app's files. The rest (new, build, console, lsp,
@@ -453,12 +454,29 @@ module RuspPreload
     [w, th, text]
   end
 
+  # Is the app's database one SQLite file the db stamp covers? (Another
+  # database changes without a file here: its db:migrate is never kept.)
+  #: (Request) -> bool
+  def self.sqlite_only?(req)
+    return false if req.db.empty? || req.db == NO_DB
+    url = req.env["DATABASE_URL"].to_s
+    return false unless url.empty? || url.start_with?("sqlite")
+    return false unless Dir.glob("db/*_migrate").empty?
+    yml = "config/database.yml"
+    return true unless File.exist?(yml)
+    text = File.read(yml)
+    !text.match?(/adapter:\s*["']?(postgres|postgis|mysql|trilogy)/)
+  rescue SystemCallError
+    false
+  end
+
   # After a command that ran with tee_out: its answer kept when it succeeded
   # with one to keep and the app (and its databases) are as it found them.
   #: (Request, Array[untyped], Process::Status) -> void
   def self.keep(req, tee, st)
     return unless st.success?
     text = tee[2]
+    return if req.argv == ["db:migrate"] && !sqlite_only?(req)
     if req.argv == ["db:migrate"] && File.file?(NEXT_MIGRATE)
       # (it applied migrations: what the next one says, as it wrote it)
       text = File.read(NEXT_MIGRATE)
