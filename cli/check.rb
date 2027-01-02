@@ -634,7 +634,10 @@ module RuspCLI
       die("could not compile the vendored SQLite (see above)") unless ok
       done << (had ? "SQLite: built (#{sqlite_dir})" : "SQLite: compiled into #{sqlite_dir}")
     end
-    fluxpinel_warm(done) unless File.exist?("config/routes.rb") # (outside an app: for the apps `rusp new` makes)
+    # Outside an app, Rusp's C for Fluxpinel compiles (for the apps `rusp
+    # new` makes) while the language server downloads and the checks run
+    fluxpinel_warm_start unless File.exist?("config/routes.rb")
+    toolchain_fix_lsp($rusp_check_all)
     return unless File.exist?("config/routes.rb")
     fix_tool_deprecations(done) # the tools' settings moved to the routes and the admin's controller (cli/modules.rb)
     # An older Rusp's generated sources (build/main.rb...): they live in
@@ -827,6 +830,11 @@ module RuspCLI
     steps = [["", "", ""]].first(0) # [name, ok/FAIL/skip, detail]
 
     usable = with_spinner("Checking the toolchain (each program run once)") { check_toolchain(probs, steps) }
+    unless $rusp_warm_pid == 0 # (outside an app: Rusp's C for Fluxpinel compiled meanwhile, cli/toolchain.rb)
+      warmed = [""].first(0)
+      fluxpinel_warm_finish(warmed)
+      warmed.each { |d| json ? done << d : check_item("ok", d, "", "") }
+    end
     locked = lock_spinel(".")
     have = spinel_revision
     if in_app
