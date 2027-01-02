@@ -8217,6 +8217,7 @@ module RuspCLI
   # (-p, PORT) stops with how to pick another; the default 3000 moves to the
   # next free port and says so.
   def self.dev_port!
+    return if $rusp_preload_port.positive? # (the preloader's waiting app took it already: cli/preload_server.rb)
     explicit = $rusp_port_chosen || !ENV["PORT"].to_s.empty?
     port = (ENV["PORT"] || "3000").to_i
     return if port_free?(port)

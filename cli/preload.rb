@@ -601,6 +601,7 @@ module RuspPreload
     $rusp_nested = !ENV["RUSP_NESTED"].to_s.empty?
     $rusp_toolchain_fixing = ENV["RUSP_TOOLCHAIN_FIX"].to_s == "1"
     Dir.chdir(cwd)
+    RuspPreloadServer.go_early(argv) if %w[server s].include?(argv[0].to_s) # (the waiting app: its socket first)
     $PROGRAM_NAME = (["rusp"] + argv).join(" ") # (as ps shows the command run without the preloader)
     argv = RuspLauncher.prepare(argv, preload: true)
     if argv.nil?

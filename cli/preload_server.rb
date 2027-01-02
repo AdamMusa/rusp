@@ -194,28 +194,70 @@ module RuspPreloadServer
   #: () -> Array[untyped]?
   def self.held
     return nil if @held.nil?
+    return @held if @started
     return (@held = nil) unless Process.wait(@held[0], Process::WNOHANG).nil? # (it stopped: started as usual)
     @held
   rescue SystemCallError
     @held = nil
   end
 
-  # Starts the waiting app on the port and host the command chose; its
-  # output copied to the command's. Its pid.
+  # As soon as the fork has the command (before the CLI runs it): the
+  # waiting app starts on the port and host the command names, when that
+  # port is free (the CLI's own dev_port! then leaves it as it is);
+  # otherwise the CLI decides, then go gives it the port it chose.
+  #: (Array[String]) -> void
+  def self.go_early(argv)
+    return if held.nil?
+    i = 1
+    while i < argv.size
+      a = argv[i].to_s
+      v = argv[i + 1].to_s
+      if %w[-p --port].include?(a)
+        ENV["PORT"] = v
+        i += 2
+      elsif a.start_with?("--port=")
+        ENV["PORT"] = a.delete_prefix("--port=")
+        i += 1
+      elsif %w[-b --binding].include?(a)
+        ENV["HOST"] = v
+        i += 2
+      else
+        i += 1
+      end
+    end
+    port = (ENV["PORT"].to_s.empty? ? "3000" : ENV["PORT"].to_s).to_i
+    return unless port.between?(1, 65_535) && RuspCLI.port_free?(port)
+    start(port)
+    $rusp_preload_port = port
+    pid = @held[0]
+    at_exit { Process.kill("TERM", pid) rescue nil unless @held.nil? } # (the command stopped before it took the app: no app left serving)
+  end
+  $rusp_preload_port = 0 # the port the waiting app was given (RuspCLI.dev_port! leaves it)
+
+  #: (Integer) -> void
+  def self.start(port)
+    col = ENV["RUSP_LOG_COLOR"].to_s
+    col = "1" if col.empty? && $stderr.tty? && ENV["NO_COLOR"].to_s.empty?
+    line = ["PORT=#{port}"]
+    line << "HOST=#{ENV["HOST"]}" unless ENV["HOST"].to_s.empty?
+    line << "RUSP_LOG_COLOR=#{col}" unless col.empty?
+    @held[1].write(line.join("\t") + "\n")
+    @held[1].flush
+    @started = true
+  end
+  @started = false
+
+  # Where `rusp server` would start the app: the waiting one, started now
+  # unless go_early did, its output copied to the command's from here on
+  # (after the command's own first lines). Its pid.
   #: () -> Integer
   def self.go
-    pid, go_w, out_r, err_r, early = @held
+    start((ENV["PORT"].to_s.empty? ? "3000" : ENV["PORT"].to_s).to_i) unless @started
+    pid, _go_w, out_r, err_r, early = @held
     @held = nil
     $stdout.write(early)
     copy(out_r, $stdout)
     copy(err_r, $stderr)
-    col = ENV["RUSP_LOG_COLOR"].to_s
-    col = "1" if col.empty? && $stderr.tty? && ENV["NO_COLOR"].to_s.empty?
-    line = ["PORT=#{ENV["PORT"].to_s.empty? ? "3000" : ENV["PORT"]}"]
-    line << "HOST=#{ENV["HOST"]}" unless ENV["HOST"].to_s.empty?
-    line << "RUSP_LOG_COLOR=#{col}" unless col.empty?
-    go_w.write(line.join("\t") + "\n")
-    go_w.flush
     pid
   end
 
