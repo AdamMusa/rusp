@@ -150,7 +150,10 @@ class SoloDatabaseTest < Minitest::Test
 
   def test_under_load_it_hands_over_to_the_master_and_keeps_every_write
     port = BASE + 1
-    pid, log = start(port, "RUSP_ELASTIC_LOG" => "1", "RUSP_SOLO_WATCHDOG" => "0")
+    # (the hand-over at RUSP_WORKER_SPREAD connections: 24 clients from this
+    # process do not saturate the solo loop, which is what the other two
+    # reasons to hand over wait for)
+    pid, log = start(port, "RUSP_ELASTIC_LOG" => "1", "RUSP_SOLO_WATCHDOG" => "0", "RUSP_WORKER_SPREAD" => "16")
     begin
       # 24 clients, each sending its next write as soon as it has its
       # answer (a connection the old generation answers with
