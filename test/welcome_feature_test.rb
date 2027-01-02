@@ -39,7 +39,7 @@ end
 class WelcomeTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
-  DEV_BIN = File.join(APP, "build/myapp-dev")
+  DEV_BIN = File.join(APP, "tmp/rusp/myapp-dev")
   RELEASE_BIN = File.join(APP, "bin/myapp")
 
   def setup
@@ -98,7 +98,7 @@ class WelcomeTest < Minitest::Test
   def test_b_development_shows_the_welcome_page
     out, st = rusp("build", "--dev")
     assert st.success?, out
-    main = File.read(File.join(APP, "build/main.rb"))
+    main = File.read(File.join(APP, "tmp/rusp/main.rb"))
     assert_match "rusp/support/welcome", main
     spinel = File.read(File.join(APP, "rusp.lock"))[/^spinel (\h+)$/, 1].to_s
     assert_match "Rusp::Welcome.mount!(\"Myapp\", \"#{spinel}\", \"SQLite\")", main
@@ -184,7 +184,7 @@ class WelcomeTest < Minitest::Test
     assert File.binread(DEV_BIN).include?(marker), "the development build carries the page"
     out, st = rusp("build")
     assert st.success?, out
-    main = File.read(File.join(APP, "build/main.rb"))
+    main = File.read(File.join(APP, "tmp/rusp/main.rb"))
     refute_match "support/welcome", main
     refute_match "Welcome.mount!", main
     bin = File.binread(RELEASE_BIN)

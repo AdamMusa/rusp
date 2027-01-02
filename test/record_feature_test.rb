@@ -10,6 +10,7 @@
 # Builds the app first when the binary is missing or older than its
 # sources (RUSP_SKIP_BUILD=1 to never build).
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -29,7 +30,7 @@ def stale_binary?
   sources.any? { |f| File.mtime(f) > built }
 end
 
-if ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
+if RuspTestEngine.compile? && ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
   rusp = File.join(ROOT, "bin/rusp")
   ok = system(rusp, "build", chdir: APP, out: File::NULL)
   abort "rusp build failed for examples/library" unless ok
@@ -43,15 +44,15 @@ ENV_VARS = { "DATABASE_PATH" => DB_PATH, "RUSP_ENV" => "production", "SECRET_KEY
 
 # Runs a db:* command of the app binary in its own directory; returns stdout+stderr.
 def app_command(*args, db: DB_PATH, dir: DIR)
-  out, status = Open3.capture2e(ENV_VARS.merge("DATABASE_PATH" => db), BIN, *args, chdir: dir)
+  out, status = Open3.capture2e(ENV_VARS.merge("DATABASE_PATH" => db), *RuspTestEngine.argv(APP, BIN), *args, chdir: dir)
   raise "#{args.join(" ")} failed: #{out}" unless status.success?
   out
 end
 
 SEED_OUTPUT = [app_command("db:seed"), app_command("db:seed")]
 
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(15) do
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), *RuspTestEngine.command(APP, BIN), out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED
@@ -120,6 +121,173 @@ class RecordFeatureTest < Minitest::Test
     assert r["nullified"], "dependent: :nullify"
     assert r["author_books_destroyed"]
     assert r["author_comments_deleted"]
+  end
+
+  # ---- a relation as an Array -------------------------------------------------------
+
+  def test_relation_index_reads_the_loaded_records
+    r = check("relation_arrays")
+    assert r["lazy"], "posts[0] loads the records with one query"
+    assert r["loaded"]
+    assert r["same_record"], "a second posts[0] reads the loaded list, not the database"
+    assert r["one_load"], "every Array method after it reads the same loaded list"
+    assert_equal 10, r["index"]
+    assert_equal 40, r["negative"], "posts[-1]"
+    assert_equal [20, 30], r["range"], "posts[1..2]"
+    assert_equal [30, 40], r["endless"], "posts[2..]"
+    assert_equal [20, 30], r["start_length"], "posts[1, 2]"
+    assert r["past_end"], "posts[4] of 4 records is nil"
+    assert r["negative_past_start"], "posts[-5] of 4 records is nil"
+    assert r["range_past_end"], "posts[5..] of 4 records is nil"
+    assert_equal 0, r["range_at_end"], "posts[4..] of 4 records is []"
+    assert_equal 20, r["slice"]
+    assert_equal [10, 20], r["slice_range"]
+    assert r["none_index"], "Post.none[0]"
+  end
+
+  def test_relation_array_methods
+    r = check("relation_arrays")
+    assert_equal [10, 20, 30, 40, 10], r["plus"]
+    assert_equal [20, 30, 40], r["minus"], "records match by class and id"
+    assert_equal [20, 30], r["and"]
+    assert_equal [10, 20, 30, 40], r["or"]
+    assert r["intersect"]
+    refute r["intersect_none"]
+    assert r["sample"]
+    assert_equal [10, 20, 30, 40], r["shuffle"]
+    assert_equal [40, 30, 20, 10], r["reverse"]
+    assert_equal [20, 30, 40, 10], r["rotate"]
+    assert_equal [40, 10, 20, 30], r["rotate_back"]
+    assert_equal 4, r["compact"]
+    assert_equal 2, r["index_of"]
+    assert_equal 1, r["index_block"]
+    assert_nil r["index_missing"]
+    assert_equal 2, r["rindex_block"]
+    assert_equal [[10], [30, 40]], r["split"]
+    assert_equal [[10, 20], [40]], r["split_block"]
+    assert_equal [[10, 20, 30], [40, nil, nil]], r["in_groups_of"]
+    assert_equal [[10, 20, 30], [40]], r["in_groups_of_short"]
+    assert_equal [[10, 20], [30, nil], [40, nil]], r["in_groups"]
+    assert r["to_fs_db"], "to_fs(:db) is the ids"
+    assert r["to_formatted_s"]
+    assert r["to_fs"], "to_fs is the records' inspect"
+    assert_equal "null", r["none_to_fs_db"]
+    assert_equal 4, r["length"]
+    assert_equal [{ "pages" => 10 }, { "pages" => 20 }, { "pages" => 30 }, { "pages" => 40 }], r["as_json"]
+    u = r["join"][/arr1-(\S+?),/, 1]
+    assert_equal "arr1-#{u}, arr2-#{u}, arr3-#{u}", r["join"], "join uses the records' to_s"
+    assert_equal "arr1-#{u}arr2-#{u}arr3-#{u}", r["join_plain"]
+    assert_equal "arr1-#{u}, arr2-#{u}, and arr3-#{u}", r["to_sentence"]
+    assert_equal "arr1-#{u} and arr2-#{u}", r["to_sentence_two"]
+    assert_equal "arr1-#{u}", r["to_sentence_one"]
+    assert_equal "", r["to_sentence_none"]
+    assert_equal "arr1-#{u}, arr2-#{u} or arr3-#{u}", r["to_sentence_or"]
+  end
+
+  def test_relation_to_xml
+    r = check("relation_arrays")
+    xml = r["to_xml"]
+    assert xml.start_with?(%(<?xml version="1.0" encoding="UTF-8"?>\n<books type="array">\n  <book>\n    <id type="integer">)), xml
+    assert_match %r{^    <title>A1 [^<]+</title>$}, xml
+    assert_match %r{^    <pages type="integer">10</pages>$}, xml
+    assert_match %r{^    <created-at type="dateTime">\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ</created-at>$}, xml
+    assert_match %r{^    <publisher-id nil="true"/>$}, xml
+    assert xml.end_with?("  </book>\n</books>\n"), xml
+    assert_equal %(<?xml version="1.0" encoding="UTF-8"?>\n<books type="array"/>\n), r["to_xml_none"]
+  end
+
+  # inspect is #<ActiveRecord::Relation [...]>: ten records and
+  # "..." at most, read with one LIMIT 11 query that leaves it not loaded.
+  def test_relation_inspect
+    r = check("relation_arrays")
+    assert_match(/\A#<ActiveRecord::Relation \[#<Book id: \d+, [^>]*pages: 10[^>]*>, #<Book /, r["inspect_loaded"])
+    assert_equal 4, r["inspect_loaded"].scan("#<Book ").size
+    many = r["inspect_many"]
+    assert_equal 10, many.scan("#<Book ").size, many
+    assert_match(/pages: 10\b[^>]*>, \.\.\.\]>\z/, many)
+    assert_equal 1, r["inspect_queries"]
+    assert r["inspect_not_loaded"], "inspect does not load the relation"
+    assert_equal 2, r["inspect_limit"].scan("#<Book ").size
+    refute_match "...", r["inspect_limit"]
+    assert_equal "#<ActiveRecord::Relation []>", r["inspect_none"]
+    assert_match(/\A#<ActiveRecord::Associations::CollectionProxy \[#<Book id: \d+, [^\]]*pages: 10[^\]]*>\]>\z/, r["inspect_association"])
+  end
+
+  # A column name on a relation (Book.where(...).title) is a NoMethodError,
+  # worded as test/rails_parity_test.rb checks (test/cli_feature_test.rb: the console's).
+  def test_relation_has_no_column_readers
+    msg = check("relation_arrays")["no_method"]
+    assert_equal "undefined method 'title' for an instance of ActiveRecord::Relation", msg
+  end
+
+  def test_relation_enumerable
+    r = check("relation_enumerable")
+    assert_equal 1, r["lazy"]
+    assert r["one_load"], "every block method reads the one loaded list"
+    assert_equal [10, 20, 30], r["map"]
+    assert_equal [10, 20, 30], r["collect"]
+    assert_equal [10, 0, 20, 0, 30, 0], r["flat_map"]
+    assert_equal [20, 30], r["filter_map"]
+    assert_equal [20, 30], r["select_block"]
+    assert_equal [10, 20], r["filter"]
+    assert_equal [10], r["reject"]
+    assert_equal 20, r["find_block"]
+    assert_equal 30, r["detect"]
+    assert_equal 2, r["find_all"]
+    assert_equal [0, 20, 60], r["each_with_index"]
+    assert_equal [2, 1], r["each_slice"]
+    assert_equal [10, 20, 30], r["each_with_object"]
+    assert_equal({ "published" => 2, "draft" => 1 }, r["group_by"])
+    assert_equal({ "10" => true, "20" => false, "30" => false }, r["index_by"])
+    assert_equal 60, r["sum_block"]
+    assert_equal 30, r["min_by"]
+    assert_equal 10, r["max_by"]
+    assert_equal [30, 20, 10], r["sort_by"]
+    assert_equal [2, 1], r["partition"]
+    assert_equal 60, r["inject"]
+    assert_equal 61, r["reduce"]
+    assert r["include"]
+    assert r["member"]
+    assert_equal 3, r["to_a"]
+    assert_equal 3, r["entries"]
+    assert_equal 2, r["count_block"]
+    assert r["any_block"]
+    refute r["none_block"]
+    assert r["all_block"]
+    assert r["one_block"]
+    assert r["many_block"]
+    assert_equal 2, r["uniq"]
+    assert_equal({ "published" => 2, "draft" => 1 }, r["tally"])
+    assert_equal [2, 2], r["each_cons"]
+    assert_equal [1, 2, 3], r["zip"]
+    assert_equal 10, r["min"]
+    assert_equal 30, r["max"]
+    assert_equal [10, 20, 30], r["sort"]
+    assert_equal 2, r["take_while"]
+    assert_equal [10, 20, 30, 30], [r["first"], r["second"], r["third"], r["last"]]
+    assert_equal [10, 20], r["first_n"]
+    assert_equal [20, 30], r["last_n"]
+    assert_equal 2, r["take_n"]
+    assert_equal [3, 3, 3], [r["size"], r["length"], r["count"]]
+    refute r["empty"]
+    assert r["any"]
+    refute r["none"]
+    assert r["many"]
+    refute r["one"]
+  end
+
+  # Without a block the query methods keep their SQL meaning.
+  def test_relation_query_methods_keep_their_sql
+    r = check("relation_enumerable")
+    assert_equal 3, r["sql_count"]
+    assert_equal 60, r["sql_sum"]
+    assert_equal [10, 20], r["sql_first_n"]
+    assert_equal ["id"], r["sql_select"]
+    assert_equal 30, r["sql_find"]
+    assert_equal [10, 30], r["sql_where"]
+    assert r["sql_include"], "include? on a relation not loaded: one EXISTS query"
+    refute r["sql_include_other"]
+    assert r["sql_not_loaded"], "none of these loads the relation"
   end
 
   # ---- the query cache, inverse_of ------------------------------------------------
@@ -271,7 +439,7 @@ class RecordFeatureTest < Minitest::Test
   def test_queries_and_calculations
     r = check("queries")
     assert_equal 600, r["sum"]
-    assert_in_delta 20.0, r["average"]
+    assert_equal "20.0", r["average"], "a BigDecimal in JSON: its digits as a String, as Rails writes it"
     assert_equal 100, r["minimum"]
     assert_equal 300, r["maximum"]
     assert_equal 3, r["count_col"]
@@ -330,6 +498,14 @@ class RecordFeatureTest < Minitest::Test
 
   # ---- transactions and locking ----------------------------------------------------------
 
+  def test_lone_writes_with_saved_parents
+    r = check("lone_writes")
+    assert_equal 0, r["with_saved_parents"], "a save holding its persisted parents is its INSERT's/UPDATE's own transaction"
+    assert_equal 1, r["with_a_new_parent"], "a new parent is saved with it, in one transaction"
+    assert r["new_parent_saved"]
+    assert_equal 2, r["rows"]
+  end
+
   def test_transactions
     r = check("transactions")
     assert_equal 0, r["after_raise"], "exception rolls back"
@@ -348,7 +524,7 @@ class RecordFeatureTest < Minitest::Test
   def test_optimistic_locking
     r = check("locking")
     assert_equal 1, r["lock_version"]
-    assert_equal "Rusp::StaleObjectError", r["stale"]
+    assert_equal "ActiveRecord::StaleObjectError", r["stale"]
     assert_equal "first wins", r["title"]
     assert_equal "stale", r["stale_destroy"]
   end

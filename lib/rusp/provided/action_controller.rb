@@ -26,15 +26,74 @@ module Rusp
       rusp_render_own(template, **opts)
     end
 
-    # helper_method :current_policy / helper MyGem::Helper: a view renders
-    # with the controller as its context, so the controller's methods are
-    # already the view's (nothing to declare).
-    def self.helper_method(*names)
-      nil
+    # (helper_method and helper: lib/rusp/controller/controller.rb)
+
+    # Klass.action(:respond): a Rack endpoint that runs the action on a new
+    # controller for the env's request (ActionEndpoint, below).
+    def self.action(name)
+      ActionEndpoint.new(self, name.to_s)
     end
 
-    def self.helper(*mods)
-      nil
+    # self.response_body = "..." (or a Rack body's parts): the body sent,
+    # with no render after the action.
+    def response_body=(body)
+      @response.body = body.is_a?(Array) ? body.map { |x| x.to_s }.join : body.to_s
+      @performed = true
+    end
+
+    # self.response = [status, headers, body]: another endpoint's answer
+    # (Klass.action(:x).call(env)) as this controller's.
+    def response=(triple)
+      @response.status = triple[0].to_i
+      h = triple[1]
+      h.each { |k, v| @response.headers[k.to_s] = v.to_s } if h.is_a?(Hash)
+      out = +""
+      b = triple[2]
+      b.each { |part| out << part.to_s } unless b.nil?
+      @response.body = out
+      @performed = true
+    end
+
+    # ActionController::Base.helpers: the view helpers outside a request
+    # (helpers.tag, Rusp's tag builder).
+    class HelperProxy
+      def tag
+        Rusp::TAG_BUILDER
+      end
+    end
+
+    def self.helpers
+      HelperProxy.new
+    end
+
+    # main_app.new_session_url(...): the app's route helpers are the
+    # controller's own.
+    def main_app
+      self
+    end
+  end
+
+  # A controller's action as a Rack endpoint: a route made for it once
+  # (the action looked up by name in the controller's table), the
+  # controller built and run on the env's request, its response the triple.
+  class ActionEndpoint
+    def initialize(klass, name)
+      @klass = klass
+      @name = name
+      @route = nil
+    end
+
+    def call(env)
+      r = @route
+      if r.nil?
+        cp = ActiveSupport::Inflector.underscore(@klass.name.to_s).delete_suffix("_controller")
+        r = Route.new("GET", "", cp, @name, nil)
+        r.controller_class = @klass
+        r.action_id = @klass.rusp_action_id(@name)
+        @route = r
+      end
+      res = @klass.rusp_build.rusp_process(env.request, Params::NONE, r)
+      [res.status, res.headers, [res.body]]
     end
   end
 end
@@ -52,6 +111,17 @@ module ActionController
       Rusp::Controller::RENDERERS.delete(key)
       nil
     end
+  end
+
+  # The bare controller base: Rusp::Controller, as Base is.
+  Metal = Rusp::Controller
+
+  # Mixins a controller includes for what Rusp::Controller already has
+  # (url_for and the route helpers, redirect_to).
+  module UrlFor
+  end
+
+  module Redirecting
   end
 
   class Parameters < Hash
@@ -123,4 +193,7 @@ module ActionDispatch
 end
 
 module AbstractController
+  # (the before/after/around_action chain: Rusp::Controller's own)
+  module Callbacks
+  end
 end

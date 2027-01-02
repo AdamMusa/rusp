@@ -404,7 +404,7 @@ module Rusp
   # on every render: no copy), so they stay ordinary arrays, typed by
   # initialize's signature.
   class RowStream
-    # @rbs @rel: Rusp::Relation
+    # @rbs @rel: ActiveRecord::Relation
     # @rbs @cols: Array[Integer]
     # @rbs @ids: Array[Integer]
 
@@ -421,7 +421,7 @@ module Rusp
       RowStream.new(v, heads, cols, head_cols)
     end
 
-    #: (Rusp::Relation, Array[Rusp::Association], Array[Integer], Array[Array[Integer]]) -> void
+    #: (ActiveRecord::Relation, Array[Rusp::Association], Array[Integer], Array[Array[Integer]]) -> void
     def initialize(rel, heads, cols, head_cols)
       @rel = rel
       @heads = heads
@@ -562,7 +562,7 @@ module Rusp
     KEYS.clear
 
     # The site's relation for `owner`, or nil (the method then runs its body).
-    #: (Integer, Rusp::Record, String, Integer) -> Rusp::Relation?
+    #: (Integer, Rusp::Record, String, Integer) -> ActiveRecord::Relation?
     def self.get(site, owner, name, key)
       t = TEMPLATES[site]
       return nil if t.nil? || KEYS[site] != key || !SCOPE_STACK.empty?
@@ -574,7 +574,7 @@ module Rusp
 
     # The body's relation, kept as the site's template when it can be
     # (key -1: an argument that is not an Integer, never kept).
-    #: (Integer, Rusp::Record, String, Integer, Rusp::Relation) -> Rusp::Relation
+    #: (Integer, Rusp::Record, String, Integer, ActiveRecord::Relation) -> ActiveRecord::Relation
     def self.put(site, owner, name, key, rel)
       if key != -1 && SCOPE_STACK.empty? && !owner.new_record? && !owner.association_cached?(name) &&
          rel.rusp_site_template?(owner, name)
@@ -595,7 +595,7 @@ module Rusp
     # in a controller: gen_class_sites in cli/rusp.rb), built once per
     # worker; each call gets a copy, sharing the template's StreamMemo (its
     # limit/offset, applied to the copy, are binds of the memoized SQL).
-    #: (Integer) -> Rusp::Relation?
+    #: (Integer) -> ActiveRecord::Relation?
     def self.get_class(site)
       t = CLASS_TEMPLATES[site]
       return nil if t.nil? || !SCOPE_STACK.empty?
@@ -604,7 +604,7 @@ module Rusp
       r
     end
 
-    #: (Integer, Rusp::Relation) -> Rusp::Relation
+    #: (Integer, ActiveRecord::Relation) -> ActiveRecord::Relation
     def self.put_class(site, rel)
       if SCOPE_STACK.empty? && rel.rusp_class_template?
         t = rel.spawn
@@ -660,7 +660,7 @@ module Rusp
 
     # This template for another owner: its conditions shared, the owner's
     # key as the bind; nil when that key cannot stand in (nil: IS NULL).
-    #: (Rusp::Record) -> Rusp::Relation?
+    #: (Rusp::Record) -> ActiveRecord::Relation?
     def rusp_site_copy(owner)
       a = @assoc
       return nil if a.nil?

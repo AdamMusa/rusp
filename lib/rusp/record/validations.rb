@@ -516,7 +516,7 @@ module Rusp
           ks = k.to_s
           next if common.key?(k) || v.nil? || v == false
           own = Record.validator_options(ks, v)
-          if ks == "length" && own.key?(:in)
+          if ks == "length" && (own.key?(:in) || own.key?(:within))
             own = Record.range_options(own)
           end
           if VALIDATION_KINDS.include?(ks)
@@ -750,6 +750,13 @@ module Rusp
       when "associated"
         validate_associated_records(v)
         return
+      when "required"
+        # a belongs_to is checked only when its key is nil or changed: an
+        # update that keeps it loads nothing
+        a = Record.association_for(self.class, v.attr)
+        if !a.nil? && a.kind == "belongs_to" && !read_attribute(a.foreign_key).nil? && !attribute_changed?(a.foreign_key)
+          return unless a.polymorphic && (read_attribute(a.type_column).nil? || attribute_changed?(a.type_column))
+        end
       end
       value = rusp_validation_value(v.attr)
       return if v.allow_nil && value.nil?

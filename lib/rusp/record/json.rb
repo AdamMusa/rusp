@@ -451,6 +451,49 @@ module Rusp
       out
     end
 
+    # post.to_xml: <post> with a tag per attribute of as_json, dashed
+    # (created-at), typed (type="integer", "float", "boolean", "dateTime";
+    # nil="true" for nil), its text escaped.
+    def to_xml(root: nil, skip_instruct: false, skip_types: false, indent: 2)
+      out = +""
+      out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n" unless skip_instruct
+      name = root.nil? ? Record.underscore(self.class.name.to_s).tr("/", "_") : root.to_s
+      rusp_xml_into(out, name.tr("_", "-"), 0, indent.to_i, skip_types)
+      out
+    end
+
+    #: (String, String, Integer, Integer, bool) -> void
+    def rusp_xml_into(out, tag, at, step, skip_types)
+      pad = " " * at
+      inner = " " * (at + step)
+      out << pad << "<" << tag << ">\n"
+      info = @info
+      as_json.each do |k, v|
+        name = k.tr("_", "-")
+        out << inner << "<" << name
+        if v.nil?
+          out << " nil=\"true\"/>\n"
+          next
+        end
+        text = v.to_s
+        type = ""
+        raw = info.time_at?(info.slot(k)) ? read_slot(info.slot(k)) : nil
+        if raw.is_a?(String) && Record.db_time?(raw)
+          type = "dateTime"
+          text = raw.byteslice(0, 10).to_s + "T" + raw.byteslice(11, 8).to_s + "Z"
+        elsif v.is_a?(Integer)
+          type = "integer"
+        elsif v.is_a?(Float)
+          type = "float"
+        elsif v == true || v == false
+          type = "boolean"
+        end
+        out << " type=\"" << type << "\"" unless skip_types || type.empty?
+        out << ">" << Rusp.escape_html(text) << "</" << name << ">\n"
+      end
+      out << pad << "</" << tag << ">\n"
+    end
+
     # Records (an Array or a loaded Relation) as a JSON array.
     def self.json_array(records, only: nil, except: nil, include: nil)
       out = +"["

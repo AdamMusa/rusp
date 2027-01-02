@@ -10,7 +10,7 @@
 #
 # In production (no RUSP_VITE_DEV_SERVER) the helpers read the build's
 # manifest, which `rusp build` turned into the tables below
-# (build/vite.rb): an entry's hashed file, the chunks it imports (as
+# (tmp/rusp/vite.rb): an entry's hashed file, the chunks it imports (as
 # <link rel="modulepreload">) and every stylesheet of the entry and of
 # those chunks. Under `rusp server` the frontend's dev server runs beside
 # the app and RUSP_VITE_DEV_SERVER names it: the helpers point at its

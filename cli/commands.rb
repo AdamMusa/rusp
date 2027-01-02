@@ -461,7 +461,7 @@ module RuspCLI
   def self.field_column_line(f)
     n = f[0].to_s
     case f[1].to_s
-    when "references", "belongs_to" then "    t.references :#{n}#{field_mod?(f, "polymorphic") ? ", polymorphic: true" : ""}\n"
+    when "references", "belongs_to" then "    t.references :#{n}, #{field_mod?(f, "polymorphic") ? "polymorphic: true, null: false" : "null: false, foreign_key: true"}\n"
     when "digest" then "    t.string :#{n}_digest\n"
     when "token" then "    t.string :#{n}\n"
     when "attachment", "attachments" then ""
@@ -486,7 +486,7 @@ module RuspCLI
     n = f[0].to_s
     case f[1].to_s
     when "references", "belongs_to"
-      return "  add_column :#{table}, :#{n}_id, :integer\n  add_index :#{table}, :#{n}_id\n"
+      return "  add_reference :#{table}, :#{n}, #{field_mod?(f, "polymorphic") ? "polymorphic: true, null: false" : "null: false, foreign_key: true"}\n"
     when "attachment", "attachments"
       return "" # attachments live in Rusp's storage tables
     end
@@ -665,6 +665,30 @@ module RuspCLI
 
   # rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]
   #: (Array[String]) -> void
+  # `rusp routes`: the table the app prints, kept in tmp/rusp/routes.txt
+  # under the stamp of the sources it was printed from (cli/devloop.rb,
+  # dev_sources_stamp); printed from there, without starting the app, while
+  # nothing it comes from changed.
+  #: () -> void
+  def self.routes_table
+    prog = dev_program("app")
+    stamp = File.exist?(DEV_SOURCES_STAMP) ? File.read(DEV_SOURCES_STAMP) : ""
+    kept = "#{gen_dir}/routes.txt"
+    if !stamp.empty? && File.exist?(kept)
+      head, body = File.read(kept).split("\n", 2)
+      if head == stamp
+        print body.to_s
+        return
+      end
+    end
+    ENV["RUSP_CLI_REPORT"] = "1" # (an app error: Rusp::CliReport)
+    out = IO.popen(prog + ["routes"], err: [:child, :out], &:read).to_s
+    st = $?
+    print out
+    exit(st.exitstatus || 1) unless st.success?
+    File.write(kept, "#{stamp}\n#{out}") unless stamp.empty?
+  end
+
   def self.routes_command(args)
     grep = ""
     ctrl = ""
@@ -696,7 +720,7 @@ module RuspCLI
         die("rusp routes: unknown option #{a}\nusage: rusp routes [-g PATTERN] [-c CONTROLLER] [-E] [-u]")
       end
     end
-    return run_app(["routes"]) if grep.empty? && ctrl.empty? && !expanded && !unused
+    return routes_table if grep.empty? && ctrl.empty? && !expanded && !unused
     prog = dev_program("app") # Fluxpinel, or a compiled binary (rusp.rb)
     rows = [["", "", "", ""]].first(0) # [prefix, verb, path, target]: the app's table, header left out
     capture(prog + ["routes"]).each_line do |l|
@@ -764,9 +788,9 @@ module RuspCLI
       elsif out.empty? && (a == "-w" || a == "--skip-executor")
         nil
       elsif out.empty? && a == "-"
-        mkdir_p("build")
-        File.write("build/runner_stdin.rb", $stdin.read.to_s)
-        out << "build/runner_stdin.rb"
+        mkdir_p(gen_dir)
+        File.write("#{gen_dir}/runner_stdin.rb", $stdin.read.to_s)
+        out << "#{gen_dir}/runner_stdin.rb"
       else
         out << a
       end

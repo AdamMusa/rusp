@@ -29,7 +29,7 @@ module Rusp
       stamp = Record.now_for(self.class.table_info, col)
       DB.transaction do
         ok = rusp_callback_chain("destroy", "destroy") do
-          DB.execute("UPDATE " + self.class.quoted_table + " SET " + DB.quote_name(col) + " = ? WHERE id = ?", [stamp, id])
+          DB.execute("UPDATE " + self.class.quoted_table + " SET " + DB.quote_name(col) + " = ? WHERE " + self.class.quoted_table + ".\"id\" = ?", [stamp, id])
           true
         end
         raise Rollback unless ok
@@ -58,7 +58,7 @@ module Rusp
     # Undeletes the row (no callbacks, like update_column).
     def restore
       return true unless deleted?
-      DB.execute("UPDATE " + self.class.quoted_table + " SET " + DB.quote_name(soft_delete_column) + " = NULL WHERE id = ?", [id])
+      DB.execute("UPDATE " + self.class.quoted_table + " SET " + DB.quote_name(soft_delete_column) + " = NULL WHERE " + self.class.quoted_table + ".\"id\" = ?", [id])
       set_loaded_value(soft_delete_column, nil)
       true
     end

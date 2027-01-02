@@ -481,7 +481,7 @@ no memory. The two binaries are:
 
 * `bin/<app>-tasks`: the whole program as before, with the migration
   classes, `db/schema.rb` and the `db:` commands.
-* `bin/<app>`: the server, compiled from `build/main_server.rb` (the same
+* `bin/<app>`: the server, compiled from `tmp/rusp/main_server.rb` (the same
   program without those) with `-D RUSP_DB_TASKS=false`.
 
 What the server does instead:

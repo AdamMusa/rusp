@@ -43,14 +43,15 @@ module Rusp
   end
 
   class RateLimit
-    attr_reader :owner, :limit, :window, :only, :except
+    attr_reader :owner, :limit, :window, :only, :except, :handler
 
-    def initialize(owner, limit, window, only, except)
+    def initialize(owner, limit, window, only, except, handler = "")
       @owner = owner
       @limit = limit
       @window = window
       @only = only
       @except = except
+      @handler = handler
     end
 
     def applies_to?(action)
@@ -138,10 +139,20 @@ module Rusp
   class Controller
     # Throttling: at most `to` requests per `within` seconds per
     # client IP (and route), counted in shared memory by all workers.
-    # Over the limit: 429 with Retry-After.
-    def self.rate_limit(to:, within: 60, only: nil, except: nil)
+    # Over the limit: 429 with Retry-After, or what `with:` does
+    # (`with: -> { redirect_to new_session_path, alert: "Try again later." }`,
+    # which the build makes a method of the controller: cli/lowering.rb).
+    # by:, store: and name: are accepted; the count is per IP and route.
+    def self.rate_limit(to:, within: 60, only: nil, except: nil, with: nil, by: nil, store: nil, name: nil)
       $rusp_rl_base = RateLimitTable.rusp_rls_create if $rusp_rl_base == 0
-      RATE_LIMITS << RateLimit.new(name.to_s, to.to_i, within.to_i, Controller.names(only), Controller.names(except))
+      RATE_LIMITS << RateLimit.new(self.name.to_s, to.to_i, within.to_i, Controller.names(only), Controller.names(except),
+                                   with.is_a?(Symbol) || with.is_a?(String) ? with.to_s : "")
+    end
+
+    # A rate limit's `with:` handler, run by name (the build defines it in
+    # each controller that gives one); false: none of that name.
+    def rusp_rate_limit_with(handler)
+      false
     end
 
     def rusp_rate_limited?(route)
@@ -158,6 +169,7 @@ module Rusp
         retry_after = rl.window - (now % rl.window)
         @response.headers["Retry-After"] = retry_after.to_s
         @response.headers["X-RateLimit-Limit"] = rl.limit.to_s
+        return true if !rl.handler.empty? && rusp_rate_limit_with(rl.handler)
         render json: { error: "Too Many Requests", retry_after: retry_after }, status: :too_many_requests
         return true
       end

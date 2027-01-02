@@ -66,8 +66,50 @@ module Rusp
     end
   end
 
+  # The app's directory (the working directory the binary runs in), as
+  # Rails.root and config.root answer it: root.join("storage", "x") is a
+  # path String, "#{config.root}/tmp" the directory.
+  class AppRoot
+    def join(*parts)
+      File.join(Dir.pwd, *parts.map { |p| p.to_s })
+    end
+
+    def to_s
+      Dir.pwd
+    end
+  end
+
   # The object Rusp.configure yields. Each writer maps to an existing knob.
   class Configuration
+    # config.generators, as generated migrations read it (rich
+    # text's and attachments': config.options[config.orm][:primary_key_type]).
+    class Generators
+      attr_accessor :orm, :options
+
+      def initialize
+        @orm = :active_record
+        @options = { active_record: {} }
+      end
+
+      # config.generators do |g| ... end / config.generators.test_framework = ...: nothing to set
+      def test_framework(*_a, **_o); nil; end
+      def system_tests=(_v); nil; end
+    end
+
+    # config.root: the app's directory (a setting's value names it:
+    # config.cache_store = :file_store, "#{config.root}/tmp/cache").
+    def root
+      AppRoot.new
+    end
+
+    def generators
+      g = @rusp_generators
+      return g if g
+      g = Generators.new
+      @rusp_generators = g
+      g
+    end
+
     # config.action_mailer
     class Mailer
       def initialize(c)
@@ -79,7 +121,12 @@ module Rusp
         @c.knob("action_mailer.delivery_method", "RUSP_MAIL_DELIVERY", v.to_s)
       end
 
-      # { address:, port:, user_name:, password:, tls: "auto"|"starttls"|"tls"|"off" }
+      # { address:, port:, user_name:, password:, domain:, tls: "auto"|"starttls"|"tls"|"off" },
+      # and the other usual keys: ssl/tls: true (TLS from the start),
+      # enable_starttls: true (STARTTLS required), enable_starttls_auto
+      # (STARTTLS when offered), authentication (Rusp authenticates with
+      # AUTH PLAIN), openssl_verify_mode and the timeouts (accepted;
+      # certificates are always checked)
       def smtp_settings=(h)
         h.each do |k, v|
           case k.to_s
@@ -87,8 +134,12 @@ module Rusp
           when "port" then @c.knob("action_mailer.smtp_settings.port", "SMTP_PORT", v.to_s)
           when "user_name", "user" then @c.knob("action_mailer.smtp_settings.user_name", "SMTP_USER", v.to_s)
           when "password" then @c.knob("action_mailer.smtp_settings.password", "SMTP_PASSWORD", v.to_s)
-          when "tls", "enable_starttls_auto" then @c.knob("action_mailer.smtp_settings.tls", "SMTP_TLS", v == true ? "starttls" : (v == false ? "off" : v.to_s))
-          else raise ArgumentError, "unknown smtp setting #{k} (address, port, user_name, password, tls)"
+          when "domain" then @c.knob("action_mailer.smtp_settings.domain", "SMTP_DOMAIN", v.to_s)
+          when "tls", "ssl" then @c.knob("action_mailer.smtp_settings.tls", "SMTP_TLS", v == true ? "tls" : (v == false || v.nil? ? "auto" : v.to_s))
+          when "enable_starttls" then @c.knob("action_mailer.smtp_settings.tls", "SMTP_TLS", v == true ? "starttls" : "auto") if v == true
+          when "enable_starttls_auto" then @c.knob("action_mailer.smtp_settings.tls", "SMTP_TLS", v == false ? "off" : "auto") if v == false
+          when "authentication", "openssl_verify_mode", "open_timeout", "read_timeout" then nil
+          else raise ArgumentError, "unknown smtp setting #{k} (address, port, user_name, password, domain, tls)"
           end
         end
       end

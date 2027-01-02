@@ -1,5 +1,6 @@
 class Note < ApplicationRecord
   validates :title, presence: true
+  broadcasts_to ->(note) { "notes" }, inserts_by: :prepend
 
   def shouted_title
     Shouty.shout(title)

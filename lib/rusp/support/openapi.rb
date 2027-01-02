@@ -20,7 +20,7 @@
 #     (`rusp build` reads the migrations, see RuspCLI.compile_openapi);
 #   * bearer-token security for controllers that call authenticate_token!.
 #
-# `rusp build` writes the per-action facts (build/openapi.rb) as
+# `rusp build` writes the per-action facts (tmp/rusp/openapi.rb) as
 # registrations of JSON fragments; nothing is inspected at run time.
 module Rusp
   class OpenAPIConfig

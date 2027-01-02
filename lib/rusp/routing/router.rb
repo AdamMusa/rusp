@@ -38,6 +38,8 @@ module Rusp
     attr_accessor :chain_ids #: Array[Integer]
     attr_accessor :action_id #: Integer
     attr_accessor :action_missing #: bool
+    # A route to a controller the app does not have: that controller's name ("" otherwise).
+    attr_accessor :missing_controller #: String
     attr_reader :param_keys #: Array[String]
     # "posts/index": the template an implicit render looks for (made once,
     # not concatenated per request).
@@ -72,6 +74,7 @@ module Rusp
       @view_name = "#{controller_path}/#{action}".freeze
       @action_id = -1
       @action_missing = false
+      @missing_controller = ""
       # CSRF protection is on unless the controller chain says
       # skip_forgery_protection; App#boot! settles it.
       @csrf = true
@@ -120,11 +123,25 @@ module Rusp
       "#{@verb.ljust(7)} #{@pattern.ljust(32)} #{target_text}"
     end
 
+    # The constraints, described ("subdomain: \"api\", ..."). Each is
+    # narrowed to the constraint classes first: a `describe` on a value of no
+    # known class would have every class's describe as a candidate.
+    #: (Array[Rusp::RouteConstraint]) -> String
+    def self.describe_all(list)
+      out = +""
+      list.each do |c|
+        next unless c.is_a?(RouteConstraint)
+        out << ", " unless out.empty?
+        out << c.describe
+      end
+      out
+    end
+
     # controller#action (or the redirect), with any request constraints.
     #: () -> String
     def target_text
       target = @redirect_to.empty? ? "#{@controller_path}##{@action}" : "redirect(#{@redirect_status}) #{@redirect_to}"
-      cons = @req_constrained ? "  {" + @req_constraints.map(&:describe).join(", ") + "}" : ""
+      cons = @req_constrained ? "  {" + Route.describe_all(@req_constraints) + "}" : ""
       target + cons
     end
 
@@ -645,14 +662,16 @@ module Rusp
       acts.each do |a|
         case a
         when :index   then add("GET",    base,                       ctrl + "#index",   hname, constraints)
-        when :create  then add("POST",   base,                       ctrl + "#create",  nil, constraints)
+        when :create  then add("POST",   base,                       ctrl + "#create",  acts.include?(:index) ? nil : hname, constraints)
         when :new     then add("GET",    base + "/new",              ctrl + "#new",     "new_" + hsing, constraints)
         when :show    then add("GET",    member_base + "/:" + key,   ctrl + "#show",    hsing, constraints, member_base != base)
         when :edit    then add("GET",    member_base + "/:" + key + "/edit", ctrl + "#edit", "edit_" + hsing, constraints, member_base != base)
         when :update
-          add("PATCH", member_base + "/:" + key, ctrl + "#update", nil, constraints)
+          add("PATCH", member_base + "/:" + key, ctrl + "#update", acts.include?(:show) ? nil : hsing, constraints, member_base != base)
           add("PUT",   member_base + "/:" + key, ctrl + "#update", nil, constraints)
-        when :destroy then add("DELETE", member_base + "/:" + key,   ctrl + "#destroy", nil, constraints)
+        when :destroy
+          add("DELETE", member_base + "/:" + key, ctrl + "#destroy", acts.include?(:show) || acts.include?(:update) ? nil : hsing,
+              constraints, member_base != base)
         end
       end
       if block || !concerns.nil?
@@ -689,16 +708,20 @@ module Rusp
         @path_scope.pop
         @resource_stack.pop
       end
-      pick(SINGULAR_ACTIONS, only, except).each do |a|
+      acts = pick(SINGULAR_ACTIONS, only, except)
+      # the path's name goes on its first route
+      # (resource :session, only: [:new, :create]: session_path is the POST's)
+      acts.each do |a|
         case a
         when :show    then add("GET",    base,           ctrl + "#show",    singular)
-        when :create  then add("POST",   base,           ctrl + "#create",  nil)
+        when :create  then add("POST",   base,           ctrl + "#create",  acts.include?(:show) ? nil : singular)
         when :new     then add("GET",    base + "/new",  ctrl + "#new",     "new_" + singular)
         when :edit    then add("GET",    base + "/edit", ctrl + "#edit",    "edit_" + singular)
         when :update
-          add("PATCH", base, ctrl + "#update", nil)
+          add("PATCH", base, ctrl + "#update", acts.include?(:show) || acts.include?(:create) ? nil : singular)
           add("PUT",   base, ctrl + "#update", nil)
-        when :destroy then add("DELETE", base,           ctrl + "#destroy", nil)
+        when :destroy
+          add("DELETE", base, ctrl + "#destroy", acts.include?(:show) || acts.include?(:create) || acts.include?(:update) ? nil : singular)
         end
       end
     end
@@ -975,12 +998,30 @@ module Rusp
         return r
       end
       target = to
-      if target.nil?
+      if target.nil? && top.nil?
+        # `get "users/show"` (as a controller generator writes it): users#show, named users_show
+        segs = p.delete_prefix("/").split("/")
+        if segs.size < 2 || segs.any? { |x| x.start_with?(":") || x.start_with?("*") || x.include?(".") }
+          raise ArgumentError, "route #{verb} #{p} needs to: \"controller#action\""
+        end
+        target = segs[0, segs.size - 1].join("/") + "#" + segs.last.to_s
+        target = @module_scope.join("/") + "/" + target unless @module_scope.empty?
+        as = segs.join("_") if as.nil? && !Rusp::NAMED_ROUTES.key?(segs.join("_"))
+      elsif target.nil?
         # `get :preview` inside member/collection -> posts#preview
-        raise ArgumentError, "route #{verb} #{p} needs to: \"controller#action\"" if top.nil?
         target = top[2] + "#" + p.delete_prefix("/")
       elsif !@module_scope.empty? && !target.include?("/")
         target = @module_scope.join("/") + "/" + target
+      end
+      if as.nil? && top.nil? && target.is_a?(String)
+        # a static path names its route (post "users/verify",
+        # to: "users#verify" in namespace :api is api_users_verify), when the name is free
+        segs = p.delete_prefix("/").split("/")
+        cand = segs.join("_")
+        full = (@as_scope.reject(&:empty?) + [cand]).join("_")
+        if !segs.empty? && segs.all? { |x| x.match?(/\A[a-z_][a-z0-9_]*\z/) } && !NAMED_ROUTES.key?(full)
+          as = cand
+        end
       end
       add(verb, scoped_path(normalize(p)), target.to_s, as.nil? ? nil : as.to_s, cons)
     end

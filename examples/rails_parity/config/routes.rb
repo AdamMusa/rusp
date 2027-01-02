@@ -1,0 +1,2 @@
+Rusp.routes do
+end

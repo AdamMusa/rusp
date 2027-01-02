@@ -65,6 +65,18 @@ module Rusp
     def action(name, target, content, partial, locals, html)
       Rusp.raw(Turbo.stream_html(name, Turbo.target_of(@view, target), Turbo.content_html(@view, content, partial, locals, html)))
     end
+
+    # A stream of a custom action
+    # (turbo_stream_action_tag(:redirect, url: "/x")): the actions a module
+    # included in Turbo::Streams::TagBuilder adds are made of it.
+    def turbo_stream_action_tag(action, target: nil, targets: nil, template: nil, **attributes)
+      t = +"<turbo-stream action=\"#{Rusp.escape_html(action.to_s)}\""
+      t << " target=\"#{Rusp.escape_html(Turbo.target_of(@view, target))}\"" unless target.nil?
+      t << " targets=\"#{Rusp.escape_html(targets.to_s)}\"" unless targets.nil?
+      t << Rusp.tag_attributes(attributes) unless attributes.empty?
+      t << "><template>" << (template.nil? ? "" : Rusp.out(template).to_s) << "</template></turbo-stream>"
+      Rusp.raw(t)
+    end
   end
 
   module Turbo
@@ -210,6 +222,41 @@ module Rusp
       rusp_broadcast(streamables, "remove", target, nil, nil, nil)
     end
 
+    # (the _later_ forms render here at once, after the commit)
+    def broadcast_append_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "append", target, partial, locals, nil)
+    end
+
+    def broadcast_prepend_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "prepend", target, partial, locals, nil)
+    end
+
+    def broadcast_replace_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "replace", target, partial, locals, nil)
+    end
+
+    def broadcast_update_later_to(*streamables, target: nil, partial: nil, locals: nil)
+      rusp_broadcast(streamables, "update", target, partial, locals, nil)
+    end
+
+    # Turbo 8's page refresh: the pages subscribed to the stream reload (morph).
+    def broadcast_refresh_to(*streamables)
+      Rusp.broadcast(Turbo.stream_name(streamables), "<turbo-stream action=\"refresh\"></turbo-stream>")
+    end
+
+    def broadcast_refresh_later_to(*streamables)
+      broadcast_refresh_to(*streamables)
+    end
+
+    # To the record's own stream (turbo_stream_from @record).
+    def broadcast_replace(target: nil, partial: nil, locals: nil)
+      rusp_broadcast([self], "replace", target, partial, locals, nil)
+    end
+
+    def broadcast_remove
+      rusp_broadcast([self], "remove", nil, nil, nil, nil)
+    end
+
     def rusp_broadcast(streamables, action, target, partial, locals, html)
       v = Turbo.renderer
       tgt = target.nil? ? (action == "append" || action == "prepend" ? self.class.table_name.to_s : v.dom_id(self)) : Turbo.target_of(v, target)
@@ -233,6 +280,11 @@ module Rusp
       t = TurboStreams.new(self)
       @rusp_turbo = t
       t
+    end
+
+    # turbo_stream_action_tag in a view or helper
+    def turbo_stream_action_tag(action, target: nil, targets: nil, template: nil, **attributes)
+      turbo_stream.turbo_stream_action_tag(action, target: target, targets: targets, template: template, **attributes)
     end
 
     # Did the browser (Turbo) ask for a stream response?
@@ -302,8 +354,13 @@ module Rusp
 end
 
 # Turbo::StreamsChannel, the channel <turbo-cable-stream-source>
-# elements subscribe with a signed stream name.
+# elements subscribe with a signed stream name; Turbo::Streams::TagBuilder,
+# what turbo_stream answers (custom actions are included in it).
 module Turbo
+  module Streams
+    TagBuilder = Rusp::TurboStreams
+  end
+
   class StreamsChannel < Rusp::Channel
     #: () -> bool
     def rusp_stateless?
@@ -321,5 +378,5 @@ module Turbo
   end
 end
 
-# `rusp build` registers the channel (build/live.rb) when the app uses
+# `rusp build` registers the channel (tmp/rusp/live.rb) when the app uses
 # turbo_stream_from, so API-only apps do not carry it.

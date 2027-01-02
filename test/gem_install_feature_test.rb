@@ -6,12 +6,13 @@
 # the system tools, RUSP_TOOLCHAIN_URL=file://... Then:
 #
 #   - --version, help and check answer, downloading nothing;
-#   - `rusp new` (SQLite) downloads SQLite only; `rusp new --database
-#     postgresql` installs no gem (its next steps say `bundle install`) and
-#     downloads no SQLite; neither downloads Spinel;
-#   - a scaffold, `rusp build` (which downloads Spinel), the binary serving /
+#   - `rusp new` downloads nothing (no SQLite, no Spinel, no gem), with or
+#     without `--database postgresql`; its next steps say `rusp check --fix`;
+#   - a scaffold, `rusp check --fix` (Spinel, SQLite, Rusp's C for
+#     Fluxpinel), `rusp build` (downloading nothing), the binary serving /
 #     and /posts (ports 10240-10249), `rusp server` serving /, none of them
-#     compiling SQLite (the prebuilt libraries are used: their files never change);
+#     compiling SQLite (the prebuilt libraries are used: their files never
+#     change) or Rusp's C for Fluxpinel;
 #   - a tampered Spinel asset is refused, nothing half installed.
 #
 #   ruby test/gem_install_feature_test.rb
@@ -154,16 +155,16 @@ class GemInstallTest < Minitest::Test
     refute File.exist?(File.join(GemInstall.cache, "sqlite"))
   end
 
-  def test_c_new_downloads_only_the_database_pieces
+  def test_c_new_downloads_nothing
     out, st = rusp("new", "pgapp", "--database", "postgresql")
     assert st.success?, out
     refute_match "Installing", out, "rusp new installs no gem"
-    assert_match "bundle install   # rusp_pg, the database adapter", out
+    assert_match "rusp check --fix", out
     refute File.exist?(File.join(GemInstall.cache, "sqlite")), "no SQLite for a PostgreSQL app"
     out, st = rusp("new", "early")
     assert st.success?, out
-    assert_match(/^Downloading SQLite for [\w-]+ \([\d.]+ (MB|KB)\): the new app's database is SQLite$/, out)
-    assert File.exist?(File.join(GemInstall.cache, "sqlite/librusp_sqlite3.a"))
+    refute_match "Downloading", out
+    refute File.exist?(File.join(GemInstall.cache, "sqlite")), "rusp new downloads no SQLite"
     refute File.exist?(GemInstall.spinels), "rusp new downloads no Spinel"
   end
 
@@ -173,6 +174,13 @@ class GemInstallTest < Minitest::Test
     assert_equal PINNED, File.read(File.join(GemInstall::APP, "rusp.lock"))[/^spinel (\h+)$/, 1]
     out, st = rusp("generate", "scaffold", "Post", "title:string", dir: GemInstall::APP)
     assert st.success?, out
+    out, st = rusp("build", dir: GemInstall::APP)
+    refute st.success?, out
+    assert_match(/^rusp: Spinel #{PINNED[0, 8]} is not installed: run `rusp check --fix`$/, out)
+    out, = rusp("check", "--fix", dir: GemInstall::APP)
+    assert_match(/^Downloading Spinel #{PINNED[0, 12]} with Fluxpinel/, out)
+    assert_match(/^Downloading SQLite for [\w-]+ \([\d.]+ (MB|KB)\): the app's database is SQLite$/, out)
+    assert_match "Fluxpinel: Rusp's C compiled", out
     sqlite = Dir.glob(File.join(GemInstall.cache, "sqlite/**/librusp_sqlite3.{a,dylib,so}")).sort
     assert_equal 3, sqlite.size, "the archive, the nofts archive and the shared library: #{sqlite}"
     stamps = sqlite.map { |f| [f, File.mtime(f)] }
@@ -180,6 +188,7 @@ class GemInstallTest < Minitest::Test
     out, st = rusp("build", dir: GemInstall::APP)
     assert st.success?, out
     refute_match "compiling SQLite", out
+    refute_match "Downloading", out
     puts "\n  first rusp build: #{(Time.now - t0).round(1)}s, no SQLite compiled"
     bin = File.join(GemInstall::APP, "bin/blog")
     assert File.executable?(bin), out
@@ -223,6 +232,7 @@ class GemInstallTest < Minitest::Test
       assert_equal "200", code, File.read(log)
       assert_match "id=\"rusp-welcome\"", Net::HTTP.get_response("127.0.0.1", "/", port).body, "the welcome page in development"
       refute_match "compiling SQLite", File.read(log)
+      refute_match "compiling Rusp's C", File.read(log), "rusp check --fix compiled it"
       assert_equal stamps, sqlite.map { |f| [f, File.mtime(f)] }, "the prebuilt SQLite was used as it is"
     ensure
       begin

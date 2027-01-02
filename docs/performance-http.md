@@ -19,7 +19,7 @@ called actions, callbacks and `rescue_from` handlers with `send(symbol)`,
 checked actions with `public_method_defined?`, rendered templates with
 `send(view_method)` and answered `posts_path` through `method_missing`.
 
-Now `rusp build` generates all of it as plain code (`build/dispatch.rb`,
+Now `rusp build` generates all of it as plain code (`tmp/rusp/dispatch.rb`,
 or `<out>.dispatch.rb` for a single-file app):
 
 ```ruby
@@ -260,8 +260,9 @@ WebSocket connection counts and a work counter.
   doubles the next one, so the page benchmark reaches eight workers in
   about 1.5 s (1 -> 2 -> 4 -> 8) instead of seven steps. If the rate did
   not rise, the limit was elsewhere (the client, the kernel) and it goes
-  back, waiting 5 s before the next try, doubling up to 30 s (at once when
-  the work rate moves by a third: a different load). When the
+  back, waiting 5 s before the next try, doubling up to 30 s (sooner when
+  the work rate stays a third off for 0.3 s, a second after the last change
+  of workers: a different load; see Part 11). When the
   active workers could carry their load with one fewer for two seconds,
   one is deactivated.
 * **Only active workers accept.** The others take the listener out of
@@ -1754,6 +1755,85 @@ it. Three rounds, load 60-150:
 Within the noise of Rust's p99 and between Go and Rust on p99.9, at 1.6
 times their rate and half Rust's p50 (before the collection fix and the
 database defaults, at load 25-80: p99 100-177 ms against Rust's 20-26).
+
+## Part 11: the controller judged its own moves (2026-12-30)
+
+`RUSP_ELASTIC_LOG=1` on the scoreboard's HTTP cells (hello, a fresh
+server, 64 then 1,024 clients) showed the elastic controller changing the
+active workers five times in two seconds, 8 -> 1 -> 8 -> 1 -> 8, at the
+start of the 64-client cell (load 34-126) and of a cold 1,024-client cell
+(load 78), every change passing the connections there and back (about 900
+per change at 1,024: "elastic: worker 0 passed 64 connection(s) to ...").
+Two things in `ElasticControl#tick` read the stall of a move as a fact
+about the load:
+
+* A probe was judged 400 ms after its step on the work rate of the last
+  three ticks, so its window began 100 ms after the move, while the moved
+  connections still waited for their new owners: the first probe after a
+  start fell from 81.6k to 69.7k/s that way and was undone. It is now
+  judged after 600 ms (`ElasticControl::PROBE_MS`, as Part 3 first had
+  it): the rate's window no longer holds the move.
+* An undone probe takes its connections back, and for a tick or two the
+  rate falls below two thirds of the failed probe's: the "different load"
+  rule cleared the 5 s back-off at once and the next probe came 300 ms
+  later. The rule now waits `SETTLE_MS` (1 s) after any change of the
+  active workers and needs the rate a third off for `SETTLE_TICKS` (3)
+  ticks in a row; a load that really changed still gets its fresh probe
+  (half the rate for good: a probe 1.3 s after the undo, not after the
+  5 s back-off).
+
+`test/unit/elastic_control_test.rb` drives the controller on a board of
+its own, tick by tick, through the three cases. Interleaved A/B of the
+cells above (3 rounds, load 250-450: wall clock is noise there), base
+against the fix: 64 clients `/` 16.9k/31.2k/33.8k against 19.1k/48.0k/28.3k
+req/s, `/json` 19.0k/24.9k/36.3k against 23.6k/44.6k/20.2k, cold 1,024
+28.6k/59.5k/39.7k against 48.7k/67.3k/32.7k (p99 197/137/216 against
+159/110/241 ms); instructions per request unchanged (43-52k). Neither
+build thrashed in those rounds (at that load the first probe goes
+straight to every worker and is kept); the thrash needs the moderate load
+where a probe's gain is near the noise.
+
+### What the HTTP rows are made of (same round)
+
+Counters per request summed over the server's processes (instructions and
+cycles from `proc_pid_rusage`, Unix syscalls and context switches from
+`proc_pidinfo`), hello, interleaved runs in the same minutes:
+
+* **The request path is not the gap.** Rusp on one loop (`RUSP_WORKERS=1`)
+  costs what the hand-written C costs at 64 clients: 42-47k instructions,
+  24-27k cycles, 1.9-2.1 syscalls, 0.11-0.16 context switches per request
+  against C's 40-41.5k, 22-24k, 2.1-2.2, 0.09-0.11 (load 250-490). The C
+  rival's eight threads are one loop on macOS: `SO_REUSEPORT` does not
+  balance there, and `ps -M` showed one thread with all the CPU time. Eight
+  Rusp workers cost 28-31k cycles (twice the context switches: fewer events
+  per wake-up); Go fasthttp 29-38k, Rust actix 31-35k.
+* **p50 at 64 clients is shared connections' price.** Closed loop, the
+  mean latency is the client count over the rate (Little's law), the same
+  for any server at the same rate. With sharing (on by default whenever a
+  worker waits for a core), the waits of a worker that lost its core are
+  spread over every connection: p50 0.30-0.49 ms, p99 4.9-8 ms. Without it
+  (`RUSP_SHARED_CONNECTIONS=0`) they stay on that worker's connections: p50
+  0.10-0.21 ms, p99 7-24 ms. Rust actix (no stealing) has the same shape,
+  p50 0.11-0.14 ms and p99 14-21 ms; Go fasthttp (work-conserving) the
+  first, 0.38-0.43 and 6.4-16 ms (load 27-150, req/s within 10% of each
+  other). The thresholds of sharing (2 to 8 ms) do not move the p50; a
+  worker that has had a pass of 10 ms of wall clock is "slow" for 5 s and
+  has its requests taken after 1 ms, and under machine load a preempted
+  pass is that long, so every worker is "slow" all the time. Whether that
+  is the p50 was not measurable: above load ~150 every server's p50 is
+  1-3 ms.
+* **10,000 connections favour few loops.** One cell put all 10,000 on
+  worker 0 (the others booted after it had accepted the burst, and a
+  worker past `RUSP_WORKER_HTTP` keeps what it holds): 53.5k req/s, p99
+  344 ms, against 40.1k and 996 ms with the connections spread over eight
+  workers (`RUSP_MIN_WORKERS=8`, load 33-66); Bun (one thread) 58.1k and
+  289 ms, C (one loop) 46.4k and 584 ms. The server used under half a core;
+  the load generator is the limit, and its own cycles per request depend on
+  the server: 43.0k against one Rusp loop, 42.7k Bun, 48.9k C, 51.7k eight
+  Rusp workers (bigger bursts, fewer wake-ups on its side). One loop also
+  serves its connections in one queue: p99/p50 2.0 against 5.4. Under heavy
+  load the order turns (load 270-300: one loop 16.5k, eight 32k): one
+  loop's share of the cores is what it gets.
 
 ## Results, 2026-12-24 (elastic workers and the rest of Part 3)
 
