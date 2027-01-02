@@ -33,8 +33,9 @@ module Rusp
     FEATURES = %w[sign_in sign_up passwords confirmations two_factor magic_links]
 
     class Config
-      attr_accessor :sign_up, :passwords, :confirmations, :two_factor, :magic_links, :sign_in_after_reset,
-                    :password_min, :password_max, :session_ttl, :two_factor_issuer #: untyped
+      attr_accessor :sign_up, :passwords, :confirmations, :two_factor, :magic_links, :sign_in_after_reset #: bool
+      attr_accessor :password_min, :password_max, :session_ttl #: Integer
+      attr_accessor :two_factor_issuer #: String
 
       def initialize
         @sign_up = true
