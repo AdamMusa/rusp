@@ -282,7 +282,7 @@ launcher ([tooling.md](tooling.md#installing-the-cli)):
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
 | `RUSP_NO_DOWNLOAD` | | `1`: `rusp check --fix` downloads nothing either, and stops saying what is missing (install from a directory instead: `rusp check --fix --from DIR`); every other command downloads nothing anyway |
-| `RUSP_TOOLCHAIN_FIX` | | set to `1` by `rusp check --fix` for the `rusp routes` and scratch-app `rusp db:migrate` it runs to compile Rusp's C for Fluxpinel (those commands may then compile it); not meant to be set by hand |
+| `RUSP_TOOLCHAIN_FIX` | | set to `1` by `rusp check --fix` for the `rusp routes` and scratch-app `rusp db:version` it runs to compile Rusp's C for Fluxpinel (those commands may then compile it); not meant to be set by hand |
 
 ## Editor support
 

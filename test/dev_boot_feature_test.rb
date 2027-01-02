@@ -68,9 +68,11 @@ def boot(tag)
   # (once it serves, the server writes the sources again if its boot changed
   # what they come from -- db/schema.rb after the pending migrations -- so the
   # next start finds them current: a server left running a moment)
-  stamp = File.join(APP, "tmp/rusp/dev_sources.stamp")
+  # (the checks start right after that: their output file marks it done)
+  checks = File.join(APP, "tmp/rusp_dev/check.out")
+  started = Time.now - (now - t0)
   t1 = now
-  sleep 0.1 until File.exist?(stamp) || now - t1 > 30
+  sleep 0.1 until (File.exist?(checks) && File.mtime(checks) >= started) || now - t1 > 60
   begin
     Process.kill("INT", -pid)
     Timeout.timeout(20) { Process.wait(pid) }
@@ -88,6 +90,7 @@ COLD = boot("cold")
 MAIN_AFTER_COLD = File.mtime(MAIN)
 sleep 1.1 # (a rewrite would show in the file's time)
 WARM = boot("warm")
+MAIN_AFTER_WARM = File.mtime(MAIN) # (read now: test_z changes the app, in any order)
 puts "\n  rusp server on a fresh app: first answer #{COLD[0].round(2)} s (first start), #{WARM[0].round(2)} s (second)"
 
 class DevBootTest < Minitest::Test
@@ -110,7 +113,7 @@ class DevBootTest < Minitest::Test
   end
 
   def test_the_second_start_writes_no_sources
-    assert_equal MAIN_AFTER_COLD, File.mtime(MAIN)
+    assert_equal MAIN_AFTER_COLD, MAIN_AFTER_WARM
   end
 
   def test_migrations_print_no_sql_log_lines

@@ -456,8 +456,10 @@ otherwise compile on their first run: Rusp's C for Fluxpinel
 (`FLUXPINEL_CACHE`, a minute or more, once per Rusp and Spinel version:
 it loads each program the development commands run: the app's, with
 `rusp routes` in the app or, outside one, in a new app made for it in a
-temporary directory, and the `db:` tasks', with `rusp db:migrate` in that
-scratch app on a database of its own, removed after) and, for an app
+temporary directory, and the `db:` tasks', with `rusp db:version` in that
+scratch app on an empty database of its own, removed after; outside an app
+it runs in the background while the language server downloads and the
+toolchain is checked, and its done line says its CPU time) and, for an app
 whose databases are all PostgreSQL or MySQL, Rusp's stand-in for SQLite
 (`vendor/sqlite/stub.c`, compiled in a second: the SQLite binding's calls
 resolve, and opening a SQLite database fails with a message saying why).
@@ -2312,6 +2314,33 @@ suites that test the credentials themselves. Test builds use `-O0`
 time, memory, stack depth), which build as a release build does. The one
 check of Spinel's determinism (`rack_feature_test.rb`: two builds of one app,
 the same bytes) compiles its second build past the cache.
+
+### The merge gate and the budgets
+
+`script/gate BRANCH` decides whether a branch may go into the integration
+branch (alpha6): it merges BRANCH in a worktree of its own
+(`.claude/worktrees/gate`, reused so its caches stay warm), runs
+`script/test quick --retry 1` and `script/budgets` there, and prints PASS
+or FAIL with the reasons: a merge conflict, a failing suite (unless every
+failing test in it is in `test/known_failures.txt`, the base's own
+failures, a list that only shrinks), a budget exceeded. A suite that fails
+once and passes on its second run is reported as flaky, not as a failure.
+`--apply` fast-forwards the base to the merge that passed, and refuses if
+the base moved meanwhile.
+
+`script/budgets` measures what a busy machine does not move much and holds
+it against `test/budgets.yml`: the instructions from exec to the first
+answer of the hello app and per request (hello, JSON, the CRUD benchmark's
+`GET /articles/1`; kernel included, the whole process tree, from
+`proc_pid_rusage` as `bench/pidstat` reads it), the bytes allocated per
+request (`test/fixtures/budgets/app.rb` reads the collector's count, with no
+collection during the run), hello's binary size and idle footprint, and the
+CPU time (user + system, not wall) of `rusp new`, a warm `rusp check --fix`,
+`rusp db:migrate` with nothing pending and `rusp server` to its first
+answer. Medians of five runs; each budget has its tolerance. A value past
+it fails; an improvement lowers the budget with `script/budgets --update`,
+committed with the numbers. The gate holds a branch to the stricter of the
+base's budgets and the branch's own, so a branch cannot raise one.
 
 `RUSP_TEST_BUILD_CACHE` moves the cache (`0` turns it off),
 `RUSP_TEST_BUILD_WRAP` runs each real compile under a command (a shared

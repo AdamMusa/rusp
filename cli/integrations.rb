@@ -187,11 +187,21 @@ module RuspCLI
   end
 
   #: () -> Array[RuspCLI::Integration]
+  # Each manifest parsed once per process while it stays the same file
+  # (its size and time): a build asks for the integrations many times,
+  # once per gem among others.
+  $rusp_cli_integration_memo = {}
+
   def self.integrations
     seen = {}
     out = []
     integration_dirs.each do |d|
-      i = Integration.new(d)
+      m = File.join(d, "integration.rusp")
+      st = File.stat(m)
+      key = "#{st.size} #{st.mtime.to_f}"
+      hit = $rusp_cli_integration_memo[d]
+      i = hit && hit[0] == key ? hit[1] : Integration.new(d)
+      $rusp_cli_integration_memo[d] = [key, i]
       next if seen.key?(i.name) # the first one found wins (RUSP_INTEGRATIONS_PATH first)
       seen[i.name] = true
       out << i
@@ -209,7 +219,7 @@ module RuspCLI
   # The app's code as services_used reads it.
   def self.app_source
     files = (app_glob("app/**/*.rb") + Dir.glob("config/**/*.rb")).sort
-    files.map { |f| File.read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n") + "\n" + config_detection_text
+    files.map { |f| src_read(f).lines.reject { |l| l.lstrip.start_with?("#") }.join }.join("\n") + "\n" + config_detection_text
   end
 
   # The integrations this app uses, dependencies first.

@@ -68,7 +68,7 @@ APPS.each do |svc, port|
                             *RuspTestEngine.command(APP_DIR, BIN), out: log, err: log, chdir: d)
 end
 APPS.each_value do |port|
-  Timeout.timeout(20) do
+  Timeout.timeout(RuspTestEngine.boot_timeout(20)) do
     TCPSocket.new("127.0.0.1", port).close
   rescue Errno::ECONNREFUSED
     sleep 0.05

@@ -1,0 +1,50 @@
+# Rusp's performance budgets (script/budgets; script/gate holds every merge
+# into alpha6 to them). budget: the measured value to hold; tolerance: how
+# far past it (percent) a measurement may go before it fails. An
+# improvement past its tolerance lowers a budget with `script/budgets
+# --update`, committed with the numbers; a budget is never raised to let a
+# branch through.
+# Seeded on alpha6 d45e29c2 / 67de0594 (fast-tests), 2027-01-01, this 8-core
+# Mac at a load average of 40-60.
+# cpu_*: median of 5 runs each, 10% tolerance (the medians of repeated runs
+#   agreed within 2-5%; rusp server to its first answer within 10%).
+# dev_*_minstr: exe/rusp with a HOME of its own, a fresh app per run, median
+#   of 5 after one warm run; /usr/bin/time -l's instructions retired (the
+#   command's own process), millions. Seeded from the orchestrator's devbench
+#   (alpha5.1 -> alpha6: new 2,176 -> 1,152; scaffold 973 -> 843; db:migrate
+#   3,450 -> 2,664; nothing pending 3,480 -> 2,681; routes 4,940 -> 5,147),
+#   which this measured within 1.5%, then lowered by fast-tests 2027-01-01
+#   (the route table kept between runs, the CLI reading each source once):
+#   db:migrate 2,624 -> 2,437, nothing pending 2,659 -> 2,452, routes
+#   5,181 -> 4,821, routes again 987.
+# Instructions, bytes and size: 3%; footprint: 5%.
+cpu_check_fix_ms:
+  budget: 904.2
+  tolerance: 10
+cpu_db_migrate_ms:
+  budget: 400.1
+  tolerance: 10
+cpu_new_ms:
+  budget: 192.6
+  tolerance: 10
+cpu_server_first_ms:
+  budget: 388.5
+  tolerance: 10
+dev_migrate_minstr:
+  budget: 2437
+  tolerance: 3
+dev_migrate_none_minstr:
+  budget: 2452
+  tolerance: 3
+dev_new_minstr:
+  budget: 1166
+  tolerance: 3
+dev_routes_again_minstr:
+  budget: 987
+  tolerance: 3
+dev_routes_minstr:
+  budget: 4821
+  tolerance: 3
+dev_scaffold_minstr:
+  budget: 848
+  tolerance: 3
