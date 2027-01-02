@@ -53,6 +53,14 @@ rescue SystemCallError, IOError
   false
 end
 
+# The newest of the app files the sources' stamp covers (cli/rusp.rb's
+# db_sources_stamp: the databases' own files aside).
+def newest_app_file
+  Dir.glob(File.join(APP, "{app,config,db,lib,public}/**/*"))
+     .reject { |f| f.match?(/\.(sqlite3?|db)(-wal|-shm|-journal)?\z/) || !File.file?(f) }
+     .map { |f| File.mtime(f) }.max || Time.at(0)
+end
+
 # Starts `rusp server`, waits for its first answer, stops it: [seconds to
 # the first answer, its output].
 def boot(tag)
@@ -70,7 +78,10 @@ def boot(tag)
   # next start finds them current: a server left running a moment)
   stamp = File.join(APP, "tmp/rusp/dev_sources.stamp")
   t1 = now
-  sleep 0.1 until File.exist?(stamp) || now - t1 > 30
+  # (the stamp can be there already, from `rusp routes`; what it waits for
+  # is a stamp as new as the app files the boot wrote, db/schema.rb after
+  # the pending migrations: the sources written again beside the app)
+  sleep 0.1 until (File.exist?(stamp) && File.mtime(stamp) >= newest_app_file) || now - t1 > 30
   begin
     Process.kill("INT", -pid)
     Timeout.timeout(20) { Process.wait(pid) }
@@ -88,6 +99,7 @@ COLD = boot("cold")
 MAIN_AFTER_COLD = File.mtime(MAIN)
 sleep 1.1 # (a rewrite would show in the file's time)
 WARM = boot("warm")
+MAIN_AFTER_WARM = File.mtime(MAIN) # (read now: test_z, which may run first, changes the app)
 puts "\n  rusp server on a fresh app: first answer #{COLD[0].round(2)} s (first start), #{WARM[0].round(2)} s (second)"
 
 class DevBootTest < Minitest::Test
@@ -110,7 +122,7 @@ class DevBootTest < Minitest::Test
   end
 
   def test_the_second_start_writes_no_sources
-    assert_equal MAIN_AFTER_COLD, File.mtime(MAIN)
+    assert_equal MAIN_AFTER_COLD, MAIN_AFTER_WARM
   end
 
   def test_migrations_print_no_sql_log_lines
@@ -118,7 +130,7 @@ class DevBootTest < Minitest::Test
     refute_match(/SQL \([\d.]+ms\)\s+CREATE TABLE/, COLD[1])
   end
 
-  # (last: it changes the app) A change to the app, or another build, and
+  # (it changes the app: what the others check is read before the tests run) A change to the app, or another build, and
   # the next start writes the sources again.
   def test_z_a_change_makes_the_next_start_write_the_sources
     model = File.join(APP, "app/models/user.rb")
