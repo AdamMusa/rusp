@@ -394,6 +394,50 @@ module Rusp
 
   # In C (lib/rusp/server/native.rb): no Ruby `trap`, which would make Spinel
   # copy every String passed to C.
+  # `rusp server` from the app's preloader (cli/preload_server.rb): the app
+  # loaded and booted up to its socket, waiting for the command. The line
+  # it reads is what the command chose, tab-separated NAME=value (PORT,
+  # HOST, RUSP_LOG_COLOR); an empty one (the preloader let it go) ends it.
+  #: (untyped, bool) -> void
+  def self.hold(cfg, dev)
+    ENV.delete("RUSP_HOLD")
+    # The database set up while it waits, in a child as the boot step would
+    # (the master never opens SQLite), when that applies no migration and
+    # finds no queued job: the same setup, done before the command. (The
+    # preloader lets this process go if the databases change meanwhile.)
+    if $rusp_db_step != 0 || $rusp_db_setup != 0
+      migrate = $rusp_db_step == 1 || $rusp_db_setup == 1
+      pid = Process.fork do
+        code = 3
+        begin
+          unless tasks_pending?
+            boot_database(migrate)
+            code = jobs_waiting? ? 3 : 0
+          end
+        rescue => e
+          code = 3 # (left to the boot step after the command, which reports it)
+        end
+        exit!(code)
+      end
+      _, st = Process.wait2(pid)
+      if !st.signaled? && st.exitstatus == 0
+        $rusp_db_step = 0
+        $rusp_db_setup = 0
+      end
+    end
+    $stdout.puts "rusp:held" # (the preloader's fork waits for this line)
+    $stdout.flush
+    go = $stdin.gets.to_s.chomp
+    exit(0) if go.empty?
+    go.split("\t").each do |kv|
+      k, v = kv.split("=", 2)
+      ENV[k.to_s] = v.to_s unless k.to_s.empty?
+    end
+    cfg.port = ENV["PORT"].to_i unless ENV["PORT"].to_s.empty?
+    cfg.host = ENV["HOST"].to_s unless ENV["HOST"].to_s.empty?
+    RequestLog.boot(APP.log_requests, dev) # (the colour: the command's terminal, not the preloader's pipe)
+  end
+
   def self.install_signal_handlers
     Native.rusp_signals_install
   end
@@ -586,11 +630,21 @@ module Rusp
     return Maintenance.command(ARGV) if Maintenance.command?(ARGV) # bin/<app> down / up
     return if ARGV.include?("--check") # booted: routes, controllers, callbacks resolve
     if ARGV.include?("db:migrate")
+      # The preloader's background check (cli/preload.rb): applies nothing;
+      # says what db:migrate would say only when nothing is pending on the
+      # one SQLite database, else exits 3
+      exit(3) if ENV["RUSP_MIGRATE_DRY"].to_s == "1" && (!RUSP_DB_TASKS || DB.kind != 0 || !db_command.empty? || tasks_pending?)
       n = boot_database(true)
       if n == 0
         puts Rusp.nothing_to_migrate
       elsif !$rusp_migrate_say # (each one printed itself)
         puts "#{n} migration(s) applied"
+      end
+      # Under the preloader (cli/preload.rb): what the next db:migrate will
+      # say, all being applied now, for it to answer at once
+      next_file = ENV["RUSP_MIGRATE_NEXT"].to_s
+      if !next_file.empty? && n > 0 && RUSP_DB_TASKS && DB.kind == 0 && db_command.empty? && version_arg < 0 && !tasks_pending?
+        File.write(next_file, Rusp.nothing_to_migrate + "\n")
       end
       return
     end
@@ -639,6 +693,7 @@ module Rusp
     lfd = inherited.empty? ? -1 : inherited.to_i
     extra_listeners(cfg, true) unless inherited.empty? # RUSP_PORTS (server.rb)
     install_signal_handlers
+    hold(cfg, dev) if ENV["RUSP_HOLD"].to_s == "1"
     if cfg.workers <= 0
       Supervision.run_steps_here if RUSP_SUPERVISION_TREE
       if lfd < 0

@@ -8256,7 +8256,12 @@ module RuspCLI
     stamp = dev_stamp
     pid = 0
     dev_snapshot
-    if dev_sources_fresh? # (written from these files by the last `rusp server`: started on as they are)
+    if RuspPreloadServer.held # the app loaded ahead of time by the preloader, waiting (cli/preload_server.rb)
+      log = dev_state_path("sources.log")
+      print File.read(log) if File.exist?(log)
+      dev_state_clear("build.txt")
+      pid = RuspPreloadServer.go
+    elsif dev_sources_fresh? # (written from these files by the last `rusp server`: started on as they are)
       log = dev_state_path("sources.log")
       print File.read(log) if File.exist?(log) # (what that build said, its warnings)
       dev_state_clear("build.txt")
@@ -8274,11 +8279,14 @@ module RuspCLI
         sleep 0.05
       else
         # until the app first answers HTTP: the time it took (cli/ui.rb)
-        5.times do
-          sleep 0.01
+        25.times do
           break if (ready = dev_app_serves?(port))
+          sleep 0.002
         end
-        say_ready if ready
+        if ready
+          say_ready
+          RuspPreload.start_after_server # (cli/preload.rb)
+        end
       end
       if !checked && (ready || pid.zero?)
         checked = true
@@ -8810,7 +8818,8 @@ module RuspCLI
   # lib/) with their sizes and times, and the RUSP_ and DATABASE_
   # settings (but those that change on every command). Any change gives
   # another digest; no setting's value is written anywhere.
-  DB_STAMP_VOLATILE = %w[RUSP_STARTED_AT RUSP_CLI_REPORT RUSP_NESTED RUSP_TOOLCHAIN_FIX RUSP_TRACE RUSP_ADMIN_CREATE_PASSWORD RUSP_CONSOLE_ENV RUSP_CONSOLE_ARGV].freeze
+  DB_STAMP_VOLATILE = %w[RUSP_STARTED_AT RUSP_CLI_REPORT RUSP_NESTED RUSP_TOOLCHAIN_FIX RUSP_TRACE RUSP_ADMIN_CREATE_PASSWORD RUSP_CONSOLE_ENV RUSP_CONSOLE_ARGV
+                         RUSP_PRELOAD RUSP_PRELOADED RUSP_PRELOAD_EXE RUSP_PRELOAD_FALLBACK RUSP_MIGRATE_DRY RUSP_MIGRATE_NEXT RUSP_LAUNCHER].freeze
 
   #: () -> String
   def self.db_sources_stamp
@@ -8939,6 +8948,7 @@ module RuspCLI
     argv = RuspAppRoot.enter(argv.map(&:to_s)) # from a folder inside the app: its root (cli/app_root.rb)
     $rusp_cli_cmd = argv[0].to_s
     at_exit { say_time($!.nil? || ($!.is_a?(SystemExit) && $!.success?)) } # how long it took (cli/ui.rb)
+    RuspPreload.start_later if RuspPreload.served?(argv) && argv[0].to_s != "stop" # the next command in this app: a millisecond (cli/preload.rb)
     $rusp_cli_export = false # `rusp export`: the exporter is compiled in (services_used)
     argv = take_cli_flags(argv.map(&:to_s)) # --verbose
     cmd = argv[0].to_s
@@ -9028,6 +9038,8 @@ module RuspCLI
       server_options(argv[1..].to_a)
       return server_daemon(argv[1..].to_a.map(&:to_s)) if $rusp_server_daemon # -d (cli/commands.rb)
       dev_server
+    when "stop"
+      RuspPreload.stop_command # (a running preloader answers `rusp stop` itself: cli/preload.rb)
     when "routes"
       routes_command(argv[1..].to_a.map(&:to_s)) # -g, -c, -E, -u (cli/commands.rb)
     when "config"
@@ -9119,5 +9131,11 @@ require_relative "modules"
 require_relative "toolchain"
 require_relative "live"
 require_relative "jbuilder" # app/views/**/*.json.jbuilder (compile_views)
+require_relative "preload" # the app's preloader: warm commands in a millisecond
+require_relative "preload_server" # rusp server from it: an app process loaded ahead of time
 
-RuspCLI.main(ARGV)
+if $rusp_preload_serve
+  RuspPreload.serve # `rusp __preload`, started by a command in the app
+else
+  RuspCLI.main(ARGV)
+end

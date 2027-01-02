@@ -928,6 +928,53 @@ Spinel binary under the Rusp cache, or `SPINEL_CACHE_DIR`;
 `RUSP_INCREMENTAL=0` turns that off). The gem probes' cached verdicts are
 keyed by the Spinel binary too: another Spinel probes and builds again.
 
+### The preloader: warm commands in a millisecond
+
+The first development command run in an app from a terminal (a
+generator, `routes`, a db: task, `server`, `runner`...) starts the app's
+preloader once it is done: a background process holding the `rusp`
+command's Ruby already loaded (`tmp/rusp_preload/`, the user's alone).
+From then on `rusp` in that app -- `exe/rusp`'s first lines are sh --
+hands the command to it through a small C client compiled once per Rusp
+version into the cache (`tmp/rusp_preload/client`): the command line, the
+folder, the environment and the terminal itself (its standard input,
+output and error). No Ruby starts. The preloader runs the command in a
+fork it made ahead of time, exactly as the launcher would; Ctrl-C reaches
+the command, and its exit status is the client's.
+
+Some commands need no fork at all. The client hashes every file the app
+is made of (path, size, modification time: a fraction of a millisecond)
+and sends the stamp along, with one of the app's SQLite databases. The
+preloader keeps `rusp routes`' table and what `rusp db:migrate` says when
+nothing is pending, and answers them again for the same app, databases
+and settings: worked out in the background after each command, or kept
+from the command itself (a db:migrate that applied migrations writes what
+the next one will say). Any change to the app, its databases or the
+settings, and the command runs again.
+
+`rusp server` starts on an app loaded ahead of time. After a server has
+run in the app, the preloader writes its sources (as `rusp server` does)
+and starts the app on Fluxpinel waiting just before it opens its socket,
+its database already set up when that applies no migration
+(`Rusp.hold`). The next `rusp server` gives it the port and host and
+copies its output: the first page is served a few milliseconds after the
+command. The waiting app is let go as soon as the app's files, its
+databases or the settings differ from those it loaded (checked on the
+command and every two seconds), and another one is made; a change while
+the server runs reloads it as it always did.
+
+Rusp's own files are in the stamp too (`tmp/rusp_preload/watch`: the
+CLI's Ruby, and in a clone `lib/` and `gems/`): after an upgrade or an
+edit to Rusp, the command runs through the launcher and that preloader
+stops. It stops after `RUSP_PRELOAD_IDLE` seconds without a command (30
+minutes), with `rusp stop`, or when `tmp/rusp_preload/sock` is removed.
+`RUSP_PRELOAD=0` runs every command without it; with `CI` set it is off
+unless `RUSP_PRELOAD=1`, which also starts it without a terminal.
+RubyGems' `rusp` wrapper is Ruby, so through it a warm command still
+starts Ruby (about 40 ms) before the client; `exe/rusp` of a clone, the
+app's `bin/rusp` and the client itself do not. Windows runs every command
+without it.
+
 ### The development loop in the browser
 
 `rusp server` watches app/, config/, db/, lib/, public/ and

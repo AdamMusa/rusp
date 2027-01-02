@@ -9,7 +9,10 @@ module RuspLoad
   # otherwise what is missing and how to install it.
   #: (String) -> String
   def self.problem(bin)
-    explain(bin, run(bin), os_family)
+    # (once per binary as it is: the preloader's commands inherit the answer)
+    key = File.file?(bin) ? "#{bin} #{File.size(bin)} #{File.mtime(bin).to_f}" : bin
+    @problems ||= {}
+    @problems[key] ||= explain(bin, run(bin), os_family)
   end
 
   # What bin prints when run with --version (the loader's message when it

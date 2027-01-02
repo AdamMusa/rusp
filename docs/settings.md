@@ -245,6 +245,9 @@ Read by `rusp build`, not by the app:
 | `RUSP_LIVE_TRACKING` | `0`: live views without change tracking: every slot outside loops is evaluated on every render and compared by its hash, as before change tracking ([views-and-frontend.md](views-and-frontend.md#change-tracking)) |
 | `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script, image, font or method edit too, instead of loading the views and the edited methods in place and serving stylesheets, scripts, images and the rest of `app/assets/` and `public/` from disk |
 | `RUSP_ISEQ_CACHE` | `0`: the `rusp` command compiles its own Ruby (cli/, lib/) on every run instead of reading it back from `<cache>/iseq/`, where the first run keeps it (about 60 ms less per command) |
+| `RUSP_PRELOAD` | on from a terminal, off in CI | the app's preloader, which runs warm development commands in about a millisecond ([tooling.md](tooling.md#the-preloader-warm-commands-in-a-millisecond)): `0` runs every command without it and starts none; `1` starts it without a terminal too, and in CI |
+| `RUSP_PRELOAD_IDLE` | `1800` | seconds without a command after which the preloader stops (`rusp stop` stops it at once) |
+| `RUSP_PRELOAD_DEBUG` | | `1` (set when the preloader starts): what it does -- kept answers, forks, the waiting `rusp server` app -- in `tmp/rusp_preload/log` |
 | `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) once the app serves and on each change. While they find an error, every request gets their error page |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
@@ -303,7 +306,15 @@ framework, the Spinel to use, the cache, its own path, the launcher's and
 RubyGems' paths, `File::PATH_SEPARATOR`-separated), `RUSP_NESTED` (a
 `rusp` command run by another, which says the time instead),
 `RUSP_STARTED_AT` (when the command started, for `rusp console`'s
-"ready in"), `RUSP_CONSOLE_ARGV`
+"ready in"), `RUSP_PRELOADED`, `RUSP_PRELOAD_EXE`, `RUSP_PRELOAD_FALLBACK`
+and `RUSP_PRELOAD_SERVER` (a command run by the app's preloader, the
+launcher its client falls back on, a command the client handed back, a
+preloader started by `rusp server`), `RUSP_HOLD` (the app the preloader
+starts ahead of the next `rusp server`, waiting before it opens its
+socket), `RUSP_MIGRATE_DRY` and `RUSP_MIGRATE_NEXT` (the preloader's
+db:migrate that applies nothing and answers only when nothing is
+pending; where a db:migrate that applied migrations writes what the next
+one will say), `RUSP_CONSOLE_ARGV`
 (`rusp console`'s arguments, for `reload!`), `RUSP_CONSOLE_ENV` (the
 GEM_HOME, GEM_PATH and IRB_COMPLETOR `rusp console` replaced for its
 Fluxpinel, which `reload!` puts back), `RUSP_CLI_REPORT` (`1`: the app

@@ -1,4 +1,23 @@
-#!/usr/bin/env ruby
+#!/bin/sh
+# frozen_string_literal: true
+=begin 2>/dev/null || :
+# (sh reads this part, Ruby skips it.) Inside an app whose preloader
+# listens, the command goes to it through its native client: no Ruby
+# starts (cli/preload.rb). RUSP_PRELOAD=0 turns that off; so does CI,
+# unless RUSP_PRELOAD=1.
+if [ "${RUSP_PRELOAD:-}" != 0 ] && [ -z "${RUSP_PRELOAD_FALLBACK:-}" ] && { [ -z "${CI:-}" ] || [ "${RUSP_PRELOAD:-}" = 1 ]; }; then
+  d=$PWD
+  while [ -n "$d" ]; do
+    if [ -f "$d/config/routes.rb" ]; then
+      [ -S "$d/tmp/rusp_preload/sock" ] && [ -x "$d/tmp/rusp_preload/client" ] && RUSP_PRELOAD_EXE=$0 exec "$d/tmp/rusp_preload/client" "$@"
+      break
+    fi
+    d=${d%/*}
+  done
+fi
+exec ruby -x "$0" "$@"
+=end
+#!ruby
 # frozen_string_literal: true
 
 # The `rusp` executable.
@@ -34,6 +53,26 @@
 # (cli/portable_config.rb).
 
 $rusp_t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC) # every command says how long it took (cli/ui.rb)
+
+# Run by RubyGems' wrapper (not through the sh lines above): inside an app
+# whose preloader listens, its native client takes the command from here.
+if ENV["RUSP_PRELOAD"].to_s != "0" && ENV["RUSP_PRELOAD_FALLBACK"].to_s.empty? && (ENV["CI"].to_s.empty? || ENV["RUSP_PRELOAD"].to_s == "1")
+  d = Dir.pwd
+  until d.empty?
+    if File.file?("#{d}/config/routes.rb")
+      if File.socket?("#{d}/tmp/rusp_preload/sock") && File.executable?("#{d}/tmp/rusp_preload/client")
+        ENV["RUSP_PRELOAD_EXE"] = File.expand_path(__FILE__)
+        begin
+          exec("#{d}/tmp/rusp_preload/client", *ARGV)
+        rescue SystemCallError
+          nil # (the launcher runs it)
+        end
+      end
+      break
+    end
+    d = d == "/" ? "" : File.dirname(d)
+  end
+end
 Encoding.default_external = Encoding::UTF_8 # (the files Rusp reads are UTF-8, whatever the locale)
 
 module RuspLauncher
@@ -594,35 +633,60 @@ module RuspLauncher
   end
 
   def self.main(argv)
+    if argv[0].to_s == "__preload" # the app's preloader (cli/preload.rb), started by a command in the app
+      argv = prepare(argv) || exit(1)
+      $rusp_preload_serve = true
+    else
+      argv = prepare(argv)
+    end
+    require File.join(ROOT, "cli/iseq_cache") # (the CLI's Ruby compiled once, kept in the cache)
+    RuspIseqCache.install(ROOT, ENV["RUSP_RUNTIME_CACHE"].to_s)
+    load File.join(ROOT, "cli/rusp.rb")
+  end
+
+  # What every command needs before the CLI runs it: the app's folder, the
+  # Rusp version it is pinned to, and the settings the CLI reads (argv as
+  # the CLI gets it, in ARGV too). The preloader's command runs this in its
+  # fork (preload: true), where nil means the preloaded CLI is not the one
+  # this command would run: the launcher runs it instead.
+  def self.prepare(argv, preload: false)
     # run from a folder inside an app: its folder, whose rusp.lock picks the
     # version and the Spinel (cli/app_root.rb; the command calls it too)
     require File.join(ROOT, "cli/app_root")
     argv = RuspAppRoot.enter(argv)
     cmd = argv[0].to_s
     if %w[upgrade update].include?(cmd)
+      return nil if preload
       at_exit { say_time($!.nil? || ($!.is_a?(SystemExit) && $!.success?)) }
-      return upgrade(argv)
+      upgrade(argv)
+      exit(0)
     end
     v = app_version
-    run_other_version(v, argv) if !CHECKOUT && !v.empty? && v != GEM_VERSION
+    if !CHECKOUT && !v.empty? && v != GEM_VERSION
+      return nil if preload
+      run_other_version(v, argv)
+    end
     if ["--version", "-v", "version"].include?(cmd)
+      return nil if preload
       say "Rusp #{GEM_VERSION} (verified with Spinel #{pinned[0, 12]})"
       say_time(true)
-      return
+      exit(0)
     end
     cygwin! if RUBY_PLATFORM.include?("cygwin")
     cache = cache_dir
     private_dir(cache) unless cmd.empty? || cmd == "help" || argv.include?("--help") || argv.include?("-h")
-    ENV["RUSP_HOME"] = ROOT
-    ENV["RUSP_DEFAULT_SPINEL"] = default_spinel
-    ENV["RUSP_RUNTIME_CACHE"] = cache
-    ENV["RUSP_CLI"] = File.expand_path(__FILE__)
-    ENV["RUSP_LAUNCHER"] = File.expand_path($PROGRAM_NAME)
+    env = {
+      "RUSP_HOME" => ROOT, "RUSP_DEFAULT_SPINEL" => default_spinel, "RUSP_RUNTIME_CACHE" => cache,
+      "RUSP_CLI" => File.expand_path(__FILE__)
+    }
+    # (the preloaded CLI read these when it loaded: another value, another CLI)
+    return nil if preload && env.any? { |k, val| $rusp_preload_env[k] != val }
+    env.each { |k, val| ENV[k] = val }
+    ENV["RUSP_LAUNCHER"] = File.expand_path($PROGRAM_NAME) unless preload
+    ENV["RUSP_LAUNCHER"] ||= File.expand_path(__FILE__)
     ENV["RUSP_GEM_PATH"] ||= Gem.path.join(File::PATH_SEPARATOR) # where an installed rusp_pg, rusp_lsp... is
     ARGV.replace(argv)
-    require File.join(ROOT, "cli/iseq_cache") # (the CLI's Ruby compiled once, kept in the cache)
-    RuspIseqCache.install(ROOT, cache)
-    load File.join(ROOT, "cli/rusp.rb")
+    argv
   end
 end
 

@@ -68,6 +68,7 @@ module RuspTiers
     feature("devloop", :dev),
     feature("dev_checks", :dev),
     feature("dev_boot", :dev),
+    feature("preload", :dev),
     feature("rails_code", :flux),
     feature("views", :flux, engines: %w[flux compiled], compiled: :smoke),
     feature("record", :flux, engines: %w[flux]),

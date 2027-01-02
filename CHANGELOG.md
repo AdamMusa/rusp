@@ -2,6 +2,11 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### Warm development commands in a millisecond: the preloader
+
+- **The app's preloader** starts after the first development command run in an app from a terminal and holds the `rusp` command loaded. `exe/rusp` hands the next command to it through a small C client (no Ruby starts), which runs it in a fork made ahead of time with the terminal's input and output. `rusp routes` and a `rusp db:migrate` with nothing pending are answered from what it kept, for the same app files, databases and settings (hashed by the client on every command); `rusp server` starts on the app already loaded and waiting before its socket (`Rusp.hold`), serving its first page a few milliseconds after the command. Rusp's own files changing stops it; so do `rusp stop`, 30 minutes idle (`RUSP_PRELOAD_IDLE`) and removing its socket. `RUSP_PRELOAD=0` runs without it; CI is off unless `RUSP_PRELOAD=1` ([tooling.md](docs/tooling.md#the-preloader-warm-commands-in-a-millisecond)).
+- The Fluxpinel load check (`fluxpinel --version`) runs once per binary per process instead of on every development command.
+
 ### Testing Rusp itself: tiers and a build cache
 
 - **`script/test quick|full|smoke|NAME...`** runs the suites by tier, several at once, with a summary table (result, runs, assertions, builds from the cache and compiled, time). `quick` is for before a push: the static suites, the Fluxpinel suites and the compiled smoke apps that are already built; `full` is everything `test/run_all.sh` runs. `test/tiers.rb` lists which tier runs which suite ([tooling.md](docs/tooling.md#tiers-and-the-build-cache)).
