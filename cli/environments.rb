@@ -646,7 +646,7 @@ module RuspCLI
     extra = dir == "." ? (app_glob("app/**/*.rb") + app_routes_files) : [""].first(0)
     (Dir.glob(File.join(dir, "{app,config,lib,test,db}/**/*.rb")) + extra).each do |f|
       next if base_only_file?(f)
-      return true if File.read(f).match?(/\bRails\.(application|configuration|env|root|logger)\b|\bRails::Application\b|\bActiveJob::Base\b|\bActionMailer::Base\b|\bActionCable::/)
+      return true if src_read(f).match?(/\bRails\.(application|configuration|env|root|logger)\b|\bRails::Application\b|\bActiveJob::Base\b|\bActionMailer::Base\b|\bActionCable::/)
     end
     false
   end

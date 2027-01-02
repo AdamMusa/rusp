@@ -8,7 +8,9 @@
 # with the numbers).
 #
 #   script/budgets              measure, compare, exit 1 on a regression
-#   script/budgets --update     also lower each budget to what was measured
+#   script/budgets --update     also lower each budget that was beaten by more
+#                               than its tolerance to what was measured (the
+#                               comments at the top of the file are kept)
 #   script/budgets --only a,b   some metrics only (names as in budgets.yml;
 #                               RUSP_BUDGETS_ONLY=a,b does the same)
 #   script/budgets --json       one JSON document instead of the table
@@ -33,7 +35,8 @@
 #                              answer (a fresh app, Fluxpinel)
 #   dev_*_minstr               millions of instructions (/usr/bin/time -l) of
 #                              exe/rusp new, generate scaffold, db:migrate with
-#                              one migration and with none, routes
+#                              one migration and with none, routes, and
+#                              routes again (the table kept from the first)
 # Instructions and CPU time come from proc_pid_rusage (bench/pidstat).
 #
 # The builds go through the test build cache (script/test's SPINEL shim),
@@ -287,7 +290,8 @@ DEV = {
   "dev_scaffold_minstr" => ["generate scaffold", :app, %w[generate scaffold Post title:string body:text]],
   "dev_migrate_minstr" => ["db:migrate (one migration)", :app, %w[db:migrate]],
   "dev_migrate_none_minstr" => ["db:migrate (nothing pending)", :app, %w[db:migrate]],
-  "dev_routes_minstr" => ["routes", :app, %w[routes]]
+  "dev_routes_minstr" => ["routes", :app, %w[routes]],
+  "dev_routes_again_minstr" => ["routes again (the kept table)", :app, %w[routes]]
 }.freeze
 if DEV.keys.any?(&want)
   home = File.join(WORK, "home")
@@ -333,7 +337,8 @@ if update
   results.each do |k, v|
     b = budgets[k]
     tol = b ? b["tolerance"] : (k.end_with?("_ms") ? 10 : k.include?("footprint") ? 5 : 3)
-    budgets[k] = { "budget" => v, "tolerance" => tol } if b.nil? || v < b["budget"].to_f
+    # (lowered only past its tolerance: a value within the noise leaves it)
+    budgets[k] = { "budget" => v, "tolerance" => tol } if b.nil? || v < b["budget"].to_f * (1 - b["tolerance"].to_f / 100)
   end
   head = File.exist?(BUDGETS) ? File.read(BUDGETS)[/\A(#.*\n)*/] : ""
   File.write(BUDGETS, head + budgets.sort.to_h.to_yaml.sub(/\A---\n/, ""))
