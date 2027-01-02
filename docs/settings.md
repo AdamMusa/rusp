@@ -77,7 +77,7 @@ their feature (for instance `Rusp.json_time_format = :db`,
 |---|---|---|
 | `RUSP_LOG` | on in development | `1`: log every request, in Rails' shape ([tooling.md](tooling.md#request-logs)) |
 | `RUSP_LOG_LEVEL` | `debug` in development, `info` (`warn` under test) | `debug`, `info`, `warn`, `error` (SQL and template lines are debug lines) |
-| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
+| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a release build of an app with a database, and in any build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
 | `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source) |
 | `RUSP_LOG_COLOR` | on when the log is a terminal | `0`: SQL lines never in color; `1`: in color even when the log is not a terminal (`NO_COLOR` wins) |
 | `RUSP_FILTER_PARAMETERS` | Rails' list (`passw,email,secret,token,_key,crypt,salt,certificate,otp,ssn,cvv,cvc`) | comma-separated: parameters and bound columns whose name contains one are logged as `[FILTERED]` (`config.filter_parameters`) ([tooling.md](tooling.md#request-logs)) |
@@ -227,7 +227,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_GEMS_PROBE_TIMEOUT` | how long one gem's Spinel probe may run, in seconds (`rusp gems:check`, the first `rusp build` with the gem, `rusp convert`; default `1800`, `0`: no limit): a gem Spinel has not finished with by then is commented out (in `rusp convert`) or refused, as "did not finish", and probed again next time |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_TLS` | `1`: compile TLS termination into the server (it loads the system's OpenSSL when started with `RUSP_TLS_CERT`) |
-| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
+| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does; a release build of an app with a database always has it); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_RELATION_RECORDS` | | `1`: compile a relation's Array methods (`posts[0]`, `posts.join`, `posts + others`, ...) in even when no code seems to call one on a relation; `0`: leave them out (docs/data-layer.md) |
 | `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
@@ -242,6 +242,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
 | `RUSP_LIVE_RELOAD` | `rusp server` sets it to `1`: development pages get the live-reload client, which hears each change over one WebSocket, pushed, and asks nothing while idle (stylesheets swapped, templates and Ruby morphed in with Turbo, Stimulus controllers registered again, live views rendered again with their state, errors shown and cleared without a refresh; [tooling.md](tooling.md#the-development-loop-in-the-browser)). `0` before `rusp server` turns it off. A release build has none of it |
+| `RUSP_LIVE_TRACKING` | `0`: live views without change tracking: every slot outside loops is evaluated on every render and compared by its hash, as before change tracking ([views-and-frontend.md](views-and-frontend.md#change-tracking)) |
 | `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script or method edit too, instead of loading the views and the edited methods in place and serving stylesheets and scripts from disk |
 | `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) at boot and on each change |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |

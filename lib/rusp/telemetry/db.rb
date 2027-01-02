@@ -19,7 +19,7 @@ module Rusp
   end
 
   module Telemetry
-    # The job runner's heartbeat and process stats (RUNNER_HOOKS).
+    # The job runner's heartbeat and process stats (RUNNER_RIDERS).
     def self.runner_tick
       tick(Native.rusp_now_ms)
     end
@@ -27,11 +27,8 @@ module Rusp
 
   Telemetry.on_enable do
     $rusp_sql_watched = true
-    # (an app without the job queue has no job runner to tick; a quiet hook:
-    # the runner reports itself once something starts it)
-    if defined?(RUNNER_HOOKS)
-      RUNNER_HOOKS << proc { Telemetry.runner_tick }
-      $rusp_runner_quiet_hooks = $rusp_runner_quiet_hooks.to_i + 1
-    end
+    # (an app without the job queue has no job runner to tick; one with the
+    # queue and no jobs starts none for its telemetry alone)
+    RUNNER_RIDERS << proc { Telemetry.runner_tick } if defined?(RUNNER_RIDERS)
   end
 end

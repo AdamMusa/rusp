@@ -1087,12 +1087,25 @@ module RuspCLI
     names << "Rusp::DashboardLive" if dashboard
     names << "Rusp::ToolLive" if $rusp_cli_tool_live == true # the admin, job monitor and mail inbox (lib/rusp/view/tool_live.rb)
     count = 0
-    (scan_classes("app/live") + scan_classes("app/components")).each do |c|
+    classes = scan_classes("app/live") + scan_classes("app/components")
+    app_defs = nil
+    classes.each do |c|
       cls = c[0].to_s
       file = c[3].to_s
       base = File.basename(file, ".rb")
       live = app_rel(file).start_with?("live/")
+      # a plain class beside a live view (`class Item` in items_live.rb: no
+      # superclass, nor one of the app's that has one) is no live class
+      next if live && plain_class?(cls, classes)
       tpl = [file.sub(/\.rb\z/, ".html.erb"), "app/views/#{live ? "live" : "components"}/#{base}.html.erb"].find { |t| File.exist?(t) }
+      # change tracking (cli/live.rb, LiveTrack): what each node of the
+      # template reads, what each handler may change
+      track = nil
+      if live && tpl && ENV["RUSP_LIVE_TRACKING"].to_s != "0"
+        app_defs ||= live_app_defs
+        track = LiveTrack.for_class(cls, classes, app_defs)
+      end
+      diff = tpl && live ? compile_live_diff(File.read(tpl), tpl, "live." + base, track) : "" # statics and slots (cli/live.rb)
       code << "class #{cls}\n"
       if live
         names << cls
@@ -1101,22 +1114,29 @@ module RuspCLI
         code << "  def rusp_dispatch(name, params)\n"
         unless events.empty?
           code << "    case name\n"
-          events.each { |e| code << "    when #{e[0].to_s.dump} then #{e[0]}#{e[1].to_s.empty? ? "" : "(params)"}\n" }
+          events.each do |e|
+            m = track.nil? ? 0 : track.write_mask(e[0].to_s)
+            mark = m.zero? ? "" : "@rusp_dirty = @rusp_dirty.to_i | #{m}; "
+            code << "    when #{e[0].to_s.dump} then #{mark}#{e[0]}#{e[1].to_s.empty? ? "" : "(params)"}\n"
+          end
           code << "    else\n  "
         end
+        m = track.nil? ? 0 : track.write_mask("handle_event")
+        code << "    @rusp_dirty = @rusp_dirty.to_i | #{m}\n" unless m.zero?
         code << "    handle_event(name, params)\n"
         code << "    end\n" unless events.empty?
         code << "  end\n"
+        code << live_mark_method(track) unless track.nil?
       end
       if tpl
         count += 1
         body = compile_erb(File.read(tpl), tpl, live ? "live" : "component", (live ? "live." : "components.") + base)
         code << "  def rusp_template(__o)\n#{body}    __o\n  end\n"
-        code << compile_live_diff(File.read(tpl), tpl, "live." + base) if live # statics and slots (cli/live.rb)
+        code << diff
       end
       if live
         code << "  def rusp_handles_params?\n    true\n  end\n" if c[2].any? { |mm| mm[0].to_s == "handle_params" }
-        code << live_temporaries(File.read(file))
+        code << live_temporaries(File.read(file), track)
       end
       code << "end\n\n"
     end
@@ -1142,6 +1162,21 @@ module RuspCLI
     end
     File.write("build/live.rb", code)
     count
+  end
+
+  # Does class `cls` (of scan_classes' list) inherit from nothing, itself or
+  # through the app's classes?
+  def self.plain_class?(cls, classes)
+    seen = []
+    c = cls
+    while !seen.include?(c)
+      seen << c
+      entry = classes.find { |x| x[0].to_s == c }
+      return false if entry.nil? # (a class outside the list: as before, a live class)
+      c = entry[1].to_s
+      return true if c.empty?
+    end
+    false
   end
 
   # Mailers: `UserMailer.welcome(user)` class-level entry points (they tell
@@ -5478,7 +5513,13 @@ module RuspCLI
   # Build hook, before config/app.rb and the models: the service libraries
   # and app/controllers/concerns (modules ApplicationController includes).
   def self.services_requires(m, lib, uses_db)
-    services_used.each do |s|
+    used = services_used
+    # A compiled app with a database is a service that may well run with JSON
+    # logs (RUSP_LOG_FORMAT=json at run time): their lines are formatted in
+    # C whether or not the build was told (the Ruby lines, a Hash and
+    # JSON.generate per request, cost ~100k instructions more per request).
+    used << "log_json" if uses_db && !$rusp_cli_interpreted && !used.include?("log_json")
+    used.each do |s|
       next unless uses_db || NO_DB_SERVICES.include?(s)
       m << "require_relative #{File.join(lib, "rusp/" + service_path(s)).dump}\n"
     end
