@@ -174,16 +174,16 @@ module RuspCLI
   end
 
   # The model DSLs of the integrations the Gemfile turns on: [macro, attrs, conditions].
-  $rusp_cli_model_macros = [["", "", ""]].first(0)
-  $rusp_cli_model_macros_dir = ""
+  $rusp_cli_integration_macros = [["", "", ""]].first(0)
+  $rusp_cli_integration_macros_dir = ""
 
   #: () -> Array[Array[String]]
   def self.integration_model_macros
-    return $rusp_cli_model_macros if $rusp_cli_model_macros_dir == Dir.pwd
-    $rusp_cli_model_macros_dir = Dir.pwd
+    return $rusp_cli_integration_macros if $rusp_cli_integration_macros_dir == Dir.pwd
+    $rusp_cli_integration_macros_dir = Dir.pwd
     out = [["", "", ""]].first(0)
     integrations.each { |i| i.model_macros.each { |mm| out << mm } if !i.model_macros.empty? && integration_in_gemfile?(i) }
-    $rusp_cli_model_macros = out
+    $rusp_cli_integration_macros = out
   end
 
   #: () -> Array[RuspCLI::Integration]
