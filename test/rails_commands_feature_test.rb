@@ -375,7 +375,7 @@ class RailsCommandsTest < Minitest::Test
     out = rusp!("routes", "-c", "PostsController", "--unused")
     assert_match "Found 1 unused route:", out
     assert_match(/^ *Prefix Verb +URI Pattern +Controller#Action$/, out)
-    assert_match(%r{^ +GET +/ghost +posts#ghost$}, out)
+    assert_match(%r{^ +ghost +GET +/ghost +posts#ghost$}, out) # (`get "/ghost"` is named by its path: ghost)
     refute_match "posts#index", out
     assert_match "booted (development)", rusp!("boot")
   end

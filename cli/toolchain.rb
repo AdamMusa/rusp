@@ -363,9 +363,6 @@ module RuspCLI
   def self.toolchain_fix(all)
     in_app = File.exist?("config/routes.rb")
     need_spinel(all ? "rusp check --fix --all" : "rusp check --fix")
-    if toolchain && (all || !in_app || gems_gemfile_names(Dir.pwd).include?("rusp_lsp"))
-      need_lsp(all ? "rusp check --fix --all" : (in_app ? "the Gemfile's rusp_lsp (the editor's language server)" : "rusp check --fix"))
-    end
     fams = all ? ["sqlite3", "postgresql", "mysql2"] : (in_app ? app_db_families : ["sqlite3"])
     why = if all
             "rusp check --fix --all"
@@ -377,54 +374,110 @@ module RuspCLI
     die("could not install what the app's database needs (see above)") unless need_database(fams, why)
   end
 
-  # Output of a command run in `dir` (argv form, no shell), "" if it cannot run.
-  #: (String, Array[String]) -> String
-  def self.capture_in(dir, argv)
-    IO.popen(argv, chdir: dir, err: [:child, :out]) { |io| io.read }.to_s
-  rescue SystemCallError
-    ""
+  # The language server, last of the downloads (Rusp's C for Fluxpinel
+  # compiles meanwhile, outside an app): in an app whose Gemfile has
+  # rusp_lsp, outside one, and with all.
+  #: (bool) -> void
+  def self.toolchain_fix_lsp(all)
+    in_app = File.exist?("config/routes.rb")
+    return unless toolchain && (all || !in_app || gems_gemfile_names(Dir.pwd).include?("rusp_lsp"))
+    need_lsp(all ? "rusp check --fix --all" : (in_app ? "the Gemfile's rusp_lsp (the editor's language server)" : "rusp check --fix"))
   end
 
   # `rusp check --fix`: Rusp's C compiled for Fluxpinel now, once per Rusp
   # and Spinel version, so that no other command compiles it. The
-  # interpreter compiles each piece of the framework's C as the file that
-  # holds it loads: `rusp routes` loads an app's development program (the
-  # web side, the models, the database adapter) and prints the routes,
-  # changing nothing. In an app it runs there; outside one, in a new app
-  # made for it in a temporary directory and removed after (the cache is
-  # keyed by the interpreter and Rusp's version, not by the app). Its
-  # failure is a note, not a stop: the checks that follow say what is wrong
-  # with the app, and the commands that run it are not locked out (the
+  # interpreter compiles the framework's C fragments as the program that
+  # holds them loads; the objects are named by their C, so the cache is the
+  # interpreter's and Rusp's, not an app's. Each program the development
+  # commands run is loaded once, one after the other so that the objects
+  # they share compile once (the budget is CPU time): the app's (`rusp
+  # routes`: the web side, the models, the database adapter; in the app, or
+  # outside one in a new app written in a temporary directory) and the db:
+  # tasks' (`rusp db:version` in that scratch app, on an empty database of
+  # its own: loaded, nothing migrated). Each is a rusp command of its own,
+  # so each program is written exactly as `rusp server` and `rusp
+  # db:migrate` write it (about 0.15 s of CPU to load the command).
+  #
+  # fluxpinel_warm_start forks a child that runs them in the background:
+  # outside an app it starts as soon as
+  # Spinel and SQLite are there, while the language server downloads and
+  # the checks run; fluxpinel_warm_finish waits for it. Its failure is a
+  # note, not a stop: the commands that run the app are not locked out (the
   # cache directory is made).
-  #: (Array[String]) -> void
-  def self.fluxpinel_warm(done)
-    return unless ENV["FLUXPINEL_CACHE"].to_s.empty?
+  $rusp_warm_pid = 0
+  $rusp_warm_dir = ""
+  $rusp_warm_scratch = ""
+  $rusp_warm_log = ""
+
+  #: () -> void
+  def self.fluxpinel_warm_start
+    return if $rusp_warm_pid != 0 || !ENV["FLUXPINEL_CACHE"].to_s.empty? || !Process.respond_to?(:fork)
     interp = dev_interpreter
     return if interp.empty? || !RuspLoad.problem(interp).empty?
     dir = fluxpinel_cache_dir(interp)
     return if Dir.exist?(dir)
     require "tmpdir"
     in_app = File.exist?("config/routes.rb")
-    scratch = in_app ? "" : Dir.mktmpdir("rusp-warm")
-    ENV["RUSP_TOOLCHAIN_FIX"] = "1"
-    out = with_spinner("Compiling Rusp's C for Fluxpinel, once per Rusp and Spinel version (a minute or more)") do
-      if in_app
-        capture(self_command + ["routes"])
-      else
-        app = File.join(scratch, "warm")
-        made = capture_in(scratch, self_command + ["new", "warm"])
-        File.exist?(File.join(app, "config/routes.rb")) ? capture_in(app, self_command + ["routes"]) : made
+    scratch = Dir.mktmpdir("rusp-warm")
+    $rusp_warm_dir = dir
+    $rusp_warm_scratch = scratch
+    $rusp_warm_log = File.join(scratch, "warm.log")
+    log = $rusp_warm_log
+    $rusp_warm_pid = fork do
+      begin
+        $stdout.reopen(log, "w")
+        $stderr.reopen($stdout)
+        cli = self_command # (each program written by a rusp command of its own: as `rusp server` writes it)
+        env = { "RUSP_TOOLCHAIN_FIX" => "1" }
+        scratch_env = { "RUSP_TOOLCHAIN_FIX" => "1", "DATABASE_PATH" => File.join(scratch, "warm.sqlite3"), "DATABASE_URL" => nil }
+        run = ->(e, dir, args) { Process.wait(Process.spawn(e, *cli, *args, chdir: dir, out: $stdout, err: $stdout)) }
+        run.call(env, Dir.pwd, ["routes"]) if in_app
+        # (an app on PostgreSQL or MySQL only: no scratch app on SQLite,
+        # which would need SQLite for an app that does not use it)
+        if !in_app || app_uses_sqlite?
+          app = File.join(scratch, "warm")
+          run.call(scratch_env, scratch, ["new", "warm"])
+          if File.exist?(File.join(app, "config/routes.rb"))
+            run.call(scratch_env, app, ["routes"]) unless in_app
+            run.call(scratch_env, app, ["db:version"]) # (the db: tasks' program: loaded, its own empty database, nothing migrated)
+          end
+        end
+        exit!(0)
+      rescue SystemExit, StandardError => e
+        $stderr.puts("warm: #{e.message}") unless e.is_a?(SystemExit)
+        exit!(1)
       end
     end
-    ENV["RUSP_TOOLCHAIN_FIX"] = ""
-    FileUtils.rm_rf(scratch) unless scratch.empty?
+  end
+
+  # Waits for fluxpinel_warm_start's child, then says what it did.
+  #: (Array[String]) -> void
+  def self.fluxpinel_warm_finish(done)
+    return if $rusp_warm_pid == 0
+    pid = $rusp_warm_pid
+    $rusp_warm_pid = 0
+    t = Process.times
+    with_spinner("Compiling Rusp's C for Fluxpinel, once per Rusp and Spinel version") { Process.wait(pid) }
+    t2 = Process.times
+    cpu = (t2.cutime + t2.cstime - t.cutime - t.cstime).round(2)
+    dir = $rusp_warm_dir
+    last = File.exist?($rusp_warm_log) ? File.read($rusp_warm_log).lines.map(&:strip).reject(&:empty?).last.to_s : ""
+    FileUtils.cp($rusp_warm_log, File.join(RUSP_CACHE_DIR, "fluxpinel-warm.log")) if File.exist?($rusp_warm_log) # (what it printed, kept)
+    FileUtils.rm_rf($rusp_warm_scratch) unless $rusp_warm_scratch.empty?
     if Dir.exist?(dir)
-      done << "Fluxpinel: Rusp's C compiled (#{dir})"
+      done << "Fluxpinel: Rusp's C compiled (#{dir}; #{cpu} s of CPU)"
     else
       # (the app does not load yet: the directory is made anyway, so the
       # command that shows why is not stopped here; it compiles what it loads)
       FileUtils.mkdir_p(dir, mode: 0o700)
-      done << "Fluxpinel: Rusp's C not compiled ahead: `rusp routes` failed (#{out.lines.last.to_s.strip}); the next command that runs the app compiles it"
+      done << "Fluxpinel: Rusp's C not compiled ahead (#{last.empty? ? "the app's program did not load" : last}); the next command that runs the app compiles it"
     end
+  end
+
+  # Both, one after the other (in an app: after the fixes that write its files).
+  #: (Array[String]) -> void
+  def self.fluxpinel_warm(done)
+    fluxpinel_warm_start
+    fluxpinel_warm_finish(done)
   end
 end
