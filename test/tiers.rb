@@ -59,6 +59,7 @@ module RuspTiers
     feature("launcher", :static),
     feature("live_track", :static),
     feature("jbuilder", :static),
+    feature("ports", :static),
     # ---- flux (Fluxpinel: no compile)
     feature("unit_framework", :flux, engines: %w[flux compiled], compiled: :full),
     feature("minitest_compat", :flux),
