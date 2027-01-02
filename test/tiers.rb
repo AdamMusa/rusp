@@ -50,6 +50,8 @@ module RuspTiers
     feature("live_client", :static),
     feature("installer", :static),
     feature("launcher", :static),
+    feature("live_track", :static),
+    feature("jbuilder", :static),
     # ---- flux (Fluxpinel: no compile)
     feature("unit_framework", :flux, engines: %w[flux compiled]),
     feature("minitest_compat", :flux),
@@ -57,6 +59,9 @@ module RuspTiers
     feature("rails_commands", :flux, env: FRESH_CREDENTIALS),
     feature("dev_footprint", :flux, env: RELEASE_OPT),
     feature("devloop", :flux),
+    feature("dev_checks", :flux),
+    feature("dev_boot", :flux),
+    feature("rails_code", :flux),
     feature("views", :flux, engines: %w[flux compiled]),
     # ---- smoke (compiled; cached builds in quick)
     feature("integration", :smoke, needs: %w[blog], args: ["build/blog"]),
@@ -68,6 +73,9 @@ module RuspTiers
     feature("check", :full),
     feature("cli", :full, env: FRESH_CREDENTIALS),
     feature("convert", :full),
+    feature("convert_devise", :full),
+    feature("log_json_build", :full),
+    feature("tailwind", :full),
     feature("coroutine", :full, env: RELEASE_OPT),
     feature("credentials", :full, env: FRESH_CREDENTIALS),
     feature("database_adapters", :full),
@@ -125,6 +133,16 @@ module RuspTiers
   ] + Dir.glob(File.join(ROOT, "{lib/rusp/integrations/*/test,gems/*/test}/*_feature_test.rb")).sort.map do |f|
     rel = f.delete_prefix(ROOT + "/")
     { name: File.basename(f, "_feature_test.rb") + "_gem", tier: :full, cmd: ["ruby", rel], needs: [] }
+  end
+
+  # A suite file no entry above names runs in full, so a new suite is never
+  # left out (give it an entry to place it in another tier).
+  named = SUITES.flat_map { |s| s[:cmd] }
+  (Dir.glob(File.join(ROOT, "test/*_test.rb")) + Dir.glob(File.join(ROOT, "{lib/rusp/integrations/*/test,gems/*/test}/*_feature_test.rb"))).sort.each do |f|
+    rel = f.delete_prefix(ROOT + "/")
+    next if named.include?(rel)
+
+    SUITES << { name: File.basename(f, ".rb").sub(/(_feature)?_test\z/, ""), tier: :full, cmd: ["ruby", "-Itest", rel], needs: [], env: {} }
   end
 
   def self.quick = SUITES.select { |s| %i[static flux smoke].include?(s[:tier]) }
