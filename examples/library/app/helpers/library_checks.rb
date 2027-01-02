@@ -26,6 +26,8 @@ module LibraryChecks
     when "qc_leak_write" then qc_leak_write
     when "inverse" then inverse
     when "lone_writes" then lone_writes
+    when "lone_write_one" then { "id" => Tag.create!(name: "lone one " + uid).id }
+    when "lone_batched" then lone_batched
     when "relation_arrays" then relation_arrays
     when "relation_enumerable" then relation_enumerable
     else { "error" => "unknown check #{name}" }
@@ -527,6 +529,12 @@ module LibraryChecks
     b.title = "Again"
     b.restore_attributes
     out["restored"] = b.title
+    b.title = "Later"
+    out["previous_after_assign"] = b.saved_change_to_attribute(:title) # what the save wrote, not the later assignment
+    out["before_last_save"] = b.attribute_before_last_save(:title).to_s
+    b.restore_attributes
+    b.save!
+    out["saved_nothing"] = b.saved_changes?
     out
   end
 
@@ -697,6 +705,13 @@ module LibraryChecks
       "new_parent_saved" => fresh.persisted?,
       "rows" => Tagging.where(book_id: b.id).count
     }
+  end
+
+  # A lone write (Tag: no callbacks, no autosave) after a write-heavy
+  # spell: it joins the pass's group commit like any other transaction.
+  def self.lone_batched
+    t = Tag.create!(name: "lone batched " + uid)
+    { "batched" => Rusp::DB.batch_open?, "saved" => t.persisted? }
   end
 
   def self.locking

@@ -288,6 +288,7 @@ module Rusp
       @@in_request = get && DB.kind == 0
       @@req_active = true
       @@wrote = false
+      @@batch_req_txn = false
       @@batch_reqs += 1
       if @@batch_reqs >= BATCH_WINDOW
         # (group commit's load estimate, renewed every BATCH_WINDOW requests)
@@ -831,7 +832,7 @@ module Rusp
         DB.end_read if @@read_txn && @@depth == 0
         # (one database: with several, statements of a batch could route to
         # another connection than the one its COMMIT goes to)
-        @@batch_txns += 1 if @@depth == 0
+        DB.batch_count_txn if @@depth == 0
         return DB.batch_transaction(c, block) if @@depth == 0 && !c.nil? && $rusp_in_pass && (@@batch_heavy || @@batch_open) && !$rusp_multi_db && DB.batchable?
         if @@depth == 0 && !c.nil?
           # A write the event loop can park (DB.parkable?) waits for its
@@ -926,11 +927,36 @@ module Rusp
     BATCH_WINDOW = 32
     @@batch_reqs = 0
     @@batch_txns = 0
+    @@batch_req_txn = false # this request's transaction is counted
     @@batch_heavy = false
     @@batch_must_commit = false # a record with after_commit callbacks joined the batch
 
     def self.batch_open?
       @@batch_open
+    end
+
+    # A lone write (Record#rusp_lone_write?: one statement, its own
+    # transaction) asks this first. Under write-heavy load it joins the
+    # pass's group commit instead (true: the caller runs it in
+    # Rusp.transaction, which counts and batches it); otherwise it counts
+    # toward the load estimate as the transaction it is. (Lone writes were
+    # never counted, so a model whose saves are all lone -- no callbacks,
+    # no autosave -- never reached group commit however many of them a
+    # pass made: one WAL commit each.)
+    #: () -> bool
+    def self.lone_write_batched?
+      return true if $rusp_in_pass && (@@batch_heavy || @@batch_open) && !$rusp_multi_db && DB.kind == 0 && DB.batchable?
+      DB.batch_count_txn if @@depth == 0
+      false
+    end
+
+    # The request runs a transaction: counted once per request, as the
+    # estimate asks (at least half the requests of a window ran one), not
+    # once per transaction (a request that saves five records is one).
+    def self.batch_count_txn
+      return if @@batch_req_txn
+      @@batch_txns += 1
+      @@batch_req_txn = @@req_active
     end
 
     def self.batch_transaction(c, block)
@@ -2668,6 +2694,7 @@ module Rusp
     # @rbs @changed: Array[String]?
     # @rbs @original: Hash[String, untyped]?
     # @rbs @previous_changes: Hash[String, untyped]?
+    # @rbs @prev_flat: Array[untyped]?
     # @rbs @assoc_cache: Array[untyped]?
     # @rbs @assoc1_name: String?
     # @rbs @rusp_more: Rusp::RecordMore?
@@ -2725,6 +2752,7 @@ module Rusp
       @changed = nil
       @original = nil
       @previous_changes = nil
+      @prev_flat = nil
       clear_assoc_cache
       @snapshot = nil
       @snap_mask = 0
@@ -3343,7 +3371,7 @@ module Rusp
 
     # What the last save wrote: { "title" => ["old", "new"] }
     def previous_changes
-      p = @previous_changes
+      p = rusp_prev
       return p if p
       p = Record.new_table
       @previous_changes = p
@@ -3352,12 +3380,49 @@ module Rusp
     alias saved_changes previous_changes
 
     def saved_changes?
+      return true unless @prev_flat.nil? # (kept only when the save changed something)
       p = @previous_changes
       !p.nil? && !p.empty?
     end
 
-    def saved_change_to_attribute?(n, from: :rusp_any, to: :rusp_any)
+    # What a save wrote is kept flat (rusp_keep_previous): the name, old
+    # and new value of each change in turn. The Hash of pairs is made on
+    # first use, not on every save.
+    #: () -> Hash[String, untyped]?
+    def rusp_prev
       p = @previous_changes
+      return p if p
+      f = @prev_flat
+      return nil if f.nil?
+      h = Record.new_table
+      i = 0
+      n = f.size
+      while i < n
+        h[f[i].to_s] = [f[i + 1], f[i + 2]]
+        i += 3
+      end
+      @previous_changes = h
+      @prev_flat = nil
+      h
+    end
+
+    # Keeps what this save changed (see rusp_prev), before the change list goes.
+    def rusp_keep_previous
+      @previous_changes = nil
+      @prev_flat = nil
+      c = @changed
+      return if c.nil? || c.empty?
+      f = [] #: Array[untyped]
+      c.each do |n|
+        f << n
+        f << rusp_original(n)
+        f << read_attribute(n)
+      end
+      @prev_flat = f
+    end
+
+    def saved_change_to_attribute?(n, from: :rusp_any, to: :rusp_any)
+      p = rusp_prev
       return false if p.nil? || !p.key?(n.to_s)
       ch = p[n.to_s]
       return false if from != :rusp_any && ch[0] != from
@@ -3367,13 +3432,13 @@ module Rusp
     alias attribute_previously_changed? saved_change_to_attribute?
 
     def saved_change_to_attribute(n)
-      p = @previous_changes
+      p = rusp_prev
       p.nil? ? nil : p[n.to_s]
     end
     alias attribute_previous_change saved_change_to_attribute
 
     def attribute_before_last_save(n)
-      p = @previous_changes
+      p = rusp_prev
       c = p.nil? ? nil : p[n.to_s]
       c ? c[0] : read_attribute(n.to_s)
     end
@@ -3412,10 +3477,11 @@ module Rusp
       @changed = nil
       @original = nil
       @previous_changes = nil
+      @prev_flat = nil
     end
 
     def changes_applied
-      @previous_changes = changes
+      rusp_keep_previous
       @changed = nil
       @original = nil
     end
@@ -3480,7 +3546,7 @@ module Rusp
       ok = false
       rusp_set_flag(F_NO_TOUCH, !touch)
       begin
-        if rusp_lone_write?
+        if rusp_lone_write? && !DB.lone_write_batched?
           # one statement: its own transaction (see Record.lone_writes?)
           ok = create_or_update(creating)
         else
@@ -3633,7 +3699,7 @@ module Rusp
       raise ReadOnlyRecord, "#{self.class.name} is marked as readonly" if readonly?
       ok = false
       begin
-        if rusp_lone_write? && Record.lone_destroys?(self.class)
+        if rusp_lone_write? && Record.lone_destroys?(self.class) && !DB.lone_write_batched?
           ok = destroy_row
         else
           Rusp.transaction do
@@ -4007,7 +4073,7 @@ module Rusp
           else
             update_row
           end
-          @previous_changes = changes
+          rusp_keep_previous
           @changed = nil
           @original = nil
           after_write_associations(creating)

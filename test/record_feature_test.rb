@@ -418,6 +418,9 @@ class RecordFeatureTest < Minitest::Test
     assert_equal "Renamed", r["previous_changes"][1]
     refute r["reverted"], "changing back to the original value is not a change"
     assert_equal "Renamed", r["restored"]
+    assert_equal "Renamed", r["previous_after_assign"][1], "a later assignment leaves what the save wrote"
+    assert_match(/\ADirty /, r["before_last_save"])
+    refute r["saved_nothing"], "a save that changed nothing saved no changes"
   end
 
   def test_conveniences
@@ -504,6 +507,34 @@ class RecordFeatureTest < Minitest::Test
     assert_equal 1, r["with_a_new_parent"], "a new parent is saved with it, in one transaction"
     assert r["new_parent_saved"]
     assert_equal 2, r["rows"]
+  end
+
+  # Group commit (RUSP_WRITE_BATCH=1) is for write-heavy load, and a save
+  # that is one statement (a lone write) is a write too: after a spell where
+  # every request wrote, a lone create joins the pass's batch. (Lone writes
+  # were never counted toward the estimate nor batched: one WAL commit each,
+  # however many.) A server of its own, one worker, group commit on.
+  def test_lone_writes_join_group_commit_under_write_heavy_load
+    port = PORT + 1
+    pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "RUSP_WORKERS" => "1", "RUSP_WRITE_BATCH" => "1"),
+                        *RuspTestEngine.command(APP, BIN), out: LOG + ".batch", err: LOG + ".batch", chdir: DIR)
+    begin
+      Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
+        TCPSocket.new("127.0.0.1", port).close
+      rescue Errno::ECONNREFUSED
+        sleep 0.05
+        retry
+      end
+      Net::HTTP.start("127.0.0.1", port) do |h|
+        40.times { assert_equal "200", h.get("/checks/lone_write_one").code }
+        r = JSON.parse(h.get("/checks/lone_batched").body)
+        assert r["saved"]
+        assert r["batched"], "a lone create after 40 writing requests runs in the pass's batch"
+      end
+    ensure
+      Process.kill("TERM", pid) rescue nil
+      Process.wait(pid) rescue nil
+    end
   end
 
   def test_transactions
