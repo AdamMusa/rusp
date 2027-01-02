@@ -62,7 +62,7 @@ src("config/application.rb", <<~RUBY)
   require_relative "boot"
   require "rails/all"
   Bundler.require(*Rails.groups)
-  module Memo
+  module MemoApp # (not Memo: the app has a Memo model, as Rails apps avoid)
     class Application < Rails::Application
       config.load_defaults 8.1
       config.x.memos.per_page = 2

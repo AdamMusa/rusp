@@ -28,6 +28,7 @@
 # An app file app/controllers/rusp_<tool>_controller.rb replaces the
 # generated controller.
 $rusp_auth_quiet = false        # gen_authentication and gen_admin without their closing notes (rusp new)
+$rusp_new_auth_owned = false    # rusp new writes authentication as the app's own code, not the mounted engine (rusp convert)
 $rusp_cli_admin_create = false  # tmp/rusp/modules.rb defines Rusp::Admin.dispatch_command
 
 module RuspCLI
@@ -641,7 +642,11 @@ module RuspCLI
     auth = !skipped.include?("auth")
     if auth
       $rusp_auth_quiet = true
-      gen_authentication_mount # `mount Rusp::Auth => "/"` (gems/rusp_auth/cli.rb)
+      if $rusp_new_auth_owned
+        gen_authentication # the app's own controllers, views and routes, which rusp convert rewrites (cli/convert_devise.rb)
+      else
+        gen_authentication_mount # `mount Rusp::Auth => "/"` (gems/rusp_auth/cli.rb)
+      end
       $rusp_auth_quiet = false
     end
     if !skipped.include?("admin")

@@ -311,6 +311,7 @@ module RuspCLI
                            "(rspec-rails', factory_bot's and shoulda's calls come from Rusp); `rusp convert --to-minitest` writes them as Minitest tests instead"
       end
       convert_gem_leftovers(dest, gem_constants)
+      convert_tool_gems(dest)
       convert_keep_authentication(dest)
       convert_adapter_gems(dest)
       convert_prune_keeps(dest, "")
@@ -448,6 +449,8 @@ module RuspCLI
     # sign-in, or none (no second users table, sign-in pages or their tests).
     $cv_devise = convert_devise_app?($cv_src)
     $rusp_new_skip_tools << "auth" unless $cv_devise
+    # (Devise's place: authentication as the app's own code, which cli/convert_devise.rb rewrites)
+    $rusp_new_auth_owned = $cv_devise
     if Dir.exist?(dest) && !Dir.children(dest).empty?
       tmp = File.join(File.dirname(dest), ".rusp-convert-#{Time.now.to_i}")
       mkdir_p(tmp)
@@ -770,6 +773,8 @@ module RuspCLI
   def self.convert_text_path?(rel)
     return true if rel.end_with?(".rb") || rel.end_with?(".rake") || rel.end_with?(".md") || rel == "config/database.yml"
     return true if rel.start_with?("bin/") || (rel.start_with?("script/") && File.extname(rel).empty?)
+    # (templates: Pagy's and ViewComponent's calls in them, convert_transform)
+    return true if rel.start_with?("app/") && rel.end_with?(".erb")
     false
   end
 
@@ -1766,6 +1771,48 @@ module RuspCLI
     end
     r = $cv_rewritten.find { |x| x[0] == "Gemfile" }
     r[1] = r[1].to_s + ", #{done.size} adapter gem line#{done.size == 1 ? "" : "s"} (#{$cv_gem_replaced.map { |x| x[1].to_s.split(":").first }.join(", ")})" unless r.nil?
+  end
+
+  # The gem of each Rusp tool config/routes.rb mounts (mount Rusp::Admin:
+  # rusp_admin), and rusp_auth for a Devise app's authentication, in the
+  # Gemfile: a mount whose gem is missing stops the build. A mount for
+  # development only (`if Rusp.env.development?`) puts its gem in the
+  # development group.
+  #: (String) -> void
+  def self.convert_tool_gems(dest)
+    gemfile = File.join(dest, "Gemfile")
+    routes = File.join(dest, "config/routes.rb")
+    return unless File.exist?(gemfile) && File.exist?(routes)
+    want = [["", false]].first(0)
+    File.read(routes).each_line do |l|
+      code = gen_strip_comment(l)
+      m = code.match(/\A\s*mount\s+(Rusp::\w+)\b/)
+      next if m.nil?
+      t = $rusp_cli_tools.find { |x| x[0].to_s == m[1].to_s }
+      want << [t[2].to_s, code.match?(/\bif\s+Rusp\.env\.development\?/)] unless t.nil? || t[2].to_s.empty?
+    end
+    want << ["rusp_auth", false] if $cv_devise
+    s = File.read(gemfile)
+    have = s.scan(/^\s*gem\s*\(?\s*["']([\w.-]+)["']/).map { |x| x[0].to_s }
+    added = [""].first(0)
+    want.each do |g, dev_only|
+      next if have.include?(g) || added.include?(g)
+      added << g
+      line = "gem \"#{g}\" # (rusp convert: config/routes.rb mounts its tool)\n"
+      m = s.match(/^group\s*\(?\s*:development\s*\)?\s+do[ \t]*\n/)
+      s = if dev_only && m
+            s[0, m.end(0)].to_s + "  " + line + s[m.end(0)..].to_s
+          elsif (src = s.match(/^source\b.*\n/))
+            s[0, src.end(0)].to_s + "\n" + line + s[src.end(0)..].to_s
+          else
+            line + s
+          end
+    end
+    return if added.empty?
+    File.write(gemfile, s.gsub(/\n{3,}/, "\n\n"))
+    $cv_notes << "tool gems added for the tools config/routes.rb mounts: #{added.join(", ")}"
+    r = $cv_rewritten.find { |x| x[0] == "Gemfile" }
+    r[1] = r[1].to_s + ", #{added.join(", ")} added (the tools config/routes.rb mounts)" unless r.nil?
   end
 
   # The development gems `rusp new` writes (rusp lint, rusp console, rusp
