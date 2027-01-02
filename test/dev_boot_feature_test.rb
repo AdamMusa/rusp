@@ -7,8 +7,9 @@
 #   catch a return to seconds). "ready in" is said once the app answers
 #   HTTP, not when its socket first accepts.
 # * The second start writes no sources: build/main.rb is as the first
-#   start left it. A change to the app, or any other build, makes the next
-#   start write them again.
+#   start left it (it writes them again once serving when its boot changed
+#   their inputs: the schema the migrations dumped). A change to the app,
+#   or any other build, makes the next start write them again.
 # * Migrations print their banners and operation lines (-- create_table), without the SQL log lines.
 #
 #   ruby test/dev_boot_feature_test.rb
@@ -64,6 +65,12 @@ def boot(tag)
     sleep 0.005 unless first
   end
   sleep 0.3 # ("ready in" follows the first answer)
+  # (once it serves, the server writes the sources again if its boot changed
+  # what they come from -- db/schema.rb after the pending migrations -- so the
+  # next start finds them current: a server left running a moment)
+  stamp = File.join(APP, "build/dev_sources.stamp")
+  t1 = now
+  sleep 0.1 until File.exist?(stamp) || now - t1 > 30
   begin
     Process.kill("INT", -pid)
     Timeout.timeout(20) { Process.wait(pid) }

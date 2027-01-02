@@ -7551,6 +7551,10 @@ module RuspCLI
       end
       if !checked && (ready || pid.zero?)
         checked = true
+        # (the app's boot may have written into what the sources come from --
+        # db/schema.rb after the pending migrations: written again now, while
+        # it serves, so the next `rusp server` starts on them as they are)
+        dev_refresh_sources(cli) if ready && File.exist?(DEV_SOURCES_STAMP) && !dev_sources_fresh?
         dev_check_start
       end
       dev_stop_if_asked(pid)

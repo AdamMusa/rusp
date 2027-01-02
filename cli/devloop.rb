@@ -199,6 +199,22 @@ module RuspCLI
     ok
   end
 
+  # The sources written again beside the running app (nothing restarts):
+  # quiet unless it fails, when build.txt says why as after a save.
+  #: (Array[String]) -> void
+  def self.dev_refresh_sources(cli)
+    log = dev_state_path("build.log")
+    stamp = dev_sources_stamp
+    if dev_in_fork(cli, ["build", "--sources"], log) { build("app", true, false) }
+      dev_state_write("sources.log", File.exist?(log) ? File.read(log) : "")
+      File.write(DEV_SOURCES_STAMP, stamp)
+    else
+      out = File.exist?(log) ? File.read(log) : ""
+      print out
+      dev_state_write("build.txt", out.empty? ? "rusp build --sources failed" : out)
+    end
+  end
+
   # What build/main.rb was last written from by `rusp server`; any other
   # build (rusp build, test, console, the db: tasks' sources...) deletes it
   # as it starts (build), as they write into build/ too.
