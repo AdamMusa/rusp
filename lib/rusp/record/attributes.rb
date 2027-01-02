@@ -520,7 +520,7 @@ module Rusp
     def db_value(n)
       sl = @info.slot(n)
       v = sl >= 0 ? read_slot(sl) : read_attribute(n)
-      return v if v == true || v == false
+      return v if v.equal?(true) || v.equal?(false) # (identity: no comparison of untyped values)
       Record.to_db(v)
     end
 

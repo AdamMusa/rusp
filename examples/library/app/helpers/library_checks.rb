@@ -28,6 +28,7 @@ module LibraryChecks
     when "lone_writes" then lone_writes
     when "lone_write_one" then { "id" => Tag.create!(name: "lone one " + uid).id }
     when "lone_batched" then lone_batched
+    when "int_cast" then int_cast
     when "relation_arrays" then relation_arrays
     when "relation_enumerable" then relation_enumerable
     else { "error" => "unknown check #{name}" }
@@ -712,6 +713,13 @@ module LibraryChecks
   def self.lone_batched
     t = Tag.create!(name: "lone batched " + uid)
     { "batched" => Rusp::DB.batch_open?, "saved" => t.persisted? }
+  end
+
+  # Record.cast of an INTEGER column: text that is a whole number (an
+  # optional sign, ASCII digits, spaces around) becomes one; anything else
+  # stays as given.
+  def self.int_cast
+    ["7", "-3", "+5", " 12 ", "  ", "5a", "-", "1.5", "\u0663"].map { |t| Rusp::Record.cast("INTEGER", t) }
   end
 
   def self.locking

@@ -3347,6 +3347,23 @@ module Rusp
     end
 
     # attribute_changed?(:title) / attribute_changed?(:title, from: "a", to: "b")
+    # attribute_changed?(n) without its from:/to: (the insert's own test).
+    #: (String) -> bool
+    def rusp_changed?(n)
+      c = @changed
+      !c.nil? && c.include?(n)
+    end
+
+    # read_attribute(n).nil?, reading the slot itself when nothing typed
+    # stands in for it (no time conversion for display).
+    #: (String) -> bool
+    def rusp_unset?(n)
+      s = @info.slot(n)
+      m = @rusp_more
+      return read_slot(s).nil? if s >= 0 && (m.nil? || !m.typed_key?(n))
+      read_attribute(n).nil?
+    end
+
     def attribute_changed?(n, from: :rusp_any, to: :rusp_any)
       k = n.to_s
       c = @changed
@@ -4086,15 +4103,15 @@ module Rusp
       info = @info
       now = Record.now(info.usec_stamps?)
       if !rusp_flag?(F_NO_TOUCH)
-        write_attribute("updated_at", now) if info.updated_at && read_attribute("updated_at").nil?
-        write_attribute("created_at", now) if info.created_at && read_attribute("created_at").nil?
+        write_attribute("updated_at", now) if info.updated_at && rusp_unset?("updated_at")
+        write_attribute("created_at", now) if info.created_at && rusp_unset?("created_at")
       end
-      write_attribute("lock_version", 0) if info.lock && read_attribute("lock_version").nil?
+      write_attribute("lock_version", 0) if info.lock && rusp_unset?("lock_version")
       gen = info.generated
       # every column (each holds its value or its default): one statement
       # per model, whatever was set; one whose default is an expression only when assigned
-      names = info.columns.select { |c| c != "id" && !gen.include?(c) && (attribute_changed?(c) || !info.expr_default?(c)) }
-      names << "id" if attribute_changed?("id") && !read_attribute("id").nil?
+      names = info.columns.select { |c| c != "id" && !gen.include?(c) && (rusp_changed?(c) || !info.expr_default?(c)) }
+      names << "id" if rusp_changed?("id") && !read_attribute("id").nil?
       # One statement: the row comes back from the INSERT (RETURNING) with
       # what the database filled in -- the id, expression defaults, generated columns.
       # MySQL has no RETURNING: the id is last_insert_id, and the row is read
@@ -4279,6 +4296,23 @@ module Rusp
     end
 
     # A value as the column of type `t` (from PRAGMA table_info) holds it.
+    # An optional sign and ASCII digits, as /\A[+-]?\d+\z/ (bytes, not the
+    # regexp VM, on every assignment of a form's or a JSON body's number).
+    #: (String) -> bool
+    def self.int_text?(s)
+      n = s.bytesize
+      i = 0
+      c = s.getbyte(0).to_i
+      i = 1 if c == 43 || c == 45
+      return false if i >= n
+      while i < n
+        c = s.getbyte(i).to_i
+        return false if c < 48 || c > 57
+        i += 1
+      end
+      true
+    end
+
     def self.cast(t, v)
       return v if v.nil?
       case t
@@ -4286,7 +4320,7 @@ module Rusp
         if v.is_a?(String)
           s = v.strip
           return nil if s.empty?
-          return s.to_i if s.match?(/\A[+-]?\d+\z/)
+          return s.to_i if Record.int_text?(s)
         elsif v == true
           return 1
         elsif v == false

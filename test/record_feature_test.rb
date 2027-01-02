@@ -537,6 +537,11 @@ class RecordFeatureTest < Minitest::Test
     end
   end
 
+  def test_integer_text_cast
+    res = get_json("/checks/int_cast")
+    assert_equal [7, -3, 5, 12, nil, "5a", "-", "1.5", "\u0663"], res
+  end
+
   def test_transactions
     r = check("transactions")
     assert_equal 0, r["after_raise"], "exception rolls back"
