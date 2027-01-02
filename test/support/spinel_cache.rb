@@ -86,15 +86,22 @@ module SpinelCache
     dir = cache_dir
     FileUtils.mkdir_p(dir)
     t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    cached_only = ENV["RUSP_TEST_CACHED_ONLY"] == "1"
     File.open(File.join(dir, "#{rel_key}.lock"), File::RDWR | File::CREAT, 0o644) do |lock|
-      lock.flock(File::LOCK_EX)
+      # (cached-only: a build another suite is compiling right now is not
+      # cached yet; don't wait for it)
+      unless lock.flock(cached_only ? File::LOCK_EX | File::LOCK_NB : File::LOCK_EX)
+        warn "spinel-cache: not cached (RUSP_TEST_CACHED_ONLY; being compiled): #{src}"
+        log(src, rel_key, false, t0, skipped: true)
+        exit(75)
+      end
       hit = [rel_key, abs_key].find { |k| File.exist?(File.join(dir, k, "status")) }
       if hit
         replay(File.join(dir, hit), out)
         log(src, hit, true, t0)
         finish(File.join(dir, hit))
       end
-      if ENV["RUSP_TEST_CACHED_ONLY"] == "1"
+      if cached_only
         warn "spinel-cache: not cached (RUSP_TEST_CACHED_ONLY): #{src}"
         log(src, rel_key, false, t0, skipped: true)
         exit(75)
