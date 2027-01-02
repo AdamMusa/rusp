@@ -466,7 +466,7 @@ rusp: Rusp's C for Fluxpinel (compiled once per Rusp and Spinel version) is not 
 
 `rusp build` still compiles the app (its job), with the toolchain `rusp
 check --fix` installed. `rusp new` writes the app and prints what to run
-next: `cd demo`, `rusp check --fix`, `rusp server`.
+next: `cd demo`, `rusp server` (which, on a machine without the toolchain yet, stops with one line naming `rusp check --fix`).
 
 Gems are never installed by a `rusp` command but `rusp check --fix`: the
 Gemfile's gems come from `bundle install`, as in Rails (a new app's

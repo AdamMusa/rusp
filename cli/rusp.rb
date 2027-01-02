@@ -6256,11 +6256,12 @@ module RuspCLI
     new_summary(name, "", new_app_steps(name))
   end
 
-  # What to run after `rusp new NAME`: into the app, `rusp check --fix`
-  # (the only command that downloads or builds the toolchain), the server.
+  # What to run after `rusp new NAME`: into the app, then the server. A
+  # missing toolchain stops `rusp server` with one line naming `rusp check
+  # --fix`, the only command that downloads or builds it.
   #: (String) -> Array[String]
   def self.new_app_steps(name)
-    ["cd #{name}", "rusp check --fix", "rusp server"]
+    ["cd #{name}", "rusp server"]
   end
 
   # app/assets/stylesheets/application.css of a new app: the layout, flash

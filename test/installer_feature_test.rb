@@ -7,7 +7,7 @@
 #
 #   - `rusp --version` and `rusp new` make no request and install nothing
 #     (no SQLite, no Spinel, no gem); `rusp new` lists no auth routes and
-#     its next steps are `cd`, `rusp check --fix`, `rusp server`; a db:
+#     its next steps are `cd`, `rusp server`; a db:
 #     task in the new app stops at once with one line, "... is not
 #     installed: run `rusp check --fix`", exit 1, no backtrace; `rusp check
 #     --fix` in the app downloads Spinel, SQLite and the language server,
@@ -251,7 +251,7 @@ class InstallerTest < Minitest::Test
     assert_match "create  app/models/user.rb", out, "the file-creation lines stay"
     refute File.exist?(File.join(h, "demo/bin/setup")), "no bin/setup"
     refute_match "bin/setup", out
-    assert_match(/Next steps ─+╮\n +│  cd demo +│\n +│  rusp check --fix +│\n +│  rusp server +│\n +╰─+╯\n/, out, "the next steps: cd, rusp check --fix, rusp server")
+    assert_match(/Next steps ─+╮\n +│  cd demo +│\n +│  rusp server +│\n +╰─+╯\n/, out, "the next steps: cd, rusp server")
     # a db: task before `rusp check --fix`: one line, exit 1, nothing done
     app = File.join(h, "demo")
     out, st = Inst.rusp(h, "db:create", dir: app)
@@ -288,8 +288,8 @@ class InstallerTest < Minitest::Test
     out, st = Inst.rusp(h, "new", "pgapp", "--database", "postgresql", extra: url)
     assert st.success?, out
     refute_match "Installing", out
-    refute_match "bundle install", out, "the next steps say rusp check --fix"
-    assert_match "rusp check --fix", out
+    refute_match "bundle install", out, "the next steps are cd and rusp server"
+    assert_match(/│  rusp server +│/, out)
     refute File.directory?(File.join(h, "gems/gems/rusp_pg-9.9.9")), "rusp new installs no gem"
     gemfile = File.read(File.join(h, "pgapp/Gemfile"))
     assert_match(/\Asource "https:\/\/rubygems\.org"\n/, gemfile, "bundle install needs a source")
