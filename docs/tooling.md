@@ -2206,6 +2206,68 @@ tell: hence the probe.
 `script/linux-test.sh` runs all of it on Linux (epoll) in a Colima VM; see
 the script's header.
 
+### Tiers and the build cache
+
+`script/test` runs the same suites by tier, several at once, and prints a
+table per suite: result, runs, assertions, failures, the builds that came
+from the cache and the ones compiled, and the time.
+
+```sh
+script/test quick       # before a push: static, Fluxpinel and cached compiled smoke suites
+script/test full        # every suite (what run_all.sh runs), in parallel
+script/test smoke       # the compiled smoke apps, building what the cache lacks
+script/test dev         # the development server's suites
+script/test views http  # named suites
+script/test --list      # which tier runs which suite (test/tiers.rb)
+```
+
+| Tier | What | In |
+|---|---|---|
+| static | source rules, docs, lint, the CLI with stand-in toolchains, JavaScript under node: no Spinel, no Fluxpinel | quick, full |
+| flux | behaviour suites on Fluxpinel, Spinel's interpreter, with nothing compiled: the unit tests, views, http, record, admin, platform, services, multidb, storage services, request logs, Active Record parity, `rusp test` compatibility | quick, full |
+| smoke | the same assertions on compiled binaries: views and http compiled, the blog app's black-box suite | quick (from cached builds only), full |
+| dev | the development server and commands on Fluxpinel (`rusp server`, the checks, the footprint, the Rails-named commands): nothing compiled, but minutes each | full, `script/test dev` |
+| full | every other compiled suite, the fuzzers, the integrations' and first-party gems' suites | full |
+
+Every assertion runs in `full`. `quick` leaves out the development server's
+suites and the compiled suites that have no cached build.
+
+A behaviour suite runs its app on either engine (`test/support/engine.rb`):
+with `RUSP_TEST_ENGINE=flux` it skips the compile and serves
+`rusp build --interpreted` (the release program as Ruby, production
+defaults, the features the app uses switched on in Ruby instead of by `-D`;
+`--dev` for the development build's) on Fluxpinel, the same requests and
+assertions. A test that checks a compiled path only (a JSON body decoded in
+C, the hub's shared ring) says so and runs compiled only: the unit tests'
+compiled run is in `full`, views' and http's in `smoke`.
+
+The build cache (`test/support/spinel_cache.rb`): `script/test` puts a copy
+of the Spinel directory first as `SPINEL` (`tmp/spinel-shim/<revision>/`,
+links to everything but `spinel`), so each build a suite asks for, through
+`rusp build` or straight from Spinel, is looked up by a digest of what
+decides its output: Spinel itself, its arguments, the C compiler's
+environment, and the contents of every file the program loads (Spinel's
+`--dump-load-graph`), the `--link` archives and the `--embed-file` files.
+A build seen before is copied out of `tmp/test-builds/` with Spinel's output
+and exit status; nothing is analysed or compiled. Any change to the
+framework, the app or Spinel is another key, so the cache is never stale,
+only cold. Builds of one key wait for each other, so suites running in
+parallel compile a shared app once. Two more settings make the apps the
+suites generate the same on every run: `Dir.mktmpdir` in a suite gives the
+same directory each time (`test/support/stable_tmp.rb`: a binary holds its
+source paths), and `rusp new` copies its credentials from
+`test/fixtures/new_app_credentials` (`RUSP_NEW_CREDENTIALS`), except in the
+suites that test the credentials themselves. Test builds use `-O0`
+(`RUSP_TEST_OPT`), except in the suites that measure the binary (size, CPU
+time, memory, stack depth), which build as a release build does. The one
+check of Spinel's determinism (`rack_feature_test.rb`: two builds of one app,
+the same bytes) compiles its second build past the cache.
+
+`RUSP_TEST_BUILD_CACHE` moves the cache (`0` turns it off),
+`RUSP_TEST_BUILD_WRAP` runs each real compile under a command (a shared
+machine's build-slot lock: a build from the cache takes no slot), and
+`builds.jsonl` in the cache logs every build with its suite, key and time.
+
 ### Bugs these found (fixed)
 
 * Parser: a request with no header fields crashed `Request#headers`

@@ -10,6 +10,7 @@
 # Builds the app first when the binary is missing or older than its
 # sources (RUSP_SKIP_BUILD=1 to never build).
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -29,7 +30,7 @@ def stale_binary?
   sources.any? { |f| File.mtime(f) > built }
 end
 
-if ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
+if RuspTestEngine.compile? && ENV["RUSP_SKIP_BUILD"] != "1" && stale_binary?
   rusp = File.join(ROOT, "bin/rusp")
   ok = system(rusp, "build", chdir: APP, out: File::NULL)
   abort "rusp build failed for examples/library" unless ok
@@ -43,15 +44,15 @@ ENV_VARS = { "DATABASE_PATH" => DB_PATH, "RUSP_ENV" => "production", "SECRET_KEY
 
 # Runs a db:* command of the app binary in its own directory; returns stdout+stderr.
 def app_command(*args, db: DB_PATH, dir: DIR)
-  out, status = Open3.capture2e(ENV_VARS.merge("DATABASE_PATH" => db), BIN, *args, chdir: dir)
+  out, status = Open3.capture2e(ENV_VARS.merge("DATABASE_PATH" => db), *RuspTestEngine.argv(APP, BIN), *args, chdir: dir)
   raise "#{args.join(" ")} failed: #{out}" unless status.success?
   out
 end
 
 SEED_OUTPUT = [app_command("db:seed"), app_command("db:seed")]
 
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(15) do
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), *RuspTestEngine.command(APP, BIN), out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED

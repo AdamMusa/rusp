@@ -159,6 +159,27 @@ goes, as with `cp` and `mv`: `rusp convert . ~/code` writes
    development gems (`rusp_linter`, `rusp_console`, `rusp_lsp`: `rusp lint`,
    `rusp console`, `rusp lsp`) go in the `group :development` block, which
    is added when none is left, as `rusp new` writes it.
+   An app tested with RSpec gets its specs as tests `rusp test` runs
+   (`rspec-rails`, `factory_bot_rails` and `shoulda-matchers` leave the
+   Gemfile): `spec/models/book_spec.rb` is `test/models/book_test.rb`
+   (`spec/requests` goes to `test/integration`), `RSpec.describe Book` is
+   `class BookTest < ActiveSupport::TestCase` (`type: :request`:
+   `ActionDispatch::IntegrationTest`), nested `describe` / `context`
+   groups are flattened into the tests' names, `let` is a method made once
+   per test (a nested group's `let` of the same name wins), `before` /
+   `after` / `let!` run for the tests of their group, and the matchers are
+   assertions: `eq`, `be`, `be_nil`, `be_<predicate>`, `include`, `match`,
+   `contain_exactly`, `have_attributes`, `all`, `satisfy`,
+   `change { }.by / from / to` (and `.and` compounds), `raise_error`,
+   `have_http_status`, `redirect_to`, `have_enqueued_job`, shoulda's
+   `validate_presence_of`, `validate_inclusion_of`, `belong_to` /
+   `have_many`, and one-liners (`it { should be_valid }`, `is_expected`).
+   FactoryBot's factories become `Rusp.factory` in `test/factories/`
+   (`sequence`, `association`, nested factories as parents, a trait as a
+   factory of its own: `create(:book, :classic)` is
+   `create(:book_classic)`). A test that uses what has no Minitest form
+   here (RSpec mocks, shared examples, an unknown matcher, `xit`) is kept
+   with a `skip` naming it, and "Needs a human" lists it.
 6. **The check.** `rusp build` runs on the result (`--no-check` skips it).
    Its problems, and what the conversion found in the code (calls into the
    gems that were dropped, `.haml` / `.slim` templates, scripts that

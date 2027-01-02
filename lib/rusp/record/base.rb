@@ -3825,8 +3825,10 @@ module Rusp
 
     # An attribute's value as JSON shows it: a datetime column in ISO 8601
     # with milliseconds (as as_json), else `value`, what its reader
-    # returned. Jbuilder's extract! reads attributes through it.
-    def rusp_json_attribute(name, value)
+    # returned. Jbuilder's extract! reads attributes through it. (Not
+    # rusp_json_attribute(n), the resources' reader above: one name with two
+    # arities is one method in Ruby, the later one.)
+    def rusp_json_attribute_value(name, value)
       s = @info.slot(name)
       return value if s < 0 || !@info.time_at?(s)
       Record.json_time(read_slot(s))

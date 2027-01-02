@@ -20,6 +20,7 @@
 #   ruby test/storage_services_feature_test.rb
 # Ports: RUSP_TEST_PORT .. +5.
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -34,7 +35,7 @@ ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/files")
 BIN = File.join(APP_DIR, "bin/files")
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
-if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
+if RuspTestEngine.compile? && (!File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) })
   warn "building #{APP_DIR} ..."
   system(File.join(ROOT, "bin/rusp"), "build", chdir: APP_DIR, out: File::NULL) || abort("build failed")
 end
@@ -64,7 +65,7 @@ APPS.each do |svc, port|
   log = File.join(d, "server.log")
   PIDS[svc] = Process.spawn(COMMON.merge("PORT" => port.to_s, "RUSP_STORAGE_SERVICE" => svc, "TMPDIR" => d,
                                          "DATABASE_PATH" => File.join(d, "app.sqlite3"), "RUSP_STORAGE_PATH" => File.join(d, "storage")),
-                            [BIN, BIN], out: log, err: log, chdir: d)
+                            *RuspTestEngine.command(APP_DIR, BIN), out: log, err: log, chdir: d)
 end
 APPS.each_value do |port|
   Timeout.timeout(20) do

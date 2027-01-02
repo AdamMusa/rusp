@@ -214,7 +214,8 @@ class RackTest < Minitest::Test
     bin = File.binread(File.join(dir, "bin/plainapp"))
     refute bin.include?("rack.url_scheme"), "the binary holds the Rack layer"
     first = Digest::SHA256.hexdigest(bin)
-    out, st = rusp("build", dir: dir)
+    # (compiled again, not served from script/test's build cache)
+    out, st = rusp("build", dir: dir, env: { "RUSP_TEST_BUILD_CACHE" => "0" })
     assert st.success?, out
     assert_equal first, Digest::SHA256.file(File.join(dir, "bin/plainapp")).hexdigest, "builds are reproducible"
   end

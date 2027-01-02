@@ -11,6 +11,7 @@
 # Builds the example first when its binary is missing or older than its
 # sources or the framework.
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -32,7 +33,7 @@ def platform_stale?
   srcs.any? { |f| File.file?(f) && File.mtime(f) > built }
 end
 
-if platform_stale?
+if RuspTestEngine.compile? && platform_stale?
   unless File.exist?(RUSP)
     ok = system({ "SPINEL" => ENV["SPINEL"] || File.expand_path("~/spinel-src-dl/spinel/spinel") }, File.join(ROOT, "cli/build.sh"))
     abort "could not build bin/rusp" unless ok
@@ -47,13 +48,13 @@ ENV_VARS = { "DATABASE_PATH" => File.join(DIR, "platform.sqlite3"), "RUSP_ENV" =
             "RUSP_TRUST_PROXY" => "1" }
 
 def app_command(*args)
-  out, status = Open3.capture2e(ENV_VARS, BIN, *args, chdir: DIR)
+  out, status = Open3.capture2e(ENV_VARS, *RuspTestEngine.argv(APP_DIR, BIN), *args, chdir: DIR)
   raise "#{args.join(" ")} failed: #{out}" unless status.success?
   out
 end
 
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(15) do
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "2"), *RuspTestEngine.command(APP_DIR, BIN), out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED
@@ -254,9 +255,9 @@ class PlatformFeatureTest < Minitest::Test
     port = PORT + 40
     pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "RUSP_WORKERS" => "2", "RUSP_TELEMETRY" => "1",
                                        "DATABASE_PATH" => File.join(DIR, "telemetry.sqlite3")),
-                        [BIN, BIN], out: log, err: log, chdir: DIR)
+                        *RuspTestEngine.command(APP_DIR, BIN), out: log, err: log, chdir: DIR)
     begin
-      Timeout.timeout(15) do
+      Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
         begin
           TCPSocket.new("127.0.0.1", port).close
         rescue Errno::ECONNREFUSED
