@@ -14,6 +14,9 @@
 #   script/budgets --only a,b   some metrics only (names as in budgets.yml;
 #                               RUSP_BUDGETS_ONLY=a,b does the same)
 #   script/budgets --json       one JSON document instead of the table
+#   script/budgets --all        every metric, budgeted or not (without it,
+#                               and without --update, only the metrics
+#                               test/budgets.yml has budgets for)
 #
 # What it measures (median of several runs each):
 #   hello_size_bytes           examples/hello's release binary
@@ -161,6 +164,12 @@ def stop(pid)
   end
 end
 
+# Without --only, --update or --all: the metrics test/budgets.yml has
+# budgets for (the gate checks those; a new metric is seeded with --update)
+all = args.delete("--all")
+if only.empty? && !update && !all && File.exist?(BUDGETS)
+  only = (YAML.safe_load(File.read(BUDGETS)) || {}).keys
+end
 want = ->(name) { only.empty? || only.include?(name) }
 results = {}
 
