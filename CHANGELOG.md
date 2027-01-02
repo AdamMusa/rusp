@@ -2,6 +2,12 @@
 
 ## 0.1.0.alpha6 (unreleased)
 
+### Testing Rusp itself: tiers and a build cache
+
+- **`script/test quick|full|smoke|NAME...`** runs the suites by tier, several at once, with a summary table (result, runs, assertions, builds from the cache and compiled, time). `quick` is for before a push: the static suites, the Fluxpinel suites and the compiled smoke apps that are already built; `full` is everything `test/run_all.sh` runs. `test/tiers.rb` lists which tier runs which suite ([tooling.md](docs/tooling.md#tiers-and-the-build-cache)).
+- **Every test build comes from a cache when its inputs were built before** (`tmp/test-builds/`): the key is Spinel, its arguments and the contents of every file the program loads, so a suite run again, or another suite building the same app, compiles nothing. Suites' temporary directories keep their names between runs and `rusp new` can take fixed credentials (`RUSP_NEW_CREDENTIALS`), so the apps the suites generate hit the cache too. Test builds use `-O0`, except in the suites that measure the binary.
+- **The framework's unit tests also run on Fluxpinel** (`RUSP_TEST_ENGINE=flux`), with nothing compiled; `full` still runs them compiled.
+
 ### Development: memory and `db:` task time
 
 - **`rusp server` holds a quarter of what it did under traffic.** On a fresh `rusp new` app with a scaffold and four migrations, the app's processes and the `rusp` command beside them hold about 74 MB when quiet and about 105 MB right after a few seconds of traffic (macOS footprint, shared pages counted once). In 0.1.0.alpha5 they held about 115 MB quiet and about 400 MB after the same traffic, which forked a worker per core next to a job runner that sat idle. Rails 8.1's development server (`bin/rails server`) on the same app holds about 100 MB quiet and about 105 MB after the same traffic. The changes:

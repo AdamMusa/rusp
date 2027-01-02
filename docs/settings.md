@@ -245,6 +245,7 @@ Read by `rusp build`, not by the app:
 | `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) at boot and on each change |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
+| `RUSP_NEW_CREDENTIALS` | `rusp new`: a directory whose `master.key` and `credentials.yml.enc` the new app gets instead of fresh ones, so apps generated alike are the same files (Rusp's own test suites set it: their builds then come from the test build cache, [tooling.md](tooling.md#tiers-and-the-build-cache)) |
 
 ## Terminal output
 
@@ -305,7 +306,7 @@ Fluxpinel, which `reload!` puts back), `RUSP_CLI_REPORT` (`1`: the app
 Fluxpinel runs reports an error that stops it as `rusp` does,
 lib/rusp/support/cli_report.rb), `RUSP_SQLITE_DIR` (where
 `rusp` compiled SQLite), `SPINEL_WORKERS` (the runtime's thread count).
-`RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_LSP_TEST_SPINEL`, `RUSP_LSP_TEST_CMD` and `RUSP_FOOTPRINT_KEEP` (keep the dev-footprint test's app) are read by Rusp's own test suites.
+`RUSP_TEST_PORT`, `RUSP_TEST_DEBUG`, `RUSP_TEST_ENGINE`, `RUSP_TEST_WORK`, `RUSP_TEST_SUITE`, `RUSP_TEST_OPT`, `RUSP_TEST_BUILD_CACHE`, `RUSP_TEST_BUILD_WRAP`, `RUSP_TEST_CACHED_ONLY` (script/test, [tooling.md](tooling.md#tiers-and-the-build-cache)), `RUSP_LSP_TEST_SPINEL`, `RUSP_LSP_TEST_CMD` and `RUSP_FOOTPRINT_KEEP` (keep the dev-footprint test's app) are read by Rusp's own test suites.
 `RUSP_RELEASE_WORK` (the work directory of `script/release_build.sh`,
 default `tmp/release`: the pinned Spinel and the static libraries Fluxpinel
 links) and `RUSP_RELEASE_UNCHECKED` (`1`: the release scripts skip the

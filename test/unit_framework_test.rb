@@ -73,6 +73,18 @@ main << "RuspUnitSuite.run_all(rusp_runner)\n"
 main << "exit(rusp_runner.finish)\n"
 src = File.join(BUILD, "main.rb")
 File.write(src, main)
+# RUSP_TEST_ENGINE=flux: the same program on Fluxpinel, Spinel's
+# interpreter, with nothing compiled (script/test quick); the full tier
+# runs it both ways.
+if ENV["RUSP_TEST_ENGINE"] == "flux"
+  interp = [File.join(File.dirname(SPINEL), "bin/fluxpinel"), File.join(File.dirname(SPINEL), "fluxpinel/build/fluxpinel")].find { |f| File.exist?(f) }
+  abort "unit_framework_test: no Fluxpinel beside #{SPINEL}" unless interp
+  # (where Fluxpinel keeps the framework's C compiled: once per interpreter)
+  env = { "FLUXPINEL_CACHE" => ENV["FLUXPINEL_CACHE"] || File.join(BUILD, "fluxpinel-" + File.size(interp).to_s + "-" + File.mtime(interp).to_i.to_s) }
+  puts "running #{tests.size} unit tests on Fluxpinel"
+  system(env, interp, src, *ARGV)
+  exit($?.exitstatus || 1)
+end
 bin = File.join(BUILD, "unit_tests")
 t0 = Time.now
 log = File.join(BUILD, "compile.log")
