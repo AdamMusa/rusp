@@ -763,17 +763,22 @@ at `/admin`; the dashboard at `/rusp/dashboard` in development builds.
 
 ## Binary size
 
-Release builds of a fresh `rusp new` app (with its authentication), on
-macOS arm64 with Spinel 76523c459:
+Release builds of a fresh `rusp new` app, on macOS arm64 with Spinel
+49eda357 (binaries grow in 16 KB pages), and the idle footprint of each
+(`RUSP_ENV=production`, the server's processes 3 s after it answers):
 
-| Mount lines | `bin/<app>` |
-|---|--:|
-| all four (admin, dashboard, jobs; the mailbox is not in release builds) | 11,752,816 bytes (11.2 MB) |
-| none (the four lines deleted) | 8,679,504 bytes (8.3 MB) |
+| Build | `bin/<app>` | idle |
+|---|--:|--:|
+| every tool and `mount Rusp::Auth` | 12,665,536 bytes (12.1 MB) | 7.06 MB |
+| the same, `--skip-auth` | 11,806,016 bytes | 6.70 MB |
+| an app with the admin, dashboard and jobs mounted | 12,582,896 bytes | 7.11 MB |
+| without the admin | 11,227,856 bytes | 6.58 MB |
+| without the dashboard | 11,741,488 bytes | 4.89 MB |
+| without the job monitor | 12,401,200 bytes | 6.88 MB |
+| without all four tools | 9,674,368 bytes | 3.74 MB |
 
-So the admin, the dashboard (with the telemetry it reads) and the job
-monitor add about 2.9 MB together. In `test/modules_feature_test.rb`'s app
-(a scaffold, a mailer, a job and a policy besides), removing the admin and
-the dashboard took 2.9 MB off as well (12.4 to 9.4 MB, the job monitor
-kept), so the job monitor itself is small. `rusp build --report` names
-the tools in your binary and the size each part adds.
+So each gem adds: rusp_admin 1.3 MB (0.53 MB idle), rusp_dashboard 0.8 MB
+(2.2 MB idle: mounting it turns telemetry on), rusp_jobs 0.18 MB (0.23 MB
+idle), rusp_auth 0.86 MB (0.36 MB idle); the mailbox is never in a release
+build. `rusp build --report` names the tools in your binary and the size
+each part adds.
