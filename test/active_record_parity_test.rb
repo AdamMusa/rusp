@@ -14,6 +14,7 @@
 # Builds the app first when the binary is missing or older than its
 # sources (RUSP_SKIP_BUILD=1 to never build).
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -41,7 +42,7 @@ end
 # the test drops and creates <database>, <database>_s and <database>_fresh.
 REMOTE_URL = ENV["RUSP_PARITY_DATABASE_URL"].to_s
 
-if ENV["RUSP_SKIP_BUILD"] != "1" && REMOTE_URL.empty? && stale_binary?
+if RuspTestEngine.compile? && ENV["RUSP_SKIP_BUILD"] != "1" && REMOTE_URL.empty? && stale_binary?
   File.delete(BIN) if File.exist?(BIN)
   ok = system(RUSP, "build", chdir: APP, out: File::NULL)
   abort "rusp build failed for examples/parity" unless ok
@@ -58,7 +59,7 @@ def db_vars(db)
 end
 
 def app_command(*args, db: DB_PATH, dir: DIR, ok: true, bin: BIN)
-  out, status = Open3.capture2e(ENV_VARS.merge(db_vars(db)), bin, *args, chdir: dir)
+  out, status = Open3.capture2e(ENV_VARS.merge(db_vars(db)), *(bin == BIN ? RuspTestEngine.argv(APP, BIN) : [bin]), *args, chdir: dir)
   raise "#{args.join(" ")} failed: #{out}" if ok && !status.success?
   out
 end
@@ -77,8 +78,8 @@ unless REMOTE_URL.empty?
   app_command("db:create")
 end
 app_command("db:migrate:status")
-MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "1"), [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(20) do
+MASTER = Process.spawn(ENV_VARS.merge("PORT" => PORT.to_s, "RUSP_WORKERS" => "1"), *RuspTestEngine.command(APP, BIN), out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(20)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED
@@ -619,12 +620,13 @@ class ActiveRecordParityTest < Minitest::Test
     FileUtils.rm_rf(File.join(copy, "bin"))
     FileUtils.rm_rf(File.join(copy, "build"))
     FileUtils.cp(File.join(dir, "db/schema.rb"), File.join(copy, "db/schema.rb"))
-    assert system(RUSP, "build", chdir: copy, out: File::NULL), "rusp build with db/schema.rb"
+    assert system(RUSP, "build", chdir: copy, out: File::NULL), "rusp build with db/schema.rb" if RuspTestEngine.compile?
+    copy_cmd = RuspTestEngine.argv(copy, File.join(copy, "bin/app"))
     fresh = scratch_db(dir, "fresh")
-    out, st = Open3.capture2e(ENV_VARS.merge(db_vars(fresh)), File.join(copy, "bin/app"), "db:schema:load", chdir: dir)
+    out, st = Open3.capture2e(ENV_VARS.merge(db_vars(fresh)), *copy_cmd, "db:schema:load", chdir: dir)
     assert st.success?, out
     assert_match(/loaded db\/schema.rb \(version 20261222101000\)/, out)
-    out, = Open3.capture2e(ENV_VARS.merge(db_vars(fresh)), File.join(copy, "bin/app"), "db:migrate:status", chdir: dir)
+    out, = Open3.capture2e(ENV_VARS.merge(db_vars(fresh)), *copy_cmd, "db:migrate:status", chdir: dir)
     refute_match(/down/, out, "db:schema:load marks the migrations as run")
   ensure
     FileUtils.rm_rf(dir) if dir

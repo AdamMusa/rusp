@@ -6257,11 +6257,12 @@ module RuspCLI
     new_summary(name, "", new_app_steps(name))
   end
 
-  # What to run after `rusp new NAME`: into the app, `rusp check --fix`
-  # (the only command that downloads or builds the toolchain), the server.
+  # What to run after `rusp new NAME`: into the app, then the server. A
+  # missing toolchain stops `rusp server` with one line naming `rusp check
+  # --fix`, the only command that downloads or builds it.
   #: (String) -> Array[String]
   def self.new_app_steps(name)
-    ["cd #{name}", "rusp check --fix", "rusp server"]
+    ["cd #{name}", "rusp server"]
   end
 
   # app/assets/stylesheets/application.css of a new app: the layout, flash
@@ -8089,7 +8090,7 @@ module RuspCLI
                   "--skip-fixture, --skip-template-engine (no views), --parent=Class (model: no migration),\n" \
                   "-f/--force (overwrite). Existing files are never overwritten otherwise (-s).",
     "destroy" => "rusp destroy KIND NAME   (alias: d)\n\nRemoves what `rusp generate KIND NAME` created (files, the route line,\nthe migration). Kinds: scaffold model controller api channel mailer job migration admin,\nresource policy notification listener middleware component live serializer validator,\nintegration_test system_test, helper mailbox scaffold_controller script stimulus application_record.\nRoll the migration back first if it was applied (rusp db:rollback).",
-    "build" => "rusp build [--report] [--verbose]\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).\nEach phase of the compile is a line with its time; what Spinel and the C\ncompiler print goes to log/build.log (--verbose: to the terminal too).\nWarnings about the app's own files are listed after the build; a\nconstruct Spinel refuses is shown at its line, with the fix.\nA JavaScript frontend (frontend/package.json with a Vite config or a build\nscript) is built once with the machine's Node or Bun and embedded: the\nserver needs no Node and no node_modules (docs/views-and-frontend.md).\nconfig/environments/*.rb are compiled in; RUSP_ENV picks one at boot\n(production when unset).\n--report: then the code size Rusp, the app and each gem add (docs/tooling.md#gems).",
+    "build" => "rusp build [--report] [--verbose]\n\nCompiles the app to bin/<app>: one self-contained executable (whole\nprogram, optimized). Deploy by copying it (see docs/deploy.md).\nEach phase of the compile is a line with its time; what Spinel and the C\ncompiler print goes to log/build.log (--verbose: to the terminal too).\nWarnings about the app's own files are listed after the build; a\nconstruct Spinel refuses is shown at its line, with the fix.\nA JavaScript frontend (frontend/package.json with a Vite config or a build\nscript) is built once with the machine's Node or Bun and embedded: the\nserver needs no Node and no node_modules (docs/views-and-frontend.md).\nconfig/environments/*.rb are compiled in; RUSP_ENV picks one at boot\n(production when unset).\n--report: then the code size Rusp, the app and each gem add (docs/tooling.md#gems).\n--interpreted [--dev]: the release (or development) program as Ruby for\nFluxpinel instead, nothing compiled; tmp/rusp/interpreter.env says how to run\nit (Rusp's own test suites).",
     "server" => "rusp server [-p PORT] [-b HOST] [-e ENV] [-d [-P PIDFILE]]   (alias: s)\n\n-e sets RUSP_ENV. -d runs it in the background: output appended to log/<env>.log,\nthe pid in tmp/pids/server.pid (or -P FILE); kill <pid> stops it.\nRuns the app on Spinel's interpreter, Fluxpinel (nothing compiled; a saved change\nreloads it), with RUSP_ENV=development: request logs, exception pages, .env.\n-p/--port and -b/--binding set PORT and HOST. When the default port 3000 is\nin use, the next free one is used and printed; a port you chose that is in\nuse stops with how to pick another. RUSP_WORKERS etc. come from the environment.\nWith a Vite frontend, also starts Vite's dev server (RUSP_VITE_PORT, default\n5173; RUSP_VITE=0 to skip) in its own process group: HMR in the browser.\nCtrl-C stops the app and the dev server.",
     "config" => "rusp config [ENV]\n\nPrints the settings of config/environments/<ENV>.rb (default development)\nas the app sees them, each with its environment variable and where the value\ncame from (the environment wins over the file). On a server: bin/<app> config.",
     "test" => "rusp test [FILE[:LINE]|DIR...] [-n NAME|/REGEX/] [--seed N] [-v]   (alias: t)\n\nRuns the app with test/**/*_test.rb on Fluxpinel, nothing compiled\n(in process, no sockets, a fresh in-memory database, fixtures from\ntest/fixtures/*.yml). Exits non-zero when a test fails. See docs/tooling.md.\nOne folder each: test:system, test:models, test:controllers, test:integration, test:jobs,\ntest:mailers, test:channels, test:helpers, test:mailboxes (test:all, test:db: every test).",
@@ -8144,7 +8145,7 @@ module RuspCLI
     "doctor" => "rusp doctor [--fix] [--json] [--deep]\n\nThe same as rusp check (rusp help check).",
     "spinel:install" => "rusp spinel:install [REVISION]\n\nFetches and builds a Spinel revision into ~/.cache/rusp/spinel/<rev>/ (git clone,\ncheckout, make deps && make; RUSP_SPINEL_REPO names another repository,\nRUSP_SPINEL_CACHE another directory). REVISION defaults to the app's rusp.lock,\noutside an app to the revision this Rusp is verified with. The app's builds\nthen use it automatically (SPINEL still overrides it). See docs/tooling.md,\n\"Pinning Spinel\".",
     "spinel:update" => "rusp spinel:update [REVISION]\n\nMoves rusp.lock to another Spinel (default: the revision this Rusp is verified\nwith), installing it when needed, then rebuilds the app and runs its tests\nwith it. A failed build or test puts the old lock back. Commit rusp.lock after.",
-    "check" => "rusp check [--fix] [--json] [--deep]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can, and is the\nonly command that downloads or builds: the pinned Spinel and Fluxpinel into\n~/.cache/rusp/spinel/<rev>/, Rusp's C compiled for Fluxpinel, SQLite (or the\nadapter gem), the language server; writes rusp.lock (no sudo, no system packages,\nno app code changed). --fix --all installs every piece and adapter gem.\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the scan of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views). Seconds.\n--deep adds what `rusp build` runs anyway, slow on a big app: the gem probes and\nSpinel's front end over the whole program (`spinel -c`: no C compiler), each\nrefusal as file:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
+    "check" => "rusp check [--fix] [--json] [--deep]\n\nChecks the toolchain (Spinel at the pinned revision, Fluxpinel, a C compiler,\nthe vendored SQLite) and, in an app, that it builds, without writing a binary;\nlists every problem with its fix. --fix first sets up what it can, and is the\nonly command that downloads or builds: the pinned Spinel and Fluxpinel into\n~/.cache/rusp/spinel/<rev>/, Rusp's C compiled for Fluxpinel, SQLite (or the\nadapter gem), the language server; writes rusp.lock (no sudo, no system packages,\nno app code changed). Outside an app, --fix installs what every new app needs\n(run it once after gem install). --fix --all installs every piece and adapter gem.\nIn an app: rusp.lock against the Gemfile; the Gemfile's gems (resolved, pure Ruby,\ncompiled by Spinel: the scan of `rusp gems:check`); config/database.yml,\nstorage.yml, cable.yml, cache.yml, queue.yml and the credentials; the build's\nown steps (routes, controllers, migrations, environments, views). Seconds.\n--deep adds what `rusp build` runs anyway, slow on a big app: the gem probes and\nSpinel's front end over the whole program (`spinel -c`: no C compiler), each\nrefusal as file:line: construct (why). Exits 0 when clean, 1 otherwise; --json prints one\nJSON document for tools. See docs/tooling.md#rusp-check.",
     "gems:check" => "rusp gems:check [--verbose] [--fast]\n\nRusp supports a gem only if Spinel can compile it into the binary. Resolves\nthe Gemfile (vendor/gems, Rusp's own gems/, then the local RubyGems install;\nnothing is fetched), scans each gem's Ruby (C extensions, eval, ObjectSpace,\nbinding, run-time loading...), then compiles a probe app with each gem and\nreports Spinel's refusals by gem, file and line (cached; --fast skips the probe).\nExits 1 when a gem is refused or missing. `rusp build` stops on the same\nrefusals. See docs/tooling.md#gems.",
     "version" => "rusp version\n\nPrints Rusp's version and the Spinel revision it was verified with.",
     "convert" => "rusp convert PATH/TO/APP PATH/TO/NEW_APP [--force] [--no-check] [--verbose]\n(also: rusp migrate-from-rails)\n\nWrites a Rusp app in NEW_APP from an app in the conventional layout\n(app/, config/, db/, lib/, public/, test/); APP is only read. Starts from\nwhat `rusp new` writes, copies the app's code, rewrites the settings files,\nmigrations, require lines and script commands for Rusp, keeps the gems\nSpinel compiles (removing those Rusp has built in, commenting out the\nrest), then runs `rusp build` and writes CONVERSION.md: what was copied,\nrewritten and left out, and what still needs a human (file:line, with a\nsuggested fix). A missing or empty NEW_APP becomes the app; an existing\ndirectory with files in it gets the app inside it, as with cp and mv\n(NEW_APP/<the app's name>), unless --force (which writes over NEW_APP's\nown files). --no-check skips the build. It prints one line per step, with its\ntime; --verbose (-v) prints every file each step writes. See docs/migrating.md."
@@ -8771,6 +8772,22 @@ module RuspCLI
     [interp, File.join(Dir.pwd, script)]
   end
 
+  # rusp build --interpreted [--dev]: the release program (production
+  # defaults, the features the app uses switched on in Ruby instead of by
+  # -D), or with --dev the development build's, as Ruby for Fluxpinel,
+  # nothing compiled, and tmp/rusp/interpreter.env: the interpreter, the
+  # program, then the settings it runs with, one per line. Rusp's own test
+  # suites run an app's behaviour on it (docs/tooling.md#tiers-and-the-build-cache).
+  #: (bool) -> void
+  def self.build_interpreted(dev)
+    interp = dev_runner
+    interpreter_env(interp)
+    script = build("app", dev, false)
+    env = %w[DYLD_LIBRARY_PATH LD_LIBRARY_PATH RUSP_INTERPRETER FLUXPINEL_CACHE SPINEL_GC_FULL_INTERVAL SPINEL_GC_THRESHOLD_KB].map { |k| "#{k}=#{ENV[k]}" }
+    File.write(File.join(gen_dir, "interpreter.env"), "#{interp}\n#{File.join(Dir.pwd, script)}\n#{env.join("\n")}\n")
+    status("fluxpinel", "#{script}: the #{dev ? "development" : "release"} program, to run on #{interp} (#{gen_dir}/interpreter.env)")
+  end
+
   # What the db: tasks' sources are written from, as a digest: the app's
   # files (app/, config/, db/ but its databases, lib/, public/,
   # vendor/javascript, the Gemfile, rusp.lock, .env) and Rusp's own (cli/,
@@ -8976,6 +8993,8 @@ module RuspCLI
         build("app", true) # a compiled development build
       elsif argv[1].to_s == "--sources"
         build("app", true, false) # what `rusp server` runs on every change: Ruby only, no compile
+      elsif argv[1].to_s == "--interpreted"
+        build_interpreted(argv.include?("--dev")) # the release (or development) program on Fluxpinel, nothing compiled
       elsif argv[1].to_s == "--views"
         compile_views # rusp server after a template edit: tmp/rusp/views.rb alone (cli/devloop.rb)
         compile_live(dashboard_compiled?("app", true)) if File.exist?("#{gen_dir}/live.rb") # and the live views' (tmp/rusp/live.rb)

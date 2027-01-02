@@ -434,19 +434,28 @@ by your own Ruby (3.1 or newer); only the apps it builds are compiled.
 
 What is compiled for a platform, or large, is a release asset of the GitHub
 release `v<version>` of AdamMusa/rusp, downloaded by `rusp check --fix`,
-and by no other command:
+and by no other command. The flow on a new machine:
+
+```sh
+gem install rusp --pre   # the command and the framework, in Ruby
+rusp check --fix         # once, from any directory: the whole development toolchain
+rusp new demo            # writes the app; downloads nothing
+cd demo
+rusp server              # downloads and compiles nothing
+```
 
 | Asset | What | Downloaded by | Installed in |
 |---|---|---|---|
 | `spinel-<rev>-<platform>.tar.gz` | Spinel, Fluxpinel and the runtime they compile with (`lib/`, `include/`, `builtins/`, `packages/`), with Spinel's MIT license | `rusp check --fix` (in an app or outside one) | `~/.cache/rusp/spinel/<rev>/` |
-| `sqlite-<key>-<platform>.tar.gz` | the vendored SQLite compiled exactly as `vendor/sqlite/build.sh` does: the archive with FTS5, the one without, and the shared library `rusp server` loads, with the script's stamps | `rusp check --fix` in an app whose `config/database.yml` names a SQLite database (the default) | `~/.cache/rusp/<version>/sqlite/` |
+| `sqlite-<key>-<platform>.tar.gz` | the vendored SQLite compiled exactly as `vendor/sqlite/build.sh` does: the archive with FTS5, the one without, and the shared library `rusp server` loads, with the script's stamps | `rusp check --fix` outside an app (for the apps `rusp new` makes), or in an app whose `config/database.yml` names a SQLite database (the default) | `~/.cache/rusp/<version>/sqlite/` |
 | `sqlite-<key>-source.tar.gz` | `vendor/sqlite/sqlite3.c` and `sqlite3.h`, which the gem leaves out | `rusp check --fix`, only where no prebuilt SQLite fits (another platform, musl) | the gem's `vendor/sqlite/` |
 | `rusp-lsp-<version>-<platform>.tar.gz` | `rusp-lsp`, the language server (gems/rusp_lsp) compiled by that Spinel | `rusp check --fix` in an app whose Gemfile has `rusp_lsp` (a new app's does), or outside an app | `~/.cache/rusp/<version>/lsp/` |
 
-`rusp check --fix` in an app also compiles what the app's development
-commands would otherwise compile on their first run: Rusp's C for
-Fluxpinel (`FLUXPINEL_CACHE`, a minute or more, once per Rusp and Spinel
-version; it runs `rusp routes` to load the app's program) and, for an app
+`rusp check --fix` also compiles what the development commands would
+otherwise compile on their first run: Rusp's C for Fluxpinel
+(`FLUXPINEL_CACHE`, a minute or more, once per Rusp and Spinel version:
+it runs `rusp routes` to load an app's program, in the app, or outside one
+in a new app made for it in a temporary directory and removed after) and, for an app
 whose databases are all PostgreSQL or MySQL, Rusp's stand-in for SQLite
 (`vendor/sqlite/stub.c`, compiled in a second: the SQLite binding's calls
 resolve, and opening a SQLite database fails with a message saying why).
@@ -466,7 +475,9 @@ rusp: Rusp's C for Fluxpinel (compiled once per Rusp and Spinel version) is not 
 
 `rusp build` still compiles the app (its job), with the toolchain `rusp
 check --fix` installed. `rusp new` writes the app and prints what to run
-next: `cd demo`, `rusp check --fix`, `rusp server`.
+next: `cd demo`, `rusp server` (which, on a machine without the toolchain
+yet, stops with one line naming `rusp check --fix`). The gem's install
+message says to run `rusp check --fix` first.
 
 Gems are never installed by a `rusp` command but `rusp check --fix`: the
 Gemfile's gems come from `bundle install`, as in Rails (a new app's
@@ -477,11 +488,11 @@ command that needs a missing adapter gem stops with Bundler's words
 ("Could not find gem 'rusp_pg (= VERSION)' in locally installed gems ...
 Run `bundle install` ... or `rusp check --fix`") and installs nothing.
 
-| `rusp new demo ...` | Downloads at `rusp new` | `rusp check --fix` in the app |
+| `rusp new demo ...` | Downloads at `rusp new` | After a global `rusp check --fix` |
 |---|---|---|
-| (`--database sqlite3`, the default) | nothing | Spinel with Fluxpinel (22-26 MB), SQLite for the platform (2 MB), the language server |
-| `--database postgresql` | nothing | Spinel with Fluxpinel, the `rusp_pg` gem, the language server; Rusp's SQLite stand-in compiled |
-| `--database mysql` | nothing | Spinel with Fluxpinel, the `rusp_mysql` gem, the language server; Rusp's SQLite stand-in compiled |
+| (`--database sqlite3`, the default) | nothing | nothing more: Spinel with Fluxpinel (22-26 MB), SQLite (2 MB), Rusp's C for Fluxpinel and the language server are there |
+| `--database postgresql` | nothing | `rusp check --fix` in the app: the `rusp_pg` gem and Rusp's SQLite stand-in |
+| `--database mysql` | nothing | `rusp check --fix` in the app: the `rusp_mysql` gem and Rusp's SQLite stand-in |
 
 Each download is one line saying what it is, its size and why, then its
 progress and the line saying it was verified:
@@ -494,7 +505,8 @@ Downloading Spinel 5ce2007b398a with Fluxpinel (24.6 MB): rusp check --fix needs
 **Everything up front.** `rusp check --fix` installs what the app in the
 current directory needs (Spinel, SQLite or the adapter gem its database
 names, the language server, Rusp's C for Fluxpinel), then runs the checks;
-outside an app, Spinel and the language server. `rusp check --fix --all`
+outside an app, everything a new SQLite app needs (Spinel with Fluxpinel,
+SQLite, Rusp's C for Fluxpinel, the language server). `rusp check --fix --all`
 installs every piece and adapter gem, for CI images and offline use.
 `RUSP_NO_DOWNLOAD=1` makes `rusp check --fix` refuse every download too (it
 stops and says what is missing).
@@ -2191,6 +2203,68 @@ tell: hence the probe.
 
 `script/linux-test.sh` runs all of it on Linux (epoll) in a Colima VM; see
 the script's header.
+
+### Tiers and the build cache
+
+`script/test` runs the same suites by tier, several at once, and prints a
+table per suite: result, runs, assertions, failures, the builds that came
+from the cache and the ones compiled, and the time.
+
+```sh
+script/test quick       # before a push: static, Fluxpinel and cached compiled smoke suites
+script/test full        # every suite (what run_all.sh runs), in parallel
+script/test smoke       # the compiled smoke apps, building what the cache lacks
+script/test dev         # the development server's suites
+script/test views http  # named suites
+script/test --list      # which tier runs which suite (test/tiers.rb)
+```
+
+| Tier | What | In |
+|---|---|---|
+| static | source rules, docs, lint, the CLI with stand-in toolchains, JavaScript under node: no Spinel, no Fluxpinel | quick, full |
+| flux | behaviour suites on Fluxpinel, Spinel's interpreter, with nothing compiled: the unit tests, views, http, record, admin, platform, services, multidb, storage services, request logs, Active Record parity, `rusp test` compatibility | quick, full |
+| smoke | the same assertions on compiled binaries: views and http compiled, the blog app's black-box suite | quick (from cached builds only), full |
+| dev | the development server and commands on Fluxpinel (`rusp server`, the checks, the footprint, the Rails-named commands): nothing compiled, but minutes each | full, `script/test dev` |
+| full | every other compiled suite, the fuzzers, the integrations' and first-party gems' suites | full |
+
+Every assertion runs in `full`. `quick` leaves out the development server's
+suites and the compiled suites that have no cached build.
+
+A behaviour suite runs its app on either engine (`test/support/engine.rb`):
+with `RUSP_TEST_ENGINE=flux` it skips the compile and serves
+`rusp build --interpreted` (the release program as Ruby, production
+defaults, the features the app uses switched on in Ruby instead of by `-D`;
+`--dev` for the development build's) on Fluxpinel, the same requests and
+assertions. A test that checks a compiled path only (a JSON body decoded in
+C, the hub's shared ring) says so and runs compiled only: the unit tests'
+compiled run is in `full`, views' and http's in `smoke`.
+
+The build cache (`test/support/spinel_cache.rb`): `script/test` puts a copy
+of the Spinel directory first as `SPINEL` (`tmp/spinel-shim/<revision>/`,
+links to everything but `spinel`), so each build a suite asks for, through
+`rusp build` or straight from Spinel, is looked up by a digest of what
+decides its output: Spinel itself, its arguments, the C compiler's
+environment, and the contents of every file the program loads (Spinel's
+`--dump-load-graph`), the `--link` archives and the `--embed-file` files.
+A build seen before is copied out of `tmp/test-builds/` with Spinel's output
+and exit status; nothing is analysed or compiled. Any change to the
+framework, the app or Spinel is another key, so the cache is never stale,
+only cold. Builds of one key wait for each other, so suites running in
+parallel compile a shared app once. Two more settings make the apps the
+suites generate the same on every run: `Dir.mktmpdir` in a suite gives the
+same directory each time (`test/support/stable_tmp.rb`: a binary holds its
+source paths), and `rusp new` copies its credentials from
+`test/fixtures/new_app_credentials` (`RUSP_NEW_CREDENTIALS`), except in the
+suites that test the credentials themselves. Test builds use `-O0`
+(`RUSP_TEST_OPT`), except in the suites that measure the binary (size, CPU
+time, memory, stack depth), which build as a release build does. The one
+check of Spinel's determinism (`rack_feature_test.rb`: two builds of one app,
+the same bytes) compiles its second build past the cache.
+
+`RUSP_TEST_BUILD_CACHE` moves the cache (`0` turns it off),
+`RUSP_TEST_BUILD_WRAP` runs each real compile under a command (a shared
+machine's build-slot lock: a build from the cache takes no slot), and
+`builds.jsonl` in the cache logs every build with its suite, key and time.
 
 ### Bugs these found (fixed)
 

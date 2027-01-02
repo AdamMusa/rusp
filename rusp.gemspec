@@ -27,11 +27,12 @@ Gem::Specification.new do |spec|
     copy to any server. It includes routing, models and migrations on SQLite,
     PostgreSQL or MySQL, views and components, WebSocket channels with
     presence, background jobs, mail, authentication and an admin panel.
-    The gem holds the rusp command and the framework, in Ruby; Spinel, and
-    SQLite for an app on SQLite, are downloaded into ~/.cache/rusp the first
-    time a command needs them, each verified against the sha256 the gem
-    carries. Needs a C compiler.
+    The gem holds the rusp command and the framework, in Ruby; `rusp check
+    --fix`, run once, downloads Spinel, SQLite and the language server into
+    ~/.cache/rusp, each verified against the sha256 the gem carries, and
+    compiles what the development commands need. Needs a C compiler.
   DESC
+  spec.post_install_message = "Next: rusp check --fix (installs the toolchain once), then rusp new myapp"
   spec.homepage = "https://github.com/AdamMusa/rusp"
   spec.required_ruby_version = ">= 3.1"
   spec.metadata = {
@@ -42,9 +43,9 @@ Gem::Specification.new do |spec|
   }
 
   # Committed files only (git ls-files: nothing untracked or ignored).
-  # Left out: the SQLite amalgamation (9 MB; downloaded, prebuilt, when an
-  # app on SQLite needs it), the adapter gems (rusp_pg, rusp_mysql: their
-  # own gems, installed when an app's database needs one), cli/build.sh (a
+  # Left out: the SQLite amalgamation (9 MB; `rusp check --fix` downloads
+  # it prebuilt), the adapter gems (rusp_pg, rusp_mysql: their own gems,
+  # which `rusp check --fix` installs in an app that needs one), cli/build.sh (a
   # clone's). test/gem_install_feature_test.rb fails above GEM_LIMIT.
   dirs = %w[lib/ cli/ installer/ gems/rusp_sqlite/ gems/rusp_linter/ gems/rusp_console/ gems/rusp_lsp/
             gems/rusp_auth/ gems/rusp_admin/ gems/rusp_dashboard/ gems/rusp_jobs/ gems/rusp_mail/]

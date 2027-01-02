@@ -23,9 +23,11 @@
 # test, db:... -- downloads and builds none of these: a missing piece stops
 # it at once with one line, "Spinel 49eda357 is not installed: run `rusp
 # check --fix`" (toolchain_missing!), before any work. `rusp check --fix`
-# installs everything the app in the current directory needs (outside an
-# app: Spinel and the language server); `rusp check --fix --all` every
-# piece and adapter gem (CI images, offline use).
+# installs everything the app in the current directory needs; outside an
+# app, everything a new app needs (Spinel with Fluxpinel, SQLite, Rusp's C
+# for Fluxpinel, the language server), so after `gem install rusp` and one
+# `rusp check --fix`, `rusp new demo` and `rusp server` just work. `rusp
+# check --fix --all` every piece and adapter gem (CI images, offline use).
 module RuspCLI
   # The installer (installer/rusp_installer.rb beside the framework).
   #: () -> untyped
@@ -353,8 +355,10 @@ module RuspCLI
 
   # `rusp check --fix [--all]`'s downloads, before its checks: in an app,
   # what the app needs (Spinel, then SQLite or its adapter gems, and the
-  # language server when its Gemfile has rusp_lsp); outside one, Spinel and
-  # the language server; with all, every piece and adapter gem.
+  # language server when its Gemfile has rusp_lsp); outside one, what a new
+  # app needs: Spinel, SQLite and the language server (an adapter gem is
+  # installed by `rusp check --fix` in the PostgreSQL or MySQL app); with
+  # all, every piece and adapter gem.
   #: (bool) -> void
   def self.toolchain_fix(all)
     in_app = File.exist?("config/routes.rb")
@@ -362,29 +366,58 @@ module RuspCLI
     if toolchain && (all || !in_app || gems_gemfile_names(Dir.pwd).include?("rusp_lsp"))
       need_lsp(all ? "rusp check --fix --all" : (in_app ? "the Gemfile's rusp_lsp (the editor's language server)" : "rusp check --fix"))
     end
-    fams = all ? ["sqlite3", "postgresql", "mysql2"] : (in_app ? app_db_families : [""].first(0))
-    why = all ? "rusp check --fix --all" : "the app's database is #{fams.map { |f| { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[f] }.join(" and ")}"
+    fams = all ? ["sqlite3", "postgresql", "mysql2"] : (in_app ? app_db_families : ["sqlite3"])
+    why = if all
+            "rusp check --fix --all"
+          elsif in_app
+            "the app's database is #{fams.map { |f| { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[f] }.join(" and ")}"
+          else
+            "a new app's database is SQLite (the default)"
+          end
     die("could not install what the app's database needs (see above)") unless need_database(fams, why)
   end
 
-  # `rusp check --fix` in an app: Rusp's C compiled for Fluxpinel now, once
-  # per Rusp and Spinel version, so that no other command compiles it. The
+  # Output of a command run in `dir` (argv form, no shell), "" if it cannot run.
+  #: (String, Array[String]) -> String
+  def self.capture_in(dir, argv)
+    IO.popen(argv, chdir: dir, err: [:child, :out]) { |io| io.read }.to_s
+  rescue SystemCallError
+    ""
+  end
+
+  # `rusp check --fix`: Rusp's C compiled for Fluxpinel now, once per Rusp
+  # and Spinel version, so that no other command compiles it. The
   # interpreter compiles each piece of the framework's C as the file that
-  # holds it loads: `rusp routes` loads the app's development program (the
+  # holds it loads: `rusp routes` loads an app's development program (the
   # web side, the models, the database adapter) and prints the routes,
-  # changing nothing. Its failure is a note, not a stop: the checks that
-  # follow say what is wrong with the app, and the commands that run it
-  # are not locked out (the cache directory is made).
+  # changing nothing. In an app it runs there; outside one, in a new app
+  # made for it in a temporary directory and removed after (the cache is
+  # keyed by the interpreter and Rusp's version, not by the app). Its
+  # failure is a note, not a stop: the checks that follow say what is wrong
+  # with the app, and the commands that run it are not locked out (the
+  # cache directory is made).
   #: (Array[String]) -> void
   def self.fluxpinel_warm(done)
-    return unless File.exist?("config/routes.rb") && ENV["FLUXPINEL_CACHE"].to_s.empty?
+    return unless ENV["FLUXPINEL_CACHE"].to_s.empty?
     interp = dev_interpreter
     return if interp.empty? || !RuspLoad.problem(interp).empty?
     dir = fluxpinel_cache_dir(interp)
     return if Dir.exist?(dir)
+    require "tmpdir"
+    in_app = File.exist?("config/routes.rb")
+    scratch = in_app ? "" : Dir.mktmpdir("rusp-warm")
     ENV["RUSP_TOOLCHAIN_FIX"] = "1"
-    out = with_spinner("Compiling Rusp's C for Fluxpinel, once per Rusp and Spinel version (a minute or more)") { capture(self_command + ["routes"]) }
+    out = with_spinner("Compiling Rusp's C for Fluxpinel, once per Rusp and Spinel version (a minute or more)") do
+      if in_app
+        capture(self_command + ["routes"])
+      else
+        app = File.join(scratch, "warm")
+        made = capture_in(scratch, self_command + ["new", "warm"])
+        File.exist?(File.join(app, "config/routes.rb")) ? capture_in(app, self_command + ["routes"]) : made
+      end
+    end
     ENV["RUSP_TOOLCHAIN_FIX"] = ""
+    FileUtils.rm_rf(scratch) unless scratch.empty?
     if Dir.exist?(dir)
       done << "Fluxpinel: Rusp's C compiled (#{dir})"
     else
