@@ -40,6 +40,7 @@ class RuntimeNamesTest < Minitest::Test
         get "/call/:m", to: "names#call"
         get "/sym/:s", to: "names#sym"
         get "/attr/:field", to: "names#attr"
+        get "/ivar/:n", to: "names#ivar"
       end
     RUBY
     File.write(File.join(APP, "app/models/widget.rb"), <<~RUBY)
@@ -105,6 +106,12 @@ class RuntimeNamesTest < Minitest::Test
           render plain: "unknown symbol", status: 404
         end
 
+        def ivar
+          @known = "known"
+          instance_variable_set(:"@\#{params[:n]}", "set")
+          render plain: "\#{instance_variable_get(:"@\#{params[:n]}")} \#{instance_variable_get(:"@other").inspect} \#{instance_variable_get(:"@known")}"
+        end
+
         def attr
           w = Widget.create!(name: "w1", size: 3)
           render plain: "\#{w.raw(params[:field])} \#{w.public_send(params[:field])} \#{w.label}"
@@ -148,6 +155,8 @@ class RuntimeNamesTest < Minitest::Test
       assert_equal ["200", "the hello symbol"], get.("/sym/hello")
       assert_equal ["404", "unknown symbol"], get.("/sym/never_spelled_anywhere")
       assert_equal ["200", "w1 w1 widget w1"], get.("/attr/name")
+      # an instance variable by a computed name
+      assert_equal ["200", "set nil known"], get.("/ivar/user")
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)

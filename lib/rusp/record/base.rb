@@ -1135,7 +1135,11 @@ module Rusp
     end
 
     def self.quote_name(n)
-      "\"" + n.to_s.gsub("\"", "\"\"") + "\""
+      # (a String as it is; anything else through interpolation, a String
+      # whatever n is: n.to_s on a value of no known class has every
+      # class's to_s as a candidate, and an untyped answer)
+      s = n.is_a?(String) ? n : "#{n}"
+      "\"" + s.gsub("\"", "\"\"") + "\""
     end
 
     # Routing between databases: rusp/record/multi_db replaces these.
@@ -1277,9 +1281,11 @@ module Rusp
       DB.table_xinfo(table).each do |r|
         hid = r["hidden"].to_i
         next if hid == 1
-        n = r["name"].to_s
+        # (interpolated: a String, where .to_s of the row's untyped value
+        # answered untyped and widened @columns, @names and every caller)
+        n = "#{r["name"]}"
         @generated << n if hid >= 2
-        t = r["type"].to_s.upcase
+        t = "#{r["type"]}".upcase
         s = @index[n] || add_slot(n)
         @columns << n
         @types[s] = t
@@ -4227,13 +4233,13 @@ module Rusp
     end
 
     def typed_key?(n); @typed.key?(n); end
-    def typed_get(n); b = @typed[n]; b.nil? ? nil : b.value; end
+    def typed_get(n); b = @typed[n]; b.is_a?(AttrBox) ? b.value : nil; end # (is_a?: no other class's #value a candidate)
     def typed_set(n, v); @typed[n] = AttrBox.new(v); v; end
     def typed_clear; @typed.clear; end
     def typed_empty?; @typed.empty?; end
     def typed_names; @typed.keys; end
     def orig_key?(n); @typed_orig.key?(n); end
-    def orig_get(n); b = @typed_orig[n]; b.nil? ? nil : b.value; end
+    def orig_get(n); b = @typed_orig[n]; b.is_a?(AttrBox) ? b.value : nil; end
     def orig_set(n, v); @typed_orig[n] = AttrBox.new(v); v; end
     def orig_delete(n); @typed_orig.delete(n); nil; end
     def orig_clear; @typed_orig.clear; end

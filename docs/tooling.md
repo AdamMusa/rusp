@@ -1687,6 +1687,28 @@ requires (`"active_support/core_ext/object/blank"`) gets a one-line file in
 | `ActionDispatch::Request.new(env)` | in a Rack middleware: `session` (the controller's), `headers["X-Name"]`, `path`, method predicates, `xhr?` |
 | core extensions | `blank?`/`present?`/`presence` and Array/Hash `compact_blank` (Rusp's), String inflections (`underscore`, `camelize`, `demodulize`, `constantize`, `safe_constantize`...). Not the Array, Hash and Object ones yet: a method added to every Array or Hash changes the types Spinel infers for Rusp's own |
 
+**bcrypt: provided by Rusp, compatible with bcrypt-ruby 3.1.** `gem
+"bcrypt"` (or a gem depending on it, devise's `~> 3.0`) resolves to
+`lib/rusp/provided/bcrypt.rb` (version 3.1.22 for the requirement) over
+Rusp's own bcrypt (`lib/rusp/crypto/bcrypt.rb`, its EksBlowfish in C
+through Spinel's FFI), so the build needs no C-extension toolchain. The
+API is bcrypt-ruby's: `BCrypt::Password.create(secret, cost:)`,
+`BCrypt::Password.new(hash)` (`#==`, `#is_password?`, `#cost`, `#salt`,
+`#version`, `#checksum`; it holds the hash and answers `to_s`/`to_str`,
+`eql?`, `hash`, `size`, `bytesize`, `[]` as the String would, where
+bcrypt-ruby's is a String subclass: a subclass of String widens every
+String Spinel types in the program), `BCrypt::Engine.cost` /
+`cost=` / `hash_secret` / `generate_salt` / `valid_salt?` /
+`autodetect_cost` / `calibrate`, `BCrypt::Engine::DEFAULT_COST` /
+`MIN_COST` / `MAX_COST`, and `BCrypt::Errors::InvalidHash` /
+`InvalidSalt` / `InvalidCost` / `InvalidSecret` (each a `BCrypt::Error`).
+Hashes go both ways: `$2a$` and `$2b$`, costs 4 to 31, only a secret's
+first 72 bytes counting, the empty secret included
+(test/gems_feature_test.rb checks bcrypt-ruby 3.1.22's hashes in the
+binary, and the binary's in bcrypt-ruby). A copy of the gem in
+vendor/gems is compiled as a C extension instead, where Spinel's
+C-extension layer is installed.
+
 The generated program calls `Rails.rusp_boot` once the app is loaded
 (after config/initializers; a single-file app right after its gems).
 An app whose gems name none of these libraries loads none of this: its

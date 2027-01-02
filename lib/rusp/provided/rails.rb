@@ -127,6 +127,35 @@ module Rails
     App.new
   end
 
+  # Rails.autoloaders: the build resolves a gem's loader into requires
+  # (cli/lowering.rb), so at run time there is nothing left to load or skip.
+  class Autoloader
+    def do_not_eager_load(*paths) = nil
+    def ignore(*paths) = nil
+    def collapse(*paths) = nil
+    def eager_load_dir(*paths) = nil
+    def push_dir(*args) = nil
+  end
+
+  class Autoloaders
+    MAIN = Autoloader.new
+
+    def zeitwerk_enabled? = true
+    def main = MAIN
+    def once = MAIN
+
+    def each
+      yield MAIN
+      nil
+    end
+  end
+
+  AUTOLOADERS = Autoloaders.new
+
+  def self.autoloaders
+    AUTOLOADERS
+  end
+
   def self.env
     Rusp.env
   end

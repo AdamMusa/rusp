@@ -120,10 +120,27 @@ class RackTest < Minitest::Test
           [status, headers, body]
         end
       end
+
+      # configured by the block it is registered with
+      class ConfiguredMiddleware
+        attr_accessor :tag
+
+        def initialize(app)
+          @app = app
+          @tag = "unset"
+          yield self if block_given?
+        end
+
+        def call(env)
+          status, headers, body = @app.call(env)
+          headers["x-configured"] = @tag
+          [status, headers, body]
+        end
+      end
     RUBY
     app_rb = File.join(dir, "config/application.rb")
     src = File.read(app_rb)
-    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n#{l[/\A\s*/]}  config.middleware.use TeapotMiddleware\n#{l[/\A\s*/]}  config.middleware.use SessionMiddleware\n" })
+    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n#{l[/\A\s*/]}  config.middleware.use TeapotMiddleware\n#{l[/\A\s*/]}  config.middleware.use SessionMiddleware\n#{l[/\A\s*/]}  config.middleware.use ConfiguredMiddleware do |m|\n#{l[/\A\s*/]}    m.tag = \"by its block\"\n#{l[/\A\s*/]}  end\n" })
     FileUtils.mkdir_p(File.join(dir, "config/environments"))
     File.write(File.join(dir, "config/environments/production.rb"), "Rusp.configure do |config|\n  config.middleware.use EnvMiddleware\nend\n")
     File.write(File.join(dir, "config/environments/staging.rb"), "Rusp.configure do |config|\n  config.middleware.use EnvMiddleware\nend\n")
@@ -170,6 +187,7 @@ class RackTest < Minitest::Test
       r = Net::HTTP.start("127.0.0.1", PORT) { |h| h.get("/peek", { "Cookie" => cookie }) }
       assert_equal "set by the middleware / set by the controller / nil", r.body
       assert_equal "outer, then stamp", r["x-order"]
+      assert_equal "by its block", r["x-configured"]
       r = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/blocked"))
       assert_equal ["403", "blocked"], [r.code, r.body]
       assert_equal "text/plain", r["content-type"]
