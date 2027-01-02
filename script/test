@@ -104,7 +104,7 @@ runs = case mode
            got = all_runs.select { |r| r[:name] == s[:name] }
            got = got.select { |r| r[:engine] == engine } if engine && s[:engines]
            got
-         end
+         end.uniq { |r| r[:label] } # (a suite named twice runs once: two runs share its work directory and ports)
        end
 
 real = ENV["SPINEL"].to_s

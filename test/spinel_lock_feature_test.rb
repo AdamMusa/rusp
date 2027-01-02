@@ -56,7 +56,13 @@ class SpinelLockTest < Minitest::Test
     skip "no bin/rusp (cli/build.sh)" unless File.executable?(RUSP)
   end
 
+  # The checkout's revision when SPINEL's directory is a Spinel checkout's
+  # top (not a folder inside another repository, such as a test build
+  # cache's copy of an install under this checkout's tmp/), else the pin.
   def full_pinned
+    top = IO.popen(["git", "-C", SPINEL_DIR, "rev-parse", "--show-toplevel"], err: File::NULL, &:read).to_s.strip
+    return PINNED unless !top.empty? && File.realpath(top) == File.realpath(SPINEL_DIR)
+
     out = IO.popen(["git", "-C", SPINEL_DIR, "rev-parse", "HEAD"], err: File::NULL, &:read).to_s.strip
     out.empty? ? PINNED : out
   end
