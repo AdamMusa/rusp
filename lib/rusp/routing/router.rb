@@ -394,6 +394,12 @@ module Rusp
     attr_accessor :glob_name #: String
     attr_accessor :glob_routes #: Hash[String, Rusp::Route]
     attr_accessor :routes #: Hash[String, Rusp::Route]
+    # The same routes by verb number (Router.verb_bit's bit position: GET 0,
+    # POST 1, PUT 2, PATCH 3, DELETE 4, HEAD 5, OPTIONS 6), filled when the
+    # C trie is built (Router#c_trie): a request's route is an Array read,
+    # not a Hash lookup by the verb's String.
+    attr_reader :by_verb #: Array[Rusp::Route?]
+    attr_reader :glob_by_verb #: Array[Rusp::Route?]
 
     def initialize
       @child_names = [""]
@@ -403,6 +409,25 @@ module Rusp
       @glob_name = ""
       @glob_routes = {}
       @routes = {}
+      @by_verb = [] #: Array[Rusp::Route?]
+      @glob_by_verb = [] #: Array[Rusp::Route?]
+    end
+
+    # Fills by_verb and glob_by_verb from the routes.
+    def rusp_index_verbs
+      @by_verb = RouteNode.verb_table(@routes)
+      @glob_by_verb = RouteNode.verb_table(@glob_routes)
+    end
+
+    #: (Hash[String, Rusp::Route]) -> Array[Rusp::Route?]
+    def self.verb_table(routes)
+      t = [] #: Array[Rusp::Route?]
+      7.times { t << nil }
+      routes.each do |v, r|
+        i = Router.verb_number(Router.verb_bit(v))
+        t[i] = r if i >= 0 && i < 7
+      end
+      t
     end
 
     # The static child named `seg`, made if missing (route table building).
@@ -780,6 +805,18 @@ module Rusp
 
     # The bit RouteNative knows a verb by (0: another verb, left to Ruby).
     #: (String) -> Integer
+    # A verb bit's position (GET 0 ... OPTIONS 6); -1 for none.
+    #: (Integer) -> Integer
+    def self.verb_number(b)
+      return -1 if b <= 0
+      i = 0
+      while b > 1
+        b >>= 1
+        i += 1
+      end
+      i
+    end
+
     def self.verb_bit(v)
       return 1 if v == "GET"
       return 2 if v == "POST"
@@ -840,6 +877,7 @@ module Rusp
       i = 0
       while i < nodes.size
         n = nodes[i]
+        n.rusp_index_verbs
         lm = Router.verb_masks(n.routes)
         gm = n.glob_name.empty? ? 0 : Router.verb_masks(n.glob_routes)
         if RouteNative.rusp_rt_node(h, i, params[i], lm & 255, lm >> 8, gm & 255, gm >> 8) != 0
@@ -878,9 +916,9 @@ module Rusp
         return nil if r == -1
         if r >= 0
           node = @c_nodes[r >> 1]
-          routes = (r & 1) == 1 ? node.glob_routes : node.routes
-          route = routes[verb]
-          route = routes["GET"] if route.nil? && verb == "HEAD"
+          routes = (r & 1) == 1 ? node.glob_by_verb : node.by_verb
+          route = routes[Router.verb_number(vb)]
+          route = routes[0] if route.nil? && vb == 32 # (HEAD: the GET route)
           if route
             n = RouteNative.rusp_rt_nseg
             request.rusp_route_segs(route, n, RouteNative.rusp_rt_seg(0), RouteNative.rusp_rt_seg(1))

@@ -17,6 +17,12 @@
 #   (the route table kept between runs, the CLI reading each source once):
 #   db:migrate 2,624 -> 2,437, nothing pending 2,659 -> 2,452, routes
 #   5,181 -> 4,821, routes again 987.
+# crud_req_instructions: seeded by bench-fresh 2027-01-02, median of three
+#   script/budgets runs each, back to back on the same machine: alpha6 3eed84a2
+#   124,539 / 123,859 / 126,396 -> bench-fresh 119,852 / 120,871 / 123,919
+#   (the query cache without key Strings, the row loop, the route's template
+#   name). hello_req/json_req not budgeted: both flip between ~62-73k and
+#   ~151-160k from run to run on either tree.
 # Instructions, bytes and size: 3%; footprint: 5%.
 cpu_check_fix_ms:
   budget: 904.2
@@ -30,6 +36,9 @@ cpu_new_ms:
 cpu_server_first_ms:
   budget: 388.5
   tolerance: 10
+crud_req_instructions:
+  budget: 120871
+  tolerance: 3
 dev_migrate_minstr:
   budget: 2437
   tolerance: 3
