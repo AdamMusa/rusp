@@ -1,9 +1,9 @@
 <h1>Two-factor sign-in</h1>
 <% if @user.two_factor_enabled? %>
   <p>Two-factor sign-in is <strong>on</strong>. You have <%= pluralize(@remaining, "recovery code") %> left.</p>
-  <%= button_to "Make new recovery codes", two_factor_recovery_codes_path %>
+  <%= button_to "Make new recovery codes", Rusp::Auth.path("/two_factor/recovery_codes") %>
   <h2>Turn it off</h2>
-  <%= form_with url: two_factor_path, method: :delete do |f| %>
+  <%= form_with url: Rusp::Auth.path("/two_factor"), method: :delete do |f| %>
     <div class="field"><%= f.label :password, "Your password" %><%= f.password_field :password, required: "required", autocomplete: "current-password" %></div>
     <div class="actions"><%= f.submit "Turn off two-factor sign-in" %></div>
   <% end %>
@@ -13,7 +13,7 @@
   <div class="qr"><%== @qr %></div>
   <p>Key: <code id="otp-secret"><%= @secret %></code></p>
   <p><a href="<%= @uri %>">Open in an authenticator app</a></p>
-  <%= form_with url: two_factor_path do |f| %>
+  <%= form_with url: Rusp::Auth.path("/two_factor") do |f| %>
     <div class="field"><%= f.label :code, "Code" %><%= f.text_field :code, required: "required", autocomplete: "one-time-code", inputmode: "numeric" %></div>
     <div class="actions"><%= f.submit "Turn on two-factor sign-in" %></div>
   <% end %>

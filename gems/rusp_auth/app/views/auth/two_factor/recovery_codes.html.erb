@@ -4,4 +4,4 @@
 <ul class="recovery-codes">
   <% @codes.each do |c| %><li><code><%= c %></code></li><% end %>
 </ul>
-<p><%= link_to "Done", two_factor_path %></p>
+<p><%= link_to "Done", Rusp::Auth.path("/two_factor") %></p>

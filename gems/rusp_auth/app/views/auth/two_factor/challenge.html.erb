@@ -1,7 +1,7 @@
 <h1>Two-factor sign-in</h1>
 <% if @error %><p class="alert"><%= @error %></p><% end %>
 <p>Enter the code from your authenticator app, or one of your recovery codes.</p>
-<%= form_with url: two_factor_challenge_path do |f| %>
+<%= form_with url: Rusp::Auth.path("/two_factor/challenge") do |f| %>
   <div class="field"><%= f.label :code, "Code" %><%= f.text_field :code, required: "required", autofocus: "autofocus", autocomplete: "one-time-code" %></div>
   <div class="actions"><%= f.submit "Verify" %></div>
 <% end %>
