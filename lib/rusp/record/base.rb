@@ -2901,23 +2901,31 @@ module Rusp
       if attrs.is_a?(Params) && !attrs.permitted?
         raise ForbiddenAttributesError, "unpermitted parameters for #{self.class.name}: use params.require(...).permit(...)"
       end
-      pairs = attrs.is_a?(Params) ? attrs.table : attrs
-      pairs.each do |k, raw|
-        key = k.to_s
-        v = Params.null?(raw) ? nil : raw # JSON null in a request body
-        next if rusp_assign_virtual(key, v)
-        if @info.slot(key) >= 0 || key.end_with?("_confirmation")
-          write_attribute(key, v)
-        else
-          e = @extra
-          col = Record.resolve_alias(self.class, key)
-          if col == key && (e.nil? || !e.key?(key)) && !@info.columns.empty?
-            raise UnknownAttributeError, "unknown attribute '#{key}' for #{self.class.name}."
-          end
-          write_attribute(col, v)
-        end
+      # (two loops, each over one kind of table: a local holding either
+      # was untyped, and its each the generic iterator)
+      if attrs.is_a?(Params)
+        attrs.table.each { |k, raw| rusp_assign_one(k, raw) }
+      else
+        attrs.each { |k, raw| rusp_assign_one(k.to_s, raw) }
       end
       self
+    end
+
+    #: (String, untyped) -> void
+    def rusp_assign_one(key, raw)
+      v = Params.null?(raw) ? nil : raw # JSON null in a request body
+      return if rusp_assign_virtual(key, v)
+      if @info.slot(key) >= 0 || key.end_with?("_confirmation")
+        write_attribute(key, v)
+      else
+        e = @extra
+        col = Record.resolve_alias(self.class, key)
+        if col == key && (e.nil? || !e.key?(key)) && !@info.columns.empty?
+          raise UnknownAttributeError, "unknown attribute '#{key}' for #{self.class.name}."
+        end
+        write_attribute(col, v)
+      end
+      nil
     end
     alias attributes= assign_attributes
 
@@ -3427,13 +3435,18 @@ module Rusp
     def rusp_keep_previous
       @previous_changes = nil
       @prev_flat = nil
-      c = @changed
-      return if c.nil? || c.empty?
+      c0 = @changed
+      return if c0.nil? || c0.empty?
+      c = changed_list # (the same Array, typed non-nil: an index loop, not the generic iterator)
       f = [] #: Array[untyped]
-      c.each do |n|
+      i = 0
+      k = c.size
+      while i < k
+        n = c[i]
         f << n
         f << rusp_original(n)
         f << read_attribute(n)
+        i += 1
       end
       @prev_flat = f
     end
