@@ -35,6 +35,8 @@ GEM = !Gem::Specification.find_all_by_name("inertia_rails", ">= 3.22").empty?
 READY = File.executable?(RUSP) && GEM
 if READY
   FileUtils.cp_r(File.join(__dir__, "fixtures/inertia_gem_app"), APP)
+  # (the installed gem by its folder: Rusp's package would answer a bare gem line)
+  File.write(File.join(APP, "Gemfile"), "gem \"rusp_sqlite\"\ngem \"inertia_rails\", path: #{Gem::Specification.find_by_name("inertia_rails").gem_dir.dump}\n")
   BUILD_OUT, BUILD_ST = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", chdir: APP)
   BIN = File.join(APP, "bin/notes")
   if BUILD_ST.success?

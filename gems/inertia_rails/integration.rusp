@@ -8,9 +8,9 @@
 name inertia_rails
 summary the Inertia page protocol for React, Vue and Svelte frontends (render inertia:, InertiaRails)
 provides inertia_rails
-# the gem itself runs on Rusp (test/inertia_gem_feature_test.rb): an
-# installed copy wins, and this package goes in 0.1.0.alpha7
-deprecated 0.1.0.alpha7
+# The gem itself runs on rusp server (test/inertia_gem_feature_test.rb);
+# once its compiled build is verified, a `deprecated 0.1.0.alpha7` line
+# here lets an installed copy of the gem win, with a build warning.
 database no
 file inertia.rb
 file inertia_rails.rb
