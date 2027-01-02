@@ -42,7 +42,7 @@ module Rusp
     h = 0
     list.each do |s|
       LIVE_STATICS << s
-      h = (h * 31 + LiveNative.hash(s, 0, s.bytesize)) & 0x3FFFFFFFFFFFFFFF
+      h = ((h & 0x1FFFFFFFFFFFFF) * 31 + LiveNative.hash(s, 0, s.bytesize)) & 0x3FFFFFFFFFFFFFFF # (within 63 bits)
     end
     $rusp_live_build = h.to_s(36)
     nil
