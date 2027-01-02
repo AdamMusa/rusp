@@ -40,7 +40,9 @@ module RuspTestEngine
   def self.program(app_dir, dev = false)
     @programs ||= {}
     @programs[[app_dir, dev]] ||= begin
-      out, st = Open3.capture2e(File.join(ROOT, "bin/rusp"), "build", "--interpreted", *(dev ? ["--dev"] : []), chdir: app_dir)
+      # (an example's rusp.lock may name another Spinel than the one under
+      # test: examples/parity's names 76523c45)
+      out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_SPINEL_UNLOCKED" => "1" }, File.join(ROOT, "bin/rusp"), "build", "--interpreted", *(dev ? ["--dev"] : []), chdir: app_dir)
       abort "rusp build --interpreted failed in #{app_dir}:\n#{out}" unless st.success?
       lines = File.readlines(File.join(app_dir, "tmp/rusp/interpreter.env"), chomp: true)
       lines[2..].each do |l|

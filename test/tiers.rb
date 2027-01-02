@@ -78,10 +78,10 @@ module RuspTiers
     feature("http", :flux, engines: %w[flux compiled], compiled: :smoke),
     feature("storage_services", :flux, engines: %w[flux]),
     feature("request_log", :flux, engines: %w[flux]),
+    feature("active_record_parity", :flux, engines: %w[flux]),
     # ---- smoke (compiled; cached builds in quick)
     feature("integration", :smoke, needs: %w[blog], args: ["build/blog"]),
     # ---- full (compiled)
-    feature("active_record_parity", :full),
     feature("api_cable", :full, needs: %w[chat], args: ["examples/chat/bin/chat"]),
     feature("auth", :full),
     feature("check", :full),
