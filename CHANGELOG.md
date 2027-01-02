@@ -125,6 +125,8 @@ These changes target the rows of `bench/SCOREBOARD.md` where another runtime led
 
 ### Performance
 
+- **A `respond_to` request allocates 19% less**: its format collector is reused (with its two Arrays), a path suffix (`/items/1.json`) is picked without an Array of one, and the query cache keeps a frozen SQL String (`find`'s) without copying it. `GET /items/:id.json` of a `rusp new` app: 32 -> 26 allocations per request (`SPINEL_ALLOC_REPORT`), 102,500-102,800 -> 98,300-100,700 instructions.
+- **The change list and assigned attributes are iterated as typed collections**, not through Spinel's generic iterator.
 - **An INSERT is prepared with less work**: an INTEGER column's text is read by a byte loop instead of the regexp engine, the automatic timestamps test the slot itself for nil (no time conversion for display), the change test of each column skips `attribute_changed?`'s keyword handling, and booleans are told by identity. A save's `create_or_update`: 25% -> 19.5% of the worker's user time on JSON creates.
 - **Assigning a request's parameters to a new record compares less**: the JSON-null test of each value rules a String out by its length before comparing, and a slot not yet set counts as a change without comparing the old and new value. `Item.new(item_params)`'s assignment: 12% -> 9.7% of the worker's user time on JSON creates.
 - **A save allocates less**: a record's side object (`RecordMore`, where a save keeps its flags and the validation context) makes its tables on first use instead of five at once, and a record that passes validation never makes its `Errors`. On JSON creates: `valid?` 6.3% -> 4.5% of the worker's user time, the side object's construction 1.9% -> 0.1%.

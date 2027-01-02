@@ -62,6 +62,25 @@ module Rusp
       @blocks = []
     end
 
+    # A collector for one respond_to, reused from a stack of spares
+    # (respond_to inside a format block takes another): no collector and
+    # two Arrays allocated per request.
+    SPARE = [] #: Array[Rusp::FormatCollector]
+
+    #: () -> Rusp::FormatCollector
+    def self.take
+      c = SPARE.pop
+      c.nil? ? FormatCollector.new : c
+    end
+
+    # Emptied (its blocks let go) and kept for the next respond_to.
+    def give_back
+      @formats.clear
+      @blocks.clear
+      SPARE << self if SPARE.size < 4
+      nil
+    end
+
     def html(&block); add(:html, block); end
     def json(&block); add(:json, block); end
     def xml(&block);  add(:xml, block); end
@@ -86,13 +105,21 @@ module Rusp
     # preference; */* takes the first one declared.
     def pick_format(wanted)
       wanted.each do |w|
-        if w == :any
-          return @formats.first unless @formats.empty?
-        elsif @formats.include?(w)
-          return w
-        elsif @formats.include?(:any)
-          return :any
-        end
+        f = pick_one(w)
+        return f unless f.nil?
+      end
+      nil
+    end
+
+    # ... for one wanted format (a path suffix: no Array of one).
+    #: (Symbol) -> Symbol?
+    def pick_one(w)
+      if w == :any
+        return @formats.first unless @formats.empty?
+      elsif @formats.include?(w)
+        return w
+      elsif @formats.include?(:any)
+        return :any
       end
       nil
     end
@@ -875,15 +902,18 @@ module Rusp
     # The format comes from a path suffix (/posts/1.json) or the Accept
     # header; one nobody declared is a 406.
     def respond_to
-      c = FormatCollector.new
+      c = FormatCollector.take
       yield c
-      fmt = c.pick_format(request.path_format_or_accept)
+      pf = request.rusp_path_format
+      fmt = pf.nil? ? c.pick_format(request.path_format_or_accept) : c.pick_one(pf)
       if fmt.nil?
+        c.give_back
         head(:not_acceptable)
         return nil
       end
       @rusp_format = fmt
       blk = c.block_for(fmt)
+      c.give_back # (blk is held here; the collector is no longer read)
       if blk
         blk.call
       elsif fmt == :html || fmt == :any

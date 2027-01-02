@@ -178,6 +178,12 @@ module Rusp
       @path_format = f
     end
 
+    # The path suffix's format ("/posts/1.json": :json), or nil.
+    #: () -> Symbol?
+    def rusp_path_format
+      @path_format
+    end
+
     # What respond_to chooses from: the path suffix alone if there is
     # one, else the Accept header's formats in preference order.
     def path_format_or_accept

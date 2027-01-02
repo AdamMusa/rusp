@@ -408,7 +408,7 @@ module Rusp
       DB.qc_clear if QC_SQL.size >= QC_MAX
       kb = [] #: Array[untyped]
       binds.each { |b| kb << (b.is_a?(String) ? b.to_s.dup : b) }
-      QC_SQL << sql.dup
+      QC_SQL << (sql.frozen? ? sql : sql.dup)
       QC_BINDS << kb
       QC_ROWS << h
       QC_NAMES << names
@@ -1381,7 +1381,7 @@ module Rusp
       @@serials += 1
       @serial = @@serials
       q = DB.quote_name(table)
-      @find_sql = "SELECT " + q + ".* FROM " + q + " WHERE " + q + ".\"id\" = ? LIMIT 1"
+      @find_sql = ("SELECT " + q + ".* FROM " + q + " WHERE " + q + ".\"id\" = ? LIMIT 1").freeze # (frozen: the query cache keeps it without a copy)
       @by_ids_sql = case DB.kind
                     when 1 then "SELECT " + q + ".* FROM " + q + " WHERE " + q + ".\"id\" IN (SELECT (jsonb_array_elements_text(?::jsonb))::bigint)"
                     when 2 then "SELECT " + q + ".* FROM JSON_TABLE(?, '$[*]' COLUMNS (value BIGINT PATH '$')) AS rusp_ids JOIN " + q + " ON " + q + ".\"id\" = rusp_ids.value"
