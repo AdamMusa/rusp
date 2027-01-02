@@ -88,6 +88,7 @@ COLD = boot("cold")
 MAIN_AFTER_COLD = File.mtime(MAIN)
 sleep 1.1 # (a rewrite would show in the file's time)
 WARM = boot("warm")
+MAIN_AFTER_WARM = File.mtime(MAIN) # (read now: test_z changes the app, in any order)
 puts "\n  rusp server on a fresh app: first answer #{COLD[0].round(2)} s (first start), #{WARM[0].round(2)} s (second)"
 
 class DevBootTest < Minitest::Test
@@ -110,7 +111,7 @@ class DevBootTest < Minitest::Test
   end
 
   def test_the_second_start_writes_no_sources
-    assert_equal MAIN_AFTER_COLD, File.mtime(MAIN)
+    assert_equal MAIN_AFTER_COLD, MAIN_AFTER_WARM
   end
 
   def test_migrations_print_no_sql_log_lines
