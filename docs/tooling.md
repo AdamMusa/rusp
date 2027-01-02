@@ -961,7 +961,9 @@ copies its output: the first page is served a few milliseconds after the
 command. The waiting app is let go as soon as the app's files, its
 databases or the settings differ from those it loaded (checked on the
 command and every two seconds), and another one is made; a change while
-the server runs reloads it as it always did.
+the server runs reloads it as it always did. A plain `rusp server` while
+that server runs says where the app is served instead of starting a second
+one on the next port (`rusp server -p PORT` starts another).
 
 Rusp's own files are in the stamp too (`tmp/rusp_preload/watch`: the
 launcher, the app's `rusp.lock` and Fluxpinel; in a clone every file of
