@@ -193,8 +193,15 @@ abort "script/gate: #{base} moved (#{now[0, 10]}) since the gate started at #{ba
 holder = git!("worktree", "list", "--porcelain").split("\n\n").find { |w| w.include?("branch refs/heads/#{base}") }
 if holder
   wt = holder[/^worktree (.+)$/, 1]
-  dirty = git!("status", "--porcelain", "--untracked-files=no", chdir: wt)
-  abort "script/gate: #{base}'s worktree #{wt} has uncommitted changes: not applied" unless dirty.empty?
+  # A tracked file a build rewrites (one .gitignore names as build output,
+  # such as an example's rusp.lock) is put back; any other change stops it.
+  dirty = git!("status", "--porcelain", "--untracked-files=no", chdir: wt).split("\n").map { |l| l[3..].to_s.strip }
+  output, changed = dirty.partition { |f| git("check-ignore", "-q", "--no-index", f, chdir: wt)[1] }
+  abort "script/gate: #{base}'s worktree #{wt} has uncommitted changes (#{changed.join(", ")}): not applied" unless changed.empty?
+  unless output.empty?
+    git!("checkout", "--", *output, chdir: wt)
+    say.("restored in #{wt} (build output, #{output.join(", ")})")
+  end
   git!("merge", "--ff-only", merged_sha, chdir: wt)
 else
   git!("update-ref", "refs/heads/#{base}", merged_sha, base_sha)
