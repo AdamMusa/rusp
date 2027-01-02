@@ -168,7 +168,11 @@ module RuspPreload
     RuspCLI.mkdir_p(DIR)
     File.chmod(0o700, DIR)
     @lock = File.open("#{DIR}/lock", File::RDWR | File::CREAT, 0o600)
-    exit(0) unless @lock.flock(File::LOCK_EX | File::LOCK_NB) # (another one is starting or running)
+    unless @lock.flock(File::LOCK_EX | File::LOCK_NB)
+      exit(0) if running? # (another one serves)
+      @lock.flock(File::LOCK_EX) # (the one before is stopping, a command of its own still running: next)
+      exit(0) if running?
+    end
     %w[RUSP_HOME RUSP_DEFAULT_SPINEL RUSP_RUNTIME_CACHE RUSP_CLI].each { |k| $rusp_preload_env[k] = ENV[k].to_s }
     warm
     client = client_binary
@@ -509,14 +513,16 @@ module RuspPreload
     end
     Thread.new do
       _, st = Process.wait2(pid)
-      tee[1][1].join(5) if tee # (what the command printed, all of it, before the client ends)
+      if tee
+        tee[1][1].join(5) # (what the command printed, all of it, before the client ends)
+        keep(tee[0], tee[1], st) # (before the client ends: the next command may come at once)
+      end
       begin
         conn.write(st.signaled? ? "K#{st.termsig}\n" : "X#{st.exitstatus}\n")
       rescue SystemCallError, IOError
         nil
       end
       conn.close rescue nil
-      keep(tee[0], tee[1], st) if tee
       @running.delete(pid)
       @dirty = true
       @last_at = now
@@ -595,6 +601,7 @@ module RuspPreload
     $rusp_nested = !ENV["RUSP_NESTED"].to_s.empty?
     $rusp_toolchain_fixing = ENV["RUSP_TOOLCHAIN_FIX"].to_s == "1"
     Dir.chdir(cwd)
+    $PROGRAM_NAME = (["rusp"] + argv).join(" ") # (as ps shows the command run without the preloader)
     argv = RuspLauncher.prepare(argv, preload: true)
     if argv.nil?
       conn.write("F\n")
