@@ -122,7 +122,8 @@ module RuspTiers
     feature("solo_database", :full, env: RELEASE_OPT),
     feature("solo_jobs", :full, env: RELEASE_OPT),
     feature("spinel_fork", :full),
-    feature("spinel_lock", :full),
+    # (the Spinel checkouts spinel:install builds, kept between runs: minutes each)
+    feature("spinel_lock", :full, env: { "RUSP_TEST_SPINEL_CACHE" => File.join(ROOT, "tmp/test-spinels") }),
     feature("supervision", :full, env: RELEASE_OPT),
     feature("telemetry", :full, needs: %w[ops]),
     feature("threads", :full, env: RELEASE_OPT),
