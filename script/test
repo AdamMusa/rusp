@@ -14,7 +14,8 @@
 #
 # Options: -j N (suites at once; default: half the cores), --timeout MIN
 # (per suite, default 60), --engine flux|compiled (the flux suites' engine;
-# full runs both where a suite supports both).
+# full runs both where a suite supports both), --retry N (run a failed
+# suite again up to N times; one that then passes is "ok (flaky)").
 # test/tiers.rb says which tier runs which suite; docs/testing.md has the
 # tiers and the cache. Logs: tmp/test-logs/<run>/, the table in summary.md.
 #
@@ -37,6 +38,7 @@ require "support/spinel_shim"
 args = ARGV.dup
 jobs = [Etc.nprocessors / 2, 1].max
 timeout_min = 60
+retries = 0
 engine = nil
 names = []
 while (a = args.shift)
@@ -44,6 +46,7 @@ while (a = args.shift)
   when "-j" then jobs = args.shift.to_i
   when /\A-j(\d+)\z/ then jobs = Regexp.last_match(1).to_i
   when "--timeout" then timeout_min = args.shift.to_f
+  when "--retry" then retries = args.shift.to_i
   when "--engine" then engine = args.shift
   when "--list"
     RuspTiers::SUITES.group_by { |s| s[:tier] }.each do |t, ss|
@@ -186,7 +189,11 @@ workers = Array.new([jobs, queue.size].min) do |w|
       t0 = Time.now
       status = nil
       missing = r[:needs].reject { |n| prep_done[n] }
+      tries = 0
       if missing.empty?
+        begin
+        tries += 1
+        File.open(log, "a") { |f| f.puts "\n==== script/test: run #{tries} (the one before failed) ====" } if tries > 1
         pid = Process.spawn(env, *r[:cmd], chdir: ROOT, out: [log, "a"], err: [log, "a"], pgroup: true)
         mutex.synchronize { pids[pid] = true }
         begin
@@ -200,13 +207,15 @@ workers = Array.new([jobs, queue.size].min) do |w|
           status = :timeout
         end
         mutex.synchronize { pids.delete(pid) }
+        end while status != 0 && status != :timeout && tries <= retries &&
+                  !File.read(log, encoding: "BINARY").include?("spinel-cache: not cached")
       else
         File.write(log, "not run: the build of #{missing.join(", ")} failed (_prep.log)\n")
         status = :prep
         # (quick compiles nothing: an example not in the cache yet is not built, not broken)
         status = :not_built if base_env["RUSP_TEST_CACHED_ONLY"] == "1"
       end
-      mutex.synchronize { results[r[:label]] = [r, status, Time.now - t0, log, t0] }
+      mutex.synchronize { results[r[:label]] = [r, status, Time.now - t0, log, t0, tries] }
       $stderr.puts format("%-34s %-8s %6.1fs", r[:label], status == 0 ? "ok" : status, Time.now - t0)
     end
   end
@@ -228,11 +237,12 @@ if File.exist?(bl)
   end
 end
 
-rows = results.values.sort_by { |r, *| [%i[static flux smoke dev full].index(r[:tier]), r[:label]] }.map do |r, status, secs, log, _|
+rows = results.values.sort_by { |r, *| [%i[static flux smoke dev full].index(r[:tier]), r[:label]] }.map do |r, status, secs, log, _, tries|
   text = File.read(log, encoding: "BINARY") rescue ""
   m = text.scan(/(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/).last
   cached_only = text.include?("spinel-cache: not cached")
-  res = if status == 0 then "ok"
+  res = if status == 0 && tries.to_i > 1 then "ok (flaky: run #{tries})"
+        elsif status == 0 then "ok"
         elsif cached_only || status == :not_built then "not built"
         elsif status == :timeout then "TIMEOUT"
         elsif status == :prep then "NO BUILD"
@@ -253,7 +263,7 @@ summary = lines.join("\n") +
           format("\n\n%s: %d suites in %.1f min (-j %d). Builds: %d from the cache, %d compiled (%.0f s)%s.\n",
                  mode, rows.size, wall / 60, jobs, tot[0].to_i, tot[1].to_i, tot[2].to_f,
                  prep.empty? ? "" : ", of which examples prepared first: #{prep.keys.map { |k| k.delete_prefix("prep:") }.join(", ")}")
-bad = rows.reject { |r| %w[ok].include?(r[2]) }
+bad = rows.reject { |r| r[2].start_with?("ok") }
 nb = rows.count { |r| r[2] == "not built" }
 summary << "#{nb} smoke suite(s) not built yet: `script/test smoke` compiles them.\n" if nb.positive?
 summary << "Logs: #{logs.delete_prefix(ROOT + "/")}/\n"

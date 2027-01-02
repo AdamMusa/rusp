@@ -1,0 +1,318 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Rusp's performance budgets: numbers a busy machine does not move (much),
+# each held against test/budgets.yml. A value past its budget by more than
+# the budget's tolerance fails; a value below it is an improvement, which
+# lowers the budget only with --update (commit the new test/budgets.yml
+# with the numbers).
+#
+#   script/budgets              measure, compare, exit 1 on a regression
+#   script/budgets --update     also lower each budget to what was measured
+#   script/budgets --only a,b   some metrics only (names as in budgets.yml;
+#                               RUSP_BUDGETS_ONLY=a,b does the same)
+#   script/budgets --json       one JSON document instead of the table
+#
+# What it measures (median of several runs each):
+#   hello_size_bytes           examples/hello's release binary
+#   hello_start_instructions   instructions (kernel included, the whole
+#                              process tree) from exec to the first answer
+#   hello_idle_footprint_kb    phys_footprint of hello's tree 3 s after it
+#                              answered (macOS; Pss on Linux)
+#   hello_req_instructions     instructions per request: GET / on one
+#   json_req_instructions      keep-alive connection to one worker, GET
+#   crud_req_instructions      /json, and the CRUD benchmark's GET /articles/1
+#   hello_req_bytes            bytes the collector counted per request
+#   json_req_bytes             (test/fixtures/budgets/app.rb, no collection
+#                              during the run)
+#   cpu_new_ms                 CPU time (user + system, every process, not
+#   cpu_check_fix_ms           wall) of `rusp new`, of `rusp check --fix`
+#   cpu_db_migrate_ms          run a second time (the warm step: nothing to
+#   cpu_server_first_ms        fetch), of `rusp db:migrate` with nothing
+#                              pending, and of `rusp server` to its first
+#                              answer (a fresh app, Fluxpinel)
+# Instructions and CPU time come from proc_pid_rusage (bench/pidstat).
+#
+# The builds go through the test build cache (script/test's SPINEL shim),
+# at release settings. Environment: SPINEL, RUSP_TEST_BUILD_CACHE,
+# RUSP_TEST_BUILD_WRAP as for script/test; BUDGET_RUNS (default 5).
+require "etc"
+require "fileutils"
+require "json"
+require "open3"
+require "socket"
+require "timeout"
+require "tmpdir"
+require "yaml"
+ROOT = File.expand_path("..", __dir__)
+$LOAD_PATH.unshift(File.join(ROOT, "test"))
+require "support/spinel_shim"
+require_relative "../bench/mem"
+
+# (RUSP_BUDGETS_FILE: another file, as script/gate passes the stricter of
+# the base's and the branch's)
+BUDGETS = ENV["RUSP_BUDGETS_FILE"].to_s.empty? ? File.join(ROOT, "test/budgets.yml") : ENV["RUSP_BUDGETS_FILE"]
+WORK = File.join(ROOT, "tmp/budgets")
+RUNS = (ENV["BUDGET_RUNS"] || "5").to_i
+RUSP = File.join(ROOT, "bin/rusp")
+
+args = ARGV.dup
+update = args.delete("--update")
+json_out = args.delete("--json")
+only = (i = args.index("--only")) ? args[i + 1].to_s.split(",") : ENV["RUSP_BUDGETS_ONLY"].to_s.split(",")
+
+FileUtils.mkdir_p(WORK)
+real = ENV["SPINEL"].to_s
+real = File.join(Dir.home, ".cache/rusp/spinel", File.read(File.join(ROOT, "SPINEL_VERSION")).strip, "spinel") if real.empty?
+abort "script/budgets: no Spinel at #{real} (set SPINEL)" unless File.exist?(real)
+cache = ENV["RUSP_TEST_BUILD_CACHE"].to_s
+ENV["SPINEL"] = cache == "0" ? real : SpinelShim.for(real)
+ENV["LANG"] = "en_US.UTF-8"
+ENV["SECRET_KEY_BASE_DUMMY"] = "1"
+ENV["RUSP_SKIP_SPINEL_CHECK"] = "1"
+ENV.delete("RUSP_TEST_OPT") # release settings: the budgets are the shipped build's
+ENV.delete("RUSP_TEST_CACHED_ONLY")
+LOG = File.join(WORK, "budgets.log")
+File.write(LOG, "")
+
+def sh(*cmd, chdir: ROOT, env: {})
+  ok = system(env, *cmd, chdir: chdir, out: [LOG, "a"], err: [LOG, "a"])
+  abort "script/budgets: #{cmd.join(" ")} failed (#{LOG})" unless ok
+end
+
+PIDSTAT = File.join(WORK, "pidstat")
+src = File.join(ROOT, "bench/pidstat/pidstat.c")
+sh("cc", "-O2", "-o", PIDSTAT, src) unless File.exist?(PIDSTAT) && File.mtime(PIDSTAT) > File.mtime(src)
+
+def tree(pid)
+  kids = `pgrep -P #{pid}`.split.map(&:to_i)
+  [pid] + kids.flat_map { |k| tree(k) }
+end
+
+# [cpu_ns, instructions] of a process tree
+def counters(pids)
+  v = IO.popen([PIDSTAT, *pids.map(&:to_s)], &:read).split.map(&:to_i)
+  [v[0].to_i, v[1].to_i]
+end
+
+def median(a) = a.sort[a.size / 2]
+
+def free_port
+  s = TCPServer.new("127.0.0.1", 0)
+  s.addr[1]
+ensure
+  s&.close
+end
+
+# one keep-alive connection; answers the body of each GET
+class Conn
+  def initialize(port) = @s = TCPSocket.new("127.0.0.1", port)
+
+  def get(path)
+    @s.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    head = +""
+    head << @s.readpartial(65_536) until head.include?("\r\n\r\n")
+    h, body = head.split("\r\n\r\n", 2)
+    len = h[/content-length: *(\d+)/i, 1].to_i
+    body << @s.readpartial(65_536) while body.bytesize < len
+    body
+  end
+
+  def close = @s.close
+end
+
+def wait_answer(port, pid, path = "/", timeout = 60)
+  t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+  loop do
+    begin
+      c = TCPSocket.new("127.0.0.1", port)
+      c.write("GET #{path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+      r = c.read(12).to_s
+      c.close
+      return if r.start_with?("HTTP/1.")
+    rescue SystemCallError, IOError
+      nil
+    end
+    raise "the server exited before answering (#{LOG})" if Process.wait(pid, Process::WNOHANG)
+    raise "no answer on #{port} after #{timeout} s" if Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0 > timeout
+    sleep 0.0005
+  end
+end
+
+def start(cmd, env, chdir: WORK)
+  port = free_port
+  pid = Process.spawn(env.merge("PORT" => port.to_s), *cmd, chdir: chdir, out: [LOG, "a"], err: [LOG, "a"], pgroup: true)
+  [pid, port]
+end
+
+def stop(pid)
+  Process.kill("TERM", -pid) rescue nil
+  begin
+    Timeout.timeout(10) { Process.wait(pid) }
+  rescue StandardError
+    Process.kill("KILL", -pid) rescue nil
+    Process.wait(pid) rescue nil
+  end
+end
+
+want = ->(name) { only.empty? || only.include?(name) }
+results = {}
+
+# ---- builds (release settings, through the cache)
+sh(File.join(ROOT, "cli/build.sh"))
+hello = File.join(WORK, "hello")
+probe = File.join(WORK, "alloc")
+crud_dir = File.join(ROOT, "bench/crud-rusp")
+crud = File.join(crud_dir, "bin/crud-rusp")
+if %w[hello_size_bytes hello_start_instructions hello_idle_footprint_kb hello_req_instructions json_req_instructions].any?(&want)
+  sh(RUSP, "build", "examples/hello/app.rb", "-o", hello)
+end
+sh(RUSP, "build", "test/fixtures/budgets/app.rb", "-o", probe) if %w[hello_req_bytes json_req_bytes].any?(&want)
+sh(RUSP, "build", chdir: crud_dir) if want.("crud_req_instructions")
+
+results["hello_size_bytes"] = File.size(hello) if want.("hello_size_bytes")
+
+# ---- hello: instructions to the first answer, idle footprint
+if want.("hello_start_instructions") || want.("hello_idle_footprint_kb")
+  ins = []
+  fp = []
+  (RUNS + 1).times do |i| # (the first start pays macOS's signature check: not counted)
+    pid, port = start([hello], {})
+    wait_answer(port, pid)
+    n = counters(tree(pid))[1]
+    sleep 3
+    f = Mem.footprint_mb(tree(pid)) * 1024
+    stop(pid)
+    next if i.zero?
+
+    ins << n
+    fp << f
+  end
+  results["hello_start_instructions"] = median(ins) if want.("hello_start_instructions")
+  results["hello_idle_footprint_kb"] = median(fp).round if want.("hello_idle_footprint_kb")
+end
+
+# ---- instructions per request (one worker, one keep-alive connection)
+def per_request(cmd, env, path, n: 2000, warm: 300)
+  pid, port = start(cmd, env.merge("RUSP_WORKERS" => "1"))
+  wait_answer(port, pid, path)
+  c = Conn.new(port)
+  warm.times { c.get(path) }
+  sleep 0.2
+  before = counters(tree(pid))[1]
+  n.times { c.get(path) }
+  after = counters(tree(pid))[1]
+  c.close
+  (after - before) / n
+ensure
+  stop(pid) if pid
+end
+
+results["hello_req_instructions"] = median(Array.new(RUNS) { per_request([hello], {}, "/") }) if want.("hello_req_instructions")
+results["json_req_instructions"] = median(Array.new(RUNS) { per_request([hello], {}, "/json") }) if want.("json_req_instructions")
+if want.("crud_req_instructions")
+  seed = File.join(WORK, "crud-seed.sqlite3")
+  sh("ruby", File.join(ROOT, "bench/crud/seed.rb"), seed) unless File.exist?(seed) && File.mtime(seed) > File.mtime(File.join(ROOT, "bench/crud/seed.rb"))
+  db = File.join(WORK, "crud.sqlite3")
+  results["crud_req_instructions"] = median(Array.new(RUNS) do
+    ["", "-wal", "-shm"].each { |x| FileUtils.rm_f(db + x) }
+    FileUtils.cp(seed, db)
+    per_request([crud], { "CRUD_DB" => db }, "/articles/1")
+  end)
+end
+
+# ---- bytes allocated per request (no collection during the run)
+def bytes_per_request(cmd, path, n: 1000)
+  pid, port = start(cmd, { "RUSP_WORKERS" => "1", "SPINEL_GC_THRESHOLD_KB" => "4194304" })
+  wait_answer(port, pid, path)
+  c = Conn.new(port)
+  50.times { c.get(path) }
+  g0 = c.get("/gc").to_i
+  g1 = c.get("/gc").to_i # (what a /gc itself allocates)
+  n.times { c.get(path) }
+  g2 = c.get("/gc").to_i
+  c.close
+  ((g2 - g1) - (g1 - g0)) / n
+ensure
+  stop(pid) if pid
+end
+
+results["hello_req_bytes"] = median(Array.new(RUNS) { bytes_per_request([probe], "/") }) if want.("hello_req_bytes")
+results["json_req_bytes"] = median(Array.new(RUNS) { bytes_per_request([probe], "/json") }) if want.("json_req_bytes")
+
+# ---- CPU time of the commands (user + system of every process they ran)
+def cpu_ms(cmd, chdir:, env: {})
+  t = Process.times
+  ok = system(env, *cmd, chdir: chdir, out: [LOG, "a"], err: [LOG, "a"])
+  raise "#{cmd.join(" ")} failed (#{LOG})" unless ok
+
+  u = Process.times
+  ((u.cutime - t.cutime) + (u.cstime - t.cstime)) * 1000
+end
+
+cli = %w[cpu_new_ms cpu_check_fix_ms cpu_db_migrate_ms cpu_server_first_ms]
+if cli.any?(&want)
+  apps = File.join(WORK, "apps")
+  samples = Hash.new { |h, k| h[k] = [] }
+  RUNS.times do |i|
+    FileUtils.rm_rf(apps)
+    FileUtils.mkdir_p(apps)
+    samples["cpu_new_ms"] << cpu_ms([RUSP, "new", "budgetapp"], chdir: apps)
+    app = File.join(apps, "budgetapp")
+    cpu_ms([RUSP, "check", "--fix"], chdir: app) if i.zero? # (the first may fetch or compile; not counted)
+    samples["cpu_check_fix_ms"] << cpu_ms([RUSP, "check", "--fix"], chdir: app)
+    cpu_ms([RUSP, "db:migrate"], chdir: app)
+    samples["cpu_db_migrate_ms"] << cpu_ms([RUSP, "db:migrate"], chdir: app)
+    next unless want.("cpu_server_first_ms")
+
+    2.times do |j| # (the first start of a run writes the sources; the second is the one counted)
+      pid, port = start([RUSP, "server"], {}, chdir: app) # (PORT: rusp server's port)
+      wait_answer(port, pid, "/up")
+      ns = counters(tree(pid))[0]
+      stop(pid)
+      samples["cpu_server_first_ms"] << ns / 1e6 if j == 1
+    end
+  end
+  cli.each { |k| results[k] = median(samples[k]).round(1) if want.(k) && !samples[k].empty? }
+end
+
+# ---- compare
+budgets = File.exist?(BUDGETS) ? (YAML.safe_load(File.read(BUDGETS)) || {}) : {}
+rows = []
+fail = []
+results.each do |k, v|
+  b = budgets[k]
+  if b.nil?
+    rows << [k, v, "-", "-", "new"]
+    next
+  end
+  limit = b["budget"].to_f * (1 + b["tolerance"].to_f / 100)
+  status = if v > limit then "OVER"
+           elsif v < b["budget"].to_f * (1 - b["tolerance"].to_f / 100) then "better"
+           else "ok"
+           end
+  fail << "#{k}: #{v} > #{b["budget"]} + #{b["tolerance"]}% (#{limit.round(1)})" if status == "OVER"
+  rows << [k, v, b["budget"], "#{b["tolerance"]}%", status]
+end
+
+if update
+  results.each do |k, v|
+    b = budgets[k]
+    tol = b ? b["tolerance"] : (k.end_with?("_ms") ? 10 : k.include?("footprint") ? 5 : 3)
+    budgets[k] = { "budget" => v, "tolerance" => tol } if b.nil? || v < b["budget"].to_f
+  end
+  head = File.exist?(BUDGETS) ? File.read(BUDGETS)[/\A(#.*\n)*/] : ""
+  File.write(BUDGETS, head + budgets.sort.to_h.to_yaml.sub(/\A---\n/, ""))
+end
+
+if json_out
+  puts JSON.pretty_generate("results" => results, "failures" => fail)
+else
+  w = [28, 14, 14, 9, 7]
+  puts "| #{%w[metric measured budget tolerance status].each_with_index.map { |h, i| h.ljust(w[i]) }.join(" | ")} |"
+  puts "|#{w.map { |x| "-" * (x + 2) }.join("|")}|"
+  rows.each { |r| puts "| #{r.each_with_index.map { |c, i| c.to_s.ljust(w[i]) }.join(" | ")} |" }
+  puts(fail.empty? ? "budgets: ok" : "budgets: #{fail.size} over:\n  " + fail.join("\n  "))
+  puts "test/budgets.yml lowered where better (commit it with these numbers)" if update
+end
+exit(fail.empty? ? 0 : 1)
