@@ -6,8 +6,8 @@
 #           CLI with stand-in toolchains, JavaScript under node
 #   flux    runs on Fluxpinel, Spinel's interpreter: no binary is compiled
 #   dev     the development server and commands on Fluxpinel (rusp server,
-#           the checks, the footprint, the Rails-named commands): nothing
-#           compiled, but minutes each, so in full only
+#           the checks, the footprint, the generators and db: tasks):
+#           nothing compiled, but minutes each, so in full only
 #   smoke   compiled apps that prove the behaviour the flux suites check
 #           also compiles; quick runs them only from cached builds
 #   full    every other compiled suite
