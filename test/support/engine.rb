@@ -6,7 +6,7 @@
 # script/test's flux tier runs a suite that supports both on Fluxpinel and
 # the full tier runs it both ways (test/tiers.rb: engines).
 #
-#   CMD = RuspTestEngine.command(APP_DIR, BIN)   # [[BIN, BIN]] or [fluxpinel, build/main.rb]
+#   CMD = RuspTestEngine.command(APP_DIR, BIN)   # [[BIN, BIN]] or [fluxpinel, tmp/rusp/main.rb]
 #   Process.spawn(env, *CMD, ...)                # in place of [BIN, BIN]
 #   Open3.capture2e(*RuspTestEngine.argv(APP_DIR, BIN), "db:migrate")
 #
@@ -29,7 +29,7 @@ module RuspTestEngine
     flux? ? program(app_dir, dev) : [[bin, bin]]
   end
 
-  # The program's argv: [bin] or [fluxpinel, build/main.rb].
+  # The program's argv: [bin] or [fluxpinel, tmp/rusp/main.rb].
   def self.argv(app_dir, bin, dev: false)
     flux? ? program(app_dir, dev) : [bin]
   end
@@ -42,7 +42,7 @@ module RuspTestEngine
     @programs[[app_dir, dev]] ||= begin
       out, st = Open3.capture2e(File.join(ROOT, "bin/rusp"), "build", "--interpreted", *(dev ? ["--dev"] : []), chdir: app_dir)
       abort "rusp build --interpreted failed in #{app_dir}:\n#{out}" unless st.success?
-      lines = File.readlines(File.join(app_dir, "build/interpreter.env"), chomp: true)
+      lines = File.readlines(File.join(app_dir, "tmp/rusp/interpreter.env"), chomp: true)
       lines[2..].each do |l|
         k, v = l.split("=", 2)
         ENV[k] = v unless v.to_s.empty?
