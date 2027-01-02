@@ -1566,12 +1566,25 @@ module RuspCLI
     c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_SYM(n) \"_\" n\n    #define RUSP_BLOB_SECTION \".const\\n\"\n    #define RUSP_BLOB_END \"\"\n"
     c << "    #elif defined(_WIN32)\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".section .rdata,\\\"dr\\\"\\n\"\n    #define RUSP_BLOB_END \".text\\n\"\n"
     c << "    #else\n    #define RUSP_BLOB_SYM(n) n\n    #define RUSP_BLOB_SECTION \".pushsection .rodata\\n\"\n    #define RUSP_BLOB_END \".popsection\\n\"\n    #endif\n"
-    c << "    __asm__(RUSP_BLOB_SECTION\n"
+    c << "    #define RUSP_BLOB_DATA \\\n"
     paths.each_with_index do |p, i|
       q = p.gsub("\\", "\\\\\\\\").gsub("\"", "\\\\\\\"")
-      c << "      \".p2align 4\\n.globl \" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \"\\n\" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \":\\n.incbin \\\"#{q}\\\"\\n\"\n"
+      c << "      \".p2align 4\\n.globl \" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \"\\n\" RUSP_BLOB_SYM(\"rusp_blob_#{i}\") \":\\n.incbin \\\"#{q}\\\"\\n\" \\\n"
     end
-    c << "    RUSP_BLOB_END);\n"
+    c << "      \"\"\n"
+    # Under clang the blobs are assembled inside a function that is never
+    # called: Spinel's split of the program's C into parts compiled in
+    # parallel moves a function into one part, but it declines the whole
+    # split for a top-level asm that defines symbols (it would define them
+    # in every part), so a release build compiled its C on one core. The
+    # function's section is put back after the blobs (Mach-O: .text, where
+    # the function is). GCC and Windows keep the top-level asm.
+    c << "    #if defined(__clang__) && !defined(_WIN32)\n"
+    c << "    #ifdef __APPLE__\n    #define RUSP_BLOB_FN_END \".text\\n\"\n    #else\n    #define RUSP_BLOB_FN_END \".popsection\\n\"\n    #endif\n"
+    c << "    __attribute__((naked, used)) void rusp_blobs_holder(void) { __asm__(RUSP_BLOB_SECTION RUSP_BLOB_DATA RUSP_BLOB_FN_END); }\n"
+    c << "    #else\n"
+    c << "    __asm__(RUSP_BLOB_SECTION RUSP_BLOB_DATA RUSP_BLOB_END);\n"
+    c << "    #endif\n"
     paths.each_index { |i| c << "    extern const char rusp_blob_#{i}[];\n" }
     c << "    static const char *const rusp_blob_ptrs[] = {" << paths.each_index.map { |i| "rusp_blob_#{i}" }.join(", ") << "};\n"
     c << "    static const intptr_t rusp_blob_lens[] = {" << paths.map { |p| File.size(p).to_s }.join(", ") << "};\n"

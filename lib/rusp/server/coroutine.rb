@@ -142,35 +142,52 @@ module Rusp
       #define RUSP_CO_TEXT ".pushsection .text\\n"
       #define RUSP_CO_END ".popsection\\n"
       #endif
+      /* Under clang (macOS, and Linux where cc is clang) the switch is a
+         naked function: a function Spinel's split of the program's C moves
+         into one part. A top-level asm that defines a symbol would define it
+         in every part, so the split declined it and a release build compiled
+         the whole C as one unit, on one core. GCC and Windows keep the
+         top-level asm, as before. */
+      #if defined(__clang__) && !defined(_WIN32)
+      #define RUSP_CO_NAKED 1
+      __attribute__((visibility("hidden"))) void rusp_co_swap(void **save, void *to);
+      #else
       void rusp_co_swap(void **save, void *to);
+      #endif
       #if defined(__aarch64__)
+      #define RUSP_CO_A64_BODY \\
+              "  sub sp, sp, #160\\n" \\
+              "  stp x19, x20, [sp, #0]\\n" \\
+              "  stp x21, x22, [sp, #16]\\n" \\
+              "  stp x23, x24, [sp, #32]\\n" \\
+              "  stp x25, x26, [sp, #48]\\n" \\
+              "  stp x27, x28, [sp, #64]\\n" \\
+              "  stp x29, x30, [sp, #80]\\n" \\
+              "  stp d8, d9, [sp, #96]\\n" \\
+              "  stp d10, d11, [sp, #112]\\n" \\
+              "  stp d12, d13, [sp, #128]\\n" \\
+              "  stp d14, d15, [sp, #144]\\n" \\
+              "  mov x9, sp\\n" \\
+              "  str x9, [x0]\\n" \\
+              "  mov sp, x1\\n" \\
+              "  ldp x19, x20, [sp, #0]\\n" \\
+              "  ldp x21, x22, [sp, #16]\\n" \\
+              "  ldp x23, x24, [sp, #32]\\n" \\
+              "  ldp x25, x26, [sp, #48]\\n" \\
+              "  ldp x27, x28, [sp, #64]\\n" \\
+              "  ldp x29, x30, [sp, #80]\\n" \\
+              "  ldp d8, d9, [sp, #96]\\n" \\
+              "  ldp d10, d11, [sp, #112]\\n" \\
+              "  ldp d12, d13, [sp, #128]\\n" \\
+              "  ldp d14, d15, [sp, #144]\\n" \\
+              "  add sp, sp, #160\\n" \\
+              "  ret\\n"
+      #ifdef RUSP_CO_NAKED
+      __attribute__((naked, noinline)) void rusp_co_swap(void **save, void *to) { __asm__ volatile(RUSP_CO_A64_BODY); }
+      #else
       __asm__(RUSP_CO_TEXT ".p2align 2\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
-              "  sub sp, sp, #160\\n"
-              "  stp x19, x20, [sp, #0]\\n"
-              "  stp x21, x22, [sp, #16]\\n"
-              "  stp x23, x24, [sp, #32]\\n"
-              "  stp x25, x26, [sp, #48]\\n"
-              "  stp x27, x28, [sp, #64]\\n"
-              "  stp x29, x30, [sp, #80]\\n"
-              "  stp d8, d9, [sp, #96]\\n"
-              "  stp d10, d11, [sp, #112]\\n"
-              "  stp d12, d13, [sp, #128]\\n"
-              "  stp d14, d15, [sp, #144]\\n"
-              "  mov x9, sp\\n"
-              "  str x9, [x0]\\n"
-              "  mov sp, x1\\n"
-              "  ldp x19, x20, [sp, #0]\\n"
-              "  ldp x21, x22, [sp, #16]\\n"
-              "  ldp x23, x24, [sp, #32]\\n"
-              "  ldp x25, x26, [sp, #48]\\n"
-              "  ldp x27, x28, [sp, #64]\\n"
-              "  ldp x29, x30, [sp, #80]\\n"
-              "  ldp d8, d9, [sp, #96]\\n"
-              "  ldp d10, d11, [sp, #112]\\n"
-              "  ldp d12, d13, [sp, #128]\\n"
-              "  ldp d14, d15, [sp, #144]\\n"
-              "  add sp, sp, #160\\n"
-              "  ret\\n" RUSP_CO_END);
+              RUSP_CO_A64_BODY RUSP_CO_END);
+      #endif
       #elif defined(_WIN32)
       /* Windows x64: save in (rcx), to in rdx; the callee-saved set is rbx,
          rbp, rdi, rsi, r12..r15 and xmm6..xmm15, and the running stack's
@@ -203,22 +220,28 @@ module Rusp
               "  popq %rsi\\n  popq %rdi\\n  popq %rbx\\n  popq %rbp\\n"
               "  ret\\n" RUSP_CO_END);
       #else
+      #define RUSP_CO_X64_BODY \\
+              "  pushq %rbp\\n" \\
+              "  pushq %rbx\\n" \\
+              "  pushq %r12\\n" \\
+              "  pushq %r13\\n" \\
+              "  pushq %r14\\n" \\
+              "  pushq %r15\\n" \\
+              "  movq %rsp, (%rdi)\\n" \\
+              "  movq %rsi, %rsp\\n" \\
+              "  popq %r15\\n" \\
+              "  popq %r14\\n" \\
+              "  popq %r13\\n" \\
+              "  popq %r12\\n" \\
+              "  popq %rbx\\n" \\
+              "  popq %rbp\\n" \\
+              "  ret\\n"
+      #ifdef RUSP_CO_NAKED
+      __attribute__((naked, noinline)) void rusp_co_swap(void **save, void *to) { __asm__ volatile(RUSP_CO_X64_BODY); }
+      #else
       __asm__(RUSP_CO_TEXT ".p2align 4\\n.globl " RUSP_CO_SYM "\\n" RUSP_CO_HIDE RUSP_CO_TYPE RUSP_CO_SYM ":\\n"
-              "  pushq %rbp\\n"
-              "  pushq %rbx\\n"
-              "  pushq %r12\\n"
-              "  pushq %r13\\n"
-              "  pushq %r14\\n"
-              "  pushq %r15\\n"
-              "  movq %rsp, (%rdi)\\n"
-              "  movq %rsi, %rsp\\n"
-              "  popq %r15\\n"
-              "  popq %r14\\n"
-              "  popq %r13\\n"
-              "  popq %r12\\n"
-              "  popq %rbx\\n"
-              "  popq %rbp\\n"
-              "  ret\\n" RUSP_CO_END);
+              RUSP_CO_X64_BODY RUSP_CO_END);
+      #endif
       #endif
 
       enum { CO_FREE = 0, CO_FRESH = 1, CO_RUNNING = 2, CO_PARKED = 3, CO_DONE = 4, CO_FAILED = 5 };
