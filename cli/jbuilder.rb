@@ -48,7 +48,7 @@ module RuspCLI
   end
 
   # The methods, their dispatch (rusp_jbuilder?, rusp_jbuilder_render) and the
-  # require of the builder, for build/views.rb ("" when the app has none).
+  # require of the builder, for tmp/rusp/views.rb ("" when the app has none).
   #: () -> String
   def self.compile_jbuilder_views
     vp = jbuilder_files

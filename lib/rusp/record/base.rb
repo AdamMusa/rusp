@@ -15,7 +15,7 @@
 # Columns come from the table itself. `rusp build` reads the
 # migrations and the models and generates real methods for attributes,
 # associations, scopes and enums (Spinel cannot define methods at run
-# time), in build/attributes.rb.
+# time), in tmp/rusp/attributes.rb.
 #
 # The pieces live in:
 #   record.rb              connection, transactions, Errors, Record (persistence, dirty tracking)
@@ -4459,7 +4459,7 @@ module Rusp
 
   # A mailer call's arguments as text (a record as Class/id): what
   # `UserMailer.welcome(user)` records on its message, for
-  # assert_enqueued_email_with's args: (build/mailers.rb).
+  # assert_enqueued_email_with's args: (tmp/rusp/mailers.rb).
   #: (Array[untyped]) -> String
   def self.mailer_args_key(list)
     list.map { |a| a.is_a?(Record) ? a.class.name.to_s + "/" + a.id.to_s : a.to_s }.join("\u001f")

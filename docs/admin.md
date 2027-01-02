@@ -345,7 +345,7 @@ uses none of them (`test/admin_feature_test.rb` checks the sources).
 `rusp build` (gem rusp_admin's `cli.rb`) reads `app/admin/*.rb` as text, together
 with the schema (`db/migrate`), the models (associations, enums,
 attachments, `searchable`, presence validations, scopes) and
-`app/policies`, and writes `build/admin.rb`:
+`app/policies`, and writes `tmp/rusp/admin.rb`:
 
 ```ruby
 class Product                                   # per model: fields by name

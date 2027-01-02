@@ -1,19 +1,22 @@
 #!/bin/sh
-# What a tester does, on a clean machine: the gem installed, then only what
-# each step needs downloaded, the first time it needs it:
+# What a tester does, on a clean machine: the gem installed, then nothing
+# downloaded or built but by `rusp check --fix`:
 #   rusp --version                        nothing
-#   rusp new pgapp --database postgresql  the rusp_pg gem, nothing else
-#   rusp new myapp --database mysql       the rusp_mysql gem, nothing else
-#   rusp new demo                         SQLite, nothing else
+#   rusp new pgapp --database postgresql  nothing
+#   rusp new myapp --database mysql       nothing
+#   rusp new demo                         nothing (no auth routes listed)
 #   rusp generate scaffold Post title:string   nothing
 #   rusp generate scaffold Account (has_secure_password; rusp new has a User)
-#   rusp db:migrate                       Spinel with Fluxpinel
+#   rusp db:migrate                       stops: run `rusp check --fix`
+#   rusp check --fix                      Spinel with Fluxpinel, SQLite, Rusp's C for Fluxpinel
+#   rusp db:migrate                       nothing downloaded or compiled
 # then rusp console (expressions, a query, bcrypt), rusp server (on PORT + 1: / and /posts fetched, a view edited and the
 # edit served), rusp build (no SQLite compiled), the binary started, /up and
 # /posts fetched (/ is a 404: no root route); the demo rebuilt with a
 # controller using Thread, Mutex and Queue (Spinel's threaded runtime),
 # served alone and 16 requests at once; and the PostgreSQL app scaffolded
-# and built, linking Rusp's SQLite stand-in (no SQLite downloaded or compiled).
+# and built after its `rusp check --fix` (the rusp_pg gem and Rusp's SQLite
+# stand-in; no SQLite downloaded).
 # In a scratch HOME and GEM_HOME, with no SPINEL and no Rusp checkout on PATH.
 #
 #   sh script/install_test.sh rusp-0.1.0.gem [ASSETS_DIR] [PORT] [APP_PARENT]
@@ -95,25 +98,26 @@ expect spinel no; expect sqlite no; expect rusp_pg no; expect rusp_mysql no
 
 cd "$WORK"
 STEP="rusp new pgapp --database postgresql"
-step "$STEP: the rusp_pg gem only"
+step "$STEP: downloads nothing"
 rusp new pgapp --database postgresql > "$WORK/new-pg.log" 2>&1 || { cat "$WORK/new-pg.log"; fail "$STEP"; }
 grep -v '^ *create ' "$WORK/new-pg.log"
-expect rusp_pg yes; expect sqlite no; expect spinel no; expect rusp_mysql no
+expect rusp_pg no; expect sqlite no; expect spinel no; expect rusp_mysql no
 
 STEP="rusp new myapp --database mysql"
-step "$STEP: the rusp_mysql gem only"
+step "$STEP: downloads nothing"
 rusp new myapp --database mysql > "$WORK/new-my.log" 2>&1 || { cat "$WORK/new-my.log"; fail "$STEP"; }
 grep -v '^ *create ' "$WORK/new-my.log"
-expect rusp_mysql yes; expect sqlite no; expect spinel no
+expect rusp_mysql no; expect sqlite no; expect spinel no
 
 cd "$APPS"
 rm -rf demo
 STEP="rusp new demo"
-step "$STEP: SQLite only (in $APPS)"
+step "$STEP: downloads nothing (in $APPS)"
 rusp new demo > "$WORK/new.log" 2>&1 || { cat "$WORK/new.log"; fail "$STEP"; }
 grep -v '^ *create ' "$WORK/new.log"
-grep -q "Downloading SQLite" "$WORK/new.log" || fail "rusp new did not say it downloads SQLite"
-expect sqlite yes; expect spinel no
+if grep -q "Downloading\|sign_up\|sign_in\|sign_out\|bin/setup" "$WORK/new.log"; then fail "rusp new downloaded, or listed the auth routes or bin/setup"; fi
+grep -q "rusp check --fix" "$WORK/new.log" || fail "rusp new's next steps do not say rusp check --fix"
+expect sqlite no; expect spinel no
 
 cd demo
 STEP="rusp generate scaffold Post title:string"
@@ -138,12 +142,23 @@ while IFS= read -r line; do
 done < app/models/account.rb > app/models/account.rb.new
 mv app/models/account.rb.new app/models/account.rb
 grep -q has_secure_password app/models/account.rb || { cat app/models/account.rb; fail "could not add has_secure_password"; }
+STEP="rusp db:migrate, before rusp check --fix"
+step "$STEP: stops, says to run rusp check --fix"
+if rusp db:migrate > "$WORK/migrate0.log" 2>&1; then cat "$WORK/migrate0.log"; fail "rusp db:migrate ran without the toolchain"; fi
+cat "$WORK/migrate0.log"
+grep -q "is not installed: run \`rusp check --fix\`" "$WORK/migrate0.log" || fail "rusp db:migrate did not say to run rusp check --fix"
+expect spinel no; expect sqlite no
+STEP="rusp check --fix"
+step "$STEP: Spinel with Fluxpinel, SQLite, Rusp's C for Fluxpinel"
+rusp check --fix 2>&1 | tee "$WORK/fix.log"
+grep -q "Downloading Spinel" "$WORK/fix.log" || fail "rusp check --fix did not say it downloads Spinel"
+grep -q "Downloading SQLite" "$WORK/fix.log" || fail "rusp check --fix did not say it downloads SQLite"
+expect spinel yes; expect sqlite yes
 STEP="rusp db:migrate"
-step "$STEP: Spinel, the first command that runs the app"
+step "$STEP: nothing downloaded or compiled"
 rusp db:migrate 2>&1 | tee "$WORK/migrate.log"
-grep -q "Downloading Spinel" "$WORK/migrate.log" || fail "rusp db:migrate did not say it downloads Spinel"
+if grep -q "Downloading\|compiling" "$WORK/migrate.log"; then fail "rusp db:migrate downloaded or compiled"; fi
 grep -q "^done in " "$WORK/migrate.log" || fail "rusp db:migrate did not say how long it took"
-expect spinel yes
 
 step "rusp console (IRB on Fluxpinel: the toolchain's own irb, reline and prism, not the host Ruby's gems)"
 START=$(date +%s)
@@ -295,6 +310,9 @@ step "the PostgreSQL app: scaffolded and built, with Rusp's SQLite stand-in"
 cd "$WORK/pgapp"
 rm -rf "$CACHE/$V/sqlite"
 rusp generate scaffold Post title:string > /dev/null
+rusp check --fix > "$WORK/fix-pg.log" 2>&1 || true # (its checks may report; the install is what matters here)
+cat "$WORK/fix-pg.log"
+expect rusp_pg yes
 START=$(date +%s)
 rusp build > "$WORK/build-pg.log" 2>&1 || { cat "$WORK/build-pg.log"; fail "rusp build (PostgreSQL)"; }
 cat "$WORK/build-pg.log"
@@ -304,7 +322,7 @@ sqlite_there && fail "the PostgreSQL app installed SQLite"
 [ -x bin/pgapp ] || fail "no bin/pgapp"
 echo "(built in $(( $(date +%s) - START ))s)"
 
-step "ok: gem install, new (sqlite, postgresql, mysql: each its own pieces), scaffold, db:migrate (Spinel), rusp console, rusp server, build, serve, threads, the PostgreSQL build"
+step "ok: gem install, new (sqlite, postgresql, mysql: nothing downloaded), scaffold, check --fix (Spinel, SQLite), db:migrate, rusp console, rusp server, build, serve, threads, the PostgreSQL build"
 cd /
 [ "$APPS" = "$WORK" ] || rm -rf "$APPS/demo"
 rm -rf "$WORK"

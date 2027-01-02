@@ -162,7 +162,7 @@ An environment variable set on the server beats the setting
 | Mailbox | `app/controllers/rusp_mailbox_controller.rb` (replaces it) | `app/views/rusp_mailbox/index.html.erb` (`@inbox_messages`), `show.html.erb` (`@inbox_message`) |
 
 A replacement controller starts from what `rusp build` writes in
-`build/modules.rb`, for example:
+`tmp/rusp/modules.rb`, for example:
 
 ```ruby
 # app/controllers/rusp_mailbox_controller.rb
@@ -741,7 +741,7 @@ gem has a build-time half (`gems/rusp_<tool>/cli.rb`) that registers its
 mount constant, which builds compile it in, its library and its controller;
 the core names no tool. Then the build:
 
-* writes `build/routes.rb`, your routes with each mount line compiled to
+* writes `tmp/rusp/routes.rb`, your routes with each mount line compiled to
   `X.rusp_mount(self, "/path")`; a tool left out of this build becomes
   `nil` on the same line, so line numbers stay the same;
 * compiles in each mounted tool's library from its gem (`gems/rusp_admin`,
@@ -750,12 +750,12 @@ the core names no tool. Then the build:
   RubyGems installed, when there is one) and rusp_auth's
   `authorization.rb` with the admin; the mailbox only in development builds, the dashboard and the
   job monitor not in test builds;
-* writes `build/modules.rb`: the controllers of the mounted dashboard,
+* writes `tmp/rusp/modules.rb`: the controllers of the mounted dashboard,
   job monitor and mailbox (subclasses of your `ApplicationController`,
   so your filters and `current_user` apply, with the default access
   rule), the parts of `Rusp::Authorization` that read your users table,
   and `bin/<app> admin:create`. Nothing of a removed tool stays in
-  `build/`.
+  `tmp/rusp/`.
 
 An app whose routes mount none of Rusp's tools (one written before them)
 keeps the older defaults: the admin whenever `app/admin` has resources,

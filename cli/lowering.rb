@@ -2,7 +2,7 @@
 # into the framework, which Spinel cannot compile as written because the
 # class graph is fixed when the program is compiled, are resolved by
 # `rusp build` from the gem's source. The gem's files are not changed: the
-# build compiles a copy of the gem's require paths (build/gems_lowered/
+# build compiles a copy of the gem's require paths (tmp/rusp/gems_lowered/
 # NAME-VERSION/) where the lowered files differ, line for line (a refusal
 # or a backtrace still names the gem's own line numbers).
 #
@@ -277,7 +277,7 @@ module RuspCLI
   end
 
   # Lowers the found gems' files (hook mixins, Zeitwerk loaders) into
-  # build/gems_lowered/NAME-VERSION/ when any changes: the gem's -I roots
+  # tmp/rusp/gems_lowered/NAME-VERSION/ when any changes: the gem's -I roots
   # become the copy's (GemFound#lowered_dir). Fills $rusp_cli_hook_mixins.
   #: (Array[RuspCLI::GemFound]) -> void
   def self.lower_gems(found)
@@ -379,7 +379,7 @@ module RuspCLI
         edits << [f, cur] if cur != src
       end
       next if edits.empty? && extra.empty?
-      dest = File.join(Dir.pwd, "build/gems_lowered", "#{g.name}-#{g.version}")
+      dest = File.join(Dir.pwd, "#{gen_dir}/gems_lowered", "#{g.name}-#{g.version}")
       system("rm", "-rf", dest)
       mkdir_p(dest)
       g.require_paths.each do |p|
@@ -1096,7 +1096,7 @@ module RuspCLI
   # model's module list, through names it computes. The build reads the same
   # facts -- the model's `<macro> :mod, ...` list, the gem's module table
   # (`add_module :name, controller: :c, route: { kind: ... }`), the call's
-  # literal options -- and writes build/route_macros.rb: the macro on
+  # literal options -- and writes tmp/rusp/route_macros.rb: the macro on
   # Rusp::Router with each resource's routes as literal route calls, the
   # gem's own add_mapping with the call's options, and a constraint that
   # puts the resource's mapping in the request's env (as the gem's scope

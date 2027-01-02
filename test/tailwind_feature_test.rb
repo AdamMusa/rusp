@@ -57,7 +57,7 @@ class TailwindFeatureTest < Minitest::Test
   end
 
   def assets_rb
-    File.read(File.join(@app, "build/assets.rb"))
+    File.read(File.join(@app, "tmp/rusp/assets.rb"))
   end
 
   def write(rel, text)

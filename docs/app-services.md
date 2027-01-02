@@ -9,7 +9,7 @@ All of them are plain Ruby compiled by Spinel; none uses reflection at run
 time. Where behaviour depends on the app's own classes (which job class a
 queued row names, which policy method an action asks, which listener an
 event reaches), `rusp build` writes the dispatch as ordinary code into
-`build/services.rb` (a `case` over class names).
+`tmp/rusp/services.rb` (a `case` over class names).
 
 `rusp build` loads each service only when the app uses it (it reads the
 sources: `config/schedule.rb`, `app/listeners`, `Rusp::Notifiable`,

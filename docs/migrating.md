@@ -385,7 +385,7 @@ notes: 12
 ```
 
 The rake files are compiled with the app, as `rusp runner` compiles a
-script (`build/rake_tasks.rb`): each task is a method whose body is the
+script (`tmp/rusp/rake_tasks.rb`): each task is a method whose body is the
 task's block as written, so helper methods and constants of the files
 work. Read: `namespace :x do`, `desc "..."`, `task :name do`,
 `task name: :environment do` (the app is always loaded), `task name:

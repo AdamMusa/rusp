@@ -17,10 +17,10 @@
 # development builds), so an app that deletes the line (and the gem)
 # builds the binary it would have had without the tool. A mount line
 # whose gem the Gemfile lacks stops the build with the line to add. Each mount line becomes `X.rusp_mount(self, "/path")` in
-# build/routes.rb (the routes block's router is `self`); a tool left out
+# tmp/rusp/routes.rb (the routes block's router is `self`); a tool left out
 # of this build becomes `nil`, so the line numbers stay the same.
 #
-# build/modules.rb holds what knows the app: the mounted tools'
+# tmp/rusp/modules.rb holds what knows the app: the mounted tools'
 # controllers (RuspDashboardController, RuspJobsController,
 # RuspMailboxController, each a subclass of ApplicationController with
 # the default access rule: a signed-in admin), the parts of
@@ -28,7 +28,7 @@
 # An app file app/controllers/rusp_<tool>_controller.rb replaces the
 # generated controller.
 $rusp_auth_quiet = false        # gen_authentication and gen_admin without their closing notes (rusp new)
-$rusp_cli_admin_create = false  # build/modules.rb defines Rusp::Admin.dispatch_command
+$rusp_cli_admin_create = false  # tmp/rusp/modules.rb defines Rusp::Admin.dispatch_command
 
 module RuspCLI
   # [constant in config/routes.rb, tool]
@@ -37,7 +37,7 @@ module RuspCLI
   # [constant in config/routes.rb, tool, gem, which builds compile it in
   # (a lambda of mode, dev, uses_db), the method adding its library's
   # manifest lines (m, tools) or "", the method writing its controller
-  # into build/modules.rb (parent, info, admin) or ""].
+  # into tmp/rusp/modules.rb (parent, info, admin) or ""].
   $rusp_cli_tools ||= [[""]].first(0)
   MODULE_TOOLS = $rusp_cli_tools.map { |t| [t[0], t[1]] }
   TOOL_GEMS = $rusp_cli_tools.map { |t| [t[1], t[2]] }
@@ -238,7 +238,7 @@ module RuspCLI
       Dir.glob("app/views/**/*.erb").any? { |f| File.read(f).match?(/\bhas_permission\?|\ballowed_to\?/) }
   end
 
-  # build/routes.rb: config/routes.rb with each mount line compiled;
+  # tmp/rusp/routes.rb: config/routes.rb with each mount line compiled;
   # answers the file the manifest loads.
   #: (String, Array[String]) -> String
   def self.compile_routes(root, tools)
@@ -269,8 +269,8 @@ module RuspCLI
       end
       out << "\n" unless i == src.split("\n", -1).size - 1
     end
-    File.write("build/routes.rb", out)
-    File.join(root, "build/routes")
+    File.write("#{gen_dir}/routes.rb", out)
+    File.join(root, "#{gen_dir}/routes")
   end
 
   # The health check (GET /up) of an app that mounts its tools is the
@@ -432,11 +432,11 @@ module RuspCLI
     c
   end
 
-  # build/modules.rb (written only when something in it is used; removed
-  # otherwise, so no trace of a removed tool stays in build/).
+  # tmp/rusp/modules.rb (written only when something in it is used; removed
+  # otherwise, so no trace of a removed tool stays in tmp/rusp/).
   #: (Array[String], bool, bool) -> bool
   def self.compile_modules(tools, auth, uses_db)
-    path = "build/modules.rb"
+    path = "#{gen_dir}/modules.rb"
     $rusp_cli_admin_create = false
     parent = File.exist?("app/controllers/application_controller.rb") ? "ApplicationController" : "Rusp::Controller"
     info = tools_auth_info
@@ -499,7 +499,7 @@ module RuspCLI
   end
 
   # The admin's routes come from the mount line (Rusp::Admin.rusp_mount),
-  # not from build/admin.rb.
+  # not from tmp/rusp/admin.rb.
   def self.admin_routes_from_mount?
     tool_mounted?("admin")
   end
@@ -694,11 +694,9 @@ module RuspCLI
       run_app(["admin:create", email], {}, true)
       return
     end
-    # on the interpreter, as `rusp server` runs the app: no compile
-    die("could not compile SQLite as a shared library (see above)") unless build_sqlite("shared")
-    ENV["DYLD_LIBRARY_PATH"] = sqlite_dir
-    ENV["LD_LIBRARY_PATH"] = sqlite_dir
-    ENV["PATH"] = sqlite_dir + File::PATH_SEPARATOR + ENV["PATH"].to_s if windows_host? # (Windows finds a DLL on PATH)
+    # on the interpreter, as `rusp server` runs the app: no compile (SQLite's
+    # shared library and Rusp's C for Fluxpinel come from `rusp check --fix`)
+    interpreter_env(interp)
     ENV["RUSP_ENV"] = ENV["RUSP_ENV"] || "development"
     main = build("app", true, false)
     exec([interp, interp], main, "admin:create", email)

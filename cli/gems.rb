@@ -1620,14 +1620,14 @@ module RuspCLI
     end
   end
 
-  # build/provided: for each feature of a provided library that the gems'
+  # tmp/rusp/provided: for each feature of a provided library that the gems'
   # files require and lib/rusp/provided does not hold, a file that requires
   # the library's own (`require "active_support"`). Answers the directory,
   # "" when no gem requires such a feature.
   #: (Array[RuspCLI::GemFound]) -> String
   def self.gems_provided_stubs(found)
     have = File.join(RUSP_HOME, "lib/rusp/provided")
-    dir = File.join(Dir.pwd, "build/provided")
+    dir = File.join(Dir.pwd, "#{gen_dir}/provided")
     wrote = false
     found.each do |g|
       next if g.bundled || g.dir.empty?
@@ -2019,7 +2019,7 @@ module RuspCLI
   # (the build's own compile is Spinel's verdict on the rest), stops on a
   # refusal, sets the -I roots, and answers the manifest lines: the
   # Gemfile gems' requires ($LOAD_PATH lines for the interpreter) and, when
-  # telemetry wants it, build/gem_telemetry.rb.
+  # telemetry wants it, tmp/rusp/gem_telemetry.rb.
   # mode: "app", "test", "runner". A release build takes the default and
   # :production groups, a development build :development, `rusp test` :test too.
   #: (String, String, bool, bool) -> String
@@ -2157,7 +2157,7 @@ module RuspCLI
   # The first-party development tools: never loaded into the app.
   GEMS_DEV_TOOLS = %w[rusp_linter rusp_lsp rusp_console]
 
-  # The last resolution of the Gemfile's groups (build/gems_resolution_<groups>.json):
+  # The last resolution of the Gemfile's groups (tmp/rusp/gems_resolution_<groups>.json):
   # its key is this Rusp, the groups, the Gemfile and rusp.lock.
   #: (String, Array[String]) -> String
   def self.gems_resolution_key(root, groups)
@@ -2168,7 +2168,7 @@ module RuspCLI
 
   #: (String, Array[String]) -> String
   def self.gems_resolution_file(root, groups)
-    File.join(root, "build/gems_resolution_#{groups.join("_")}.json") # (one per set of groups: a build and the console alternate)
+    File.join(root, "#{gen_dir}/gems_resolution_#{groups.join("_")}.json") # (one per set of groups: a build and the console alternate)
   end
 
   # The gems of the last resolution under key; nil when there is none, the
@@ -2200,7 +2200,7 @@ module RuspCLI
   def self.gems_resolution_save(root, groups, key, found)
     require "json"
     gems = found.map { |g| g.instance_variables.to_h { |iv| [iv.to_s.delete_prefix("@"), g.instance_variable_get(iv)] } }
-    mkdir_p(File.join(root, "build"))
+    mkdir_p(File.join(root, gen_dir))
     File.write(gems_resolution_file(root, groups), JSON.generate({ "key" => key, "gems" => gems }))
   rescue SystemCallError
     nil
@@ -2363,7 +2363,6 @@ module RuspCLI
   end
 
   $rusp_cli_new_database = "" # rusp new --database=...
-  $rusp_cli_new_missing_gem = "" # rusp new: the adapter gem `bundle install` installs (cli/toolchain.rb)
 
   # The adapter family `rusp new --database=NAME` asks for (SQLite by default).
   #: () -> String
@@ -2450,7 +2449,7 @@ module RuspCLI
       src = out + ".main.rb"
     else
       out = build
-      src = "build/main.rb"
+      src = "#{gen_dir}/main.rb"
       say "       tools  (config/routes.rb mounts)\n" + modules_report_lines.join("\n") # cli/modules.rb
     end
     dir = File.join(File.dirname(src), "report")
@@ -2588,7 +2587,7 @@ module RuspCLI
     dev || cfg["enabled"] == "true" || cfg["dashboard"] == "true" || cfg["prometheus"] == "true"
   end
 
-  # build/gem_telemetry.rb: a wrapper module per instrumented class,
+  # tmp/rusp/gem_telemetry.rb: a wrapper module per instrumented class,
   # prepended, whose methods time the gem's own (bare `super`, the same
   # parameters) -- plain Ruby, no metaprogramming at run time. Covered:
   # public instance methods of the gem's classes and singleton methods
@@ -2662,10 +2661,10 @@ module RuspCLI
     head << "require_relative #{File.join(RUSP_HOME, "lib/rusp").dump}\n" # (a single-file app loads it after its gems)
     head << "require_relative #{File.join(RUSP_HOME, "lib/rusp/telemetry/gems").dump}\n"
     head << "Rusp::GemTelemetry.setup([#{names.map { |n| n.dump }.join(", ")}])\n\n"
-    mkdir_p(File.join(root, "build"))
-    path = File.join(root, "build", "gem_telemetry.rb")
+    mkdir_p(File.join(root, gen_dir))
+    path = File.join(root, gen_dir, "gem_telemetry.rb")
     File.write(path, head + code)
-    status("telemetry", "time per gem: #{k} class#{k == 1 ? "" : "es"} of #{names.join(", ")} instrumented (build/gem_telemetry.rb)") unless $rusp_cli_interpreted # (said by rusp build)
+    status("telemetry", "time per gem: #{k} class#{k == 1 ? "" : "es"} of #{names.join(", ")} instrumented (tmp/rusp/gem_telemetry.rb)") unless $rusp_cli_interpreted # (said by rusp build)
     "require_relative #{path.dump}\n"
   end
 

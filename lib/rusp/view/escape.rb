@@ -554,7 +554,7 @@ module Rusp
   end
 
   # The size each compiled template wrote last (index: its number in
-  # build/views.rb), so the next render reserves it up front.
+  # tmp/rusp/views.rb), so the next render reserves it up front.
   VIEW_SIZES = [0]
   VIEW_SIZES.clear
 

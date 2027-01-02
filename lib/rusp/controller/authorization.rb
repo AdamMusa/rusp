@@ -28,7 +28,7 @@
 #
 # `rusp build` compiles this in with the admin, or when the app names
 # Rusp::Authorization or has_permission?; it also writes the parts that
-# know the app's users (build/modules.rb): who is a superuser, a user's id,
+# know the app's users (tmp/rusp/modules.rb): who is a superuser, a user's id,
 # the user list the Groups page offers.
 module Rusp
   module Authorization
@@ -42,7 +42,7 @@ module Rusp
     HOOKS = []
     READY = [false]
 
-    # ---- the app's users (build/modules.rb redefines these) -----------------------------
+    # ---- the app's users (tmp/rusp/modules.rb redefines these) -----------------------------
 
     # Is u a superuser (every permission)?
     def self.superuser?(u)
@@ -80,7 +80,7 @@ module Rusp
       nil
     end
 
-    # A model's table, for its four permissions (build/modules.rb).
+    # A model's table, for its four permissions (tmp/rusp/modules.rb).
     def self.model(table)
       MODEL_TABLES << table.to_s unless MODEL_TABLES.include?(table.to_s)
       nil

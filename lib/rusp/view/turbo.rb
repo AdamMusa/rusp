@@ -378,5 +378,5 @@ module Turbo
   end
 end
 
-# `rusp build` registers the channel (build/live.rb) when the app uses
+# `rusp build` registers the channel (tmp/rusp/live.rb) when the app uses
 # turbo_stream_from, so API-only apps do not carry it.

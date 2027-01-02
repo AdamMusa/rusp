@@ -260,14 +260,14 @@ marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` o
 |---|---|
 | `NO_COLOR` | set (to anything but an empty value): no colour ([no-color.org](https://no-color.org)) |
 | `RUSP_NO_COLOR` | the same, for `rusp` alone |
-| `RUSP_TRACE` | `1` (or `--trace` on the command): an app error that stops a command (`rusp db:migrate`, `runner`, `routes`, `test`, `console`) shows Ruby's full backtrace, through the generated files in build/, instead of the message, the app file and line, the code around it and a hint |
+| `RUSP_TRACE` | `1` (or `--trace` on the command): an app error that stops a command (`rusp db:migrate`, `runner`, `routes`, `test`, `console`) shows Ruby's full backtrace, through the generated files in tmp/rusp/, instead of the message, the app file and line, the code around it and a hint |
 
 ## Installing and upgrading
 
-Read by every command that downloads (Spinel, SQLite and the adapter gems
-are downloaded the first time a command needs them), `rusp check --fix`,
-`rusp upgrade`, `rusp spinel:install` and the gem's launcher
-([tooling.md](tooling.md#installing-the-cli)):
+Read by `rusp check --fix`, the one command that downloads or builds the
+toolchain (Spinel, SQLite, the adapter gems, the language server, Rusp's C
+for Fluxpinel), by `rusp upgrade`, `rusp spinel:install` and the gem's
+launcher ([tooling.md](tooling.md#installing-the-cli)):
 
 | Variable | Default | |
 |---|---|---|
@@ -276,7 +276,8 @@ are downloaded the first time a command needs them), `rusp check --fix`,
 | `RUSP_DOWNLOAD_RATE` | | the most bytes a second a download takes (a shared link) |
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
-| `RUSP_NO_DOWNLOAD` | | `1`: download nothing; a command that needs Spinel, SQLite or an adapter gem it does not have stops and says which (install them first with `rusp check --fix`, or `--all`) |
+| `RUSP_NO_DOWNLOAD` | | `1`: `rusp check --fix` downloads nothing either, and stops saying what is missing (install from a directory instead: `rusp check --fix --from DIR`); every other command downloads nothing anyway |
+| `RUSP_TOOLCHAIN_FIX` | | set to `1` by `rusp check --fix` for the `rusp routes` it runs to compile Rusp's C for Fluxpinel (that command may then compile it); not meant to be set by hand |
 
 ## Editor support
 

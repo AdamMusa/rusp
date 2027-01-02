@@ -13,7 +13,7 @@
 #
 # `rusp build` writes Rusp::Admin::Controller (a subclass of the app's
 # ApplicationController, so the app's authentication and filters apply)
-# and the panel's controller under the app's (build/admin.rb):
+# and the panel's controller under the app's (tmp/rusp/admin.rb):
 #
 #   class RuspAdminController < Admin::ApplicationController
 #     def index; admin_index; end
@@ -37,7 +37,7 @@ module Rusp
         authenticate_admin
       end
 
-      # The signed-in user, its id and its label for the audit log: build/admin.rb's
+      # The signed-in user, its id and its label for the audit log: tmp/rusp/admin.rb's
       # controller defines them over the app's current_user. These defaults
       # (no user; HTTP Basic's name) are what a controller of the admin that
       # is not that one answers, so every class with these actions has them.

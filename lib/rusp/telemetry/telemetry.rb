@@ -17,7 +17,7 @@
 # unless a handler or app metric is attached to the request events.
 #
 # Metrics and handlers declared in config/initializers/telemetry.rb are compiled by
-# `rusp build` into plain Ruby (build/telemetry.rb): an event's metrics
+# `rusp build` into plain Ruby (tmp/rusp/telemetry.rb): an event's metrics
 # are updated by a generated `case`, never by looking names up at run time.
 require_relative "events"
 require_relative "native"
@@ -229,7 +229,7 @@ module Rusp
 
     # ---- events, handlers, metrics (the app's API) ------------------------------------------
 
-    # Registers an app event (build/telemetry.rb does, from config/initializers/telemetry.rb).
+    # Registers an app event (tmp/rusp/telemetry.rb does, from config/initializers/telemetry.rb).
     #: (String) -> Integer
     def self.define_event(name)
       i = APP_EVENTS.index(name)
@@ -707,7 +707,7 @@ module Rusp
       active ? TelemetryNative.rusp_tm_rid : ""
     end
 
-    # The revision of Spinel this binary was compiled with (build/telemetry.rb).
+    # The revision of Spinel this binary was compiled with (tmp/rusp/telemetry.rb).
     def self.spinel_revision
       ""
     end

@@ -580,7 +580,7 @@ module RuspCLI
     when ".dockerignore"
       return File.exist?(dest) ? "rusp:goes with the old Dockerfile" : "goes with the old Dockerfile"
     when ".gitignore"
-      return File.exist?(dest) ? "rusp:Rusp's lists build/, the binary and the run-time files (add the app's own entries back)" : "the old repository's ignore list"
+      return File.exist?(dest) ? "rusp:Rusp's lists the binary and the run-time files (tmp/ holds the generated sources) (add the app's own entries back)" : "the old repository's ignore list"
     when "bin/setup", "bin/dev"
       return "rusp:a stock script of the old stack; Rusp's runs bin/rusp" if File.exist?(dest) && convert_stock_script?(rel)
     when "config/credentials.yml.enc"
@@ -1890,7 +1890,7 @@ module RuspCLI
     Dir.chdir(dest)
     out = capture(self_command + ["build"]).dup.force_encoding("UTF-8").scrub("?") # (its ✓ and ✗ under any locale)
     say out if $cv_verbose
-    File.write(File.join(dest, "build/convert-check.log"), out) if Dir.exist?(File.join(dest, "build"))
+    File.write(File.join(dest, "#{gen_dir}/convert-check.log"), out) if Dir.exist?(File.join(dest, gen_dir))
     $cv_built = out.include?("       built  ") ? "yes" : "no"
     if $cv_built == "yes"
       convert_boot_check(dest)
@@ -1938,7 +1938,7 @@ module RuspCLI
   #: (String) -> void
   def self.convert_boot_check(dest)
     name = File.basename(dest).gsub(/[^a-zA-Z0-9_-]/, "_")
-    bin = BIN_SCRIPTS.include?(name) ? File.join(dest, "build", name) : File.join(dest, "bin", name)
+    bin = BIN_SCRIPTS.include?(name) ? File.join(dest, gen_dir, name) : File.join(dest, "bin", name)
     return unless File.exist?(bin)
     had = ENV["SECRET_KEY_BASE"].to_s
     ENV["SECRET_KEY_BASE"] = "0" * 64 if had.empty?
@@ -1966,16 +1966,16 @@ module RuspCLI
     $cv_check << ["at boot (bin/#{name} routes)", where, msg]
   end
 
-  # A path of the build as the app's file: build/models/x.rb is
+  # A path of the build as the app's file: tmp/rusp/models/x.rb is
   # app/models/x.rb (the build keeps line numbers), and so on.
   #: (String, String) -> String
   def self.convert_build_path(path, dest)
     p = path.delete_prefix(dest + "/")
-    [["build/models/", "app/models/"], ["build/controllers/", "app/controllers/"], ["build/migrate/", "db/migrate/"],
-     ["build/environments/", "config/environments/"], ["build/initializers/", "config/initializers/"]].each do |pair|
+    [["#{gen_dir}/models/", "app/models/"], ["#{gen_dir}/controllers/", "app/controllers/"], ["#{gen_dir}/migrate/", "db/migrate/"],
+     ["#{gen_dir}/environments/", "config/environments/"], ["#{gen_dir}/initializers/", "config/initializers/"]].each do |pair|
       return pair[1].to_s + p.delete_prefix(pair[0].to_s) if p.start_with?(pair[0].to_s)
     end
-    return "config/application.rb" if p == "build/application.rb"
+    return "config/application.rb" if p == "#{gen_dir}/application.rb"
     p
   end
 

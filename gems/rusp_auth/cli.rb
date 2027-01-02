@@ -110,7 +110,9 @@ module RuspCLI
     if Dir.exist?("test") || $rusp_auth_quiet
       write("test/integration/authentication_test.rb", AUTH_TEST)
     end
+    $rusp_route_quiet = $rusp_auth_quiet # (rusp new lists no routes: `rusp routes` shows them)
     add_route(AUTH_ROUTES)
+    $rusp_route_quiet = false
     return if $rusp_auth_quiet # (rusp new says what comes next)
     say "\nAuthentication added: sign up, sign in (remember me, rate limited), email confirmation,\n" \
         "password reset and two-factor sign-in (/two_factor). Protect a controller with\n" \
@@ -977,7 +979,7 @@ end
 module RuspCLI
   # Where `rusp build` puts the engine's app files the app does not replace
   # (an app folder of the build: cli/rusp.rb's engine roots).
-  AUTH_ENGINE = "build/rusp_auth/app"
+  AUTH_ENGINE = "#{GEN_DIR}/rusp_auth/app"
   # [feature's controller file, class]: Rusp::Auth::<class> is the gem's;
   # <class> itself is the app's app/controllers/<file>_controller.rb, else
   # an empty subclass the build writes.
@@ -1033,11 +1035,11 @@ module RuspCLI
   # mount Rusp::Auth (the app's file of the same path wins), an empty
   # subclass per controller the app does not define, and the include of
   # Rusp::Auth::Controller in ApplicationController. Without the mount
-  # (or in the db: tasks) AUTH_ENGINE goes: nothing of it stays in build/.
+  # (or in the db: tasks) AUTH_ENGINE goes: nothing of it stays in tmp/rusp/.
   #: (bool) -> void
   def self.auth_engine_prepare(on)
     $rusp_cli_engine_roots << AUTH_ENGINE unless $rusp_cli_engine_roots.include?(AUTH_ENGINE)
-    auth_rm_tree("build/rusp_auth")
+    auth_rm_tree("#{gen_dir}/rusp_auth")
     return unless on
     src = File.join(tool_gem_dir("rusp_auth"), "app")
     first = [""].first(0)
@@ -1067,7 +1069,7 @@ module RuspCLI
     first.each { |f| $rusp_cli_engine_first << f }
   end
 
-# Deletes a folder of build/ and everything in it (the CLI loads no FileUtils).
+# Deletes a folder of tmp/rusp/ and everything in it (the CLI loads no FileUtils).
 #: (String) -> void
 def self.auth_rm_tree(dir)
   return unless File.directory?(dir)

@@ -575,7 +575,7 @@ module RuspCLI
     chains = [["", ""]]
     chains.pop
     # (and the tests, and the code `rusp runner` was given)
-    files = (Dir.glob("{app,config,lib,test}/**/*.rb") + Dir.glob("app/**/*.erb") + Dir.glob("build/runner_script.rb")).sort
+    files = (Dir.glob("{app,config,lib,test}/**/*.rb") + Dir.glob("app/**/*.erb") + Dir.glob("#{gen_dir}/runner_script.rb")).sort
     files.each do |f|
       src = File.read(f)
       next unless src.include?("credentials")
@@ -653,7 +653,7 @@ module RuspCLI
     end
   end
 
-  # build/credentials.rb: the encrypted files (the key comes from the
+  # tmp/rusp/credentials.rb: the encrypted files (the key comes from the
   # environment or the key files at run time) and the store's methods.
   # Answers whether the app reads credentials.
   #: () -> bool
@@ -688,7 +688,7 @@ module RuspCLI
       end
       code = code.chomp + "  end\nend\n"
     end
-    File.write("build/credentials.rb", code)
+    File.write("#{gen_dir}/credentials.rb", code)
     true
   end
 end

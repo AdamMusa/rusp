@@ -6,7 +6,7 @@
 # names (/assets/tailwind.css, like every file under app/assets).
 #
 #   rusp build    -> runs the Tailwind CLI once when the stylesheet's source or
-#                    the files it scans for class names changed (build/tailwind.stamp),
+#                    the files it scans for class names changed (tmp/rusp/tailwind.stamp),
 #                    then embeds the result with the other assets
 #   rusp server   -> runs the CLI's watcher beside the app (its own process group,
 #                    stopped with the app): a class added to a view is in the
@@ -112,7 +112,7 @@ module RuspCLI
       end
       return
     end
-    stamp_file = "build/tailwind.stamp"
+    stamp_file = "#{gen_dir}/tailwind.stamp"
     stamp = tailwind_stamp(bin)
     return if File.file?(TAILWIND_OUTPUT) && File.file?(stamp_file) && File.read(stamp_file) == stamp
     mkdir_p(File.dirname(TAILWIND_OUTPUT))
@@ -125,7 +125,7 @@ module RuspCLI
     unless $?.success? && File.file?(TAILWIND_OUTPUT)
       die("#{input}: the Tailwind CLI failed:\n#{out.strip}")
     end
-    mkdir_p("build")
+    mkdir_p(gen_dir)
     File.write(stamp_file, stamp)
     status("tailwind", "#{input} -> #{TAILWIND_OUTPUT} in #{(Time.now - t0).round(1)}s")
   end

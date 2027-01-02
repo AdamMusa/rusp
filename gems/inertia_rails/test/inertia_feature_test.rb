@@ -99,12 +99,12 @@ class InertiaFeatureTest < Minitest::Test
 
   def test_a_the_build_loads_the_gem_and_rewrites_the_controllers
     assert_match "notes", BUILD_OUT
-    built = File.read(File.join(APP, "build/controllers/notes_controller.rb"))
+    built = File.read(File.join(APP, "tmp/rusp/controllers/notes_controller.rb"))
     assert_includes built, %(redirect_to "/", inertia_errors: note.errors)
     assert_includes built, %(redirect_to("/", inertia_errors: { base: "Something went wrong" }))
     assert_includes built, %(redirect_to "/", status: :see_other, inertia_clear_history: true)
-    assert_includes File.read(File.join(APP, "build/controllers/application_controller.rb")), "def rusp_inertia_shared"
-    assert_includes File.read(File.join(APP, "build/controllers/pages_controller.rb")), %(render_inertia inertia: "Secret")
+    assert_includes File.read(File.join(APP, "tmp/rusp/controllers/application_controller.rb")), "def rusp_inertia_shared"
+    assert_includes File.read(File.join(APP, "tmp/rusp/controllers/pages_controller.rb")), %(render_inertia inertia: "Secret")
   end
 
   def test_b_html_shell_and_json_page

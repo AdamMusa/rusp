@@ -1,4 +1,4 @@
-# rusp_dashboard's build-time half: the dashboard's controller in build/modules.rb. The rusp command loads it
+# rusp_dashboard's build-time half: the dashboard's controller in tmp/rusp/modules.rb. The rusp command loads it
 # (cli/rusp.rb); cli/modules.rb calls what it registers.
 module RuspCLI
   ($rusp_cli_tools ||= [[""]].first(0)) << ["Rusp::Dashboard", "dashboard", "rusp_dashboard", ->(mode, _dev, _uses_db) { mode == "app" }, "", "dashboard_module_code"]

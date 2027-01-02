@@ -1,23 +1,29 @@
-# The rusp gem downloading what a command needs, the first time it needs
-# it, with stand-in assets (a few hundred KB of random bytes around tiny
-# programs) served by a local HTTP server that can drop connections (ports
-# 11760-11769). The gem is this checkout's files as the gem ships them
-# (rusp.gemspec's list), at version 9.9.9. No real Spinel, no compile:
+# The rusp gem installing its toolchain in `rusp check --fix` only, with
+# stand-in assets (a few hundred KB of random bytes around tiny programs)
+# served by a local HTTP server that counts requests and can drop
+# connections (ports 11760-11769). The gem is this checkout's files as the
+# gem ships them (rusp.gemspec's list), at version 9.9.9. No real Spinel,
+# no compile:
 #
-#   - `rusp --version` downloads nothing; `rusp new` (SQLite) downloads
-#     SQLite only, with one line saying what, how big and why, its progress
-#     bar on a terminal, dropped connections tried again (resuming with a
-#     Range request); `rusp new --database postgresql` installs no gem (its
-#     next steps say `bundle install`; a db: task stops with Bundler's
-#     advice) and downloads no SQLite; never Spinel;
+#   - `rusp --version` and `rusp new` make no request and install nothing
+#     (no SQLite, no Spinel, no gem); `rusp new` lists no auth routes and
+#     its next steps are `cd`, `rusp check --fix`, `rusp server`; a db:
+#     task in the new app stops at once with one line, "... is not
+#     installed: run `rusp check --fix`", exit 1, no backtrace; `rusp check
+#     --fix` in the app downloads Spinel, SQLite and the language server,
+#     each with one line saying what, how big and why, its progress bar on
+#     a terminal, dropped connections tried again (resuming with a Range
+#     request); `rusp new --database postgresql` installs no gem either (a
+#     db: task stops with Bundler's advice);
 #   - a Spinel download that keeps failing is never followed silently by a
 #     build: without a terminal both commands are printed; on one, the
 #     choice is offered and a source build shows its stages;
 #   - an asset that does not match the gem's checksum is refused, with a
 #     hint, and nothing half installed is left;
-#   - `rusp lsp` downloads the prebuilt language server once (never
-#     compiles it), saying so on stderr only: its stdout is the editor's
-#     LSP channel.
+#   - `rusp lsp` downloads nothing: without the language server it stops
+#     with the `rusp check --fix` line on stderr (its stdout is the
+#     editor's LSP channel); `rusp check --fix` downloads it once (never
+#     compiles it).
 #
 #   ruby test/installer_feature_test.rb
 require "minitest/autorun"
@@ -50,6 +56,8 @@ module Inst
   # name => what the server does: [:reset, n] drops the first n connections,
   # [:partial, n] sends half the file then drops, n times; :always drops all
   RULES = {}
+  # every request the server got, by asset name
+  REQUESTS = []
 
   def self.tar(name, files)
     path = File.join(ASSETS, name)
@@ -138,6 +146,7 @@ module Inst
       headers[k.downcase] = v.to_s.strip
     end
     name = req.split(" ")[1].to_s.delete_prefix("/")
+    REQUESTS << name
     path = File.join(ASSETS, name)
     rule = RULES[name]
     if rule == :always || (rule.is_a?(Array) && rule[0] == :reset && rule[1] > 0)
@@ -221,27 +230,56 @@ class InstallerTest < Minitest::Test
     Inst::RULES.clear
   end
 
-  def test_a_version_and_new_download_only_sqlite
+  def test_a_version_and_new_download_nothing_check_fix_installs_everything
     h = Inst.home("a")
     out, st = Inst.rusp(h, "--version")
     assert st.success?, out
     assert_match(/\ARusp 9\.9\.9 \(verified with Spinel abcdef012345\)\ndone in \d+ms\n\z/, out)
     refute File.exist?(File.join(h, ".cache")), "--version downloads nothing"
-    Inst::RULES["sqlite-0123456789abcdef-#{Inst::PLAT}.tar.gz"] = [:partial, 1]
+    Inst::REQUESTS.clear
     out, st = Inst.rusp(h, "new", "demo")
     assert st.success?, out
-    assert_match(/^Downloading SQLite for #{Inst::PLAT} \(\d+ KB\): the new app's database is SQLite$/, out)
+    assert_empty Inst::REQUESTS, "rusp new makes no request"
+    refute_match "Downloading", out
+    refute_match "Installing", out
+    refute File.exist?(File.join(Inst.cache(h), "sqlite")), "rusp new downloads no SQLite"
+    refute File.exist?(Inst.spinels(h)), "rusp new downloads no Spinel"
+    refute File.exist?(File.join(Inst.cache(h), "fluxpinel")), "rusp new compiles nothing"
+    # no auth routes listed (`rusp routes` shows them); no bin/setup
+    refute_match(/sign_up|sign_in|sign_out/, out, "rusp new lists no auth routes")
+    assert_match "get \"/sign_up\"", File.read(File.join(h, "demo/config/routes.rb")), "the routes are written"
+    assert_match "create  app/controllers/sessions_controller.rb", out, "the file-creation lines stay"
+    refute File.exist?(File.join(h, "demo/bin/setup")), "no bin/setup"
+    refute_match "bin/setup", out
+    assert_match(/Next steps ─+╮\n +│  cd demo +│\n +│  rusp check --fix +│\n +│  rusp server +│\n +╰─+╯\n/, out, "the next steps: cd, rusp check --fix, rusp server")
+    # a db: task before `rusp check --fix`: one line, exit 1, nothing done
+    app = File.join(h, "demo")
+    out, st = Inst.rusp(h, "db:create", dir: app)
+    refute st.success?, out
+    assert_match(/^rusp: Spinel abcdef01 is not installed: run `rusp check --fix`$/, out)
+    refute_match(/\.rb:\d+:in /, out, "no backtrace")
+    assert_empty Inst::REQUESTS, "db:create makes no request"
+    refute File.exist?(Inst.spinels(h)), "db:create downloads no Spinel"
+    refute File.exist?(File.join(app, "tmp/rusp")), "no partial work"
+    # `rusp check --fix` installs everything the app needs
+    Inst::RULES["sqlite-0123456789abcdef-#{Inst::PLAT}.tar.gz"] = [:partial, 1]
+    out, = Inst.rusp(h, "check", "--fix", dir: app)
+    assert_match(/^Downloading Spinel abcdef012345 with Fluxpinel \(\d+ KB\): rusp check --fix needs it/, out)
+    assert_match(/^Downloading SQLite for #{Inst::PLAT} \(\d+ KB\): the app's database is SQLite$/, out)
     assert_match(/SQLite: .*retrying \(2\/3\)/, out)
     assert_match(/✓ SQLite: downloaded, sha256 verified \(no compile\) \(\d+ KB in [\d.]+s\)/, out)
     refute_match(/downloading SQLite/, out, "one line before the download, not two")
-    assert_match(/^done in \d+(ms|\.\d+s)$/, out)
-    assert File.exist?(File.join(Inst.cache(h), "sqlite/librusp_sqlite3.a"))
-    refute File.exist?(Inst.spinels(h)), "rusp new downloads no Spinel"
+    assert File.exist?(File.join(Inst.spinels(h), Inst::REV, "bin/fluxpinel")), out
+    assert File.exist?(File.join(Inst.cache(h), "sqlite/librusp_sqlite3.a")), out
+    refute_empty Dir.glob(File.join(Inst.cache(h), "lsp", "rusp-lsp-*", "rusp-lsp")), "the Gemfile's rusp_lsp: the language server too"
     assert_empty Dir.glob(File.join(Inst.cache(h), "**/*.tmp-*")), "no scratch directory left"
-    # a second app: nothing downloaded again
+    # installed: a second app downloads nothing, and --fix again neither
+    Inst::REQUESTS.clear
     out, st = Inst.rusp(h, "new", "demo2")
     assert st.success?, out
+    out, = Inst.rusp(h, "check", "--fix", dir: app)
     refute_match "Downloading", out
+    assert_empty Inst::REQUESTS
   end
 
   def test_b_new_postgresql_installs_no_gem_and_no_sqlite
@@ -250,7 +288,8 @@ class InstallerTest < Minitest::Test
     out, st = Inst.rusp(h, "new", "pgapp", "--database", "postgresql", extra: url)
     assert st.success?, out
     refute_match "Installing", out
-    assert_match "bundle install   # rusp_pg, the database adapter", out, "the next steps say how to get the adapter gem"
+    refute_match "bundle install", out, "the next steps say rusp check --fix"
+    assert_match "rusp check --fix", out
     refute File.directory?(File.join(h, "gems/gems/rusp_pg-9.9.9")), "rusp new installs no gem"
     gemfile = File.read(File.join(h, "pgapp/Gemfile"))
     assert_match(/\Asource "https:\/\/rubygems\.org"\n/, gemfile, "bundle install needs a source")
@@ -266,15 +305,20 @@ class InstallerTest < Minitest::Test
     refute_match(/\.rb:\d+:in /, out, "no backtrace")
     refute File.directory?(File.join(h, "gems/gems/rusp_pg-9.9.9")), "nothing installed"
     refute File.exist?(Inst.spinels(h)), "it stops before anything is downloaded"
+    # `rusp check --fix` installs the gem (and no SQLite)
+    out, = Inst.rusp(h, "check", "--fix", extra: url, dir: File.join(h, "pgapp"))
+    assert_match "Installing rusp_pg 9.9.9", out
+    assert File.directory?(File.join(h, "gems/gems/rusp_pg-9.9.9")), out
+    refute File.exist?(File.join(Inst.cache(h), "sqlite/librusp_sqlite3.a")), "no SQLite for a PostgreSQL app"
   end
 
   def test_b2_on_a_terminal_the_progress_bar
     h = Inst.home("b2")
-    Inst::RULES["sqlite-0123456789abcdef-#{Inst::PLAT}.tar.gz"] = [:reset, 1]
-    out = Inst.rusp_tty(h, "new", "demo", extra: { "RUSP_DOWNLOAD_RATE" => "400000" })
-    assert_match(/\r\e\[2K  SQLite  \d+ KB  \[█+░*\] +\d+%  [\d.]+ (KB|MB)\/s/, out)
-    assert_match(/SQLite: .*retrying \(2\/3\)/, out)
-    assert_match "✓ SQLite: downloaded, sha256 verified (no compile)", out
+    Inst::RULES["spinel-#{Inst::REV}-#{Inst::PLAT}.tar.gz"] = [:reset, 1]
+    out = Inst.rusp_tty(h, "check", "--fix", extra: { "RUSP_DOWNLOAD_RATE" => "400000" })
+    assert_match(/\r\e\[2K  Spinel abcdef012345  \d+ KB  \[█+░*\] +\d+%  [\d.]+ (KB|MB)\/s/, out)
+    assert_match(/Spinel.*retrying \(2\/3\)/, out)
+    assert_match "✓ Spinel abcdef012345 with Fluxpinel: downloaded, sha256 verified", out
   end
 
   def test_c_a_spinel_download_that_keeps_failing_is_not_followed_by_a_build
@@ -309,31 +353,43 @@ class InstallerTest < Minitest::Test
     FileUtils.mkdir_p(bad)
     Dir.glob(File.join(Inst::ASSETS, "*")).each { |f| FileUtils.cp(f, bad) }
     File.open(File.join(bad, "sqlite-0123456789abcdef-#{Inst::PLAT}.tar.gz"), "r+b") { |f| f.seek(100) && f.write("x") }
-    out, st = Inst.rusp(h, "new", "demo", extra: { "RUSP_TOOLCHAIN_URL" => "file://#{bad}" })
+    out, st = Inst.rusp(h, "new", "demo")
+    assert st.success?, out
+    out, st = Inst.rusp(h, "check", "--fix", extra: { "RUSP_TOOLCHAIN_URL" => "file://#{bad}" }, dir: File.join(h, "demo"))
+    refute st.success?, out
     assert_match(/rusp: could not download SQLite: .*sha256 \h+ does not match/, out)
     assert_match "The file is not the one this gem expects", out
     refute File.exist?(File.join(Inst.cache(h), "sqlite/librusp_sqlite3.a")), "nothing half installed"
-    assert st, out
   end
 
-  def test_f_lsp_downloads_the_prebuilt_server_once
+  def test_f_lsp_is_installed_by_check_fix_only
     h = Inst.home("f")
+    # not installed: one line on stderr, nothing on stdout (the editor's LSP channel), no request
+    Inst::REQUESTS.clear
+    out, err, st = Open3.capture3(Inst.env(h), RbConfig.ruby, File.join(Inst::GEM, "exe/rusp"), "lsp", "--check", ".", chdir: h)
+    refute st.success?, out + err
+    assert_empty out
+    assert_match(/^rusp: The language server \(rusp-lsp 9\.9\.9\) is not installed: run `rusp check --fix`$/, err.force_encoding("UTF-8"))
+    assert_empty Inst::REQUESTS, "rusp lsp downloads nothing"
+    # `rusp check --fix` (outside an app: Spinel and the language server) downloads it, never compiles it
     Inst::RULES["rusp-lsp-#{Inst::V}-#{Inst::PLAT}.tar.gz"] = [:partial, 1]
+    fix, = Inst.rusp(h, "check", "--fix")
+    assert_match(/^Downloading the language server, rusp-lsp \(\d+ KB\): rusp check --fix$/, fix)
+    assert_match(/rusp-lsp: .*retrying \(2\/3\)/, fix)
+    assert_match "rusp-lsp: downloaded, sha256 verified (no compile)", fix
+    refute_match "compiling the language server", fix
     out, err, st = Open3.capture3(Inst.env(h), RbConfig.ruby, File.join(Inst::GEM, "exe/rusp"), "lsp", "--check", ".", chdir: h)
     err = err.force_encoding("UTF-8")
     assert st.success?, out + err
     assert_match(/\Astand-in lsp --cli .* --home \S*#{Regexp.escape(File.basename(File.dirname(Inst::GEM)))}\/gem --version #{Inst::V} --cache \S+\/lsp --check \.\n/, out, "stdout: the server's alone")
-    assert_match(/^Downloading the language server, rusp-lsp \(\d+ KB\): the editor's language server$/, err)
-    assert_match(/rusp-lsp: .*retrying \(2\/3\)/, err)
-    assert_match "rusp-lsp: downloaded, sha256 verified (no compile)", err
-    refute_match "compiling", err
+    refute_match "Downloading", err
     # the next start from the editor execs the recorded server before the command loads
     assert File.file?(File.join(Inst.cache(h), "lsp/launch.txt"))
     out, err, st = Open3.capture3(Inst.env(h), RbConfig.ruby, File.join(Inst::GEM, "exe/rusp"), "lsp", "--stdio", chdir: h)
     assert st.success?, out + err
     assert_match(/\Astand-in lsp --cli .* --version #{Inst::V} --cache \S+ --stdio\n\z/, out)
     assert_empty err
-    # installed: the next start downloads nothing, and --build prints where it is
+    # installed: --build prints where it is
     out, err, st = Open3.capture3(Inst.env(h), RbConfig.ruby, File.join(Inst::GEM, "exe/rusp"), "lsp", "--build", chdir: h)
     assert st.success?, out + err
     refute_match "Downloading", out + err

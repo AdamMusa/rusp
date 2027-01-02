@@ -6,17 +6,17 @@
 # The rusp command is plain Ruby: this launcher loads the CLI's sources
 # (cli/rusp.rb) beside it, with this Ruby, in this process. The gem holds
 # them, the framework (lib/), the installer and its toolchain.json; what is
-# compiled for a platform, or large, is downloaded the first time a command
-# needs it, each piece checked against toolchain.json (cli/toolchain.rb):
+# compiled for a platform, or large, is downloaded by `rusp check --fix`
+# alone, each piece checked against toolchain.json (cli/toolchain.rb):
 #
 #   ~/.cache/rusp/spinel/<rev>/     Spinel and Fluxpinel (rusp build, server, console, test, routes, db:...)
 #   ~/.cache/rusp/<version>/sqlite  SQLite, for an app whose database is SQLite
 #   rusp_pg, rusp_mysql             the adapter gem of an app on PostgreSQL or MySQL, from RubyGems
 #
 # ($RUSP_CACHE_DIR replaces ~/.cache/rusp/<version>, $RUSP_SPINEL_CACHE
-# ~/.cache/rusp/spinel, $XDG_CACHE_HOME ~/.cache.) `rusp new`, `generate`,
-# `--version` and `help` download nothing but the new app's database
-# adapter; `rusp check --fix` installs everything an app needs up front.
+# ~/.cache/rusp/spinel, $XDG_CACHE_HOME ~/.cache.) Every other command --
+# `rusp new` included -- downloads and builds nothing: a missing piece
+# stops it with one line saying to run `rusp check --fix`.
 #
 # An app pinned to another Rusp version (rusp.lock) runs on that version
 # when it is installed: its gem (`gem install rusp -v X`), or, for a version
@@ -175,7 +175,7 @@ module RuspLauncher
 
   # The Spinel to use when neither SPINEL nor the app's lock picks one that
   # is installed: the wanted revision's, else `spinel` on PATH, else ""
-  # (the command downloads it when it needs it: cli/toolchain.rb).
+  # (`rusp check --fix` installs it; other commands say so: cli/toolchain.rb).
   def self.default_spinel
     s = ENV["SPINEL"].to_s
     return File.expand_path(s) unless s.empty?

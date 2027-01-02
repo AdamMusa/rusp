@@ -1,5 +1,5 @@
 # Names the app computes at run time, compiled as tables of the names the
-# program has (build/runtime_names.rb), so no call site makes the whole
+# program has (tmp/rusp/runtime_names.rb), so no call site makes the whole
 # program dispatch by name:
 #
 #   "Admin::#{kind}Policy".constantize      -> String#rusp_constantize: a `case` over the app's classes
@@ -9,7 +9,7 @@
 #                                              the receiver's class has (generated per site)
 #   role.to_sym                             -> role.rusp_to_sym: a `case` over the program's Symbols
 #
-# Each app file that uses one is compiled from a rewritten copy (build/...),
+# Each app file that uses one is compiled from a rewritten copy (tmp/rusp/...),
 # line for line: only the method name changes. An unknown name raises
 # NameError or NoMethodError as the runtime lookup would; a String no
 # Symbol of the program spells raises ArgumentError from rusp_to_sym.
@@ -83,7 +83,7 @@ module RuspCLI
     false
   end
 
-  # The columns of each table in db/schema.rb (or build/schema.rb's source).
+  # The columns of each table in db/schema.rb (or tmp/rusp/schema.rb's source).
   #: () -> Hash[String, Array[String]]
   def self.rt_columns
     out = {} #: Hash[String, Array[String]]
@@ -227,7 +227,7 @@ module RuspCLI
     out
   end
 
-  # build/runtime_names.rb: the tables the rewritten files call ("" when
+  # tmp/rusp/runtime_names.rb: the tables the rewritten files call ("" when
   # no app file computes a name).
   #: (Array[String]) -> String
   def self.rt_generate(files)

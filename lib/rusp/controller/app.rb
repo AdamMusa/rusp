@@ -530,7 +530,7 @@ module Rusp
   RUSP_ERROR_PAGES = false unless defined?(RUSP_ERROR_PAGES)
 
   # The frontend build's asset version (a digest of its manifest; "dev"
-  # under `rusp server`), set by build/vite.rb; "" without a frontend.
+  # under `rusp server`), set by tmp/rusp/vite.rb; "" without a frontend.
   $rusp_asset_version = ""
 
   #: () -> String

@@ -87,7 +87,7 @@ module Rusp
     end
 
     # Basic-auth credentials: Rusp.dashboard, then the environment, then
-    # the encrypted credentials (build/telemetry.rb wires those in).
+    # the encrypted credentials (tmp/rusp/telemetry.rb wires those in).
     def self.basic_credentials
       u = DASHBOARD_BASIC[0].to_s
       p = DASHBOARD_BASIC[1].to_s
@@ -104,7 +104,7 @@ module Rusp
       [u, p]
     end
 
-    # (redefined by build/telemetry.rb when the app has credentials)
+    # (redefined by tmp/rusp/telemetry.rb when the app has credentials)
     def self.credentials_pair
       ["", ""]
     end
@@ -1063,7 +1063,7 @@ module Rusp
     end
 
     # The app's name: its binary's (bin/<app>, named after the app's folder),
-    # or under `rusp server` (an interpreter running build/main.rb) the
+    # or under `rusp server` (an interpreter running tmp/rusp/main.rb) the
     # folder's.
     def self.app_name
       n = Native::INTERPRETED ? File.basename(Dir.pwd) : File.basename($0)

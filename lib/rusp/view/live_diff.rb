@@ -32,7 +32,7 @@
 # and the stack of open nodes. A view's own state is a LiveDiff: its tree
 # of LiveNodes and the set of statics its client holds.
 module Rusp
-  # The JSON text of each template's statics, by number (build/live.rb
+  # The JSON text of each template's statics, by number (tmp/rusp/live.rb
   # sets the app's). 0: the empty branch; 1: one slot holding all the
   # HTML (a live class without a compiled template).
   LIVE_STATICS = ["[\"\"]", "[\"\",\"\"]"]

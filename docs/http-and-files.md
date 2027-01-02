@@ -112,7 +112,7 @@ user.photos.each { |blob| blob.url }
   also generates `save` and `destroy` overrides, which attach files given
   to a new record once it has an id and purge files when the record is
   destroyed. This happens in `compile_attachments` in `cli/rusp.rb`,
-  output in `build/attachments.rb`.
+  output in `tmp/rusp/attachments.rb`.
 * The files live under `RUSP_STORAGE_PATH` (default `storage/`), keyed
   by the SHA-256 of their bytes, so identical uploads share one file.
   The rows live in `storage_blobs` and `storage_attachments`, which a
@@ -436,7 +436,7 @@ config.middleware.insert_before StampMiddleware, OuterMiddleware
 config/app.rb, config/environments/<env>.rb (each kept for its
 environment: the binary builds that middleware in only when `RUSP_ENV`
 names it), config/initializers/*.rb and the Gemfile's gems, and
-compiles the chain once (build/rack_stack.rb, literal `Klass.new(app,
+compiles the chain once (tmp/rusp/rack_stack.rb, literal `Klass.new(app,
 args)` calls, the first registered outermost; an anchor that is not in the
 chain, one of the framework's own middleware names, places the class
 outermost). The env is read from the request Rusp already parsed:

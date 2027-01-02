@@ -8,7 +8,7 @@
 #   config.middleware.insert_after Anchor, K     Gemfile's gems (a Railtie's `app.middleware.use K`)
 #   config.middleware.unshift K / delete K / swap Old, New
 #
-# become build/rack_stack.rb, which builds the chain once with literal
+# become tmp/rusp/rack_stack.rb, which builds the chain once with literal
 # constructor calls, the first registered outermost:
 #
 #   module Rusp::RackStack
@@ -100,7 +100,7 @@ module RuspCLI
     [chain, notes]
   end
 
-  # build/rack_stack.rb for the app (in the app's directory), "" when it
+  # tmp/rusp/rack_stack.rb for the app (in the app's directory), "" when it
   # registers no Rack middleware. Sets $rusp_cli_rack.
   #: (Array[String]) -> String
   def self.rack_stack_code(files)

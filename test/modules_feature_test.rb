@@ -381,7 +381,7 @@ class ModulesAppTest < Minitest::Test
     assert_includes bin, "RuspAdminController"
     refute_includes bin, "RuspMailboxController", "the inbox is never in a release build"
     refute_includes bin, "mail_inbox"
-    assert_match(/nil # mount Rusp::Mailbox \(not in this build\)/, File.read(File.join(APP, "build/routes.rb")))
+    assert_match(/nil # mount Rusp::Mailbox \(not in this build\)/, File.read(File.join(APP, "tmp/rusp/routes.rb")))
   end
 
   # Authentication is one mount line (gem rusp_auth): every route keeps its
@@ -746,18 +746,18 @@ class ModulesAppTest < Minitest::Test
     interp = [File.join(File.dirname(spinel), "fluxpinel/build/fluxpinel"), File.join(File.dirname(spinel), "bin/fluxpinel")].find { |f| File.exist?(f) }
     if interp && File.exist?(File.join(ROOT, "build/sqlite/librusp_sqlite3.dylib"))
       build!("--sources")
-      [[interp, File.join(APP, "build/main.rb")], { "DYLD_LIBRARY_PATH" => File.join(ROOT, "build/sqlite"), "LD_LIBRARY_PATH" => File.join(ROOT, "build/sqlite") }]
+      [[interp, File.join(APP, "tmp/rusp/main.rb")], { "DYLD_LIBRARY_PATH" => File.join(ROOT, "build/sqlite"), "LD_LIBRARY_PATH" => File.join(ROOT, "build/sqlite") }]
     else
       build!("--dev")
-      assert_includes File.binread(File.join(APP, "build/shop-dev")), "RuspMailboxController"
-      [[File.join(APP, "build/shop-dev")], {}]
+      assert_includes File.binread(File.join(APP, "tmp/rusp/shop-dev")), "RuspMailboxController"
+      [[File.join(APP, "tmp/rusp/shop-dev")], {}]
     end
   end
 
   def test_j_mail_sent_in_development_appears_at_mail
     cmd, extra = dev_server_command
-    assert_includes File.read(File.join(APP, "build/main.rb")), "rusp_mail/inbox"
-    assert_match(/Rusp::Mailbox\.rusp_mount\(self, "\/mail"\) if Rusp\.env\.development\?/, File.read(File.join(APP, "build/routes.rb")))
+    assert_includes File.read(File.join(APP, "tmp/rusp/main.rb")), "rusp_mail/inbox"
+    assert_match(/Rusp::Mailbox\.rusp_mount\(self, "\/mail"\) if Rusp\.env\.development\?/, File.read(File.join(APP, "tmp/rusp/routes.rb")))
     inbox = File.join(WORK, "inbox")
     serve(cmd, 7, extra.merge("RUSP_ENV" => "development", "RUSP_MAIL_INBOX_DIR" => inbox)) do |port, _log|
       b = Browser.new(port)
@@ -873,7 +873,7 @@ class ModulesAppTest < Minitest::Test
     refute_includes bin, "RuspDashboardController"
     refute_includes bin, "RuspAdminController"
     refute_includes bin, "rusp_admin_audit"
-    refute File.exist?(File.join(APP, "build/admin.rb"))
+    refute File.exist?(File.join(APP, "tmp/rusp/admin.rb"))
   end
 
   def test_l_a_removed_mount_leaves_the_binary_of_a_tree_that_never_had_it
@@ -976,23 +976,23 @@ class ModulesNewOptionsTest < Minitest::Test
     assert_equal ["app/controllers/application_controller.rb", "app/views/auth/sessions/new.html.erb"], touched.sort
     out, st = rusp("build", "--sources", dir: app)
     assert st.success?, out
-    refute File.exist?(File.join(app, "build/rusp_auth/app/views/auth/sessions/new.html.erb")), "the app's view replaces the gem's"
-    assert File.exist?(File.join(app, "build/rusp_auth/app/views/auth/registrations/new.html.erb")), "the others stay the gem's"
-    assert_includes File.read(File.join(app, "build/views.rb")), "Welcome back"
+    refute File.exist?(File.join(app, "tmp/rusp/rusp_auth/app/views/auth/sessions/new.html.erb")), "the app's view replaces the gem's"
+    assert File.exist?(File.join(app, "tmp/rusp/rusp_auth/app/views/auth/registrations/new.html.erb")), "the others stay the gem's"
+    assert_includes File.read(File.join(app, "tmp/rusp/views.rb")), "Welcome back"
     out, st = rusp("generate", "auth:controllers", "sessions", dir: app)
     assert st.success?, out
     assert_match(/class SessionsController < Rusp::Auth::SessionsController\n/, File.read(File.join(app, "app/controllers/sessions_controller.rb")))
     File.write(File.join(app, "config/routes.rb"), File.read(File.join(app, "config/routes.rb")).sub(/  mount Rusp::Auth => "\/"[^\n]*/, "  mount Rusp::Auth => \"/\", only: [:sign_in, :passwords]"))
     out, st = rusp("build", "--sources", dir: app)
     assert st.success?, out
-    refute File.exist?(File.join(app, "build/rusp_auth/app/controllers/sessions_controller.rb")), "the app's controller replaces the generated one"
-    assert_includes File.read(File.join(app, "build/routes.rb")), "Rusp::Auth.rusp_mount(self, \"/\", only: [:sign_in, :passwords])"
+    refute File.exist?(File.join(app, "tmp/rusp/rusp_auth/app/controllers/sessions_controller.rb")), "the app's controller replaces the generated one"
+    assert_includes File.read(File.join(app, "tmp/rusp/routes.rb")), "Rusp::Auth.rusp_mount(self, \"/\", only: [:sign_in, :passwords])"
     File.write(File.join(app, "config/routes.rb"), File.read(File.join(app, "config/routes.rb")).sub(/^  mount Rusp::Auth[^\n]*\n/, ""))
     FileUtils.rm_f(File.join(app, "app/controllers/sessions_controller.rb"))
     out, st = rusp("build", "--sources", dir: app)
     assert st.success?, out
-    refute File.exist?(File.join(app, "build/rusp_auth")), "no engine files without the mount"
-    refute_match(%r{build/rusp_auth|Rusp::Auth\.rusp_mount}, File.read(File.join(app, "build/main.rb")) + File.read(File.join(app, "build/routes.rb")))
+    refute File.exist?(File.join(app, "tmp/rusp/rusp_auth")), "no engine files without the mount"
+    refute_match(%r{tmp/rusp/rusp_auth|Rusp::Auth\.rusp_mount}, File.read(File.join(app, "tmp/rusp/main.rb")) + File.read(File.join(app, "tmp/rusp/routes.rb")))
   end
 
   # A mount line whose gem the Gemfile lacks stops the build with the line
@@ -1011,12 +1011,12 @@ class ModulesNewOptionsTest < Minitest::Test
     assert_match(/^gem "rusp_jobs"$/, File.read(File.join(app, "Gemfile")))
     out, st = rusp("build", "--sources", dir: app)
     assert st.success?, out
-    assert_includes File.read(File.join(app, "build/main.rb")), "rusp_jobs/monitor"
+    assert_includes File.read(File.join(app, "tmp/rusp/main.rb")), "rusp_jobs/monitor"
     # the gem kept, the line deleted: nothing of the tool in the build
     File.write(File.join(app, "config/routes.rb"), File.read(File.join(app, "config/routes.rb")).sub("  mount Rusp::Jobs => \"/jobs\"\n", ""))
     out, st = rusp("build", "--sources", dir: app)
     assert st.success?, out
-    refute_includes File.read(File.join(app, "build/main.rb")), "rusp_jobs/monitor"
+    refute_includes File.read(File.join(app, "tmp/rusp/main.rb")), "rusp_jobs/monitor"
   end
 
   MODULE_FILES = %w[gems/rusp_admin/ gems/rusp_auth/ gems/rusp_jobs/ gems/rusp_mail/ gems/rusp_dashboard/ lib/rusp/controller/authorization.rb
@@ -1115,13 +1115,13 @@ class ModulesNewOptionsTest < Minitest::Test
     app = new_app("bare2", "--skip-tools", "--skip-auth")
     out, st = rusp("build", "--sources", dir: app)
     assert st.success?, out
-    main = File.join(app, "build/main.rb")
-    refute_match(%r{rusp_mount|build/modules|tool_settings}, File.read(main).sub(/\A.*?\n/, ""))
+    main = File.join(app, "tmp/rusp/main.rb")
+    refute_match(%r{rusp_mount|tmp/rusp/modules|tool_settings}, File.read(main).sub(/\A.*?\n/, ""))
     # (a release build: --sources is the development build, which adds lib/rusp/server/peer.rb)
     release = File.read(main).sub("$rusp_default_env = \"development\"", "$rusp_default_env = \"production\"")
                          .lines.reject { |l| l.include?("rusp/server/peer") }.join
-    File.write(File.join(app, "build/release_main.rb"), release)
-    assert_loads_no_module_code(File.join(app, "build/release_main.rb"))
+    File.write(File.join(app, "tmp/rusp/release_main.rb"), release)
+    assert_loads_no_module_code(File.join(app, "tmp/rusp/release_main.rb"))
   end
 
   # An app with the tools' settings in their older places: rusp check reports

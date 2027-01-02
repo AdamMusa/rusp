@@ -10,32 +10,39 @@ https://github.com/AdamMusa/rusp/issues.
    ```
 
    The gem is the `rusp` command and the framework, in Ruby (about 1 MB).
-   What is compiled for your platform is downloaded the first time a
-   command needs it, each piece checked against the checksums the gem
-   carries.
+   What is compiled for your platform is installed by `rusp check --fix`,
+   and by no other command, each piece checked against the checksums the
+   gem carries.
 
-2. Create a new application, where `myapp` is its name. `rusp new`
-   downloads the app's database adapter, once: SQLite (2 MB) by default,
-   or the `rusp_pg` / `rusp_mysql` gem with `--database postgresql` /
-   `--database mysql`:
+2. Create a new application, where `myapp` is its name. `rusp new` only
+   writes the app: it downloads and builds nothing.
 
    ```sh
    rusp new myapp
    ```
 
-3. Change into the application's directory and start the server. The first
-   time, it downloads [Spinel](https://github.com/matz/spinel) (from Rusp's
-   fork, github.com/AdamMusa/spinel), the compiler Rusp apps are built
-   with, at the revision this Rusp is verified with, together with its
-   interpreter for instant reloads (22-26 MB), into `~/.cache/rusp/spinel`:
+3. Change into the application's directory and install the toolchain, once:
+   `rusp check --fix` downloads [Spinel](https://github.com/matz/spinel)
+   (from Rusp's fork, github.com/AdamMusa/spinel), the compiler Rusp apps
+   are built with, at the revision this Rusp is verified with, together
+   with its interpreter for instant reloads (22-26 MB), into
+   `~/.cache/rusp/spinel`; the app's database pieces (SQLite, 2 MB, by
+   default, or the `rusp_pg` / `rusp_mysql` gem with `--database
+   postgresql` / `--database mysql`); and the editor's language server.
+   It compiles Rusp's C for the interpreter too (a minute or more, once
+   per version). Then start the server:
 
    ```sh
    cd myapp
+   rusp check --fix
    rusp server
    ```
 
-   (`rusp check --fix` downloads everything the app needs up front, for CI
-   and offline use; `rusp check --fix --all` every piece.)
+   Every other command -- `rusp server`, `rusp db:create`, `rusp build`
+   and the rest -- downloads and builds nothing: when a piece is missing it
+   stops with one line saying what, and to run `rusp check --fix`.
+   (`rusp check --fix --all` installs every piece and adapter gem, for CI
+   images and offline use.)
 
 4. Open http://localhost:3000 and you'll see the welcome page.
 
@@ -108,8 +115,8 @@ are.
 Linux server. A Windows `.exe` needs the native port.
 ## Supported systems
 
-Rusp downloads a prebuilt toolchain (Spinel, its interpreter Fluxpinel, and
-SQLite for an app on SQLite) for:
+`rusp check --fix` downloads a prebuilt toolchain (Spinel, its interpreter
+Fluxpinel, and SQLite for an app on SQLite) for:
 
 - **Linux** on x86_64 and arm64 with glibc 2.28 or newer: Ubuntu 18.10+,
   Debian 10+, Fedora 29+, RHEL, AlmaLinux and Rocky 8+, Arch, openSUSE

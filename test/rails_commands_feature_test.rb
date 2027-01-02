@@ -342,8 +342,8 @@ class RailsCommandsTest < Minitest::Test
   end
 
   # Only `rusp build` compiles: every development command runs the app on
-  # Fluxpinel, so none leaves a binary in build/ (build/<app>-dev,
-  # build/test_<app>, build/runner_<app>) or bin/<app>.
+  # Fluxpinel, so none leaves a binary in tmp/rusp/ (tmp/rusp/<app>-dev,
+  # tmp/rusp/test_<app>, tmp/rusp/runner_<app>) or bin/<app>.
   def test_h2_development_commands_compile_nothing
     env = { "DATABASE_PATH" => File.join(WORK, "nocompile.sqlite3") }
     [%w[db:create], %w[db:migrate], %w[db:version], %w[db:migrate:status], %w[db:seed], %w[db:rollback],
@@ -357,9 +357,9 @@ class RailsCommandsTest < Minitest::Test
     out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1", "RUSP_ENV" => nil }.merge(env), RUSP, "console",
                               stdin_data: "Post.count\n", chdir: APP)
     assert st.success?, out
-    built = Dir.glob(File.join(APP, "build", "*")).select { |f| File.file?(f) && File.executable?(f) }
+    built = Dir.glob(File.join(APP, "tmp/rusp", "*")).select { |f| File.file?(f) && File.executable?(f) }
     assert_empty built, "a development command compiled the app"
-    assert_empty Dir.glob(File.join(APP, "build/*-dev*"))
+    assert_empty Dir.glob(File.join(APP, "tmp/rusp/*-dev*"))
     refute File.exist?(File.join(APP, "bin/shop"))
   end
 

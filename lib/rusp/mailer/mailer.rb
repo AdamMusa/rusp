@@ -690,7 +690,7 @@ end
 module Rusp
   # A mailer inherits `default from:`/`reply_to:` and `layout` from its
   # superclass (an ApplicationMailer's): `rusp build` calls this, parents
-  # first, for each mailer class whose superclass is the app's (build/mailers.rb),
+  # first, for each mailer class whose superclass is the app's (tmp/rusp/mailers.rb),
   # so delivering a mail looks its class's name up once, as before.
   #: (String, String) -> void
   def self.mailer_inherit(child, parent)

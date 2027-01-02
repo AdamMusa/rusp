@@ -256,7 +256,7 @@ module RuspCLI
     end
   end
 
-  # Build hook (with the database setup, before build/database): the
+  # Build hook (with the database setup, before tmp/rusp/database): the
   # integration whose `adapter` line names this config/database.yml family
   # (rusp_pg: postgresql, rusp_mysql: mysql2), from wherever the Gemfile's
   # gem resolves (gems/, vendor/gems, RubyGems: integration_dirs).
