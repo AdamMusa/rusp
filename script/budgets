@@ -18,7 +18,10 @@
 #                               and without --update, only the metrics
 #                               test/budgets.yml has budgets for)
 #
-# What it measures (median of several runs each):
+# What it measures (median of several runs each; the hello_* and *_req
+# instruction counts take the fewest instead: work outside the server, such
+# as page faults on a machine short of memory, only ever adds instructions,
+# and a regression raises every run, the fewest included):
 #   hello_size_bytes           examples/hello's release binary
 #   hello_start_instructions   instructions (kernel included, the whole
 #                              process tree) from exec to the first answer
@@ -105,6 +108,7 @@ def counters(pids)
 end
 
 def median(a) = a.sort[a.size / 2]
+def fewest(a) = a.min
 
 def free_port
   s = TCPServer.new("127.0.0.1", 0)
@@ -203,7 +207,7 @@ if want.("hello_start_instructions") || want.("hello_idle_footprint_kb")
     ins << n
     fp << f
   end
-  results["hello_start_instructions"] = median(ins) if want.("hello_start_instructions")
+  results["hello_start_instructions"] = fewest(ins) if want.("hello_start_instructions")
   results["hello_idle_footprint_kb"] = median(fp).round if want.("hello_idle_footprint_kb")
 end
 
@@ -223,13 +227,13 @@ ensure
   stop(pid) if pid
 end
 
-results["hello_req_instructions"] = median(Array.new(RUNS) { per_request([hello], {}, "/") }) if want.("hello_req_instructions")
-results["json_req_instructions"] = median(Array.new(RUNS) { per_request([hello], {}, "/json") }) if want.("json_req_instructions")
+results["hello_req_instructions"] = fewest(Array.new(RUNS) { per_request([hello], {}, "/") }) if want.("hello_req_instructions")
+results["json_req_instructions"] = fewest(Array.new(RUNS) { per_request([hello], {}, "/json") }) if want.("json_req_instructions")
 if want.("crud_req_instructions")
   seed = File.join(WORK, "crud-seed.sqlite3")
   sh("ruby", File.join(ROOT, "bench/crud/seed.rb"), seed) unless File.exist?(seed) && File.mtime(seed) > File.mtime(File.join(ROOT, "bench/crud/seed.rb"))
   db = File.join(WORK, "crud.sqlite3")
-  results["crud_req_instructions"] = median(Array.new(RUNS) do
+  results["crud_req_instructions"] = fewest(Array.new(RUNS) do
     ["", "-wal", "-shm"].each { |x| FileUtils.rm_f(db + x) }
     FileUtils.cp(seed, db)
     per_request([crud], { "CRUD_DB" => db }, "/articles/1")
@@ -345,7 +349,7 @@ end
 if update
   results.each do |k, v|
     b = budgets[k]
-    tol = b ? b["tolerance"] : (k.end_with?("_ms") ? 10 : k.include?("footprint") ? 5 : 3)
+    tol = b ? b["tolerance"] : (k.end_with?("_ms") ? 10 : k.include?("footprint") || k.end_with?("_req_instructions") ? 5 : 3)
     # (lowered only past its tolerance: a value within the noise leaves it)
     budgets[k] = { "budget" => v, "tolerance" => tol } if b.nil? || v < b["budget"].to_f * (1 - b["tolerance"].to_f / 100)
   end

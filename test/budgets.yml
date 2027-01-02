@@ -17,7 +17,13 @@
 #   (the route table kept between runs, the CLI reading each source once):
 #   db:migrate 2,624 -> 2,437, nothing pending 2,659 -> 2,452, routes
 #   5,181 -> 4,821, routes again 987.
-# Instructions, bytes and size: 3%; footprint: 5%.
+# hello_*, json_req_*, crud_req_*: examples/hello and bench/crud-rusp built
+#   at release settings, seeded 2027-01-02 on fast-tests (alpha6 8a4fc296's
+#   framework). Instruction counts take the fewest of 5 runs: an earlier run
+#   at a load average of 40-60 measured 151k per hello request against
+#   60-65k in every run since (outside work only adds instructions), and
+#   repeated runs then agreed within 5% per request, 2% at start.
+# Instructions, bytes and size: 3% (per request: 5%); footprint: 5%.
 cpu_check_fix_ms:
   budget: 904.2
   tolerance: 10
@@ -30,6 +36,9 @@ cpu_new_ms:
 cpu_server_first_ms:
   budget: 388.5
   tolerance: 10
+crud_req_instructions:
+  budget: 122009
+  tolerance: 5
 dev_migrate_minstr:
   budget: 2437
   tolerance: 3
@@ -48,3 +57,18 @@ dev_routes_minstr:
 dev_scaffold_minstr:
   budget: 848
   tolerance: 3
+hello_idle_footprint_kb:
+  budget: 2513
+  tolerance: 5
+hello_req_instructions:
+  budget: 61568
+  tolerance: 5
+hello_size_bytes:
+  budget: 2743080
+  tolerance: 3
+hello_start_instructions:
+  budget: 17156083
+  tolerance: 3
+json_req_instructions:
+  budget: 65356
+  tolerance: 5
