@@ -35,8 +35,11 @@ FileUtils.mkdir_p(WORK)
 abort "rusp new failed" unless system(RUSP, "new", "authapp", chdir: WORK, out: File::NULL)
 abort "generate authentication failed" unless system(RUSP, "generate", "authentication", chdir: APP, out: File::NULL)
 abort "generate oauth failed" unless system(RUSP, "generate", "oauth", "github", chdir: APP, out: File::NULL)
-# The GitHub preset, pointed at the fake provider below.
-File.write(File.join(APP, "config/application.rb"), File.read(File.join(APP, "config/application.rb")) + <<~'RUBY')
+# The GitHub preset, pointed at the fake provider below (in config/initializers/auth.rb,
+# where `rusp generate oauth` put its line: registered after it, this one is used).
+assert_oauth_in_initializer = File.read(File.join(APP, "config/initializers/auth.rb")).include?("Rusp::OAuth.provider :github,")
+abort "rusp generate oauth did not write config/initializers/auth.rb" unless assert_oauth_in_initializer
+File.write(File.join(APP, "config/initializers/auth.rb"), File.read(File.join(APP, "config/initializers/auth.rb")) + <<~'RUBY')
   fake = ENV["FAKE_OAUTH"].to_s
   Rusp::OAuth.provider :github, client_id: "cid", client_secret: "csecret",
                                  authorize_url: fake + "/login/oauth/authorize", token_url: fake + "/login/oauth/access_token",
