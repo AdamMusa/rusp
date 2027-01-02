@@ -239,6 +239,10 @@ module SpinelCache
   rescue SystemCallError
     FileUtils.rm_rf(tmp) if tmp
     [nil, st || 1]
+  ensure
+    # (a wrapper stopped while it waits, as a suite's timeout stops its
+    # process group, leaves no half-made entry behind; a kept one was renamed)
+    FileUtils.rm_rf(tmp) if tmp && File.exist?(tmp)
   end
 
   def replay(entry, out)
