@@ -24,6 +24,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "open3"
+require_relative "support/spinel_shim"
 require "json"
 require "openssl"
 require "digest"
@@ -36,7 +37,7 @@ V1 = File.read(File.join(ROOT, "lib/rusp.rb"))[/^\s*VERSION = "([^"]+)"/, 1]
 V2 = V1.sub(/(\d+)\z/) { (Regexp.last_match(1).to_i + 1).to_s }
 PINNED = File.read(File.join(ROOT, "SPINEL_VERSION")).lines.first.strip
 LOCAL_SPINEL = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
-REPO = LOCAL_SPINEL ? File.dirname(LOCAL_SPINEL) : ""
+REPO = LOCAL_SPINEL ? SpinelShim.real_dir(File.dirname(LOCAL_SPINEL)) : "" # (packed as a release: the real directory, not script/test's shim of links)
 
 module Up
   WORK = Dir.mktmpdir("rusp-upgrade")

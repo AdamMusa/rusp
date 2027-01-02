@@ -16,11 +16,12 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "open3"
+require_relative "support/spinel_shim"
 
 ROOT = File.expand_path("..", __dir__)
 RUSP = File.join(ROOT, "bin/rusp")
 SPINEL_BIN = [ENV["SPINEL"].to_s, File.expand_path("~/spinel-src-dl/spinel/spinel")].find { |f| !f.empty? && File.executable?(f) }
-SPINEL_DIR = SPINEL_BIN ? File.dirname(SPINEL_BIN) : ""
+SPINEL_DIR = SPINEL_BIN ? SpinelShim.real_dir(File.dirname(SPINEL_BIN)) : "" # (cloned: the real directory, not script/test's shim)
 PINNED = File.read(File.join(ROOT, "SPINEL_VERSION")).lines.first.strip
 WORK = Dir.mktmpdir("rusp-lock")
 APP = File.join(WORK, "locked")

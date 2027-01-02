@@ -38,4 +38,14 @@ module SpinelShim
     end
     script
   end
+
+  # The real Spinel directory behind a shim's (any other directory as it
+  # is): for a test that packs or clones the directory itself, whose links
+  # point outside it.
+  def real_dir(dir)
+    script = File.join(dir, "spinel")
+    body = File.file?(script) && !File.symlink?(script) ? File.read(script) : ""
+    real = body[/spinel_cache\.rb" ("(?:[^"\\]|\\.)*") "\$@"/, 1]
+    real ? File.dirname(real.undump) : dir
+  end
 end
