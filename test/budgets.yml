@@ -19,3 +19,23 @@ cpu_new_ms:
 cpu_server_first_ms:
   budget: 388.5
   tolerance: 10
+# Development commands (exe/rusp with a HOME of its own, a fresh app per
+# run, median of 5 after one warm run; /usr/bin/time -l's instructions
+# retired, millions). Matches the orchestrator's devbench within 1.5%
+# (alpha5.1 -> alpha6: new 2,176 -> 1,152; scaffold 973 -> 843; db:migrate
+# 3,450 -> 2,664; nothing pending 3,480 -> 2,681; routes 4,940 -> 5,147).
+dev_migrate_minstr:
+  budget: 2624
+  tolerance: 3
+dev_migrate_none_minstr:
+  budget: 2659
+  tolerance: 3
+dev_new_minstr:
+  budget: 1166
+  tolerance: 3
+dev_routes_minstr:
+  budget: 5181
+  tolerance: 3
+dev_scaffold_minstr:
+  budget: 848
+  tolerance: 3
