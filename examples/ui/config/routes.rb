@@ -7,6 +7,7 @@ Rusp.routes do
   post "/live/bump", to: "pages#bump"
   live "/live/products", ProductsLive
   live "/live/clock", ClockLive
+  live "/live/parity", ParityLive
   post "/mail", to: "pages#mail"
   get "/catalog", to: "products#catalog"
   get "/fragments", to: "products#fragments"

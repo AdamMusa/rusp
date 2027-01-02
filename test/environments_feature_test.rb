@@ -55,7 +55,8 @@ if SKIP_REASON.nil?
       config.public_file_server.headers = { "X-Env-File" => "production" }
       config.asset_host = "https://cdn.example.com"
       config.action_mailer.default_url_options = { host: "envapp.example.com" }
-      config.action_mailer.smtp_settings = { address: "smtp.example.com", password: "hunter2" }
+      config.action_mailer.smtp_settings = { address: "smtp.example.com", password: "hunter2", domain: "envapp.example.com",
+                                             authentication: :plain, enable_starttls_auto: true, tls: true, open_timeout: 5 }
       config.set("RUSP_MAX_BODY_BYTES", 1234)
     end
   RUBY
@@ -109,6 +110,9 @@ class EnvironmentsTest < Minitest::Test
     assert_match "action_mailer.default_url_options.host (RUSP_MAIL_HOST) = envapp.example.com", out
     assert_match "RUSP_MAX_BODY_BYTES (RUSP_MAX_BODY_BYTES) = 1234", out
     assert_match "action_mailer.smtp_settings.password (SMTP_PASSWORD) = [filtered]", out
+    # The other usual SMTP keys: the EHLO name, TLS from the start; the rest accepted
+    assert_match "action_mailer.smtp_settings.domain (SMTP_DOMAIN) = envapp.example.com", out
+    assert_match "action_mailer.smtp_settings.tls (SMTP_TLS) = tls", out
     refute_match "hunter2", out
   end
 

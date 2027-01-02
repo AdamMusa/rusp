@@ -19,6 +19,11 @@
 **/*  /\bactioncable-(v1-json|unsupported)\b/  -- the WebSocket subprotocol names Rusp's cable server negotiates
 **/*  /\bactiverecord\.(errors|attributes|models)(\.[\w<>]+)*/  -- I18n keys apps' locale files define for model errors and names
 
+# ---- the side-by-side run against a real Rails 8.1 app (docs/data-layer.md, "Side by side with Rails 8.1")
+examples/rails_parity/**/*  /\b(Rails|ActiveRecord|ActiveSupport::Notifications)\b('s?|\s+8\.1)?|bin\/rails\b|rails\.txt/  -- the example runs one script in a Rails 8.1 app and in Rusp: its comments say which side does what
+test/rails_parity_test.rb  /\b(Rails|ActiveRecord)\b('s?|\s+8\.1)?|rails\.txt/  -- the test compares Rusp's output with a Rails 8.1 app's
+test/fixtures/rails_parity/*  /\b(Rails|rails|ActiveRecord|ActiveSupport::Notifications)\b('s?|\s+8\.1|\s+\(8\.1\))?|rails\.txt/  -- the files that make and hold the Rails 8.1 side of the comparison
+
 # ---- Campfire example: reads and writes the original Campfire app's database and URLs
 examples/campfire/script/build_assets.rb  /\brails\b|CAMPFIRE_RAILS|rails-90b3300/  -- variable and path names of the original app's checkout the script reads assets from
 examples/campfire/**/*  /\/rails\/active_storage[\w\/]*/  -- the file URLs the original app's pages and database contain
@@ -37,18 +42,24 @@ examples/campfire/**/*  /\/rails\/active_storage[\w\/]*/  -- the file URLs the o
 **/*  /\bActionMailer::Base\b/  -- alias of Rusp::Mailer (lib/rusp/mailer/mailer.rb)
 **/*  /\bActionCable(::(Connection|Channel)(::Base)?|\.server(\.broadcast)?)/  -- aliases of Rusp::CableConnection and Rusp::Channel, and ActionCable.server.broadcast (Rusp.broadcast)
 **/*  /\bActiveSupport::TestCase\b|\bActionDispatch::(IntegrationTest|SystemTestCase)\b/  -- aliases of Rusp::TestCase, Rusp::IntegrationTest and Rusp::SystemTest (lib/rusp/testing/test_case.rb)
+**/*  /\bActiveSupport::(Concern|CurrentAttributes|MessageVerifier::InvalidSignature)\b|\bActiveSupport\.on_load(\(:\w+\))?|\bActionDispatch::TestRequest(\.create)?/  -- the API names an app's own code and tests call, which Rusp provides (lib/rusp/provided/active_support.rb, lib/rusp/record/active_record.rb, lib/rusp/testing/test_case.rb)
+**/*  /\bActiveSupport::\w+(::\w+)*/  -- ActiveSupport::* constants (Concern, CurrentAttributes, KeyGenerator, TimeHelpers) are Rusp's alias API an app's code names
+**/*  /\b(ActiveJob|ActionMailer|ActionDispatch|ActionView|ActionCable)::\w+(::\w+)*/  -- the test, mailer and job base classes an app's code names, Rusp's alias API
 **/*  /\bX-Inertia[\w-]*/  -- the protocol's HTTP header names, which Rusp reads and writes
 **/*  /@inertiajs\/[\w-]+|\bInertia\b/  -- the name of the page protocol and its client adapters that Rusp implements (render inertia:); the feature cannot be documented without it
 
 # ---- rusp convert: converts an existing app of another framework (cli/convert.rb, docs/migrating.md)
 cli/{rusp,convert}.rb  /migrate-from-rails/  -- the alias name of rusp convert
 test/convert_feature_test.rb  /.*/  -- the expected result of converting such an app: its gem, file and command names
+cli/convert*.rb  /.*/  -- rusp convert reads and rewrites an app of another framework: its comments name the constructs it converts (gems, helpers, files)
+test/{convert_devise,rails_code,minitest_compat,tailwind}_feature_test.rb  /.*/  -- apps written as another framework's apps are, converted or run unchanged: their code and its comments are that framework's
 test/fixtures/rails_app/**/*  /.*/  -- the app rusp convert's test converts, comments as that framework's generator writes them
 
 # ---- encrypted credentials: the file format Rusp shares with that framework (lib/rusp/crypto/credentials.rb)
 test/credentials_feature_test.rb  /.*/  -- the interoperability test: names the library that wrote its fixtures and that it round-trips files with
 # ---- the framework API third-party gems depend on, provided by Rusp (lib/rusp/provided, cli/gems.rb GEMS_RUSP_PROVIDED)
 lib/rusp/provided/**/*  /.*/  -- the API those gems call, by its names (Rails::Railtie, ActiveSupport.on_load, ...): it cannot be described without them
+lib/rusp/support/as_notifications.rb  /.*/  -- the ActiveSupport::Notifications API gems and an app's code call (moved out of lib/rusp/provided/active_support.rb so an app can have it alone), by its names and its events
 cli/gems.rb  /\b(rails|railties|activesupport|actionpack|actionview|activemodel|activerecord|activejob|actionmailer|actioncable|activestorage|actiontext|actionmailbox)\b|\bRails::(Railtie|Engine)\b|\bRails\.rusp_boot\b|`require "rails"`/  -- the gem names and API Rusp provides for gems that depend on them
 test/gems_feature_test.rb  /.*/  -- the gems test's fixtures and expectations name the provided gems and their API
 test/fixtures/gems/**/*  /.*/  -- fixture gems written against that API

@@ -670,13 +670,21 @@ module Rusp
       @el_gate_next = 0 # the next look while off the listener
       @el_count_log = 0 # RUSP_ELASTIC_LOG: open connections per worker, once a second
       @el_mask = 0
+      # Connections over this worker's share that never look idle -- a
+      # request parked on the database with pipelined ones behind it --
+      # handed on between two requests, with the bytes read but not yet
+      # processed (el_pass_busy), and the share they are topped up to.
+      @el_shed = 0
+      @el_share = 0
       @control = ElasticControl.new($rusp_el_workers)
       @el_verbose = ENV["RUSP_ELASTIC_LOG"] == "1"
       @fdbuf = IO::Buffer.new(64 * 4)
       @acc_buf = IO::Buffer.new(64 * 4) # fds from rusp_accept_batch
       # Descriptors passed to another worker (ws_hand_off, el_move), held
       # open here until it has them (pass_release): the worker, when, the
-      # datagram's number and what it was (0 a connection, 1 an upgrade).
+      # datagram's number and what it was (0 a connection, 1 an upgrade, 2
+      # a connection with the requests it had pipelined, el_pass_busy: those
+      # bytes in @passed_bytes until the other worker has them).
       @passed_fd = [0]
       @passed_fd.pop
       @passed_to = [0]
@@ -689,6 +697,8 @@ module Rusp
       @passed_kind.pop
       @passed_mark = [0] # (an upgrade's: its target's pass word when it was sent, pass_release)
       @passed_mark.pop
+      @passed_bytes = { 0 => "" }
+      @passed_bytes.clear
       @passed_head = 0
       @reclaimed = [0] * 64 # per worker: the last datagram to it this worker took back
       # Shared connections (see "Shared connections" below).
@@ -3186,7 +3196,11 @@ module Rusp
       end
       # Evening out between active workers: not while counts are settling
       # after a move (the board lags by up to a tick).
-      return if n < 2 || now < @el_quiet_until || $rusp_el_static
+      if n < 2 || $rusp_el_static
+        @el_shed = 0
+        return
+      end
+      return if now < @el_quiet_until
       share = (total + n - 1) / n
       # Not for a few connections: with many workers and few connections
       # (24 workers, 64 connections: a share of 3) counts that wobble by
@@ -3199,9 +3213,75 @@ module Rusp
       # (requests that wait on a server database hold their worker for the
       # whole round trip: an uneven share is an idle worker beside a queue)
       slack = (share / 8 > 1 ? share / 8 : 1) if @db_share
-      return if http <= share + slack
+      if http <= share + slack
+        @el_shed = 0
+        return
+      end
       el_move(acc, http - share, share, now)
+      # What el_move could not pass (busy: parked requests) goes between
+      # two of its requests (el_pass_busy).
+      left = @conns.size - (@hub ? 1 : 0) - (@inbox ? 1 : 0) - share
+      @el_shed = $rusp_park_on && left > slack ? left - slack : 0
+      @el_share = share
     end
+
+    # A connection over this worker's share whose request has just been
+    # answered, with the next ones it pipelined read but not processed
+    # (`data`): it goes to the active worker holding the fewest, below the
+    # share, with those bytes, which that worker processes as if it had
+    # read them (el_receive). Under pipelined load a connection always has
+    # a request parked on the database or waiting behind one, so el_move
+    # never finds it idle: 64 connections accepted by the one worker that
+    # ran when they came all stayed on it while the others idled (PostgreSQL
+    # page, 16 requests pipelined: 525 req/s and p99 2.6 s against 4.4k and
+    # 0.9 s with every worker accepting from the start). False when it
+    # stays (its answer not all written, no worker with room, too many
+    # bytes for one datagram).
+    #: (Rusp::Connection, String) -> bool
+    def el_pass_busy(c, data)
+      return false if Native::INTERPRETED || c.kind != Connection::KIND_HTTP || c.sh_slot >= 0 || c.borrowed || data.bytesize > ELASTIC_PASS_MAX
+      base = $rusp_el_base
+      me = $rusp_hub_slot
+      t = -1
+      fewest = @el_share
+      mask = @el_acc_mask
+      j = 0
+      while j < $rusp_el_workers && j < 62
+        if j != me && (mask >> j) & 1 == 1
+          h = ElasticNative.rusp_el_http(base, j)
+          if h < fewest && ElasticNative.rusp_el_fd_room(base, j) > 0
+            t = j
+            fewest = h
+          end
+        end
+        j += 1
+      end
+      if t < 0
+        @el_shed = 0 # (every other worker at its share: until the next tick)
+        return false
+      end
+      flush(c)
+      return false unless live?(c) && c.out_off == 0 && c.out.empty? && !c.write_wait
+      fd = c.fd
+      return false if ElasticNative.rusp_el_fd_take(base, t, 1) < 1
+      if ElasticNative.rusp_el_send_ws(base, t, fd, data, data.bytesize) != 1
+        ElasticNative.rusp_el_fd_give(base, t, 1)
+        return false
+      end
+      ElasticNative.rusp_el_inflight_add(base, t, 1)
+      @conns.remove(fd)
+      @by_fd[fd] = nil
+      ElasticNative.rusp_el_add_http(base, t, 1)
+      ElasticNative.rusp_el_add_http(base, me, -1)
+      @passed_bytes[fd] = data
+      pass_hold(fd, t, ElasticNative.rusp_el_now_ns, ElasticNative.rusp_el_last_seq, 2, 0)
+      Rusp.log("elastic: worker #{me} passed a busy connection to worker #{t}") if @el_verbose
+      @el_shed -= 1
+      true
+    end
+
+    # The most bytes a hand-off datagram carries (RUSP_EL_WS_MAX).
+    ELASTIC_PASS_MAX = 2000
 
     # Passes up to `count` idle HTTP connections to the workers in `acc`
     # (other than this one) that hold fewer than `below` HTTP connections,
@@ -3417,11 +3497,13 @@ module Rusp
           t = @passed_to[i]
           seq = @passed_seq[i]
           if all || seq == 0
+            @passed_bytes.delete(fd) unless @passed_bytes.empty?
             Native.rusp_close(fd)
           elsif t < 64 && seq <= @reclaimed[t]
             pass_take_back(fd, t, @passed_kind[i])
             back += 1
           elsif ElasticNative.rusp_el_resolved(base, t, me, seq) == 1
+            @passed_bytes.delete(fd) unless @passed_bytes.empty?
             Native.rusp_close(fd)
           elsif now - @passed_ns[i] < PASS_RECLAIM_NS
             break
@@ -3436,6 +3518,7 @@ module Rusp
             pass_take_back(fd, t, @passed_kind[i])
             back += 1
           else
+            @passed_bytes.delete(fd) unless @passed_bytes.empty?
             Native.rusp_close(fd) # (it took it in the meantime)
           end
           i += 1
@@ -3482,8 +3565,9 @@ module Rusp
     end
 
     # A passed descriptor taken back (pass_release): a keep-alive
-    # connection is this loop's again; an upgrade, whose request went with
-    # it, is refused (503) and closed.
+    # connection is this loop's again (one handed on busy, el_pass_busy,
+    # with its pipelined requests processed here); an upgrade, whose
+    # request went with it, is refused (503) and closed.
     #: (Integer, Integer, Integer) -> void
     def pass_take_back(fd, t, kind)
       base = $rusp_el_base
@@ -3498,11 +3582,16 @@ module Rusp
       track(c)
       ElasticNative.rusp_el_inflight_add(base, t, -1) # (it never took it)
       if Native.rusp_watch(@pfd, fd, 0) < 0
+        @passed_bytes.delete(fd) if kind == 2
         close(c)
         return
       end
       ElasticNative.rusp_el_add_http(base, t, -1)
       ElasticNative.rusp_el_add_http(base, $rusp_hub_slot, 1)
+      return unless kind == 2
+      # (the requests it had pipelined, processed here after all)
+      data = @passed_bytes.delete(fd)
+      process(c, data) unless data.nil? || data.empty?
     end
 
     PASS_RECLAIM_NS = 200_000_000

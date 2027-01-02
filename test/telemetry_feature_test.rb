@@ -663,6 +663,7 @@ class TelemetryTest < Minitest::Test
     Dir.mktmpdir("rusp-tm-cli") do |d|
       FileUtils.mkdir_p(File.join(d, "config"))
       File.write(File.join(d, "config/routes.rb"), "Rusp.routes do\nend\n")
+      # (the older place, config/telemetry.rb: still read, with a warning naming the new one)
       File.write(File.join(d, "config/telemetry.rb"), "Rusp.telemetry do\n  counter \"x.count\", event: \"no.such\"\nend\n")
       out = IO.popen({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, [File.join(ROOT, "bin/rusp"), "build"], chdir: d, err: [:child, :out], &:read)
       refute $?.success?

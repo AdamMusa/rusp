@@ -1690,7 +1690,7 @@ module Rusp
     # The preemption slice (RUSP_PREEMPT_MS, default 1; 0: off), where
     # the Spinel that built the program can preempt (rusp_co_preempt_built).
     # (sup_run's "cpu hog 1%", good requests per second at load ~260:
-    # 0.5 ms 9.2k, 1 ms 9.1k, 2 ms 8.8k; Phoenix 5.8k, Rust 5.6k)
+    # 0.5 ms 9.2k, 1 ms 9.1k, 2 ms 8.8k; the numbers behind the default)
     #: () -> void
     def self.preempt_start
       return nil if Co.rusp_co_preempt_built != 1

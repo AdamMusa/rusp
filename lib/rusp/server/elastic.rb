@@ -1112,7 +1112,8 @@ module Rusp
     # Permille of the wall clock a loop waited for a core while it had
     # work: the machine's other processes are taking the cores, and one
     # loop is one share of them (a runtime with a thread per core takes
-    # one share per core). More workers then, whatever the loop's load.
+    # one share per core). More workers then, when its load and that wait
+    # together reach SATURATED (ElasticControl#tick).
     STARVED = 300
     # WebSockets per worker before the next one accepts (RUSP_WORKER_SOCKETS).
     WS_FULL = (ENV["RUSP_WORKER_SOCKETS"] || "16384").to_i
@@ -1308,6 +1309,11 @@ module Rusp
       @backoff_ms = 5000
       @backoff_until = 0
       @fail_rate = 0.0 # the work rate when a probe last failed
+      # Until when the work rate still shows the last change of the active
+      # workers (connections it moved wait for their new owner), and how
+      # many ticks in a row it has looked like a different load since.
+      @settle_until = 0
+      @odd_ticks = 0
       @starved = false # the active workers were short of cores when the probe began
       # The workers the last step meant to activate when some of them were not
       # running yet (forked on demand, still booting): 0 when none are owed.
@@ -1324,6 +1330,18 @@ module Rusp
     end
 
     DB_STEP_GAIN = 1.10
+    # A probe is judged on the work rate of its last three ticks (the
+    # rate's window): the ticks before them hold the connections its step
+    # moved, which wait for their new owner. Judged at 400 ms, a probe's
+    # window began 100 ms after the move, and its stall was a reason to
+    # undo it: under load the first probe after a start fell from 81.6k
+    # to 69.7k/s that way and was undone, at 64 connections.
+    PROBE_MS = 600
+    # After a change of the active workers, the work rate (a mean over the
+    # last three ticks) shows the connections it moved for this long.
+    SETTLE_MS = 1000
+    # Ticks in a row the rate must look like a different load.
+    SETTLE_TICKS = 3
 
     #: (Integer) -> void
     def tick(now)
@@ -1373,8 +1391,14 @@ module Rusp
       # Starved: the active loops, with work to do, spent a good part of the
       # wall clock waiting for a core. Their load (time outside the wait for
       # events) does not show it -- a loop woken with work ready and no core
-      # to run on is still inside the wait -- so it counts as saturated.
-      starving = !acc.empty? && rate > 0 && run >= Elastic::STARVED * acc.size
+      # to run on is still inside the wait -- so it counts as saturated, when
+      # the two together fill the wall clock: what the loops did and what
+      # they waited a core for. A light load on a crowded machine waits for
+      # a core after every wake-up as well (1,000 req/s over 64 connections
+      # at load 90-200: loop load 14-112 permille, runnable 330-540), and
+      # more workers would only wait the same: it stepped to every worker,
+      # 6-8 processes and 22-26 MB for 1,000 requests a second.
+      starving = !acc.empty? && rate > 0 && run >= Elastic::STARVED * acc.size && sum + run >= Elastic::SATURATED * acc.size
       sat = true if starving
       if @probing
         return if now < @probe_until
@@ -1437,8 +1461,18 @@ module Rusp
       end
       @sat_ticks = sat ? @sat_ticks + 1 : 0
       # A different load (the rate moved by a third since the failed probe:
-      # say pipelined requests after single ones) deserves a fresh look.
-      if @backoff_until > now && @fail_rate > 0 && (rate > @fail_rate * 1.33 || rate < @fail_rate * 0.67)
+      # say pipelined requests after single ones) deserves a fresh look:
+      # one that lasts SETTLE_TICKS, and not while the rate still shows the
+      # last change of the active workers. An undone probe takes its
+      # connections back, and they wait for their old owner: the rate fell
+      # below two thirds of the failed probe's for a tick or two, which
+      # read as a new load, cleared the back-off and probed again at once
+      # (64 connections: 8 -> 1 -> 8 -> 1 -> 8 active workers in two
+      # seconds, every connection moved each time).
+      odd = @backoff_until > now && @fail_rate > 0 && now >= @settle_until && (rate > @fail_rate * 1.33 || rate < @fail_rate * 0.67)
+      @odd_ticks = odd ? @odd_ticks + 1 : 0
+      if @odd_ticks >= SETTLE_TICKS
+        @odd_ticks = 0
         @backoff_until = 0
         @backoff_ms = 5000
       end
@@ -1455,7 +1489,7 @@ module Rusp
         @rate_before = rate
         @k_before = k
         @probing = true
-        @probe_until = now + 400
+        @probe_until = now + PROBE_MS
         @sat_ticks = 0
         set(n)
         return
@@ -1470,7 +1504,7 @@ module Rusp
         @rate_before = rate
         @k_before = k
         @probing = true
-        @probe_until = now + 400
+        @probe_until = now + PROBE_MS
         @sat_ticks = 0
         # A loop saturated by heavy requests (20 us or more of loop time
         # per unit of work: a page, a query), or by 512 connections or more,
@@ -1529,6 +1563,8 @@ module Rusp
       k = @workers if k > @workers
       base = $rusp_el_base
       Rusp.log("elastic: #{k} active worker(s) (rate #{@rates.sum.to_i / 3}/s)") if @verbose
+      @settle_until = @last_ms + SETTLE_MS
+      @odd_ticks = 0
       ElasticNative.rusp_el_set_active(base, k)
       ElasticNative.rusp_el_set_want(base, k)
       # Wake every worker so it takes its new role now, not at its next tick.

@@ -37,6 +37,8 @@ module Rusp
       #include <stdint.h>
       #include <limits.h>
       #include <stdio.h>
+      #include <unistd.h>
+      #include <errno.h>
       /* the plain socket calls of lib/rusp/server/native.rb */
       intptr_t rusp_read(intptr_t fd, void *buf, intptr_t cap);
       intptr_t rusp_write(intptr_t fd, const char *s, intptr_t off, intptr_t len);
@@ -64,7 +66,15 @@ module Rusp
       static void (*rt_SSL_CTX_set_alpn_select_cb)(RUSP_SSL_CTX *,
           int (*)(RUSP_SSL *, const unsigned char **, unsigned char *, const unsigned char *, unsigned int, void *), void *);
       static RUSP_SSL *(*rt_SSL_new)(RUSP_SSL_CTX *);
-      static int (*rt_SSL_set_fd)(RUSP_SSL *, int);
+      static void (*rt_SSL_set_bio)(RUSP_SSL *, void *, void *);
+      static void *(*rt_BIO_meth_new)(int, const char *);
+      static int (*rt_BIO_meth_set_write)(void *, int (*)(void *, const char *, int));
+      static int (*rt_BIO_meth_set_read)(void *, int (*)(void *, char *, int));
+      static int (*rt_BIO_meth_set_ctrl)(void *, long (*)(void *, int, long, void *));
+      static void *(*rt_BIO_new)(void *);
+      static void (*rt_BIO_set_init)(void *, int);
+      static void (*rt_BIO_set_flags)(void *, int);
+      static void (*rt_BIO_clear_flags)(void *, int);
       static void (*rt_SSL_set_accept_state)(RUSP_SSL *);
       static int (*rt_SSL_read)(RUSP_SSL *, void *, int);
       static int (*rt_SSL_write)(RUSP_SSL *, const void *, int);
@@ -94,6 +104,10 @@ module Rusp
       #define RT_ZERO_RETURN 6
       #define RT_ALPN_OK 0
       #define RT_ALPN_NOACK 3
+      #define RT_BIO_TYPE (0x0400 | 127) /* a source/sink BIO of ours */
+      #define RT_BIO_RETRY_READ (0x01 | 0x08) /* BIO_FLAGS_READ | BIO_FLAGS_SHOULD_RETRY */
+      #define RT_BIO_RETRY_FLAGS (0x07 | 0x08) /* BIO_FLAGS_RWS | BIO_FLAGS_SHOULD_RETRY */
+      #define RT_BIO_CTRL_FLUSH 11
 
       static void rt_openssl_error(const char *what) {
         uintptr_t e = rt_ERR_get_error ? rt_ERR_get_error() : 0;
@@ -117,12 +131,103 @@ module Rusp
         return RT_ALPN_NOACK;
       }
 
+      /* A connection's session and the records it could not send yet.
+         OpenSSL reads and writes through a BIO of ours, never the socket:
+         rt_read reads the socket once and hands OpenSSL those bytes;
+         rt_write has OpenSSL put every record of the bytes it is given
+         into one buffer and writes them with one write(2). Through a
+         socket BIO each record cost a write, and each read two (a record's
+         header, then its body) plus one that found nothing: five system
+         calls for a request and its answer instead of two. */
+      typedef struct {
+        RUSP_SSL *s;
+        char *pend;          /* records made but not taken by the socket */
+        intptr_t pend_len, pend_off;
+        intptr_t pend_plain; /* the caller's bytes they carry */
+      } rt_conn;
+
+      /* The bytes OpenSSL reads (one socket read) and the records it
+         writes, for the call in progress (one per thread). */
+      static __thread const char *rt_in_p;
+      static __thread intptr_t rt_in_len;
+      static __thread char *rt_out;
+      static __thread intptr_t rt_out_len, rt_out_cap;
+      static __thread char *rt_stage;
+      #define RT_REC 16384           /* plaintext of one record at most */
+      #define RT_REC_MAX (RT_REC + 512) /* ... and the record (header, tag, padding) */
+      #define RT_WR_MAX (4 * RT_REC)   /* plaintext one rt_write takes at most */
+      #define RT_STAGE 65536
+
+      static int rt_bio_write(void *b, const char *p, int n) {
+        (void)b;
+        if (n <= 0) return 0;
+        if (rt_out_len + n > rt_out_cap) {
+          intptr_t cap = rt_out_cap ? rt_out_cap : RT_WR_MAX + 8 * RT_REC_MAX;
+          while (cap < rt_out_len + n) cap *= 2;
+          char *o = realloc(rt_out, (size_t)cap);
+          if (!o) return -1;
+          rt_out = o; rt_out_cap = cap;
+        }
+        memcpy(rt_out + rt_out_len, p, (size_t)n);
+        rt_out_len += n;
+        return n;
+      }
+      static int rt_bio_read(void *b, char *p, int n) {
+        rt_BIO_clear_flags(b, RT_BIO_RETRY_FLAGS);
+        if (rt_in_len <= 0) { rt_BIO_set_flags(b, RT_BIO_RETRY_READ); return -1; }
+        if (n > rt_in_len) n = (int)rt_in_len;
+        memcpy(p, rt_in_p, (size_t)n);
+        rt_in_p += n; rt_in_len -= n;
+        return n;
+      }
+      static long rt_bio_ctrl(void *b, int cmd, long num, void *ptr) {
+        (void)b; (void)num; (void)ptr;
+        return cmd == RT_BIO_CTRL_FLUSH ? 1 : 0;
+      }
+      static void *rt_bio_meth = 0;
+
+      /* What the records made by the call in progress (rt_out) leave
+         unsent after one write: kept on the connection. */
+      static void rt_send(intptr_t fd, rt_conn *c) {
+        intptr_t n = rt_out_len, w = 0;
+        rt_out_len = 0;
+        if (n <= 0) return;
+        if (c->pend_len == 0) {
+          w = write((int)fd, rt_out, (size_t)n);
+          if (w < 0) w = 0;
+          if (w == n) return;
+        }
+        intptr_t keep = c->pend_len - c->pend_off + (n - w);
+        char *q = malloc((size_t)keep);
+        if (!q) return;
+        if (c->pend_len > c->pend_off) memcpy(q, c->pend + c->pend_off, (size_t)(c->pend_len - c->pend_off));
+        memcpy(q + (c->pend_len - c->pend_off), rt_out + w, (size_t)(n - w));
+        free(c->pend);
+        c->pend = q; c->pend_len = keep; c->pend_off = 0;
+      }
+      /* Records kept from before, offered to the socket: 1 all sent. */
+      static int rt_flush(intptr_t fd, rt_conn *c) {
+        while (c->pend_off < c->pend_len) {
+          ssize_t w = write((int)fd, c->pend + c->pend_off, (size_t)(c->pend_len - c->pend_off));
+          if (w <= 0) return 0;
+          c->pend_off += w;
+        }
+        free(c->pend);
+        c->pend = 0; c->pend_len = c->pend_off = 0;
+        return 1;
+      }
+
       static void rt_drop(intptr_t fd) {
         if (fd < 0 || fd >= rusp_tls_cap || !rusp_tls_tab[fd]) return;
-        RUSP_SSL *s = rusp_tls_tab[fd];
+        rt_conn *c = rusp_tls_tab[fd];
         rusp_tls_tab[fd] = 0;
-        rt_SSL_shutdown(s); /* (one non-blocking close_notify; the answer is not waited for) */
-        rt_SSL_free(s);
+        rt_out_len = 0;
+        rt_SSL_shutdown(c->s); /* (one non-blocking close_notify; the answer is not waited for) */
+        if (c->pend_len == 0) rt_send(fd, c);
+        rt_out_len = 0;
+        rt_SSL_free(c->s);
+        free(c->pend);
+        free(c);
       }
 
       static void rt_accept(intptr_t fd) {
@@ -136,47 +241,116 @@ module Rusp
           rusp_tls_tab = t; rusp_tls_cap = cap;
         }
         rt_drop(fd); /* a session left by a descriptor closed some other way */
-        RUSP_SSL *s = rt_SSL_new(rt_ctx);
-        if (!s) return;
-        rt_SSL_set_fd(s, (int)fd);
-        rt_SSL_set_accept_state(s);
-        rusp_tls_tab[fd] = s;
+        rt_conn *c = calloc(1, sizeof *c);
+        if (!c) return;
+        c->s = rt_SSL_new(rt_ctx);
+        void *b = c->s ? rt_BIO_new(rt_bio_meth) : 0;
+        if (!b) { if (c->s) rt_SSL_free(c->s); free(c); return; }
+        rt_BIO_set_init(b, 1);
+        rt_SSL_set_bio(c->s, b, b);
+        rt_SSL_set_accept_state(c->s);
+        rusp_tls_tab[fd] = c;
       }
 
       /* Like rusp_read: > 0 bytes, 0 the peer closed, -1 try again later,
-         -2 error. The handshake runs inside the first reads. SSL_read is
-         called only with room for a whole record (16 KB), so OpenSSL never
-         keeps decrypted bytes back: anything not read yet is still in the
-         socket, and the poller says so. */
+         -2 error. The handshake runs inside the first reads (its answer
+         goes out at the end of the read). One socket read takes at most
+         cap - RT_REC_MAX - 1024 bytes: with a partial record OpenSSL kept
+         from before, the plaintext of every whole record among them fits
+         in cap, so OpenSSL never keeps decrypted bytes back and anything
+         not read yet is still in the socket, where the poller sees it. */
       static intptr_t rt_read(intptr_t fd, void *buf, intptr_t cap) {
-        RUSP_SSL *s = rusp_tls_tab[fd];
+        rt_conn *c = rusp_tls_tab[fd];
+        if (c->pend_len > 0) rt_flush(fd, c);
+        if (!rt_stage && !(rt_stage = malloc(RT_STAGE))) return -2;
+        intptr_t want = cap - RT_REC_MAX - 1024;
+        if (want > RT_STAGE) want = RT_STAGE;
+        if (want < 1024) want = 1024;
+        ssize_t r = read((int)fd, rt_stage, (size_t)want);
+        if (r == 0) return 0;
+        if (r < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
+        rt_in_p = rt_stage; rt_in_len = r;
         char *b = buf;
-        intptr_t got = 0;
+        intptr_t got = 0, res = -1; /* -1: wants more bytes; 0: closed; -2: error */
         rt_ERR_clear_error();
-        while (got == 0 || cap - got >= 16384) {
-          intptr_t room = cap - got;
-          int n = rt_SSL_read(s, b + got, room > INT_MAX ? INT_MAX : (int)room);
+        rt_out_len = 0;
+        while (got < cap) {
+          int n = rt_SSL_read(c->s, b + got, cap - got > INT_MAX ? INT_MAX : (int)(cap - got));
           if (n > 0) { got += n; continue; }
-          int e = rt_SSL_get_error(s, n);
+          int e = rt_SSL_get_error(c->s, n);
           if (e == RT_WANT_READ || e == RT_WANT_WRITE) break;
-          if (got > 0) break; /* (the close or the error comes with the next read) */
-          if (e == RT_ZERO_RETURN || (e == RT_SYSCALL && n == 0)) return 0;
-          return -2;
+          res = e == RT_ZERO_RETURN ? 0 : -2;
+          break;
         }
-        return got > 0 ? got : -1;
+        rt_send(fd, c); /* the handshake's records, a session ticket, an alert */
+        rt_in_p = 0; rt_in_len = 0;
+        if (got > 0) return got; /* (a close or an error comes with the next read) */
+        return res;
       }
 
-      /* Like rusp_write: >= 0 bytes taken, -1 try again later (with the same
-         bytes: OpenSSL may hold an encrypted record of them), -2 error. */
-      static intptr_t rt_write(intptr_t fd, const char *p, intptr_t len) {
-        RUSP_SSL *s = rusp_tls_tab[fd];
+      /* Like rusp_write, for the bytes of a then those of b (a response's
+         head and its body): >= 0 bytes taken, -1 try again later (with the
+         same bytes, from the same place), -2 error. Records of RT_REC
+         bytes run across the two (a head is not a record of its own), and
+         every record of one call goes out in one write. Records the socket
+         could not take whole are kept on the connection; the bytes they
+         carry count as taken once they have gone (the call that finds
+         them all sent answers that many). */
+      static __thread char *rt_join;
+      static intptr_t rt_write2(intptr_t fd, const char *a, intptr_t alen, const char *b, intptr_t blen) {
+        rt_conn *c = rusp_tls_tab[fd];
+        intptr_t len = alen + blen;
         if (len <= 0) return 0;
+        if (c->pend_len > 0 || c->pend_plain > 0) {
+          if (!rt_flush(fd, c)) return -1;
+          intptr_t done = c->pend_plain;
+          c->pend_plain = 0;
+          if (done > 0) return done < len ? done : len;
+        }
+        intptr_t take = len > RT_WR_MAX ? RT_WR_MAX : len;
+        intptr_t ends[RT_WR_MAX / RT_REC + 1]; /* each record's end in rt_out */
+        int nrec = 0;
         rt_ERR_clear_error();
-        int n = rt_SSL_write(s, p, len > INT_MAX ? INT_MAX : (int)len);
-        if (n > 0) return n;
-        int e = rt_SSL_get_error(s, n);
-        if (e == RT_WANT_WRITE || e == RT_WANT_READ) return -1;
-        return -2;
+        rt_out_len = 0;
+        for (intptr_t off = 0; off < take;) {
+          intptr_t k = take - off > RT_REC ? RT_REC : take - off;
+          const char *q;
+          if (off + k <= alen) q = a + off;
+          else if (off >= alen) q = b + (off - alen);
+          else { /* the end of a and the start of b, in one record */
+            if (!rt_join && !(rt_join = malloc(RT_REC))) return -2;
+            memcpy(rt_join, a + off, (size_t)(alen - off));
+            memcpy(rt_join + (alen - off), b, (size_t)(k - (alen - off)));
+            q = rt_join;
+          }
+          int n = rt_SSL_write(c->s, q, (int)k);
+          if (n != k) { rt_out_len = 0; return -2; } /* (our BIO takes everything) */
+          off += n;
+          ends[nrec++] = rt_out_len;
+        }
+        intptr_t total = rt_out_len;
+        rt_out_len = 0;
+        ssize_t w = write((int)fd, rt_out, (size_t)total);
+        if (w < 0) {
+          if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return -2;
+          w = 0;
+        }
+        if (w == total) return take;
+        /* What the socket left: the records not sent whole, kept; the
+           bytes of the records before them, taken. */
+        int i = 0;
+        while (i < nrec && ends[i] <= w) i++;
+        intptr_t sent = (intptr_t)i * RT_REC; /* (i < nrec: the last record was not sent whole) */
+        intptr_t keep = total - w;
+        char *q = malloc((size_t)keep);
+        if (!q) return -2;
+        memcpy(q, rt_out + w, (size_t)keep);
+        c->pend = q; c->pend_len = keep; c->pend_off = 0;
+        c->pend_plain = take - sent;
+        return sent > 0 ? sent : -1;
+      }
+      static intptr_t rt_write(intptr_t fd, const char *p, intptr_t len) {
+        return rt_write2(fd, p, len, 0, 0);
       }
 
       #define RT_SYM(name) if (!(*(void **)&rt_##name = dlsym(lib, #name))) { \\
@@ -206,9 +380,16 @@ module Rusp
         }
         RT_SYM(TLS_server_method) RT_SYM(SSL_CTX_new) RT_SYM(SSL_CTX_use_certificate_chain_file)
         RT_SYM(SSL_CTX_use_PrivateKey_file) RT_SYM(SSL_CTX_check_private_key) RT_SYM(SSL_CTX_ctrl)
-        RT_SYM(SSL_CTX_set_options) RT_SYM(SSL_CTX_set_alpn_select_cb) RT_SYM(SSL_new) RT_SYM(SSL_set_fd)
+        RT_SYM(SSL_CTX_set_options) RT_SYM(SSL_CTX_set_alpn_select_cb) RT_SYM(SSL_new) RT_SYM(SSL_set_bio)
         RT_SYM(SSL_set_accept_state) RT_SYM(SSL_read) RT_SYM(SSL_write) RT_SYM(SSL_get_error) RT_SYM(SSL_shutdown)
         RT_SYM(SSL_free) RT_SYM(ERR_get_error) RT_SYM(ERR_error_string_n) RT_SYM(ERR_clear_error)
+        RT_SYM(BIO_meth_new) RT_SYM(BIO_meth_set_write) RT_SYM(BIO_meth_set_read) RT_SYM(BIO_meth_set_ctrl)
+        RT_SYM(BIO_new) RT_SYM(BIO_set_init) RT_SYM(BIO_set_flags) RT_SYM(BIO_clear_flags)
+        rt_bio_meth = rt_BIO_meth_new(RT_BIO_TYPE, "rusp");
+        if (!rt_bio_meth) { rt_openssl_error("BIO_meth_new failed"); return -1; }
+        rt_BIO_meth_set_write(rt_bio_meth, rt_bio_write);
+        rt_BIO_meth_set_read(rt_bio_meth, rt_bio_read);
+        rt_BIO_meth_set_ctrl(rt_bio_meth, rt_bio_ctrl);
         rt_ctx = rt_SSL_CTX_new(rt_TLS_server_method());
         if (!rt_ctx) { rt_openssl_error("SSL_CTX_new failed"); return -1; }
         rt_SSL_CTX_ctrl(rt_ctx, RT_CTRL_SET_MIN_PROTO, RT_TLS1_2, 0);
@@ -233,26 +414,13 @@ module Rusp
         return RUSP_TLS_FD(fd) ? rt_write(fd, p + off, len) : rusp_write(fd, p, off, len);
       }
       /* rusp_writev2 (a response's head, then its body from its own bytes):
-         for a TLS connection the two runs go through OpenSSL one after the
-         other, answering as rusp_writev2 does (bytes taken, or -1 / -2 when
-         nothing was). A run OpenSSL could not take whole is offered again
-         from the same byte (the caller's next write starts there). */
+         for a TLS connection the two runs go through OpenSSL together, in
+         records that run across them, answering as rusp_writev2 does (bytes
+         taken, or -1 / -2 when nothing was). */
       intptr_t rusp_tls_wv2(intptr_t fd, const char *a, intptr_t aoff, intptr_t alen, const char *b, intptr_t boff, intptr_t blen) {
         if (!RUSP_TLS_FD(fd)) return rusp_writev2(fd, a, aoff, alen, b, boff, blen);
         if (aoff < 0 || alen < 0 || boff < 0 || blen < 0) return -2;
-        intptr_t w = 0;
-        if (alen > 0) {
-          intptr_t r = rt_write(fd, a + aoff, alen);
-          if (r < 0) return r;
-          if (r < alen) return r;
-          w = r;
-        }
-        if (blen > 0) {
-          intptr_t r = rt_write(fd, b + boff, blen);
-          if (r < 0) return w > 0 ? w : r;
-          w += r;
-        }
-        return w;
+        return rt_write2(fd, a + aoff, alen, b + boff, blen);
       }
       intptr_t rusp_tls_wr_all(const void *fds, intptr_t n, const char *p, intptr_t len, void *res) {
         const int32_t *fd = fds;
@@ -424,6 +592,22 @@ module Rusp
       return false if $rusp_tls_server
       rusp_ws_hand_off_plain(c, data)
     end
-    private :el_move, :ws_hand_off
+
+    # Nor is a TLS connection shared ("Shared connections" in server.rb):
+    # another worker holding a duplicate of its descriptor has no session
+    # for it, so it would read the records as plain bytes, answer them as a
+    # bad request and close the connection (on a crowded machine, where
+    # connections are shared by default, a client saw some of its requests
+    # fail this way).
+    alias_method :rusp_sh_join_plain, :sh_join
+    def sh_join
+      if $rusp_tls_server
+        @sh = false
+        @db_share = false
+        return
+      end
+      rusp_sh_join_plain
+    end
+    private :el_move, :ws_hand_off, :sh_join
   end
 end

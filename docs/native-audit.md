@@ -16,7 +16,7 @@ on 2026-12-23 against Spinel `SPINEL_VERSION`, macOS arm64.
   now the image codec are Rusp's own Ruby or C fragments.
 * **Templates, routes' controllers, i18n YAML, assets, credentials and
   attachments are compiled at build time** (`rusp build` writes
-  `build/views.rb`, `dispatch.rb`, `locales.rb`, `assets.rb`,
+  `tmp/rusp/views.rb`, `dispatch.rb`, `locales.rb`, `assets.rb`,
   `credentials.rb`, `attachments.rb`, which Spinel compiles with the app).
   YAML is parsed only by the CLI. Routes are a DSL that the compiled
   binary evaluates once at boot into typed tables (static Hash + segment
@@ -93,7 +93,7 @@ Columns: **Compiled** (by Spinel? how) · **OS access** · **Run-time deps**
 |---|---|---|---|---|---|
 | `lib/rusp.rb` | Spinel | `exec` self, `Process.fork` (DB setup child) | none | 6/6/6/6 | boot only |
 | **routing** `routing/router.rb` | Spinel; DSL evaluated once at boot into typed tables | none | none | 38/37/37/28 (all DSL/boot: `get`/`resources`/`map`/`add` args, `Inflect`) | match: typed `Hash[String,Integer]` + trie, `Native.rusp_bytes_eq` FFI, no regexp; 1.1% of page CPU |
-| **controller** `controller/controller.rb` | Spinel; actions dispatched by generated `case` (`build/dispatch.rb`) | `File` (send_file) | none | 155/151/139/137 (render/redirect_to/head kwargs, callbacks DSL, link_to) | per request; `escape_html` now regexp-free |
+| **controller** `controller/controller.rb` | Spinel; actions dispatched by generated `case` (`tmp/rusp/dispatch.rb`) | `File` (send_file) | none | 155/151/139/137 (render/redirect_to/head kwargs, callbacks DSL, link_to) | per request; `escape_html` now regexp-free |
 | `controller/web.rb` (cookies, session, flash, CSRF, cache) | Spinel | none | none | ~70 of the above (jar `[]`/`[]=`/`set` names: String or Symbol) | per request; HMAC/Base64/GCM now C; cookie escape regexp-free |
 | `controller/app.rb`, `api.rb`, `policy.rb`, `tokens.rb` | Spinel | none | none | small (boot) | per request (app.rb dispatch) |
 | `controller/uploads.rb` | Spinel | `File` (temp files) | none | 3 | multipart requests |

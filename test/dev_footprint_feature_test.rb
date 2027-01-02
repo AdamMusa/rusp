@@ -90,22 +90,22 @@ end
 class DevFootprintTest < Minitest::Test
   i_suck_and_my_tests_are_order_dependent!
 
-  DB_MAIN = File.join(APP, "build/db_main.rb")
+  DB_MAIN = File.join(APP, "tmp/rusp/db_main.rb")
 
   def test_a_db_tasks_reuse_their_sources_and_compile_nothing
     # db: tasks resolve no gems (and install none): no resolution is written, no gems line said
-    Dir.glob(File.join(APP, "build/gems_resolution_*")).each { |f| File.delete(f) }
+    Dir.glob(File.join(APP, "tmp/rusp/gems_resolution_*")).each { |f| File.delete(f) }
     out, = rusp!("db:migrate") # (the schema file the first one wrote)
-    assert_empty Dir.glob(File.join(APP, "build/gems_resolution_*")), "db:migrate resolved the Gemfile"
+    assert_empty Dir.glob(File.join(APP, "tmp/rusp/gems_resolution_*")), "db:migrate resolved the Gemfile"
     refute_match(/^\s*gems\b|Installing|Fetching/, out)
     mtime = File.mtime(DB_MAIN)
     objects = compiled_objects
     out, secs = rusp!("db:migrate")
     assert_match(/nothing to migrate|0 migration/i, out)
-    assert_equal mtime, File.mtime(DB_MAIN), "nothing changed: build/db_main.rb is not written again"
+    assert_equal mtime, File.mtime(DB_MAIN), "nothing changed: tmp/rusp/db_main.rb is not written again"
     assert_operator secs, :<, 2.0, "db:migrate with nothing changed took #{secs.round(2)} s (budget 2 s; about 0.4 s idle)"
-    refute_match "rusp/admin/admin\"", File.read(DB_MAIN), "the db: tasks load the admin's migration, not the admin"
-    refute_match "build/importmap", File.read(DB_MAIN)
+    refute_match "rusp_admin/admin\"", File.read(DB_MAIN), "the db: tasks load the admin's migration, not the admin"
+    refute_match "tmp/rusp/importmap", File.read(DB_MAIN)
     refute_match "dev_loop", File.read(DB_MAIN)
     # A stylesheet edit: the sources are written again, and no C changes
     css = File.join(APP, "app/assets/stylesheets/application.css")
@@ -140,8 +140,8 @@ class DevFootprintTest < Minitest::Test
     refute_match "job runner booted", log, "no job runner before the first enqueue"
     table = process_table
     procs = app_processes(table, $server)
-    # (the interpreter running build/main.rb: the master and what it forked; not the checks the dev loop runs beside it)
-    interp = procs.select { |p| `ps -o command= -p #{p}`.include?(File.join(APP, "build/main.rb")) }
+    # (the interpreter running tmp/rusp/main.rb: the master and what it forked; not the checks the dev loop runs beside it)
+    interp = procs.select { |p| `ps -o command= -p #{p}`.include?(File.join(APP, "tmp/rusp/main.rb")) }
     workers = interp.reject { |p| table[p][0] == $server }
     assert_equal 1, interp.size - workers.size, "one master"
     assert_operator workers.size, :<=, 1, "one web worker: #{workers.size} processes under the master"
@@ -169,7 +169,7 @@ class DevFootprintTest < Minitest::Test
   # RUSP_WORKER0_IDLE_S (5 s) without a connection, and the next request
   # forks it again and is served.
   def test_d_a_quiet_dev_server_is_the_master_alone
-    master = app_processes(process_table, $server).find { |p| `ps -o command= -p #{p}`.include?(File.join(APP, "build/main.rb")) }
+    master = app_processes(process_table, $server).find { |p| `ps -o command= -p #{p}`.include?(File.join(APP, "tmp/rusp/main.rb")) }
     refute_nil master
     deadline = Time.now + 30
     workers = nil

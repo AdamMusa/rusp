@@ -130,7 +130,7 @@ class CompatTest < Minitest::Test
     assert st.success?, out
     assert_match(/(\d+) runs, \d+ assertions, 0 failures, 0 errors/, out)
     assert_operator out[/(\d+) runs/, 1].to_i, :>=, 15
-    channels = File.read(File.join(APP, "build/channels.rb"))
+    channels = File.read(File.join(APP, "tmp/rusp/channels.rb"))
     assert_match "when \"ChatChannel\" then ChatChannel.new", channels
     assert_match "Rusp.cable_connection { ApplicationCable::Connection.new }", channels
     assert_match "def current_user", channels # identified_by, readable in every channel

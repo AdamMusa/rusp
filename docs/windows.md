@@ -49,7 +49,7 @@ Slower per change than the interpreter, the same app.
 - `getifaddrs` answers no interfaces (`lib/rusp/win32/ifaddrs.h`): a
   database host is this machine when it is `localhost` or a loopback
   address.
-- The app's `bin/rusp`, `bin/dev` and `bin/setup` are `sh` scripts: in
+- The app's `bin/rusp` and `bin/dev` are `sh` scripts: in
   PowerShell, run `rusp` (the gem's command) in their place.
 
 ### The server process and its supervisor
@@ -174,7 +174,7 @@ it already answers, Rusp's `lib/rusp/win32/` headers otherwise):
 
 | POSIX | where | Windows |
 |---|---|---|
-| executables without an extension (`bin/myapp`, `build/<app>-dev`, `bin/rusp`) | `cli/rusp.rb`, `exe/rusp` | `.exe`: one helper names them |
+| executables without an extension (`bin/myapp`, `tmp/rusp/<app>-dev`, `bin/rusp`) | `cli/rusp.rb`, `exe/rusp` | `.exe`: one helper names them |
 | `/proc/self/statm`, `/proc/<pid>/stat`, `mach_task_info` | `server/memory.rb`, `telemetry/native.rb` | `GetProcessMemoryInfo`, `GetProcessTimes` (Spinel's `getrusage` reads them) |
 | `uname`, `getloadavg` | `telemetry/native.rb`, `cli/rusp.rb` | `lib/rusp/win32/sys/utsname.h` (the system, host and architecture), `lib/rusp/win32/rusp_win32.h` (`getloadavg` answers -1) |
 | `getrandom`, `arc4random_buf` | `crypto/secure_random.rb`, `security/rate_limit.rb` | `lib/rusp/win32/sys/random.h`: Spinel's `getentropy`, which is `BCryptGenRandom` |

@@ -4,7 +4,7 @@
 # answering `[status, headers, body]`.
 #
 # Compiled in only for an app or gem that registers one. `rusp build` reads
-# the registrations from the source and writes build/rack_stack.rb, which
+# the registrations from the source and writes tmp/rusp/rack_stack.rb, which
 # builds the chain once with literal constructor calls
 # (Rusp::RackStack.build), and loads this file, which puts the chain in
 # App#call and shares the session with it. Every other app has none of it.
@@ -276,12 +276,35 @@ module Rusp
     end
   end
 
+  # The request's Rack env, the one its middleware wrote to (a key a
+  # middleware sets, read by the controller through request.env).
+  $rusp_rack_env = nil
+  $rusp_rack_env_request = nil
+
+  #: (Rusp::Request) -> Rusp::RackEnv
+  def self.rack_env(request)
+    e = $rusp_rack_env
+    return e if !e.nil? && $rusp_rack_env_request.equal?(request)
+    e = RackEnv.new(request)
+    $rusp_rack_env = e
+    $rusp_rack_env_request = request
+    e
+  end
+
+  class Request
+    def env
+      Rusp.rack_env(self)
+    end
+  end
+
   # One request through the Rack chain (App#call, above).
   #: (Rusp::Request) -> Rusp::Response
   def self.rack_dispatch(request)
     $rusp_rack_session = nil
     $rusp_rack_session_request = nil
-    triple = RackStack.app.call(RackEnv.new(request))
+    $rusp_rack_env = nil
+    $rusp_rack_env_request = nil
+    triple = RackStack.app.call(Rusp.rack_env(request))
     response = Rusp.rack_response(triple)
     s = $rusp_rack_session
     if !s.nil? && $rusp_rack_session_request.equal?(request) && s.dirty?

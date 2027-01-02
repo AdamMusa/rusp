@@ -49,7 +49,7 @@ WORK = Dir.mktmpdir("rusp-frontend")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
 if SKIP_REASON.nil?
-  FileUtils.rm_f(File.join(SPA, "build/frontend/stamp")) # run Vite even if an earlier build did
+  FileUtils.rm_f(File.join(SPA, "tmp/rusp/frontend/stamp")) # run Vite even if an earlier build did
   out, st = Open3.capture2e({ "RUSP_SKIP_SPINEL_CHECK" => "1" }, RUSP, "build", chdir: SPA)
   raise "rusp build of examples/spa failed:\n#{out}" unless st.success?
   BUILD_OUTPUT = out

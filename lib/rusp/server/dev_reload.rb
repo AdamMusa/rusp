@@ -2,13 +2,13 @@
 # the interpreter (Fluxpinel) only: `rusp build` loads this file into the
 # sources `rusp server` runs, never into a compiled build.
 #
-# * A template edit: `rusp server` writes build/views.rb alone (`rusp build
-#   --views`, and build/live.rb with the live views' templates); each
+# * A template edit: `rusp server` writes tmp/rusp/views.rb alone (`rusp build
+#   --views`, and tmp/rusp/live.rb with the live views' templates); each
 #   worker loads them again before its next request, or before its live
 #   views render again (the view methods are redefined in place).
 # * A method edit in a controller, helper, model, job or mailer (the file's
 #   shape unchanged, no method removed): `rusp server` writes the files'
-#   methods to build/dev_patch.rb, each in its class; each worker loads it
+#   methods to tmp/rusp/dev_patch.rb, each in its class; each worker loads it
 #   before its next request, and a worker forked later loads it too.
 # * A stylesheet edit: stylesheets under app/assets are served from the
 #   disk (any digest in the URL), so nothing is rebuilt; the page swaps them.
@@ -18,10 +18,10 @@
 #   again.
 module Rusp
   module DevReload
-    VIEWS = File.join(Dir.pwd, "build/views.rb")
+    VIEWS = File.join(Dir.pwd, "tmp/rusp/views.rb")
     $rusp_dev_views_mtime = File.exist?(VIEWS) ? File.mtime(VIEWS).to_f : 0.0
 
-    # Loads build/views.rb again when `rusp server` wrote it since.
+    # Loads tmp/rusp/views.rb again when `rusp server` wrote it since.
     #: () -> void
     def self.views
       return unless File.exist?(VIEWS)
@@ -35,10 +35,10 @@ module Rusp
       end
     end
 
-    LIVE = File.join(Dir.pwd, "build/live.rb")
+    LIVE = File.join(Dir.pwd, "tmp/rusp/live.rb")
     $rusp_dev_live_mtime = File.exist?(LIVE) ? File.mtime(LIVE).to_f : 0.0
 
-    # Loads build/live.rb (the live views' templates, statics and dispatch)
+    # Loads tmp/rusp/live.rb (the live views' templates, statics and dispatch)
     # again when `rusp server` wrote it since.
     #: () -> void
     def self.live
@@ -53,10 +53,10 @@ module Rusp
       end
     end
 
-    PATCH = File.join(Dir.pwd, "build/dev_patch.rb")
+    PATCH = File.join(Dir.pwd, "tmp/rusp/dev_patch.rb")
     $rusp_dev_patch_mtime = File.exist?(PATCH) ? File.mtime(PATCH).to_f : 0.0
 
-    # Loads build/dev_patch.rb (the methods edited since the app booted:
+    # Loads tmp/rusp/dev_patch.rb (the methods edited since the app booted:
     # `rusp server` writes it) when it changed; a method that doesn't load
     # leaves the previous ones and shows its error on the page.
     #: () -> void
@@ -100,6 +100,31 @@ module Rusp
       end
       ""
     end
+
+    # Any other file the pages load (images, fonts, icons, media...), as it
+    # is on disk now: /assets/x.png (or its fingerprinted name,
+    # /assets/x-<digest>.png) -> app/assets/<kind>/x.png, /x.png ->
+    # public/x.png; "" when there is none. An edited, new or renamed file is
+    # served without a rebuild.
+    #: (String) -> String
+    def self.file(path)
+      return "" unless path.start_with?("/") && !path.include?("..") && !path.include?("\0")
+      return stylesheet(path) if path.end_with?(".css")
+      return script(path) if path.end_with?(".js") || path.end_with?(".mjs")
+      plain = path.sub(/-[0-9a-f]{16}(\.[A-Za-z0-9]+)\z/, "\\1")
+      [path, plain].each do |p|
+        if p.start_with?("/assets/")
+          name = p.delete_prefix("/assets/")
+          Dir.glob(File.join(Dir.pwd, "app/assets/*/")).sort.each do |d|
+            f = d + name
+            return f if File.file?(f)
+          end
+        end
+        f = File.join(Dir.pwd, "public" + p)
+        return f if File.file?(f)
+      end
+      ""
+    end
   end
 
   # The stylesheets and scripts served from disk keep their plain URL in
@@ -112,9 +137,11 @@ module Rusp
     path = "/" + n.delete_prefix("/")
     path += ext if !ext.empty? && File.extname(path).empty?
     plain = ASSET_PATHS.key?(path) ? path : "/assets" + path
-    if ASSET_PATHS.key?(plain) && (plain.end_with?(".css") ? !DevReload.stylesheet(plain).empty? : !DevReload.script(plain).empty?)
-      return Rusp.with_asset_host(plain)
-    end
+    # (a file on disk keeps its plain URL: served from disk as it is now,
+    # and the page swaps it by that URL when it changes; one added since the
+    # app booted has no fingerprint yet)
+    return Rusp.with_asset_host(plain) unless DevReload.file(plain).empty?
+    return Rusp.with_asset_host(path) if plain != path && !DevReload.file(path).empty?
     Rusp.with_asset_host(ASSET_PATHS[path] || ASSET_PATHS["/assets" + path] || path)
   end
 
@@ -124,18 +151,18 @@ module Rusp
     DevReload.methods
   end
 
+  # Stylesheets, scripts and every other file the pages load, from disk
+  # (DevReload.file): an edit shows on the next request, no rebuild. Like
+  # the embedded assets, they write no request log lines.
   def self.dev_hot(request)
     dev_hot_load
-    return nil unless request.request_method == "GET"
+    verb = request.request_method
+    return nil unless verb == "GET" || verb == "HEAD"
     path = request.path
-    if path.end_with?(".css")
-      file = DevReload.stylesheet(path)
-      return nil if file.empty?
-      return DevLoop.response(200, "text/css; charset=utf-8", File.read(file))
-    end
-    return nil unless path.end_with?(".js") || path.end_with?(".mjs")
-    file = DevReload.script(path)
+    return nil if File.extname(path).empty? || path.start_with?("/rusp/")
+    file = DevReload.file(path)
     return nil if file.empty?
-    DevLoop.response(200, "text/javascript; charset=utf-8", File.read(file))
+    RequestLog.quiet unless $rusp_rl.nil?
+    DevLoop.response(200, Rusp.mime_type(file), File.binread(file))
   end
 end

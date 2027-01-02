@@ -18,6 +18,12 @@
 # hashes of each item's slots; an update sends only the items that
 # changed ({"k":{"7":{"1":"new"}}}), items that moved by index
 # ({"k":{"3":4}}), new items in full and the new count ({"n":999}).
+# A loop whose items hold only `<%= %>` slots (and `<% %>` statements)
+# also keeps the value of each slot of each item when it is an Integer, a
+# String (a copy) or nil: an item whose values are those of the item at
+# its index in the last render is not rendered at all (its output, a
+# function of those values, is the same), so an event that changes one
+# row of a thousand renders that row.
 # Streams (`@streams[:rows].each_item`) keep nothing: their pending inserts
 # are sent with where they go, and deletes by DOM id.
 #
@@ -26,7 +32,7 @@
 # and the stack of open nodes. A view's own state is a LiveDiff: its tree
 # of LiveNodes and the set of statics its client holds.
 module Rusp
-  # The JSON text of each template's statics, by number (build/live.rb
+  # The JSON text of each template's statics, by number (tmp/rusp/live.rb
   # sets the app's). 0: the empty branch; 1: one slot holding all the
   # HTML (a live class without a compiled template).
   LIVE_STATICS = ["[\"\"]", "[\"\",\"\"]"]
@@ -198,6 +204,9 @@ module Rusp
     # @rbs @n: Integer
     # @rbs @h: Array[Integer]
     # @rbs @kids: Array[Rusp::LiveNode]?
+    # @rbs @mk: Array[Integer]?
+    # @rbs @mi: Array[Integer]?
+    # @rbs @ms: Array[String]?
 
     attr_reader :tid #: Integer
     attr_accessor :n #: Integer
@@ -215,6 +224,73 @@ module Rusp
       end
       @h = h
       @kids = nil
+      @mk = nil
+      @mi = nil
+      @ms = nil
+    end
+
+    # A loop's slot values of its last render (LiveWriter#memo), by item
+    # and slot: the kind of each (0 none kept, 1 an Integer, 2 a String,
+    # 3 nil), the Integers and the Strings. Whether value x is v; v
+    # becomes it. (One method per kind: each array stays typed.)
+    #: (Integer) -> void
+    def memo_room(x)
+      if @mk.nil?
+        a = [0]
+        a.clear
+        @mk = a
+        b = [0]
+        b.clear
+        @mi = b
+        c = [""]
+        c.clear
+        @ms = c
+      end
+      mk = @mk
+      mi = @mi
+      ms = @ms
+      return if mk.nil? || mi.nil? || ms.nil?
+      while mk.size <= x
+        mk << 0
+        mi << 0
+        ms << ""
+      end
+      nil
+    end
+
+    #: (Integer, Integer) -> bool
+    def memo_int(x, v)
+      memo_room(x)
+      mk = @mk
+      mi = @mi
+      return false if mk.nil? || mi.nil?
+      return true if mk[x] == 1 && mi[x] == v
+      mk[x] = 1
+      mi[x] = v.to_i # (an Integer: the conversion keeps the array typed when the caller's value is untyped)
+      false
+    end
+
+    #: (Integer, String) -> bool
+    def memo_str(x, v)
+      memo_room(x)
+      mk = @mk
+      ms = @ms
+      return false if mk.nil? || ms.nil?
+      return true if mk[x] == 2 && ms[x] == v
+      mk[x] = 2
+      ms[x] = v.to_s.dup # (a copy: the String may change in place)
+      false
+    end
+
+    # nil (kind 3), or a value not kept (0: never the same).
+    #: (Integer, Integer) -> bool
+    def memo_kind(x, kind)
+      memo_room(x)
+      mk = @mk
+      return false if mk.nil?
+      return true if kind == 3 && mk[x] == 3
+      mk[x] = kind
+      false
     end
 
     #: () -> Array[Integer]
@@ -346,6 +422,8 @@ module Rusp
     # @rbs @c_item0: Integer
     # @rbs @c_buf0: Integer
     # @rbs @c_stream: Rusp::LiveViewStream?
+    # @rbs @c_mx: Integer
+    # @rbs @c_msame: bool
 
     attr_reader :buf #: String
     attr_reader :out #: String
@@ -384,6 +462,8 @@ module Rusp
       @c_item0 = 0
       @c_buf0 = 0
       @c_stream = nil
+      @c_mx = 0
+      @c_msame = false
     end
 
     # A render of `owner` (a view or a live component) into `view`'s
@@ -613,7 +693,47 @@ module Rusp
 
     def item_begin
       @c_item0 = @buf.bytesize
+      @c_mx = @c_i * @c_ns
+      @c_msame = true
       nil
+    end
+
+    # The value of the item's next slot (a loop compiled with values kept:
+    # see the top of this file), before any of its slots is rendered.
+    #: (untyped) -> void
+    def memo(v)
+      unless @c_stream.nil? # (a stream keeps nothing of its items)
+        @c_msame = false
+        return
+      end
+      x = @c_mx
+      @c_mx = x + 1
+      node = @c_node
+      same = if v.is_a?(Integer)
+               node.memo_int(x, v)
+             elsif v.is_a?(String)
+               node.memo_str(x, v)
+             else
+               node.memo_kind(x, v.nil? ? 3 : 0)
+             end
+      @c_msame = false unless same
+      nil
+    end
+
+    # Every value of the item is that of the item at its index in the
+    # last render: the item is kept as it was, and not rendered (the
+    # caller skips its slots and item_end).
+    #: () -> bool
+    def item_kept?
+      return false unless @c_msame && !@c_full && @c_stream.nil?
+      i = @c_i
+      node = @c_node
+      return false if i >= node.n
+      old = node.h
+      keep_hashes(old[i * (@c_ns + 1)], old, i)
+      @c_shift = 0 # (new item i is old item i: the next items are looked for from there)
+      @c_i = i + 1
+      true
     end
 
     # Does old item j have the item hash ih?

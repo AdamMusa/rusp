@@ -1,4 +1,4 @@
-# Rusp::TOTP (lib/rusp/auth/totp.rb) against RFC 4226 (HOTP) and
+# Rusp::TOTP (gems/rusp_auth/totp.rb) against RFC 4226 (HOTP) and
 # RFC 6238 (TOTP, SHA-1) test vectors, Base32 (RFC 4648) and recovery codes.
 class AuthTest < Rusp::TestCase
   RFC_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" # "12345678901234567890"

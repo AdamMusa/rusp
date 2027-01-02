@@ -16,8 +16,12 @@
 #   Rusp::UnknownAttributeError     assigning an attribute the model does not have
 #   Rusp::TooManyRecords            accepts_nested_attributes_for ..., limit:
 #   Rusp::StrictValidationFailed    a `strict: true` validation
-module Rusp
-  class RecordNotSaved < Error
+# The data layer's errors are defined as ActiveRecord::RecordInvalid,
+# ActiveModel::UnknownAttributeError and the like, the names error pages,
+# logs, the console and `e.class.name` show; Rusp's names are the same
+# classes.
+module ActiveRecord
+  class RecordNotSaved < Rusp::Error
     attr_reader :record
     def initialize(msg = "Failed to save the record", record = nil)
       super(msg)
@@ -25,7 +29,7 @@ module Rusp
     end
   end
 
-  class RecordNotDestroyed < Error
+  class RecordNotDestroyed < Rusp::Error
     attr_reader :record
     def initialize(msg = "Failed to destroy the record", record = nil)
       super(msg)
@@ -34,7 +38,7 @@ module Rusp
   end
 
   # Raised by an update or destroy of a record whose lock_version moved on.
-  class StaleObjectError < Error
+  class StaleObjectError < Rusp::Error
     attr_reader :record, :attempted_action
     def initialize(msg = "Attempted to update a stale object", record = nil, attempted_action = "update")
       super(msg)
@@ -44,9 +48,9 @@ module Rusp
   end
 
   # Raise inside a transaction block to roll it back silently.
-  class Rollback < Error; end
+  class Rollback < Rusp::Error; end
 
-  class RecordInvalid < Error
+  class RecordInvalid < Rusp::Error
     attr_reader :record
     def initialize(record)
       @record = record
@@ -54,18 +58,44 @@ module Rusp
     end
   end
 
-  class ReadOnlyRecord < Error; end
-  class StrictLoadingViolationError < Error; end
-  class AssociationTypeMismatch < Error; end
-  class DeleteRestrictionError < Error; end
-  class SoleRecordExceeded < Error; end
-  class TooManyRecords < Error; end
-  class StrictValidationFailed < Error; end
-  class UnknownAttributeError < Error; end
-  class UnknownAttributeReference < Error; end
-  class PreparedStatementInvalid < Error; end
-  class ReadonlyAttributeError < Error; end
+  class ReadOnlyRecord < Rusp::Error; end
+  class StrictLoadingViolationError < Rusp::Error; end
+  class AssociationTypeMismatch < Rusp::Error; end
+  class DeleteRestrictionError < Rusp::Error; end
+  class SoleRecordExceeded < Rusp::Error; end
+  class UnknownAttributeReference < Rusp::Error; end
+  class PreparedStatementInvalid < Rusp::Error; end
+  class ReadonlyAttributeError < Rusp::Error; end
+  class ConfigurationError < Rusp::Error; end
+
+  module NestedAttributes
+    class TooManyRecords < Rusp::Error; end
+  end
+end
+
+module ActiveModel
+  class StrictValidationFailed < Rusp::Error; end
+  class UnknownAttributeError < Rusp::Error; end
+end
+
+module Rusp
+  RecordNotSaved = ::ActiveRecord::RecordNotSaved
+  RecordNotDestroyed = ::ActiveRecord::RecordNotDestroyed
+  StaleObjectError = ::ActiveRecord::StaleObjectError
+  Rollback = ::ActiveRecord::Rollback
+  RecordInvalid = ::ActiveRecord::RecordInvalid
+  ReadOnlyRecord = ::ActiveRecord::ReadOnlyRecord
+  StrictLoadingViolationError = ::ActiveRecord::StrictLoadingViolationError
+  AssociationTypeMismatch = ::ActiveRecord::AssociationTypeMismatch
+  DeleteRestrictionError = ::ActiveRecord::DeleteRestrictionError
+  SoleRecordExceeded = ::ActiveRecord::SoleRecordExceeded
+  TooManyRecords = ::ActiveRecord::NestedAttributes::TooManyRecords
+  StrictValidationFailed = ::ActiveModel::StrictValidationFailed
+  UnknownAttributeError = ::ActiveModel::UnknownAttributeError
+  UnknownAttributeReference = ::ActiveRecord::UnknownAttributeReference
+  PreparedStatementInvalid = ::ActiveRecord::PreparedStatementInvalid
+  ReadonlyAttributeError = ::ActiveRecord::ReadonlyAttributeError
+  ConfigurationError = ::ActiveRecord::ConfigurationError
   class InvalidSignature < Error; end
-  class ConfigurationError < Error; end
   class NotSupported < Error; end
 end

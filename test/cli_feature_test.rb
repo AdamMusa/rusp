@@ -127,7 +127,7 @@ class CliTest < Minitest::Test
     assert st.success?, out
     assert_match(/(\d+) runs, \d+ assertions, 0 failures, 0 errors/, out)
     assert_operator out[/(\d+) runs/, 1].to_i, :>=, 10
-    refute File.exist?(File.join(APP, "build/test_shop"))
+    refute File.exist?(File.join(APP, "tmp/rusp/test_shop"))
   end
 
   def test_c_failures_are_reported_with_file_and_line
@@ -232,6 +232,12 @@ class CliTest < Minitest::Test
     assert_match(/^1\n200\ntrue\n/, out) # the count, app.get's status, the body has the row
     out = console.call("Product.pluck(:name)\n", "-e", "development")
     assert_match(/\["Kept"\]/, out) # the sandboxed row was rolled back
+    # a relation answers Array methods from its records; a column name on it
+    # is a NoMethodError naming the model's relation, at the input's line
+    # and its inspect is #<ActiveRecord::Relation [...]>
+    out = console.call("products = Product.all\nproducts[0].name\nproducts[-1..].size\nproducts[5]\nProduct.all\nproducts.name\n")
+    assert_match(/^"Kept"\n1\nnil\n#<ActiveRecord::Relation \[#<Product id: \d+, name: "Kept", [^\]]*>\]>\n/, out)
+    assert_match(/^\(irb\):6:in '<main>': undefined method 'name' for an instance of ActiveRecord::Relation \(NoMethodError\)$/, out)
   end
 
   # IRB as a terminal starts it (TEST_IRB_FORCE_INTERACTIVE: its completor
@@ -345,7 +351,7 @@ class CliTest < Minitest::Test
   # A generator's name is checked before anything is written: a field
   # (the name forgotten), a setting, a keyword, a class Ruby has.
   def test_g3_generator_names_are_checked_first
-    before = Dir.glob(File.join(APP, "**/*"), File::FNM_DOTMATCH).reject { |f| f.include?("/build/") || f.include?("/log/") || f.include?("/tmp/") }.sort
+    before = Dir.glob(File.join(APP, "**/*"), File::FNM_DOTMATCH).reject { |f| f.include?("/log/") || f.include?("/tmp/") }.sort
     [%w[model title:string body:text], %w[scaffold title:string], %w[migration a=b], %w[controller class index],
      %w[job Object], %w[mailer 9lives], %w[channel title:string], %w[resource name:string], %w[admin x:y]].each do |args|
       out, st = rusp("generate", *args)
@@ -356,7 +362,7 @@ class CliTest < Minitest::Test
     out, = rusp("generate", "model", "title:string", "body:text")
     assert_match "it looks like a field (NAME:TYPE); the name comes first, then the fields", out
     assert_match "rusp generate model Article title:string body:text", out
-    after = Dir.glob(File.join(APP, "**/*"), File::FNM_DOTMATCH).reject { |f| f.include?("/build/") || f.include?("/log/") || f.include?("/tmp/") }.sort
+    after = Dir.glob(File.join(APP, "**/*"), File::FNM_DOTMATCH).reject { |f| f.include?("/log/") || f.include?("/tmp/") }.sort
     assert_equal before, after, "nothing written"
     out, st = rusp("destroy", "model", "title:string")
     refute st.success?
@@ -378,7 +384,7 @@ class CliTest < Minitest::Test
     assert st.success?, out
     refute_match(/^\s*gems\s/, out)
     assert_match "Migration ID", out
-    refute_match "stdprobe", File.read(File.join(APP, "build/db_main.rb"))
+    refute_match "stdprobe", File.read(File.join(APP, "tmp/rusp/db_main.rb"))
     path = File.join(APP, "app/models/broken.rb")
     File.write(path, "class Broken < ApplicationRecord\n  validates :name, presence: true\n  NOPE.call\nend\n")
     out, st = rusp("db:migrate", env: env)
@@ -388,11 +394,11 @@ class CliTest < Minitest::Test
     assert_match(/^  > 3 \|   NOPE\.call$/, out)
     assert_match(/^    2 \|   validates :name/, out)
     assert_match "hint: Broken::NOPE is not defined", out
-    refute_match "build/", out
+    refute_match "tmp/rusp/", out
     out, = rusp("runner", "puts 1", "--trace", env: env)
-    assert_match "build/models/broken.rb:3", out # --trace: Ruby's own backtrace
+    assert_match "tmp/rusp/models/broken.rb:3", out # --trace: Ruby's own backtrace
     out, = rusp("db:status", env: env.merge("RUSP_TRACE" => "1"))
-    assert_match "build/db_main.rb", out
+    assert_match "tmp/rusp/db_main.rb", out
   ensure
     File.delete(path) if path && File.exist?(path)
   end

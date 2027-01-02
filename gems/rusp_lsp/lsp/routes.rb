@@ -302,17 +302,20 @@ module RuspLsp
         sh = st.kw("shallow") == "true" || (!@shallow.empty? && @shallow.last)
         member_base = sh && !@resource_stack.empty? ? shallow_path(seg) : base
         shallow_member = member_base != base
-        pick(RESOURCE_ACTIONS, st).each do |a|
+        acts = pick(RESOURCE_ACTIONS, st)
+        acts.each do |a|
           case a
           when "index" then add("GET", base, ctrl + "#index", hname, st, false)
-          when "create" then add("POST", base, ctrl + "#create", "", st, false)
+          when "create" then add("POST", base, ctrl + "#create", acts.include?("index") ? "" : hname, st, false)
           when "new" then add("GET", base + "/new", ctrl + "#new", "new_" + hsing, st, false)
           when "show" then add("GET", member_base + "/:" + key, ctrl + "#show", hsing, st, shallow_member)
           when "edit" then add("GET", member_base + "/:" + key + "/edit", ctrl + "#edit", "edit_" + hsing, st, shallow_member)
           when "update"
-            add("PATCH", member_base + "/:" + key, ctrl + "#update", "", st, false)
+            add("PATCH", member_base + "/:" + key, ctrl + "#update", acts.include?("show") ? "" : hsing, st, shallow_member)
             add("PUT", member_base + "/:" + key, ctrl + "#update", "", st, false)
-          when "destroy" then add("DELETE", member_base + "/:" + key, ctrl + "#destroy", "", st, false)
+          when "destroy"
+            nm = acts.include?("show") || acts.include?("update") ? "" : hsing
+            add("DELETE", member_base + "/:" + key, ctrl + "#destroy", nm, st, shallow_member)
           end
         end
         concerns = st.kw("concerns")
@@ -352,16 +355,19 @@ module RuspLsp
           @path_scope.pop
           @resource_stack.pop
         end
-        pick(SINGULAR_ACTIONS, st).each do |a|
+        acts = pick(SINGULAR_ACTIONS, st)
+        acts.each do |a|
           case a
           when "show" then add("GET", base, ctrl + "#show", singular, st, false)
-          when "create" then add("POST", base, ctrl + "#create", "", st, false)
+          when "create" then add("POST", base, ctrl + "#create", acts.include?("show") ? "" : singular, st, false)
           when "new" then add("GET", base + "/new", ctrl + "#new", "new_" + singular, st, false)
           when "edit" then add("GET", base + "/edit", ctrl + "#edit", "edit_" + singular, st, false)
           when "update"
-            add("PATCH", base, ctrl + "#update", "", st, false)
+            add("PATCH", base, ctrl + "#update", acts.include?("show") || acts.include?("create") ? "" : singular, st, false)
             add("PUT", base, ctrl + "#update", "", st, false)
-          when "destroy" then add("DELETE", base, ctrl + "#destroy", "", st, false)
+          when "destroy"
+            nm = acts.include?("show") || acts.include?("create") || acts.include?("update") ? "" : singular
+            add("DELETE", base, ctrl + "#destroy", nm, st, false)
           end
         end
       end

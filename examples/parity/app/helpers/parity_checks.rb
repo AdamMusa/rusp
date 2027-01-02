@@ -819,7 +819,7 @@ module ParityChecks
       "invalid" => (begin; Author.create!(name: ""); "saved"; rescue ActiveRecord::RecordInvalid => e; e.record.class.name; end),
       "not_saved" => (begin; Car.create!(name: "refuse"); "saved"; rescue ActiveRecord::RecordNotSaved => e; e.class.name; end),
       "save_false" => Car.new(name: "refuse").save,
-      "not_unique" => (begin; Tag.connection.execute("INSERT INTO accounts (email) VALUES ('nu@x'), ('nu@x')"); "inserted"; rescue ActiveRecord::RecordNotUnique => e; e.class.name; end),
+      "not_unique" => (begin; Tag.connection.execute("INSERT INTO accounts (email, created_at, updated_at) VALUES ('nu@x', '2026-01-01 00:00:00', '2026-01-01 00:00:00'), ('nu@x', '2026-01-01 00:00:00', '2026-01-01 00:00:00')"); "inserted"; rescue ActiveRecord::RecordNotUnique => e; e.class.name; end),
       "unknown_attribute" => (begin; Post.new(nope: 1); "assigned"; rescue ActiveRecord::UnknownAttributeError => e; e.message; end),
       "statement_invalid" => (begin; Post.where("nope = 1").to_a; "ran"; rescue ActiveRecord::StatementInvalid => e; e.class.name; end),
       "base_is_record" => ActiveRecord::Base == Rusp::Record

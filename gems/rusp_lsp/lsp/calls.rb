@@ -85,6 +85,61 @@ module RuspLsp
       end
       record_calls(index, spans, classes, out)
       own_calls(index, spans, classes, out)
+      bare_calls(index, spans, classes, out)
+    end
+
+    # What a method body may call with no receiver besides its class's own
+    # methods: Kernel's.
+    KERNEL_CALLS = %w[puts print p pp printf sprintf format putc gets raise fail loop lambda proc sleep rand srand
+                      Integer Float String Array Hash Rational Complex require require_relative load autoload catch throw
+                      binding block_given? caller caller_locations exit exit! abort at_exit warn open select system spawn
+                      exec fork trap freeze frozen? iterator? local_variables global_variables __method__ __dir__ __callee__
+                      instance_variable_get instance_variable_set instance_variable_defined? instance_variables format
+                      then yield_self tap respond_to_missing? method_missing object_id send public_send __send__ new].freeze
+
+    # A call with no receiver, in an instance or class method of an app
+    # class whose every ancestor the index knows (a model, a controller, a
+    # mailer, a job...), to a method nothing in that chain defines:
+    # `auth_tokn("reset")` for auth_token. Only calls Ruby cannot read as a
+    # local variable: with parentheses, or with a String or Symbol argument.
+    #: (AppIndex, Array[Span], Array[ClassInfo], Array[Diag]) -> void
+    def self.bare_calls(index, spans, classes, out)
+      classes.each do |c|
+        next if c.name.empty? || c.is_module
+        inst = index.instance_api(c.name)
+        next if inst.empty? || inst.key?("method_missing")
+        sing = index.class_api(c.name)
+        next if sing.empty? || sing.key?("method_missing")
+        model = index.models[c.name]
+        # each span once, in the method around it (spans and methods run in line order)
+        list = c.methods_list.select { |x| x.end_line > x.line }.sort_by { |x| x.line }
+        mi = 0
+        spans.each do |sp|
+          mi += 1 while mi < list.length && list[mi].end_line <= sp.line
+          break if mi >= list.length
+          m = list[mi]
+          next if sp.line <= m.line || sp.line >= m.end_line
+          api = m.singleton ? sing : inst
+          b = sp.blank
+          next if !b.include?("(") && !b.include?("\"") && !b.include?("'") && !b.include?(":")
+          next if guarded?(sp) || b.include?("define_method") || b.include?("eval")
+          b.scan(/(?<![\w.@$:&])([a-z_]\w*[?!]?)(?:\(|[ \t]+(?=["':][\w"']))/) do
+            md = Regexp.last_match
+            n = md[1].to_s
+            next if Checks::KEYWORDS.include?(n) || KERNEL_CALLS.include?(n) || OBJECT_BASICS.include?(n)
+            next if api.key?(n) || inst.key?(n) || sing.key?(n) || n.start_with?("rusp_") || index.gem_method?(n)
+            next if index.helper_defs.key?(n) || index.view_helpers.include?(n) # (a helper: quiet, wherever the app mixes it in)
+            next if n.end_with?("_path") || n.end_with?("_url") # (a route's helper: the route checks judge it)
+            next if m.singleton && CLASS_BASICS.include?(n)
+            next if !m.params.empty? && m.params.match?(/(?<![\w])&?\*{0,2}#{Regexp.escape(n)}\b/) # (a block or proc parameter)
+            next if !model.nil? && (index.derived_record_method?(c.name, n) || model.enum_words.any? { |w| n.include?(w) })
+            from = md.begin(1).to_i
+            d = Checks.at(sp, from, from + n.length, Diag::ERROR,
+                          "undefined method '#{n}' for #{m.singleton ? "class" : "an instance of"} #{c.name}#{model.nil? ? "" : " (a model)"}", "rusp/undefined-method")
+            out << suggest(d, n, ranked(api, m.singleton))
+          end
+        end
+      end
     end
 
     # Deprecated APIs (warnings, struck through, with the replacement) and

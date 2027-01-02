@@ -41,9 +41,10 @@ macOS, `build-essential` on Debian and Ubuntu, and in WSL2's Ubuntu).
 
 ```sh
 gem install rusp --pre  # an alpha: --pre installs prereleases
-rusp new myapp          # downloads the app's database adapter (SQLite by default), once
+rusp check --fix        # installs the toolchain, once: Spinel, SQLite, the language server
+rusp new myapp          # writes the app; downloads nothing
 cd myapp
-rusp server             # downloads Spinel the first time; or: rusp s -- http://localhost:3000, reloads on save
+rusp server             # or: rusp s -- http://localhost:3000, reloads on save
 ```
 
 When you're ready to deploy:

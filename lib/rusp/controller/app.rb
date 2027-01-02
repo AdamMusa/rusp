@@ -122,8 +122,12 @@ module Rusp
         cname = Inflect.camelize(route.controller_path) + "Controller"
         klass = CONTROLLERS[cname]
         if klass.nil?
-          raise BootError, "route `#{route}` points at #{cname}, which is not defined " \
-                           "(controllers are registered by `rusp build`; build a single-file app with `rusp build app.rb`)"
+          # The app boots, and the route answers 404 (a
+          # routing error) when it is requested.
+          Rusp.logger.warn("route `#{route}` points at #{cname}, which is not defined: it answers 404")
+          route.missing_controller = cname
+          route.action_missing = true
+          next
         end
         route.controller_class = klass
         # Only public methods are actions: a private callback
@@ -435,6 +439,7 @@ module Rusp
         return error_response(404, "Not Found", request) if route.nil?
       end
       if route.action_missing
+        return error_response(404, "uninitialized constant #{route.missing_controller}", request) unless route.missing_controller.empty?
         return error_response(404, "The action '#{route.action}' could not be found for #{route.controller_class.name}", request)
       end
       Telemetry.route_matched(route) if $rusp_telemetry # telemetry hook: route stats, action span
@@ -525,7 +530,7 @@ module Rusp
   RUSP_ERROR_PAGES = false unless defined?(RUSP_ERROR_PAGES)
 
   # The frontend build's asset version (a digest of its manifest; "dev"
-  # under `rusp server`), set by build/vite.rb; "" without a frontend.
+  # under `rusp server`), set by tmp/rusp/vite.rb; "" without a frontend.
   $rusp_asset_version = ""
 
   #: () -> String

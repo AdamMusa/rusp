@@ -60,6 +60,11 @@ module Rusp
     end
   end
 
+  # The controllers of mounted tools that have their own login (the admin's
+  # rusp_mount adds its controller): an authenticate block may not wrap them.
+  OWN_LOGIN_TOOLS = [""]
+  OWN_LOGIN_TOOLS.clear
+
   # The authenticate blocks the routes are inside while they are drawn.
   TOOL_AUTH_SCOPE = [ToolAuth.new("", nil)]
   TOOL_AUTH_SCOPE.clear
@@ -88,8 +93,8 @@ module Rusp
       while i < n
         rt = @routes[i]
         cp = rt.controller_path
-        if cp == "rusp_admin"
-          raise ArgumentError, "authenticate ... do: the admin has its own login (app/controllers/admin/application_controller.rb); mount it outside the block"
+        if OWN_LOGIN_TOOLS.include?(cp)
+          raise ArgumentError, "authenticate ... do: #{rt.verb} #{rt.pattern} belongs to a tool with its own login; mount it outside the block"
         end
         unless cp.start_with?("rusp_")
           raise ArgumentError, "authenticate ... do: #{rt.verb} #{rt.pattern} is not a mounted tool; guard your own routes in their controller (before_action)"
@@ -185,5 +190,54 @@ module Rusp
     msg = "warning: #{name} at #{path} is open to everyone (#{setting}); anyone who finds it can see and change what it shows"
     $stderr.puts("rusp: " + msg)
     nil
+  end
+
+  # The routes a mount drew (rusp routes marks them "(mount Rusp::Auth)"):
+  # a module that draws routes calls router.rusp_mount_source(name) before
+  # and router.rusp_mount_source("") after.
+  class MountSource
+    attr_reader :name #: String
+    attr_reader :routes #: Array[Rusp::Route]
+
+    #: (String) -> void
+    def initialize(name)
+      @name = name
+      @routes = [Route.new("GET", "/", "x", "x", "")]
+      @routes.clear
+    end
+  end
+
+  MOUNT_SOURCES = [MountSource.new("")]
+  MOUNT_SOURCES.clear
+  MOUNT_FROM = [0]
+
+  class Router
+    #: (String) -> void
+    def rusp_mount_source(name)
+      if name.empty?
+        src = MOUNT_SOURCES.last
+        if src
+          i = MOUNT_FROM[0]
+          while i < @routes.size
+            src.routes << @routes[i]
+            i += 1
+          end
+        end
+      else
+        MOUNT_SOURCES << MountSource.new(name)
+        MOUNT_FROM[0] = @routes.size
+      end
+      nil
+    end
+  end
+
+  class Route
+    # One row of `routes`, with the mount that drew the route.
+    #: () -> Array[String]
+    def table_row
+      from = ""
+      MOUNT_SOURCES.each { |s| from = s.name if s.routes.include?(self) }
+      [@name.to_s, @verb, @pattern, from.empty? ? target_text : target_text + "  (mount " + from + ")"]
+    end
   end
 end

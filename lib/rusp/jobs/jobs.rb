@@ -27,7 +27,7 @@
 # process runs the scheduler (rusp/scheduler), queued event listeners
 # and the presence sweeper: they register RUNNER_HOOKS.
 require_relative "../server/peer" # development's /rusp/jobs: clients on this machine only
-$rusp_jobs_history = false # finished jobs kept for the job monitor (rusp/jobs/monitor sets it)
+$rusp_jobs_history = false # finished jobs kept for the job monitor (gem rusp_jobs's monitor.rb sets it)
 
 module Rusp
   JOB_CLASSES = []
@@ -40,10 +40,13 @@ module Rusp
   # Procs the job runner calls on every pass of its loop (each throttles
   # itself): the scheduler, the presence sweeper, cache expiry.
   RUNNER_HOOKS = []
-  # How many of them only look after a runner that is already up (the
-  # telemetry's heartbeat of the runner itself): no reason to start one at
-  # boot (jobs_runner_at_boot?).
+  # How many of them are no reason to start a runner at boot (the SQLite
+  # cache's sweep unless the cache is SQLite's: jobs_runner_at_boot?).
   $rusp_runner_quiet_hooks = 0
+  # Procs it also calls but that are no reason to run it: the runner's own
+  # telemetry (an app with no jobs and nothing else for the runner to do
+  # has no runner process to report on).
+  RUNNER_RIDERS = []
 
   # A queue other than the database's (an integration's, e.g. Redis):
   # subclass this and register an instance by name at load time; config/app.rb
@@ -124,7 +127,7 @@ module Rusp
 
     # The class and its ancestors, by name: inherited settings are looked
     # up along it. `rusp build` defines it for every job class
-    # (build/services.rb), so nothing walks classes at run time.
+    # (tmp/rusp/services.rb), so nothing walks classes at run time.
     RUSP_LINEAGE = ["Rusp::Job"]
 
     def self.rusp_lineage
@@ -211,14 +214,17 @@ module Rusp
     # ---- enqueueing ----------------------------------------------------------------
 
     # Answers the job id (0 when a unique job was already queued).
-    def self.perform_later(args = {})
-      Jobs.push(name.to_s, args, Time.now.to_i, queue_name, priority, unique_seconds)
+    # perform_later("user_id" => 1) hands perform that Hash; a job's
+    # forms, perform_later(user, "note"), hand perform the same arguments
+    # (a record found again by its class and id: Jobs.active_job_args).
+    def self.perform_later(*args, **kw)
+      Jobs.push(name.to_s, Jobs.active_job_args(args, kw), Time.now.to_i, queue_name, priority, unique_seconds)
     end
 
     # Runs it here and now, with callbacks (no queue, no retries).
-    def self.perform_now(args = {})
+    def self.perform_now(*args, **kw)
       job = new
-      Jobs.execute(job, JSON.parse(JSON.generate(args)), 0, queue_name, 1)
+      Jobs.execute(job, JSON.parse(JSON.generate(Jobs.active_job_args(args, kw))), 0, queue_name, 1)
     end
 
     def self.set(wait: 0, wait_until: nil, queue: nil, priority: nil)
@@ -229,6 +235,12 @@ module Rusp
 
     def perform(args)
       nil
+    end
+
+    # A job's arguments: the positional ones, and the keywords (by
+    # name; rusp build writes this for a perform that takes some).
+    def rusp_perform_aj(a, k)
+      perform(*a)
     end
 
     # Symbol callbacks (`before_perform :log_start`) are called through
@@ -245,7 +257,7 @@ module Rusp
   end
 
   # Job class name -> a new instance. `rusp build` writes the real table
-  # (build/services.rb) as a `case` over every job class of the app and
+  # (tmp/rusp/services.rb) as a `case` over every job class of the app and
   # the framework; this default knows none.
   def self.rusp_job_for(name)
     nil
@@ -260,8 +272,8 @@ module Rusp
       @unique = unique
     end
 
-    def perform_later(args = {})
-      Jobs.push(@class_name, args, @run_at, @queue, @priority, @unique)
+    def perform_later(*args, **kw)
+      Jobs.push(@class_name, Jobs.active_job_args(args, kw), @run_at, @queue, @priority, @unique)
     end
   end
 
@@ -353,11 +365,11 @@ module Rusp
       JobsNative.rusp_jobs_wake if $rusp_jobs_lazy # a lazily started runner: ask the master for it
       Telemetry.job_enqueued(class_name, queue.to_s) if $rusp_telemetry # telemetry hook
       RequestLog.enqueued(class_name, id, queue.to_s, json) if $rusp_rl_on
-      Jobs.rusp_changed if $rusp_jobs_history # open job monitors show it (rusp/jobs/monitor)
+      Jobs.rusp_changed if $rusp_jobs_history # open job monitors show it (gem rusp_jobs)
       id
     end
 
-    # A job was enqueued, started, finished or failed: rusp/jobs/monitor
+    # A job was enqueued, started, finished or failed: gem rusp_jobs's monitor
     # redefines these (its live view renders again); no-ops without it.
     def self.rusp_changed
       nil
@@ -415,9 +427,70 @@ module Rusp
       job.executions = executions
       chain = job.rusp_lineage
       JOB_CALLBACKS.each { |cb| run_callback(job, cb) if cb.kind == "before" && chain.include?(cb.owner) }
-      result = job.perform(args)
+      result = if args.is_a?(Hash) && args.key?("_aj_args")
+                 kwh = args["_aj_kw"]
+                 job.rusp_perform_aj(Jobs.aj_deserialize_list(args["_aj_args"]), kwh.is_a?(Hash) ? Jobs.aj_deserialize(kwh) : {})
+               else
+                 job.perform(args)
+               end
       JOB_CALLBACKS.each { |cb| run_callback(job, cb) if cb.kind == "after" && chain.include?(cb.owner) }
       result
+    end
+
+    # What perform_later stores: a Hash given alone (or as keywords) as it
+    # is, as Rusp's jobs take it; any other arguments as a list of job arguments,
+    # {"_aj_args" => [...]}, a record as {"_aj_globalid" => "gid://rusp/User/1"}
+    # (Symbols and Symbol keys come back as Strings).
+    def self.active_job_args(args, kw)
+      return kw if args.empty?
+      return args[0] if args.size == 1 && kw.empty? && args[0].is_a?(Hash) && Jobs.aj_plain?(args[0])
+      out = { "_aj_args" => args.map { |a| Jobs.aj_serialize(a) } }
+      out["_aj_kw"] = Jobs.aj_serialize(kw) unless kw.empty?
+      out
+    end
+
+    # A Hash of JSON values with no record in it.
+    def self.aj_plain?(h)
+      h.each_value do |v|
+        return false if v.is_a?(Record)
+        return false if v.is_a?(Hash) && !Jobs.aj_plain?(v)
+        return false if v.is_a?(Array) && v.any? { |x| x.is_a?(Record) }
+      end
+      true
+    end
+
+    def self.aj_serialize(v)
+      return { "_aj_globalid" => "gid://rusp/#{v.class.name}/#{v.id}" } if v.is_a?(Record)
+      return v.to_s if v.is_a?(Symbol)
+      return v.map { |x| Jobs.aj_serialize(x) } if v.is_a?(Array)
+      if v.is_a?(Hash)
+        out = {}
+        v.each { |k, x| out[k.to_s] = Jobs.aj_serialize(x) }
+        return out
+      end
+      return v.utc.strftime("%Y-%m-%dT%H:%M:%S.%6NZ") if v.is_a?(Time)
+      v
+    end
+
+    def self.aj_deserialize_list(list)
+      list.is_a?(Array) ? list.map { |x| Jobs.aj_deserialize(x) } : [Jobs.aj_deserialize(list)]
+    end
+
+    def self.aj_deserialize(v)
+      if v.is_a?(Hash)
+        gid = v["_aj_globalid"]
+        unless gid.nil?
+          parts = gid.to_s.delete_prefix("gid://").split("/")
+          rec = Record.model_class(parts[1].to_s).find_by(id: parts[2].to_s)
+          raise RecordNotFound, "Couldn't find #{parts[1]} with 'id'=#{parts[2]} (a job's argument)" if rec.nil?
+          return rec
+        end
+        out = {}
+        v.each { |k, x| out[k] = Jobs.aj_deserialize(x) }
+        return out
+      end
+      return v.map { |x| Jobs.aj_deserialize(x) } if v.is_a?(Array)
+      v
     end
 
     def self.run_callback(job, cb)
@@ -611,6 +684,13 @@ module Rusp
     def self.run_hooks
       $rusp_tm_quiet = true # framework bookkeeping, not app SQL (telemetry)
       RUNNER_HOOKS.each do |h|
+        begin
+          h.call
+        rescue => e
+          Rusp.log_error(e, "job runner hook")
+        end
+      end
+      RUNNER_RIDERS.each do |h|
         begin
           h.call
         rescue => e

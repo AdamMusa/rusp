@@ -95,7 +95,8 @@ class LayoutTest < Minitest::Test
     assert_equal LAYOUT, NEW_FILES, "rusp new writes exactly the kept paths (test/fixtures/conventional_app_paths.txt)"
     NOT_GENERATED.each { |f| refute NEW_FILES.include?(f), "#{f} is not generated" }
     REFERENCE.each { |r| refute r[2].to_s.strip.empty?, "#{r[0]}: a reason" }
-    %w[bin/rusp bin/dev bin/setup].each { |f| assert File.executable?(File.join(APP, f)), f }
+    %w[bin/rusp bin/dev].each { |f| assert File.executable?(File.join(APP, f)), f }
+    refute File.exist?(File.join(APP, "bin/setup")), "no bin/setup: rusp check --fix sets up the toolchain"
     refute NEW_FILES.any? { |f| f.end_with?(".keep") }, "no empty folders"
     NEW_FILES.each do |f|
       next if f.end_with?(".key", ".enc", ".png")
@@ -125,7 +126,7 @@ class LayoutTest < Minitest::Test
     end
     warned = BUILD_OUTPUT.lines.grep(/settings Rusp does not use/).join
     %w[config.time_zone config.hosts config.log_level config.cache_store config.active_storage config.filter_parameters].each { |s| refute_match s, warned }
-    built = File.read(File.join(APP, "build/application.rb"))
+    built = File.read(File.join(APP, "tmp/rusp/application.rb"))
     assert_match "# (rusp build) require \"rails/all\"", built
     assert_equal File.read(File.join(APP, "config/application.rb")).lines.size, built.lines.size, "line for line"
   end

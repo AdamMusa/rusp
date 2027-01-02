@@ -136,6 +136,9 @@ module RuspLsp
       @root = root
       @rusp_home = rusp_home
       @rusp_cache = "" # a folder for what load_rusp read (load_rusp_cached); "" for none
+      @gem_defs = { "" => true } # the methods the Gemfile's gems define (gem_method?), read once
+      @gem_defs.delete("")
+      @gem_defs_read = false
       @ruby_list = Text.strs # ruby_files and view_files, as refresh_files last saw the disk
       @view_list = Text.strs
       @listed = false
@@ -241,6 +244,25 @@ module RuspLsp
       @ruby_list.dup
     end
 
+    # Every file the checks look at: the app's Ruby and templates, the Ruby
+    # the app runs or tests beside them that the index does not read for
+    # classes (config/**/*.rb, the migrations, test/, jbuilder views), and
+    # its YAML, scripts and stylesheets (lsp/files.rb).
+    #: () -> Array[String]
+    def check_files
+      out = ruby_files
+      view_files.each { |f| out << f }
+      out << routes_file unless out.include?(routes_file)
+      %w[config/**/*.rb db/migrate/**/*.rb db/*_migrate/**/*.rb test/**/*.rb app/views/**/*.jbuilder
+         config/**/*.yml config/**/*.yaml app/javascript/**/*.js app/javascript/**/*.mjs app/assets/**/*.css].each do |pat|
+        Dir.glob(File.join(@root, pat)).sort.each do |f|
+          r = rel(f)
+          out << r unless out.include?(r)
+        end
+      end
+      out
+    end
+
     # Looks at the disk again for the app's files: at startup, when a file
     # the lists don't know changes (created) or one they know is gone, and
     # on each save.
@@ -249,6 +271,8 @@ module RuspLsp
       @ruby_list.clear
       Dir.glob(File.join(@root, "app/**/*.rb")).sort.each { |f| @ruby_list << rel(f) }
       Dir.glob(File.join(@root, "lib/**/*.rb")).sort.each { |f| @ruby_list << rel(f) }
+      Dir.glob(File.join(@root, "config/initializers/**/*.rb")).sort.each { |f| @ruby_list << rel(f) }
+      @ruby_list << "db/seeds.rb" if File.file?(File.join(@root, "db/seeds.rb"))
       @ruby_list << "app.rb" if single_file?
       @view_list.clear
       Dir.glob(File.join(@root, "app/views/**/*.erb")).sort.each { |f| @view_list << rel(f) }
@@ -773,6 +797,69 @@ module RuspLsp
       out
     end
 
+    # The credentials' paths and kinds ("aws" => "map", "aws.key" => "str")
+    # as the last build read them (tmp/rusp/credentials_keys.txt); empty when
+    # there is no such file.
+    #: () -> Hash[String, String]
+    def credential_kinds
+      out = { "" => "" }
+      out.delete("")
+      p = File.join(@root, "tmp/rusp/credentials_keys.txt")
+      return out unless File.file?(p)
+      File.read(p).each_line do |l|
+        parts = l.strip.split(" ")
+        out[parts[0].to_s] = parts[1].to_s unless parts.empty?
+      end
+      out
+    end
+
+    # The keys under a credentials path ("" for the top).
+    #: (String) -> Array[String]
+    def credential_children(prefix)
+      out = Text.strs
+      credential_kinds.each_key do |k|
+        rest = prefix.empty? ? k : (k.start_with?(prefix + ".") ? k[prefix.length + 1, k.length - prefix.length - 1].to_s : "")
+        next if rest.empty? || rest.include?(".")
+        out << rest
+      end
+      out
+    end
+
+    # Does a gem of the app's Gemfile define a method of that name? A gem
+    # may reopen a Rusp class (inertia_rails adds inertia_errors to every
+    # controller): a call to it is not an unknown one. The gems are looked
+    # for among Rusp's own (gems/) and in RUSP_GEM_PATH's installed gems.
+    #: (String) -> bool
+    def gem_method?(n)
+      read_gem_defs unless @gem_defs_read
+      @gem_defs.key?(n)
+    end
+
+    #: () -> void
+    def read_gem_defs
+      @gem_defs_read = true
+      gemfile = File.join(@root, "Gemfile")
+      return unless File.file?(gemfile)
+      roots = Text.strs
+      ENV["RUSP_GEM_PATH"].to_s.split(ENV["RUSP_GEM_PATH"].to_s.include?(";") ? ";" : ":").each { |d| roots << d unless d.empty? }
+      File.read(gemfile).each_line do |l|
+        m = l.match(/\A\s*gem\s+["']([\w.-]+)["']/)
+        next if m.nil?
+        name = m[1].to_s
+        dirs = Text.strs
+        own = File.join(@rusp_home, "gems", name)
+        dirs << own if Dir.exist?(own)
+        roots.each { |r| Dir.glob(File.join(r, "gems", name + "-[0-9]*", "lib")).each { |d| dirs << d } }
+        dirs.each do |d|
+          Dir.glob(File.join(d, "**/*.rb")).each do |f|
+            File.read(f).scan(/^\s*def\s+(?:self\.)?([a-z_]\w*[?!=]?)/).each { |x| @gem_defs[x[0].to_s] = true }
+          end
+        end
+      end
+    rescue StandardError
+      nil
+    end
+
     #: (String) -> bool
     def record_class?(name)
       n = name
@@ -923,7 +1010,40 @@ module RuspLsp
       elsif mc.name == "scope"
         n = Text.literal_names(first)
         mi.class_defs << n[0] unless n.empty?
+      else
+        gem_macro_defs(mc.name, mi)
       end
+    end
+
+    # A model macro a gem declares (`macro NAME FILE` in its
+    # integration.rusp): the methods FILE defines, since the build puts its
+    # lines in the class in the macro's place.
+    #: (String, RuspLsp::ModelInfo) -> void
+    def gem_macro_defs(name, mi)
+      file = gem_macro_file(name)
+      return if file.empty?
+      File.read(file).each_line do |l|
+        if (m = l.match(/\Adef self\.([a-z_]\w*[?!=]?)/))
+          mi.class_defs << m[1].to_s
+        elsif (m = l.match(/\Adef ([a-z_]\w*[?!=]?)/))
+          mi.defs << m[1].to_s
+        elsif (m = l.match(/\Ahas_many :(\w+)/))
+          mi.defs << m[1].to_s
+        end
+      end
+    end
+
+    # The file of the gem macro NAME ("" when no gem declares one).
+    #: (String) -> String
+    def gem_macro_file(name)
+      found = ""
+      Dir.glob(File.join(@rusp_home, "gems/*/integration.rusp")).sort.each do |f|
+        File.read(f).each_line do |l|
+          m = l.match(/\Amacro\s+(\w+)\s+(\S+)/)
+          found = File.join(File.dirname(f), m[2].to_s) if found.empty? && m && m[1].to_s == name
+        end
+      end
+      found
     end
 
     # A keyword argument's value as written ("" when absent).
@@ -1161,6 +1281,7 @@ module RuspLsp
       ancestors = chain(name)
       ancestors.each do |c|
         mixin = c.is_module && c.name != name
+        rusp_api(c.name, singleton, out, 0) if rusp_class?(c.name) # (an app that reopens a Rusp class: Rusp's methods too)
         c.methods_list.each do |m|
           out[m.name] = true if mixin || all_methods || m.singleton == singleton
         end
@@ -1170,6 +1291,10 @@ module RuspLsp
               out[x[0].to_s] = true
               out[x[0].to_s + "="] = true
             end
+          end
+          if %w[ffi_func attach_function alias_method define_method].include?(mc.name) # (a C function, an alias, a method made at load)
+            fn = mc.args[/\A\s*\(?\s*:(\w+[?!=]?)/, 1].to_s
+            out[fn] = true unless fn.empty?
           end
           if mc.name == "include" || mc.name == "extend" || mc.name == "prepend"
             mc.args.scan(/([A-Z][\w:]*)/).each do |x|

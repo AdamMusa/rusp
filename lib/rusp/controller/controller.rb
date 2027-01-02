@@ -1,12 +1,22 @@
 module Rusp
   class Error < StandardError; end
+  class NotFound < Error; end
+end
+
+# A record that is not there (a 404 when it escapes a controller), defined
+# as ActiveRecord::RecordNotFound, the name error pages, logs and
+# `e.class.name` show; Rusp::RecordNotFound is the same class.
+module ActiveRecord
+  class RecordNotFound < Rusp::NotFound; end
+end
+
+module Rusp
+  RecordNotFound = ::ActiveRecord::RecordNotFound
 
   # Rusp.crash!: the process's state is broken. Not a StandardError, so no
   # request's rescue turns it into a 500: it ends the worker (or the job
   # runner, or a child), and the supervisor starts a fresh one.
   class Crash < Exception; end
-  class NotFound < Error; end
-  class RecordNotFound < NotFound; end
   class BadRequest < Error; end
   class ParameterMissing < BadRequest; end
   # Mass assignment of Params that were not `permit`ted (strong parameters).
@@ -150,6 +160,26 @@ module Rusp
   class Controller
     attr_reader :request, :response, :action_name
 
+    # helper_method :current_user / helper PostsHelper / add_flash_types :success:
+    # a view renders with the controller as its context, so the
+    # controller's methods are already the view's, and every module of
+    # app/helpers is in every view (nothing to declare).
+    def self.helper_method(*names)
+      nil
+    end
+
+    def self.helper(*mods)
+      nil
+    end
+
+    def self.add_flash_types(*types)
+      nil
+    end
+
+    # "admin/posts" and "posts" for Admin::PostsController.
+    def controller_path; @controller_path.to_s; end
+    def controller_name; @controller_path.to_s.split("/").last.to_s; end
+
     # `sleep` in an action: a request running on a coroutine (RUSP_PARK=1,
     # or a parked database request) parks for that long and its worker
     # serves its other connections meanwhile; anywhere else it sleeps, as
@@ -263,6 +293,18 @@ module Rusp
 
     # allow_browser versions: :modern -- accepted; every browser is served
     # (there is no browser-version gate).
+    # helper_method :authenticated? / helper SomeHelper (in a controller, or a
+    # concern's `included do`): a view renders with the controller as its
+    # context, so the controller's methods are already the view's (nothing
+    # to declare).
+    def self.helper_method(*names)
+      nil
+    end
+
+    def self.helper(*mods)
+      nil
+    end
+
     def self.allow_browser(versions: nil, block: nil, only: nil, except: nil)
       nil
     end
@@ -373,8 +415,11 @@ module Rusp
       raise Error, "#{self.class.name}: callback #{id} has no method (is the app built with `rusp build`?)"
     end
 
+    # only: :create / only: %i[new create]: the names as Strings.
     def self.names(list)
-      list.nil? ? [] : list.map(&:to_s)
+      return [] if list.nil?
+      return [list.to_s] if list.is_a?(Symbol) || list.is_a?(String)
+      list.map(&:to_s)
     end
 
     # ---- per-request entry point (called by the server) --------------------
@@ -484,12 +529,23 @@ module Rusp
       default_render
     end
 
+    # Does this request want JSON (a format.json branch, a .json path, an
+    # Accept of application/json first)? Then a template name with a
+    # Jbuilder template renders that one.
+    def rusp_json_wanted?
+      f = @rusp_format
+      return f == :json unless f.nil?
+      req = @request
+      !req.nil? && req.format == :json
+    end
+
     # The implicit render, when the action rendered nothing: posts#index
-    # renders posts/index, else 204. A controller (or a concern it
-    # includes) may define its own default_render; `super` renders as here.
+    # renders posts/index (or its .json.jbuilder), else 204. A controller
+    # (or a concern it includes) may define its own default_render; `super`
+    # renders as here.
     def default_render
       vn = @route.view_name
-      if rusp_view?(vn)
+      if rusp_view?(vn) || rusp_jbuilder?(vn)
         render(vn)
       else
         head(:no_content)
@@ -668,6 +724,14 @@ module Rusp
         name = (template || @action_name).to_s
         name = @controller_path + "/" + name unless name.include?("/")
         sc = @request.nil? ? nil : @request.rusp_scratch
+        if rusp_jbuilder?(name) && (rusp_json_wanted? || !rusp_view?(name))
+          # the JSON template (app/views/<name>.json.jbuilder)
+          r.body = rusp_jbuilder_render(name)
+          r.content_type = content_type.nil? ? "application/json; charset=utf-8" : content_type.to_s
+          r.headers["Location"] = url_for(location) unless location.nil? # (a record: its path)
+          @performed = true
+          return r
+        end
         if sc
           # Served by the event loop: the page is written into its scratch
           # buffer (copied into the output right after, then reused), not a
@@ -683,7 +747,7 @@ module Rusp
         r.content_type = "text/html; charset=utf-8"
       end
       r.content_type = content_type.to_s unless content_type.nil?
-      r.headers["Location"] = location.to_s unless location.nil?
+      r.headers["Location"] = url_for(location) unless location.nil? # (a record: its path)
       @performed = true
       r
     end
@@ -814,6 +878,8 @@ module Rusp
         blk.call
       elsif fmt == :html || (fmt == :any && rusp_view?(@controller_path + "/" + @action_name))
         render(@action_name) if rusp_view?(@controller_path + "/" + @action_name)
+      elsif fmt == :json && rusp_jbuilder?(@controller_path + "/" + @action_name)
+        render(@action_name) # format.json with no block: the action's .json.jbuilder
       elsif RUSP_TURBO && fmt == :turbo_stream
         # format.turbo_stream with no block: the action's .turbo_stream.erb
         render_turbo_stream if rusp_view?(@controller_path + "/" + @action_name + ".turbo_stream")
@@ -1029,7 +1095,7 @@ module Rusp
     end
 
     def form_authenticity_token
-      t = session["_csrf_token"]
+      t = session.raw("_csrf_token")
       if t.nil?
         t = SecureRandom.urlsafe_base64(32)
         session["_csrf_token"] = t
@@ -1083,7 +1149,12 @@ module Rusp
     # link_to "Edit", edit_post_path(@post), class: "button"
     # link_to "Delete", @post, data: { turbo_method: :delete, turbo_confirm: "Sure?" }
     # method: :delete is data-turbo-method="delete" (Turbo sends that request).
-    def link_to(text, url, class: nil, method: nil, **attrs)
+    # link_to(url, class: "x") { "Text" }: a helper's block (its capture) is the text.
+    def link_to(text = nil, url = nil, class: nil, method: nil, **attrs, &blk)
+      unless blk.nil?
+        url = text
+        text = Rusp.capture(blk, [])
+      end
       href = Rusp.safe_href(url.is_a?(Record) ? Rusp.path_for(url) : url.to_s)
       css = binding.local_variable_get(:class)
       extra = css ? " class=\"#{Rusp.escape_html(css.to_s)}\"" : ""
@@ -1146,10 +1217,28 @@ module Rusp
       Rusp.raw("<meta name=\"csp-nonce\" content=\"#{Rusp.escape_html(content_security_policy_nonce)}\">")
     end
 
-    def content_tag(tag, content, class: nil)
+    # content_tag(:p, "x", class: "note", data: { id: 1 }) / content_tag(:div, class: "box") { ... }
+    def content_tag(tag, content = nil, class: nil, **attrs, &blk)
       css = binding.local_variable_get(:class)
-      attr = css ? " class=\"#{Rusp.escape_html(css.to_s)}\"" : ""
-      Rusp.raw("<#{tag}#{attr}>#{Rusp.out(content)}</#{tag}>")
+      attrs[:class] = css unless css.nil?
+      content = Rusp.capture(blk, []) unless blk.nil?
+      Rusp.content_tag_html(tag, content, attrs)
+    end
+
+    # safe_join([a, tag.span("b")], ", "): each part escaped unless safe, the separator too.
+    def safe_join(parts, sep = "")
+      Rusp.raw(parts.flatten.map { |x| Rusp.out(x) }.join(Rusp.out(sep)))
+    end
+
+    # capture { ... } / capture(item, &block) in a helper: what the block writes, as a SafeString.
+    def capture(*args, &blk)
+      Rusp.capture(blk, args)
+    end
+
+    # <% x = capture do %> in a template (the buffer is the template's).
+    def capture_block(__o, *args, &blk)
+      $rusp_view_out = __o
+      Rusp.capture(blk, args)
     end
 
     def pluralize(count, singular, plural = nil)
@@ -1337,19 +1426,53 @@ module Rusp
   end
 
   # "/posts/:post_id/comments/:id" + [post, comment] -> "/posts/1/comments/7"
+  # A trailing Hash: its keys fill the
+  # segments of their name (post_path(id: 5)), format: and anchor: add
+  # ".json" and "#x", and the rest are the query string
+  # (edit_password_url(token: t) -> ...?token=t).
   def self.fill_route(pattern, args)
+    opts = args.last.is_a?(Hash) ? args.last : nil
+    pos = opts.nil? ? args : args[0, args.size - 1]
+    used = [""].first(0)
     i = 0
     segs = pattern.split("/").map do |seg|
       if seg.start_with?(":") || seg.start_with?("*")
-        v = args[i]
-        i += 1
+        name = seg[1..].to_s
+        v = nil
+        hit = false
+        # (the Hash's keys by name: a Symbol's name is its String, no to_sym)
+        opts.each { |k, x| (v = x; hit = true) if !hit && (k.is_a?(Symbol) ? k.name : k.to_s) == name } unless opts.nil?
+        if hit
+          used << name
+        else
+          v = pos[i]
+          i += 1
+        end
         v.is_a?(Record) ? v.to_param : Params.escape(v.to_s)
       else
         seg
       end
     end
     p = segs.join("/")
-    p.empty? ? "/" : p
+    p = "/" if p.empty?
+    return p if opts.nil?
+    fmt = ""
+    anchor = ""
+    q = [""].first(0)
+    opts.each do |k, v|
+      ks = k.to_s
+      next if used.include?(ks) || v.nil?
+      if ks == "format"
+        fmt = "." + v.to_s
+      elsif ks == "anchor"
+        anchor = "#" + v.to_s
+      elsif v.is_a?(Array)
+        v.each { |x| q << Params.escape(ks) + "%5B%5D=" + Params.escape(x.to_s) }
+      else
+        q << Params.escape(ks) + "=" + Params.escape(v.is_a?(Record) ? v.to_param.to_s : v.to_s)
+      end
+    end
+    p + fmt + (q.empty? ? "" : "?" + q.join("&")) + anchor
   end
 
   # A record's canonical path: Post 5 -> /posts/5
