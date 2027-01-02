@@ -855,8 +855,7 @@ module RuspCLI
     out = [[""]].first(0)
     f = admin_config_file
     return out if !File.exist?(f) || File.exist?(ADMIN_APP_CONTROLLER)
-    concern = File.exist?("app/controllers/concerns/authentication.rb") ? File.read("app/controllers/concerns/authentication.rb") : ""
-    return out unless concern.include?("def start_new_session_for") && concern.include?("def terminate_session")
+    return out unless session_methods_provided? # (the app's concern, or a mounted tool's: rusp_auth)
     src = File.read(f)
     sin = src[/^Rusp::Admin\.sign_in_with\s+do\b.*?^end\s*$/m].to_s
     return out if sin.empty?
@@ -942,13 +941,14 @@ module RuspCLI
       rule = admin[0][3] == "staff" ? ADMIN_RULE_STAFF : "  # Who may use the panel: users whose admin column is true.\n  def authorize_admin(user)\n    user.admin?\n  end\n"
       write(ADMIN_APP_CONTROLLER, admin_controller_source(admin_sign_in_code(admin[0][4] == "1"), rule, "/sign_in"))
       # the hooks' whole blocks, not only their first lines
-      src = File.read(admin_config_file)
+      from = admin_config_file
+      src = File.read(from)
       src = src.sub(/^Rusp::Admin\.sign_in_with\s+do\b.*?^end[ \t]*\n?/m, "")
       src = src.lines.reject { |l| l.strip.match?(/\ARusp::Admin\.(sign_out_with|authorize)\b/) }.join
       src = src.gsub(/^# The login form: answer the user, or nil\.\n/, "")
       src = src.gsub(/^# Who may use the panel: superusers.*?\n(?:#[^\n]*\n)*/, "") # (the comment rusp new wrote above authorize)
       write_or_drop_admin_config(src)
-      done << "admin: its login and access in #{ADMIN_APP_CONTROLLER} (the hooks of #{admin_config_file} moved there)"
+      done << "admin: its login and access in #{ADMIN_APP_CONTROLLER} (the hooks of #{from} moved there)"
     end
     removed.each do |f, nums|
       next unless File.exist?(f)

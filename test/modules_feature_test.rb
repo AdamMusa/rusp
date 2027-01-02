@@ -774,11 +774,11 @@ class ModulesAppTest < Minitest::Test
       assert_includes r.body, "Notifier hello"
       id = r.body[%r{href="/mail/(\d+-[0-9a-f]+)"}, 1]
       refute_nil id
-      # the inbox to the message: a live patch over the inbox's socket, no page load
+      # the message's Source tab: a live patch over the inbox's socket, no page load
       ws, = b.live("/mail", "/mail/cable")
-      ws.send_text(JSON.generate([1, { "action" => "p", "u" => "http://127.0.0.1:#{port}/mail/#{id}" }]))
-      got = ws.until_text(%r{/mail/#{id}/html|"redirect"})
-      refute_includes got, "\"redirect\"", "/mail -> /mail/#{id}: no page load"
+      ws.send_text(JSON.generate([1, { "action" => "p", "u" => "http://127.0.0.1:#{port}/mail/#{id}?tab=raw" }]))
+      got = ws.until_text(/raw\?download=1|"redirect"/)
+      refute_includes got, "\"redirect\"", "/mail -> /mail/#{id}?tab=raw: no page load"
       ws.close
       assert_equal 1, JSON.parse(b.get("/mail/poll").body)["count"].to_i
       r = b.get("/mail/#{id}/html")
@@ -928,7 +928,8 @@ class ModulesNewOptionsTest < Minitest::Test
 
     app = new_app("bare", "--skip-tools")
     routes = File.read(File.join(app, "config/routes.rb"))
-    refute_match(/mount /, routes)
+    refute_match(/mount Rusp::(Admin|Dashboard|Jobs|Mailbox)/, routes)
+    assert_match(/^  mount Rusp::Auth => "\/"/, routes, "authentication stays: its mount line")
     refute File.exist?(File.join(app, "config/initializers/admin.rb"))
     refute File.exist?(File.join(app, "config/admin.rb"))
     assert File.exist?(File.join(app, "app/models/user.rb")), "authentication stays"
