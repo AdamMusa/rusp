@@ -130,6 +130,22 @@ bracket, with literal arguments: symbols, strings, numbers, `true`/`false`,
 the build with `file:line`. Methods (`def ...`) are yours: actions,
 computed columns, `authorize?`.
 
+### Avo resources
+
+An app that has an Avo admin keeps its resources: each file of
+`app/avo/resources` (`class Avo::Resources::Post < Avo::BaseResource` with
+`def fields; field :title, as: :text; ...; end`) is read by `rusp build`
+as a resource of the same model (`self.model_class` when it names
+another): its fields are the list's columns, the form and the show page
+(`as: :textarea` and `as: :code` as text areas), its `has_many` fields the
+associated lists, `self.title` the title field. Fields with no column or
+association of their own (computed ones) are left out, and so are Avo's
+actions and filters. `mount_avo` (with or without `at:`) and `mount
+Avo::Engine, at:` in config/routes.rb mount the panel there (at
+`config.root_path` of config/initializers/avo.rb, else `/avo`, when they
+name no path). A resource of `app/admin` wins over an Avo one for the same
+model.
+
 ## Pages
 
 Mounted at `/admin` (the mount line in `config/routes.rb`, or

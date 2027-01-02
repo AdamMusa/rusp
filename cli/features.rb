@@ -150,25 +150,26 @@ module RuspCLI
     action = "append" if action.empty?
     target = opts[/\btarget:\s*("[^"]*"|'[^']*'|:\w+)/, 1].to_s
     target = target.start_with?(":") ? target[1..].to_s.dump : target
-    m = "rusp_broadcasts_#{n}"
+    m_stream = "rusp_broadcasts_stream_#{n}"
     tgt = target.empty? ? "" : ", target: #{target}"
-    # One method at the line's start (so the build's callback dispatch has
-    # it) run after each commit: created, changed or destroyed.
-    s = "begin; #{stream}; end"
-    body = case kind
-           when "broadcasts_to"
-             "s = #{s}; if destroyed? then broadcast_remove_to(s) elsif previously_new_record? then broadcast_#{action}_to(s#{tgt}) " \
-               "else broadcast_replace_to(s) end"
-           when "broadcasts"
-             s = "self.class.table_name.to_s" if stream.empty?
-             "if destroyed? then broadcast_remove_to(self) elsif previously_new_record? then broadcast_#{action}_to(#{s}#{tgt}) " \
-               "else broadcast_replace_to(self) end"
-           when "broadcasts_refreshes_to"
-             "broadcast_refresh_to(#{s})"
-           else
-             "previously_new_record? ? broadcast_refresh_to(self.class.table_name.to_s) : broadcast_refresh_to(self)"
-           end
-    "#{ind}def #{m}; #{body}; end; after_commit :#{m}"
+    # One line that starts with `after_commit :name` (the model rewrite and
+    # the callbacks' dispatch read a callback at the start of a line), then
+    # the methods it names: which broadcast by what the commit did.
+    cb = "rusp_broadcasts_#{n}"
+    head = "#{ind}after_commit :#{cb}; def #{m_stream}; #{stream}; end; def #{cb}; "
+    case kind
+    when "broadcasts_to"
+      "#{head}if destroyed? then broadcast_remove_to(#{m_stream}) elsif previously_new_record? then broadcast_#{action}_to(#{m_stream}#{tgt}) " \
+        "else broadcast_replace_to(#{m_stream}) end; end"
+    when "broadcasts"
+      stream = "self.class.table_name.to_s" if stream.empty?
+      "#{ind}after_commit :#{cb}; def #{m_stream}; #{stream}; end; def #{cb}; if destroyed? then broadcast_remove_to(self) " \
+        "elsif previously_new_record? then broadcast_#{action}_to(#{m_stream}#{tgt}) else broadcast_replace_to(self) end; end"
+    when "broadcasts_refreshes_to"
+      "#{head}broadcast_refresh_to(#{m_stream}); end"
+    else
+      "#{ind}after_commit :#{cb}; def #{cb}; previously_new_record? && !destroyed? ? broadcast_refresh_to(self.class.table_name.to_s) : broadcast_refresh_to(self); end"
+    end
   end
 
   # build/soft_deletes.rb for every model with `soft_deletes`, and the

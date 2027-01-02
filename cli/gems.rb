@@ -1548,13 +1548,33 @@ module RuspCLI
      Dir.glob(File.join(root, "lib/**/*.rb"))).sort
   end
 
-  # Does the app's own code use the provided concern or current
-  # attributes API (as an authentication generator writes them)?
+  # Does the app's own code use a concern (ActiveSupport::Concern), current
+  # attributes (as an authentication generator writes them) or a settings
+  # object (ActiveSupport::OrderedOptions.new, in its code or its tests)?
   #: (String) -> bool
   def self.gems_app_provided?(root)
     gems_app_sources(root).any? do |f|
       File.read(f).each_line.any? { |l| !l.lstrip.start_with?("#") && l.match?(/\bActiveSupport::(Concern|CurrentAttributes)\b/) }
+    end || !gems_app_options_files(root).empty?
+  end
+
+  # The app's files (its code and tests) that make a settings object
+  # (ActiveSupport::OrderedOptions.new / InheritableOptions.new).
+  #: (String) -> Array[String]
+  def self.gems_app_options_files(root)
+    (gems_app_sources(root) + Dir.glob(File.join(root, "test/**/*.rb")).sort).select do |f|
+      File.read(f).each_line.any? { |l| !l.lstrip.start_with?("#") && l.match?(/\bActiveSupport::(Ordered|Inheritable)Options\.new\b/) }
     end
+  end
+
+  # The accessors of the app's own settings objects, when no gem on the
+  # provided API brings them (gems_options_code): the names the app sets
+  # and reads on them (cli/lowering.rb, lower_option_names).
+  #: (String) -> String
+  def self.gems_app_options_code(root)
+    files = gems_app_options_files(root)
+    return "" if files.empty?
+    lower_options_code(lower_option_names(files, false))
   end
 
   # The -I roots of the found third-party gems (a first-party gem is an
@@ -2093,7 +2113,7 @@ module RuspCLI
     end
     # (gems on the provided API find the framework loaded, as in the apps
     # they were written for: a guarded `require "x/railtie"`)
-    lines << "require \"rails\"\n" << gems_options_code(found, gems_app_sources(root)) if gems_rails_provided?(found)
+    lines << "require \"rails\"\n" << gems_options_code(found, (gems_app_sources(root) + gems_app_options_files(root)).uniq) if gems_rails_provided?(found)
     # (the framework the provided API stands for loads erb: a gem written for
     # it uses ERB::Util without requiring it)
     lines << "require \"erb\"\n" if gems_rails_provided?(found) && gem_files.any? { |f| File.read(f).match?(/\bERB(?:::|\.)/) }
@@ -2116,6 +2136,7 @@ module RuspCLI
     # begins: lower_current_reset_lines)
     if !$rusp_cli_provided_boot && gems_app_provided?(root)
       lines << "require_relative #{File.join(RUSP_HOME, "lib/rusp/provided/active_support").dump}\n"
+      lines << gems_app_options_code(root)
     end
     lines << lower_boot_lines if $rusp_cli_provided_boot && !File.exist?(File.join(root, "config/routes.rb"))
     unless File.exist?(File.join(root, "config/routes.rb"))

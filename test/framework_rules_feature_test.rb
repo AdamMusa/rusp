@@ -291,9 +291,9 @@ class FrameworkRulesTest < Minitest::Test
     HASH_LIKE => %w[controller/web.rb:to_h controller/web.rb:each crypto/credentials.rb:dig crypto/credentials.rb:keys
                     crypto/credentials.rb:to_h server/params.rb:each server/params.rb:keys server/params.rb:to_h
                     server/params.rb:values support/events.rb:to_h mailer/mailer.rb:each
-                    server/rack.rb:each server/rack.rb:include?],
+                    server/rack.rb:each server/rack.rb:include? testing/test_case.rb:to_h],
     RAILS_API => %w[view/form_builder.rb:select view/helpers.rb:select testing/browser.rb:select view/turbo.rb:update
-                    cable/cable.rb:reject],
+                    cable/cable.rb:reject support/active_support_ext.rb:many? testing/test_case.rb:empty?],
     ARITY => %w[stdlib/digest.rb:update stdlib/digest/sha2.rb:update controller/api.rb:limit controller/api.rb:only controller/controller.rb:only
                 jobs/scheduler.rb:offset mailer/mailer.rb:from mailer/mailbox.rb:from
                 cable/presence.rb:self.update cable/presence.rb:self.count jobs/jobs.rb:self.lock],

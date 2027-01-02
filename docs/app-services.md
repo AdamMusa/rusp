@@ -44,6 +44,11 @@ WelcomeEmailJob.set(wait_until: Time.now + 3600, queue: :low, priority: -5).perf
 WelcomeEmailJob.perform_now(...)                                # here, with callbacks
 ```
 
+Active Job's forms work too: `StampJob.perform_later(post, "x", upcase:
+true)` calls `perform(post, suffix, upcase: false)` with the record found
+again by its class and id (stored as `{"_aj_globalid" => "gid://rusp/Post/1"}`);
+Symbols and Symbol keys come back as Strings.
+
 * `wait:` of `retry_on` is seconds, or `:exponentially_longer` /
   `:polynomially_longer` (attempts⁴ + 2 s). Default 3 s for
   error-specific rules.

@@ -31,9 +31,48 @@ module Rusp
   $rusp_assertions = 0
 
   class TestCase
+    # setup and teardown, private ones too (called from inside the test)
+    def rusp_run_setup
+      setup
+    end
+
+    def rusp_run_teardown
+      teardown
+    end
+
     # Override in a test class.
     def setup; end
     def teardown; end
+
+    # ---- time (travel_to, travel, freeze_time) ----------------------------
+
+    # travel_to(Time.new(2026, 1, 1)) { ... } / travel_to(date): Time.now is
+    # that time (to the second) until travel_back.
+    def travel_to(time, with_usec: false)
+      t = time.is_a?(Time) ? time : (time.respond_to?(:to_time) ? time.to_time : Time.at(time.to_i))
+      $rusp_time_frozen = with_usec ? t : Time.at(t.to_i)
+      return nil unless block_given?
+      begin
+        yield
+      ensure
+        $rusp_time_frozen = nil
+      end
+    end
+
+    # travel(2.days) { ... }: that far ahead of now, frozen there.
+    def travel(duration, with_usec: false, &blk)
+      travel_to(Time.now + duration, with_usec: with_usec, &blk)
+    end
+
+    def freeze_time(with_usec: false, &blk)
+      travel_to(Time.now, with_usec: with_usec, &blk)
+    end
+
+    def travel_back
+      $rusp_time_frozen = nil
+      nil
+    end
+    alias unfreeze_time travel_back
 
     # ---- assertions ---------------------------------------------------------
 
@@ -355,34 +394,44 @@ module Rusp
       @rusp_cookies ||= Testing.string_table
     end
 
+    # A cookie the app reads with cookies.signed[name] (a session token a
+    # test signs a user in with, without the sign-in form).
+    def set_signed_cookie(name, value)
+      cookies[name] = Cookies.escape(Cookies.signed_value(name, value.to_s, 0))
+    end
+
     # Forget cookies (and so the session): a new visitor.
     def reset!
       @rusp_cookies = Testing.string_table
       @rusp_response = nil
     end
 
-    def get(path, params: nil, headers: nil)
-      rusp_request("GET", path, params, nil, headers, false)
+    # `as: :json` encodes the request as integration tests send it: the
+    # path gets the .json format, Accept is application/json, and the
+    # params of a POST, PATCH, PUT or DELETE go as a JSON body.
+    # `xhr: true` sends X-Requested-With: XMLHttpRequest.
+    def get(path, params: nil, headers: nil, as: nil, xhr: false)
+      rusp_request("GET", path, params, nil, headers, false, as.to_s, xhr)
     end
 
-    def head(path, params: nil, headers: nil)
-      rusp_request("HEAD", path, params, nil, headers, false)
+    def head(path, params: nil, headers: nil, as: nil, xhr: false)
+      rusp_request("HEAD", path, params, nil, headers, false, as.to_s, xhr)
     end
 
-    def post(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("POST", path, params, json, headers, csrf)
+    def post(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("POST", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
-    def patch(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("PATCH", path, params, json, headers, csrf)
+    def patch(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("PATCH", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
-    def put(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("PUT", path, params, json, headers, csrf)
+    def put(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("PUT", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
-    def delete(path, params: nil, json: nil, headers: nil, csrf: true)
-      rusp_request("DELETE", path, params, json, headers, csrf)
+    def delete(path, params: nil, json: nil, headers: nil, csrf: true, as: nil, xhr: false)
+      rusp_request("DELETE", path, params, json, headers, csrf, as.to_s, xhr)
     end
 
     def follow_redirect!
@@ -398,6 +447,12 @@ module Rusp
 
     def flash_notice
       Testing.flash_value(session, "notice")
+    end
+
+    # flash[:notice] after a request, as integration tests read it:
+    # the messages the last response set.
+    def flash
+      TestFlash.new(session["_flash"].to_s)
     end
 
     # ---- response assertions ---------------------------------------------------
@@ -427,9 +482,28 @@ module Rusp
     # (none): CSS selectors of tags, #id, .class and [attr] / [attr="v"],
     # with descendant (space) and child (>) combinators, on the last
     # response's HTML. Answers the matching elements' texts.
-    def assert_select(selector, equality = nil, msg = nil, count: nil, minimum: nil, maximum: nil, text: nil)
+    # With `?` in the selector, the next arguments are its values, as in
+    # e.g. assert_select "a[href=?]", post_path(@post), "Edit".
+    def assert_select(selector, equality = nil, msg = nil, *more, count: nil, minimum: nil, maximum: nil, text: nil)
+      sel = selector.to_s
+      if sel.include?("?")
+        vals = [equality, msg] + more
+        k = 0
+        out = +""
+        sel.each_char do |ch|
+          if ch == "?" && k < vals.size
+            out << "\"" << vals[k].to_s.gsub("\"", "\\\"") << "\""
+            k += 1
+          else
+            out << ch
+          end
+        end
+        sel = out
+        equality = vals[k]
+        msg = vals[k + 1]
+      end
       doc = HTMLDoc.new(response.body)
-      found = doc.select_css(selector.to_s)
+      found = doc.select_css(sel)
       texts = found.map { |t| doc.text(t) }
       want_text = text
       want_count = count
@@ -501,10 +575,16 @@ module Rusp
 
     # ---- the in-process client -------------------------------------------------
 
-    def rusp_request(verb, path, params, json, extra, csrf)
+    def rusp_request(verb, path, params, json, extra, csrf, as = "", xhr = false)
       target = Testing.path_of(path.to_s) # (a URL helper's full URL: its path)
       body = ""
       ctype = ""
+      accept = ""
+      if as == "json"
+        target = Testing.with_format(target, "json")
+        accept = "application/json"
+        json = params if json.nil? && !params.nil? && verb != "GET" && verb != "HEAD"
+      end
       if !json.nil?
         body = json.is_a?(String) ? json : JSON.generate(json)
         ctype = "application/json"
@@ -537,6 +617,10 @@ module Rusp
       head << "Content-Type: #{ctype}\r\n" unless ctype.empty?
       head << "Content-Length: #{body.bytesize}\r\n" unless body.empty?
       head << "X-CSRF-Token: #{extra_csrf}\r\n" unless extra_csrf.empty?
+      own_accept = false
+      extra.each { |k, _v| own_accept = true if k.to_s.downcase == "accept" } if extra
+      head << "Accept: #{accept}\r\n" unless accept.empty? || own_accept
+      head << "X-Requested-With: XMLHttpRequest\r\n" if xhr
       sent = jar.reject { |_k, v| v.empty? } # (a deleted cookie stays in the jar as "", not sent)
       unless sent.empty?
         head << "Cookie: " << sent.map { |k, v| "#{k}=#{v}" }.join("; ") << "\r\n"
@@ -561,7 +645,40 @@ module Rusp
     end
   end
 
+  # The flash of the last response (IntegrationTest#flash): flash[:notice] / flash["alert"].
+  class TestFlash
+    def initialize(raw)
+      @h = Params.table
+      return if raw.empty?
+      begin
+        parsed = JSON.parse(raw)
+        parsed.each { |k, v| @h[k.to_s] = v.to_s } if parsed.is_a?(Hash)
+      rescue JSON::ParserError
+        nil
+      end
+    end
+
+    def [](k); @h[k.to_s]; end
+    def key?(k); @h.key?(k.to_s); end
+    def empty?; @h.empty?; end
+    def notice; @h["notice"]; end
+    def alert; @h["alert"]; end
+    def to_h; @h; end
+  end
+
   module Testing
+    # The path with a format (/articles -> /articles.json), as a request path
+    # request encoder adds it: not when the last segment has an extension.
+    #: (String, String) -> String
+    def self.with_format(target, fmt)
+      q = target.index("?")
+      path = q.nil? ? target : target[0, q].to_s
+      rest = q.nil? ? "" : target[q..].to_s
+      last = path.split("/").last.to_s
+      return target if last.include?(".")
+      path + "." + fmt + rest
+    end
+
     #: () -> Hash[String, String]
     def self.string_table
       Params.table
@@ -785,10 +902,11 @@ module Rusp
       outcome = "."
       begin
         begin
-          t.setup
+          t.rusp_run_setup # (private too: a `teardown do` block after `private`)
           yield
         ensure
-          t.teardown
+          t.rusp_run_teardown
+          $rusp_time_frozen = nil # (a travel_to ends with its test)
         end
       rescue AssertionFailed => e
         outcome = "F"
@@ -956,4 +1074,73 @@ end
 
 module Minitest
   Test = Rusp::TestCase
+end
+
+# The test helper modules an app's tests include: Rusp's test case has
+# their assertions already (assert_enqueued_jobs, assert_emails...).
+module ActiveJob
+  module TestHelper
+    module TestQueueAdapter
+    end
+  end
+end
+
+module ActionMailer
+  module TestHelper
+  end
+end
+
+module ActionCable
+  module TestHelper
+  end
+end
+
+module ActiveSupport
+  module Testing
+    module TimeHelpers
+    end
+  end
+end
+
+# travel_to / travel / freeze_time :
+# Time.now (and Time.current, Date.today) answer the traveled-to time, not
+# moving, until travel_back or the end of the test.
+$rusp_time_frozen = nil #: Time?
+
+class Time
+  class << self
+    alias_method :rusp_real_now, :now
+
+    def now
+      f = $rusp_time_frozen
+      f.nil? ? rusp_real_now : f
+    end
+  end
+end
+
+# The other base classes generated tests use (a mailer's, a job's, a
+# channel's, a helper's): Rusp's test case, with its mail, job and
+# broadcast assertions.
+module ActionMailer
+  TestCase = Rusp::TestCase
+end
+
+module ActiveJob
+  TestCase = Rusp::TestCase
+end
+
+module ActionView
+  TestCase = Rusp::TestCase
+end
+
+module ActionCable
+  module Channel
+    TestCase = Rusp::TestCase
+  end
+
+  module Connection
+    TestCase = Rusp::TestCase
+  end
+
+  TestCase = Rusp::TestCase
 end

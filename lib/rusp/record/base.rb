@@ -2650,6 +2650,16 @@ module Rusp
       d.each { |pair| write_attribute(pair[0], pair[1]) } if d
     end
 
+    # The state a new record starts with, for a model without a table
+    # whose class defines its own initialize (a plain class with
+    # ActiveModel::Model: rusp build calls this first in it).
+    def rusp_model_setup
+      info = self.class.table_info
+      rusp_init(info)
+      rusp_defaults(info)
+      rusp_spec_defaults unless ATTR_SPECS.empty?
+    end
+
     # Every ivar a record has, nothing assigned (Record.rusp_blank and
     # initialize).
     #: (Rusp::TableInfo) -> void

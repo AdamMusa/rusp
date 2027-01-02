@@ -152,7 +152,7 @@ module RuspCLI
   # mounts no tool (cli/modules.rb) has it whenever app/admin has resources.
   def self.admin_used?
     return tool_mounted?("admin") if tools_app?
-    !Dir.glob("app/admin/**/*.rb").empty?
+    !Dir.glob("app/admin/**/*.rb").empty? || !Dir.glob("app/avo/resources/**/*.rb").empty?
   end
 
   # ---- reading the models ------------------------------------------------------------
@@ -418,7 +418,79 @@ module RuspCLI
         res.calls << row
       end
     end
+    Dir.glob("app/avo/resources/**/*.rb").sort.each do |f|
+      r = admin_read_avo(f)
+      out << r unless r.nil? || out.any? { |x| admin_declared_model(x) == r.calls[0][2].to_s }
+    end
     out
+  end
+
+  # The model an app/admin resource is for, as admin_resolve reads it: its
+  # `model` line, else its class name without "Admin".
+  #: (RuspCLI::AdminResource) -> String
+  def self.admin_declared_model(res)
+    m = res.cls.delete_suffix("Admin")
+    res.calls.each { |c| m = c[2].to_s.strip if c[1] == "model" }
+    m
+  end
+
+  # Avo's fields as the admin's columns, form and show (field :body, as: :textarea).
+  AVO_LIST_TYPES = %w[id text number date_time date boolean select belongs_to badge status country]
+  AVO_SKIP_TYPES = %w[has_many has_one has_and_belongs_to_many heading tags key_value trix markdown]
+
+  # An Avo resource (app/avo/resources: `class Avo::Resources::Post <
+  # Avo::BaseResource` with `def fields; field :title, as: :text; ...; end`)
+  # as an admin resource of the same model: its fields are the columns, the
+  # form and the show page, its has_many fields the associated lists, its
+  # title the title field. Fields the model has no column or association
+  # for (computed ones) are left out; nil when the model is not one.
+  #: (String) -> RuspCLI::AdminResource?
+  def self.admin_read_avo(f)
+    src = File.read(f)
+    m = src.match(/^\s*class\s+(?:::)?Avo::Resources::([\w:]+)\s*<\s*(?:::)?Avo::BaseResource\b/)
+    return nil if m.nil?
+    model = m[1].to_s
+    mc = src.match(/^\s*self\.model_class\s*=\s*:*"?([A-Z][\w:]*)"?/)
+    model = mc[1].to_s unless mc.nil?
+    info = admin_find_model(admin_models, model)
+    return nil if info.nil?
+    # (a belongs_to whose column the table lacks is no field: the model
+    # and its schema disagree, and the admin leaves it out)
+    assoc = info.belongs.select { |b| b[4].to_s == "poly" || info.column?(b[1].to_s) }.map { |b| b[0].to_s } +
+            info.has_many.map { |h| h[0].to_s } + info.ones + info.manys
+    res = AdminResource.new("RuspAvo" + model.gsub("::", "") + "Admin", f)
+    res.calls << ["1", "model", model]
+    cols = gen_strings
+    form = gen_strings
+    show = gen_strings
+    kids = gen_strings
+    src.lines.each_with_index do |raw, i|
+      code = gen_strip_comment(raw.chomp).strip
+      if (tm = code.match(/\Aself\.title\s*=\s*:(\w+)/)) && (info.column?(tm[1].to_s))
+        res.calls << [(i + 1).to_s, "title_field", ":" + tm[1].to_s]
+        next
+      end
+      fm = code.match(/\Afield\s+:(\w+)(?:\s*,\s*as:\s*:(\w+))?/)
+      next if fm.nil?
+      name = fm[1].to_s
+      type = fm[2].to_s
+      if %w[has_many has_and_belongs_to_many].include?(type)
+        kids << name if info.has_many.any? { |h| h[0].to_s == name }
+        next
+      end
+      next if AVO_SKIP_TYPES.include?(type)
+      next unless info.column?(name) || assoc.include?(name)
+      cols << name if type.empty? || AVO_LIST_TYPES.include?(type)
+      form << name unless type == "id" || name == "id" || %w[created_at updated_at].include?(name)
+      show << name
+      res.calls << [(i + 1).to_s, "field", ":" + name, "as: :textarea"] if %w[textarea code].include?(type)
+    end
+    cols.unshift("id") unless cols.include?("id")
+    res.calls << ["1", "columns"] + cols.map { |c| ":" + c }
+    res.calls << ["1", "form"] + form.map { |c| ":" + c } unless form.empty?
+    res.calls << ["1", "show"] + show.map { |c| ":" + c } unless show.empty?
+    res.calls << ["1", "has_many"] + kids.map { |c| ":" + c } unless kids.empty?
+    res
   end
 
   # ---- inference -------------------------------------------------------------------------
@@ -758,6 +830,7 @@ module RuspCLI
     end
     # per resource: data and dispatch
     resources.each do |r|
+      code << "class #{r.cls} < Rusp::Admin::Resource\nend\n\n" if r.file.start_with?("app/avo/") # (an Avo resource: admin_read_avo)
       code << "class #{r.cls}\n"
       code << "  def rusp_relation\n    #{r.model}.all\n  end\n\n"
       code << "  def rusp_find(id)\n    #{r.model}.find_by(id: id)\n  end\n\n"
@@ -959,7 +1032,7 @@ module RuspCLI
   def self.admin_app(m, lib, root)
     File.delete("build/admin.rb") if !admin_used? && File.exist?("build/admin.rb") # (no trace of a removed admin)
     return unless admin_used?
-    ruby_files("app/admin").each { |f| m << "require_relative #{File.join(root, f).dump}\n" }
+    ruby_files("app/admin").each { |f| m << "require_relative #{app_abs(root, f).dump}\n" }
     m << "require_relative #{File.join(root, admin_config_file.delete_suffix(".rb")).dump}\n" if File.exist?(admin_config_file)
     compile_admin(lib, root)
     m << "require_relative #{File.join(root, "build/admin").dump}\n"

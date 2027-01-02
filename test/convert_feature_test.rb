@@ -196,7 +196,7 @@ class ConvertTest < Minitest::Test
     assert_match "require \"notebook/version\"", init
     assert_match "filter_parameters += [ :body ]", init, "a setting Rusp has (the request log filters it)"
     assert File.exist?(File.join(DEST, "config/initializers/filter_parameter_logging.rb")), "the filter list is kept"
-    assert_match "# rusp: GET /up is built in", read("config/routes.rb")
+    assert_match 'get "up" => "rusp/health#show", as: :rails_health_check', read("config/routes.rb")
     # Action Cable's endpoint, which Rails mounts itself (the app streams Turbo broadcasts)
     assert_match(/\ARails\.application\.routes\.draw do\n  cable "\/cable"/, read("config/routes.rb"))
     helper = read("test/test_helper.rb")
@@ -222,8 +222,10 @@ class ConvertTest < Minitest::Test
     end
     assert_match(/^gem "shouty", "~> 1.2"$/, g)
     assert_match(/^gem "rusp_sqlite"$/, g, "the SQLite driver gem becomes Rusp's adapter gem")
-    assert_match(/^# rusp: a C extension: .*\n# gem "fastparse"/, g)
-    assert_match(/^# rusp: .*rusp generate authentication\n# gem "devise"/, g)
+    # a gem Rusp has the tool of, and one it cannot compile: dropped, not commented out
+    refute_match(/gem "fastparse"/, g)
+    refute_match(/gem "devise"/, g)
+    refute_match(/# rusp:/, g)
     refute_match(/^ruby /, g)
     refute_match(/^group :development, :test/, g, "a group left with no gem goes")
     # the development gems, as rusp new writes them (the emptied development group went)
@@ -241,7 +243,9 @@ class ConvertTest < Minitest::Test
     assert_match(/\| `puma` \| the HTTP server is Rusp's own/, REPORT)
     assert_match(/\| `ostruct` \| OpenStruct is built into Spinel/, REPORT)
     assert_match(/\| `sqlite3` \| gem "rusp_sqlite": Rusp's adapter/, REPORT)
-    assert_match(/\| `fastparse` \| a C extension/, REPORT)
+    assert_match(/\| `fastparse` \| a C extension.* \| not called in app\/, lib\/, config\/ or test\/ \|/, REPORT)
+    assert_match(/Dropped for Rusp's built-in tools.*\n\n.*\n.*\n\| `devise` \| authentication is built in/, REPORT)
+    assert_match("fastparse (the gems table says where the app used each)", REPORT[/## To check\n.*?(?=\n## )/m].to_s)
     assert_match "* `shouty`: Spinel compiles it", REPORT
     refute_match(/Migration\[x\.y\] ->/, REPORT)
     assert_match "| `rusp build` | builds |", REPORT
@@ -418,7 +422,8 @@ class ConvertTest < Minitest::Test
     refute_match(/^\s*gem "vite_rails"/, g, "Vite is built in: removed")
     refute_match(/^\s*#\s*gem "inertia_rails"/, g)
     # the development gems join the development group that is left
-    assert_match(/^group :development do\n  gem "rusp_linter"\n  gem "rusp_console"\n  gem "rusp_lsp"\n  # rusp: [^\n]*\n  # gem "whenever"\nend\n/, g)
+    assert_match(/^group :development do\n  gem "rusp_linter"\n  gem "rusp_console"\n  gem "rusp_lsp"\nend\n/, g)
+    refute_match(/gem "whenever"/, g, "dropped: recurring jobs are built in")
     assert_equal 1, g.scan(/^group :development do/).size
     assert_match(/\* `inertia_rails`: provided by Rusp \(gems\/inertia_rails\)/, IREPORT)
     assert_match(/\| `vite_rails` \| Vite is built in/, IREPORT)

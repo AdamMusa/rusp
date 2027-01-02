@@ -33,6 +33,18 @@
 #   rewrite /\bfetch_page\(/ rusp_fetch_page(      # the build rewrites the app's controller code, line by
 #                                                # line: each match of the regex becomes the replacement
 #                                                # (\1..\9: its groups), before Spinel compiles it
+#   test_file test_helpers.rb                    # loaded in the test program only (rusp test)
+#   app app                                      # a folder laid out like app/ (controllers, views,
+#                                                # mailers, helpers) that is one more app folder when the
+#                                                # Gemfile turns the integration on; the app's own files
+#                                                # win (a view of the same name, a class of its own)
+#   model_macro sluggable slug_source ? slug_needed?
+#                                                # a model DSL the integration defines (a class method
+#                                                # of Rusp::Record): a model line calling it gets these
+#                                                # virtual attributes (readers, writers that also call
+#                                                # rusp_macro_assign(macro, attr, value), assignable
+#                                                # with the others) and, after `?`, the condition
+#                                                # methods its validations and callbacks name
 #
 # The code matched is the app's app/**/*.rb and config/*.rb without
 # comment lines (what services_used reads).
@@ -68,7 +80,8 @@ module RuspCLI
   # config/database.yml family it serves, or "")], uses, needs, depends,
   # files ([file, regex source or ""]).
   class Integration
-    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files, :rewrites, :replaces, :provides
+    attr_reader :name, :dir, :summary, :database, :adapter, :uses, :needs, :depends, :files, :rewrites, :replaces, :provides,
+                :app_dir, :model_macros, :test_files
 
     def initialize(dir)
       @dir = dir
@@ -90,6 +103,9 @@ module RuspCLI
       @replaces.clear
       @provides = [""]
       @provides.clear
+      @app_dir = ""
+      @test_files = [""].first(0)
+      @model_macros = [["", "", ""]].first(0) # [macro, attrs, condition methods] (space-separated)
       path = File.join(dir, "integration.rusp")
       File.read(path).each_line.with_index do |raw, i|
         line = raw.strip
@@ -118,6 +134,12 @@ module RuspCLI
           @rewrites << [m[1].to_s, m[2].to_s]
         elsif line.match?(/\Amacro\s+\w+\s+[\w\/.-]+\.rb\z/)
           nil # a model macro the gem's build-time half expands (read by rusp lsp)
+        elsif (m = line.match(/\Atest_file\s+([\w\/.-]+\.rb)\z/))
+          @test_files << m[1].to_s
+        elsif (m = line.match(/\Aapp\s+([\w\/.-]+)\z/))
+          @app_dir = m[1].to_s
+        elsif (m = line.match(/\Amodel_macro\s+([a-z_]\w*)((?:\s+[a-z_]\w*)*)(?:\s+\?((?:\s+[a-z_]\w*[?!]?)+))?\z/))
+          @model_macros << [m[1].to_s, m[2].to_s.strip, m[3].to_s.strip]
         else
           RuspCLI.die("#{path}:#{i + 1}: cannot read `#{line}`")
         end
@@ -127,6 +149,41 @@ module RuspCLI
     def used_by?(src)
       @uses.any? { |re| src.match?(Regexp.new(re)) }
     end
+  end
+
+  # Is the integration turned on by the Gemfile (it provides a gem the
+  # Gemfile names, or the Gemfile names gem "rusp_NAME")?
+  #: (RuspCLI::Integration) -> bool
+  def self.integration_in_gemfile?(i)
+    return false unless File.exist?("Gemfile")
+    names = gems_gemfile_names(Dir.pwd)
+    i.provides.any? { |g| names.include?(g) } || names.include?("rusp_" + i.name)
+  end
+
+  # The app folders of the integrations the Gemfile turns on (`app` lines).
+  #: () -> Array[String]
+  def self.integration_app_roots
+    out = [""].first(0)
+    return out unless File.exist?("Gemfile")
+    integrations.each do |i|
+      next if i.app_dir.empty? || !integration_in_gemfile?(i)
+      d = File.join(i.dir, i.app_dir)
+      out << d if File.directory?(d)
+    end
+    out
+  end
+
+  # The model DSLs of the integrations the Gemfile turns on: [macro, attrs, conditions].
+  $rusp_cli_model_macros = [["", "", ""]].first(0)
+  $rusp_cli_model_macros_dir = ""
+
+  #: () -> Array[Array[String]]
+  def self.integration_model_macros
+    return $rusp_cli_model_macros if $rusp_cli_model_macros_dir == Dir.pwd
+    $rusp_cli_model_macros_dir = Dir.pwd
+    out = [["", "", ""]].first(0)
+    integrations.each { |i| i.model_macros.each { |mm| out << mm } if !i.model_macros.empty? && integration_in_gemfile?(i) }
+    $rusp_cli_model_macros = out
   end
 
   #: () -> Array[RuspCLI::Integration]
@@ -178,12 +235,13 @@ module RuspCLI
   end
 
   # Build hook (before config/app.rb): each used integration's core needs and files.
-  def self.integrations_requires(m, lib, uses_db)
+  def self.integrations_requires(m, lib, uses_db, tests = false)
     src = app_source
     integrations_used(src).each do |i|
       next if i.database == "yes" && !uses_db
       next unless i.adapter.empty? # (database adapters: adapter_requires)
       integration_lines(m, lib, i, src)
+      i.test_files.each { |f| m << "require_relative #{File.join(i.dir, f.sub(/\.rb\z/, "")).dump}\n" } if tests
     end
     m << gems_telemetry_late(src, uses_db) # time per gem and integration, when telemetry wants it (cli/gems.rb)
   end

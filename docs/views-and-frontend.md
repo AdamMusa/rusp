@@ -126,7 +126,10 @@ line. No gem is needed (`rusp convert` removes the `jbuilder` line).
 
 ## Helpers
 
-The view helpers Rusp has (each as in Rails unless noted):
+The view helpers Rusp has (each as in Rails unless noted). Every module
+of `app/helpers` is in every view too, as in Rails (`rusp build` mixes
+them into ApplicationController, so an app's helper wins over a built-in
+one of the same name).
 
 | Group | Helpers |
 |---|---|
@@ -136,7 +139,8 @@ The view helpers Rusp has (each as in Rails unless noted):
 | Text | `truncate`, `excerpt(text, phrase, radius:)`, `highlight(text, phrases, highlighter:)`, `simple_format`, `pluralize`, `cycle(...)`/`reset_cycle`, `strip_tags`, `sanitize(html, tags:, attributes:)` (allowlist; drops scripts, event handlers, `javascript:` URLs), `auto_link` |
 | Tags | `tag.div("x", class: ["a", {"b" => cond}], data: {turbo_frame: "_top"}, hidden: false)`, `<%= tag.section(id: "x") do %>...<% end %>`, `tag(:br)`, `content_tag` (also with a block), `class_names` / `token_list`, `button_tag` |
 | Assets | `stylesheet_link_tag "app"`, `javascript_include_tag "app", type: "module"`, `image_tag "logo.svg", alt:, size: "32x32"`, `asset_path`, `rusp_javascript_tag`, `turbo_include_tag` |
-| Forms | `form_with model:, url:, scope:, method:, multipart: true, class:, id:, data:`; `model: [@post, @comment]` posts to the nested path |
+| Forms | `form_with model:, url:, scope:, method:, multipart: true, class:, id:, data:`; `model: [@post, @comment]` posts to the nested path; `form_for(@post)`, `form_for(record, as:, url:, html: { method:, class: })`, `form_for(:search, url:)` |
+| Blocks | `capture { ... }`, `content_tag(:div, class: "x") { ... }`, `link_to(url, **opts) { ... }`, `tag.section(...) { ... }`, `safe_join(parts, sep)`; a helper of the app's own that takes a block (`def card(title, &block) ... capture(&block) ... end`) is called from a template as in Rails: `<%= card "Recent" do %>...<% end %>` |
 | Pagination | `paginate(collection, param: "page", window: 2)` for anything with `current_page` and `total_pages` (`Rusp::PageInfo.new(current_page:, total_pages:)` is one); other query parameters are kept; labels from `views.pagination.*` |
 
 ### Form builder
@@ -147,9 +151,11 @@ The builder's fields: `text_field`, `text_area`, `password_field`,
 `datetime_field`, `file_field`, `hidden_field`, `check_box`,
 `radio_button`, `select`, `collection_select`, `label`, `submit`,
 `rich_text_area`, nested `fields_for` (with `index:`), and `errors` / `error`
-for messages. Fields with errors get `aria-invalid="true"`; `f.error :attr`
+for messages. `submit` (and `submit_tag` outside a builder) writes Rails'
+`<input type="submit" name="commit" value="Create Post">`; `button` writes a
+`<button>`. Fields with errors get `aria-invalid="true"`; `f.error :attr`
 renders `<div class="field-error">Name can't be blank</div>`. Not there yet:
-`form_tag`, `form_for` and the `*_tag` helpers, `collection_check_boxes`,
+`form_tag` and the `*_tag` field helpers, `collection_check_boxes`,
 `collection_radio_buttons`, `grouped_collection_select`, `date_select`,
 `time_select`, month and week fields.
 
@@ -1237,6 +1243,23 @@ with `Cache-Control: public, max-age=31536000, immutable`; the plain name
 keeps working with a one-hour cache. HTML files, `robots.txt` and
 `favicon.ico` are not fingerprinted. `rusp.js` (and the vendored Turbo)
 are embedded only when the app uses them.
+
+### Tailwind CSS
+
+An app laid out as tailwindcss-rails lays it out keeps that layout: the
+stylesheet's source is `app/assets/tailwind/application.css` (Tailwind 4)
+or `app/assets/stylesheets/application.tailwind.css` with
+`config/tailwind.config.js` (Tailwind 3), and the layout links the built
+file with `stylesheet_link_tag "tailwind"`. `rusp build` runs the Tailwind
+CLI into `app/assets/builds/tailwind.css` when the source or a file it
+scans for class names (views, helpers, `app/javascript`, components)
+changed, and embeds the result with the other assets; `rusp server` runs
+the CLI's watcher beside the app, so a class added to a view is in the
+stylesheet the page reloads. The CLI is `TAILWINDCSS_INSTALL_DIR/tailwindcss`,
+the app's `node_modules/.bin/tailwindcss`, the executable of an installed
+`tailwindcss-ruby` gem of the same major version (`gem install
+tailwindcss-ruby`), or `tailwindcss` on the PATH. Without one, a
+`tailwind.css` built before is served as it is.
 
 ### JavaScript: import maps
 

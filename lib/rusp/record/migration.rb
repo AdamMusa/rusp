@@ -1052,6 +1052,21 @@ module Rusp
       end
     end
 
+    # enable_extension "plpgsql" / "pgcrypto" (a PostgreSQL schema's first
+    # lines): CREATE EXTENSION on PostgreSQL, nothing on SQLite and MySQL.
+    def enable_extension(name, **_o)
+      return nil unless DB.kind == 1
+      n = name.to_s.split(".").last.to_s # ("pg_catalog.plpgsql" as a schema dump writes it)
+      DB.execute("CREATE EXTENSION IF NOT EXISTS \"#{n.gsub("\"", "")}\"")
+      nil
+    end
+
+    def disable_extension(name, **_o)
+      return nil unless DB.kind == 1
+      DB.execute("DROP EXTENSION IF EXISTS \"#{name.to_s.split(".").last.to_s.gsub("\"", "")}\"")
+      nil
+    end
+
     def exec_query(sql, *_a)
       irreversible("exec_query") if @recording
       Record.connection.exec_query(sql)
@@ -1462,7 +1477,8 @@ module Rusp
 
   def self.applied_versions
     ensure_schema_migrations
-    DB.execute("SELECT version FROM schema_migrations ORDER BY version").map { |r| r["version"].to_i }
+    # (sorted as numbers: a table another tool made keeps them as strings, where "7000100" > "20251124131658")
+    DB.execute("SELECT version FROM schema_migrations").map { |r| r["version"].to_i }.sort
   end
 
   def self.check_versions

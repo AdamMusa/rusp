@@ -28,12 +28,35 @@ module Rusp
       Rusp.credentials
     end
 
+    # Rails.application.key_generator.generate_key("salt", 32): a key derived
+    # from secret_key_base (the same derivation: (PBKDF2-HMAC-SHA256, 1000
+    # iterations), so it is the same key for the same secret.
+    def self.key_generator
+      KeyGenerator.new(Rusp.secret)
+    end
+
+    def self.secret_key_base
+      Rusp.secret
+    end
+
     def self.env
       Rusp.env
     end
 
     def self.root
       AppRoot.new
+    end
+  end
+
+  # Rails.application.key_generator (ActiveSupport::KeyGenerator).
+  class KeyGenerator
+    #: (String) -> void
+    def initialize(secret)
+      @secret = secret
+    end
+
+    def generate_key(salt, length = 64)
+      RailsCompat.pbkdf2_sha256(@secret, salt.to_s, 1000, length.to_i)
     end
   end
 
@@ -44,17 +67,7 @@ module Rusp
     end
   end
 
-  # The app's directory (the working directory the binary runs in):
-  # root.join("storage", "x") is a path String.
-  class AppRoot
-    def join(*parts)
-      File.join(Dir.pwd, *parts.map { |p| p.to_s })
-    end
-
-    def to_s
-      Dir.pwd
-    end
-  end
+  # (AppRoot, what Rails.root answers: support/configuration.rb)
 
   class CableConnection
     # identified_by :current_user -- an accessor for each name; `rusp
@@ -70,6 +83,11 @@ module Rails
 
   def self.application
     Rusp::Application
+  end
+
+  # The app's configuration object (Rusp::Application.config)
+  def self.configuration
+    Rusp::Application.config
   end
 
   def self.env

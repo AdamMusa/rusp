@@ -117,6 +117,8 @@ Expected response to be :redirect, but was 422.
 * **Cookies carry across requests** of one test (a jar of
   `Set-Cookie`s), so the signed session and the flash work across
   `post` / `follow_redirect!`. `reset!` forgets them (a new visitor).
+  `set_signed_cookie(name, value)` puts in the jar a cookie the app reads
+  with `cookies.signed` (a session token, to sign a user in without the form).
 * **CSRF is checked, not disabled.** Non-GET requests send the session's
   token in `X-CSRF-Token` (minting one into the session cookie if needed),
   so `protect_from_forgery` runs as in production. Pass `csrf: false` to
@@ -337,6 +339,15 @@ conventional layout and what `rusp new` does with it.
   form or in the `Rails.application.configure do` form an existing app has,
   with the same filtering; `30.days`-style durations in settings are folded
   to seconds at build time.
+* **`config.x`**, the app's own settings, is kept in every config file:
+  `config.x.payments.currency = "EUR"` is read back anywhere as
+  `Rails.application.config.x.payments.currency` (or
+  `Rusp::Application.config.x`, `Rails.configuration.x`). A name with
+  another after it (`payments`) reads nested settings made on first use;
+  an unset name reads nil, and `config.x.payments.currency!` raises
+  `KeyError` when it is unset. `rusp build` writes the reader and writer
+  of each name the app uses after `config.x`
+  (`lib/rusp/support/custom_settings.rb`).
 * **config/initializers/*.rb** are compiled in and run after
   `config/application.rb`, in file order; their
   `Rails.application.config.x` lines become `Rusp::Application.config.x`

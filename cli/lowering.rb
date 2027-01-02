@@ -411,17 +411,21 @@ module RuspCLI
   OPTIONS_KEYWORDS = %w[alias and begin break case def defined do else elsif end ensure false for if in module next nil not or
                         redo rescue retry return self super then true undef unless until when while yield]
 
-  #: (Array[String]) -> Array[String]
-  def self.lower_option_names(files)
+  # config_vars: also the names read off a configuration (config.x.y), as
+  # a gem's Railtie reads them; false for the app's own settings objects
+  # alone (ActiveSupport::OrderedOptions.new), its configuration being Rusp's.
+  #: (Array[String], ?bool) -> Array[String]
+  def self.lower_option_names(files, config_vars = true)
     out = [""].first(0)
     files.each do |f|
       next unless File.file?(f)
       src = File.read(f)
-      vars = ["config", "configuration"]
+      vars = config_vars ? ["config", "configuration"] : [""].first(0)
       src.scan(/\b([a-z_]\w*)\s*=\s*(?:::)?ActiveSupport::(?:Ordered|Inheritable)Options\.new\b/) { |m| vars << m[0].to_s }
       # (a local holding a settings object read off the configuration)
-      src.scan(/^\s*([a-z_]\w*)\s*=\s*[\w:.]*\b(?:config|configuration)\.[a-z_][\w.]*\s*$/) { |m| vars << m[0].to_s }
-      src.scan(/\b([a-z_]\w*(?:\.[a-z_]\w*)+)(\(|[ \t]+[:\w"'@\[])?/) do |m|
+      src.scan(/^\s*([a-z_]\w*)\s*=\s*[\w:.]*\b(?:config|configuration)\.[a-z_][\w.]*\s*$/) { |m| vars << m[0].to_s } if config_vars
+      # (a name may be upper-case: options.GITHUB_CLIENT_ID = ...)
+      src.scan(/\b([a-z_]\w*(?:\.[A-Za-z_]\w*)+)(\(|[ \t]+[:\w"'@\[])?/) do |m|
         parts = m[0].to_s.split(".")
         at = parts.index { |p| vars.include?(p) }
         next if at.nil?
@@ -1291,6 +1295,397 @@ module RuspCLI
       end
     end
     out << "      end\n      nil\n    end\n  end\nend\n"
+    out
+  end
+
+  # x.try(:name) / x.try(:name, arg) / x.try!(:name) (Object#try
+  # Object#try, a send of the name) with a literal name: x&.name(arg).
+  # (A receiver without the method raises instead of answering nil.)
+  #: (String) -> String
+  def self.lower_try(src)
+    return src unless src.include?(".try")
+    # (x&.try(:name) too: one safe navigation, not `&&.`)
+    src.gsub(/&?\.try!?\(\s*:(\w+[?!]?)\s*\)/) { "&.#{$1}" }
+       .gsub(/&?\.try!?\(\s*:(\w+[?!]?)\s*,\s*/) { "&.#{$1}(" }
+       .gsub(/&?\.try!?\s+:(\w+[?!]?)\b/) { "&.#{$1}" }
+  end
+
+  # `delegate :name, :email, to: :author, prefix: true, allow_nil: true`
+  # (Module#delegate) in any class: the methods written out,
+  # on the same line (a call over several lines: its other lines blank).
+  #: (String) -> String
+  def self.lower_delegate(src)
+    return src unless src.match?(/^\s*delegate\s+:/)
+    lines = src.lines
+    out = lines.map { |l| l }
+    i = 0
+    while i < lines.size
+      code = gen_strip_comment(lines[i].chomp)
+      m = code.match(/\A(\s*)delegate\s+(.*)\z/)
+      if m.nil? || !m[2].to_s.start_with?(":")
+        i += 1
+        next
+      end
+      stmt = m[2].to_s
+      j = i
+      while stmt.rstrip.end_with?(",") && j + 1 < lines.size
+        j += 1
+        stmt = stmt + " " + gen_strip_comment(lines[j].chomp).strip
+      end
+      to = stmt[/\bto:\s*:?(@?@?\w+[?!]?)/, 1].to_s
+      if to.empty?
+        i = j + 1
+        next
+      end
+      pm = stmt.match(/\bprefix:\s*(true|false|:(\w+)|"(\w+)")/)
+      pre = ""
+      unless pm.nil? || pm[1].to_s == "false"
+        pre = (pm[1].to_s == "true" ? to.delete_prefix("@").delete_prefix("@") : (pm[2] || pm[3]).to_s) + "_"
+      end
+      nil_ok = stmt.match?(/\ballow_nil:\s*true/)
+      priv = stmt.match?(/\bprivate:\s*true/)
+      names = stmt.sub(/,\s*\w+:.*\z/, "").scan(/:(\w+[?!=]?)/).map { |x| x[0].to_s }
+      defs = names.map do |n|
+        target = nil_ok ? "(t = #{to}; t.nil? ? nil : t.#{n}(*rusp_a, **rusp_k, &rusp_b))" : "#{to}.#{n}(*rusp_a, **rusp_k, &rusp_b)"
+        if n.end_with?("=")
+          "def #{pre}#{n}(v); #{nil_ok ? "t = #{to}; t.nil? ? nil : t.#{n.delete_suffix("=")} = v" : "#{to}.#{n.delete_suffix("=")} = v"}; end"
+        else
+          "def #{pre}#{n}(*rusp_a, **rusp_k, &rusp_b); #{target}; end"
+        end
+      end
+      line = m[1].to_s + defs.join("; ")
+      line += "; private " + names.map { |n| ":#{pre}#{n}" }.join(", ") if priv && !names.empty?
+      out[i] = line + "\n"
+      ((i + 1)..j).each { |x| out[x] = "\n" }
+      i = j + 1
+    end
+    out.join
+  end
+
+  # The model modules a plain class mixes in to act like a model
+  # (form objects, searches): Rusp::Record has what they give.
+  ACTIVE_MODEL_MIXINS = %w[Model API Validations Validations::Callbacks Attributes AttributeAssignment Conversion Naming
+                           Dirty Serializers::JSON Serialization Translation]
+
+  # A plain class of app/models that includes ActiveModel::Model (or API,
+  # Validations, Attributes) becomes a model without a table: `class Contact`
+  # is written `class Contact < ApplicationRecord`, so validations, errors,
+  # callbacks, attribute assignment, `attribute :x, :integer` and
+  # model_name work as a model's do, and its mixin lines become blank. A class
+  # that defines its own `initialize` sets the model up first (the
+  # initialize needs no super call). Line for line.
+  #: (String, String) -> String
+  def self.lower_active_model(src, base)
+    return src unless src.match?(/^\s*(include|extend)\s+(::)?ActiveModel::(Model|API|Validations|Attributes)\b/)
+    out = +""
+    depth_class = -1
+    src.each_line do |line|
+      code = gen_strip_comment(line.chomp)
+      ind = code.length - code.lstrip.length
+      if depth_class < 0 && (m = code.match(/\A(\s*)class\s+([A-Z][\w:]*)\s*\z/))
+        out << "#{m[1]}class #{m[2]} < #{base}\n"
+        depth_class = ind
+        next
+      end
+      if (m = code.match(/\A\s*(include|extend)\s+(::)?ActiveModel::([\w:]+)\s*\z/)) && ACTIVE_MODEL_MIXINS.include?(m[3].to_s)
+        out << "\n"
+        next
+      end
+      if depth_class >= 0 && ind == depth_class + 2 && code.match?(/\A\s*def\s+initialize\b/) && !code.match?(/;|\bend\s*\z/) && code.count("(") == code.count(")")
+        out << line.chomp << "; rusp_model_setup\n"
+        next
+      end
+      out << line
+    end
+    out
+  end
+
+  # request.headers[NAME] in the app's code: a request's headers answer a name
+  # in any spelling ("Authorization", "authorization", "HTTP_AUTHORIZATION",
+  # "CONTENT_TYPE"); Rusp's request keeps each header under its lower-case
+  # name. A literal name is written as that key; any other expression goes
+  # through Rusp::Request.header_key at run time.
+  #: (String) -> String
+  def self.lower_request_headers(src)
+    return src unless src.include?("headers[")
+    out = +""
+    src.each_line do |line|
+      code = gen_strip_comment(line.chomp)
+      unless code.include?("request.headers[")
+        out << line
+        next
+      end
+      l = line.gsub(/\b(request\.headers\s*\[\s*)(["'])([A-Za-z0-9_-]+)\2(\s*\])/) { "#{$1}#{$2}#{lower_header_key($3.to_s)}#{$2}#{$4}" }
+      res = +""
+      pos = 0
+      while (i = l.index(/\brequest\.headers\s*\[(?!\s*["'][A-Za-z0-9_-]*["']\s*\])/, pos))
+        open = l.index("[", i).to_i
+        depth = 0
+        j = open
+        while j < l.length
+          c = l[j].to_s
+          depth += 1 if c == "[" || c == "("
+          depth -= 1 if c == "]" || c == ")"
+          break if depth == 0
+          j += 1
+        end
+        break if j >= l.length # (an expression across lines: left as it is)
+        res << l[pos...open].to_s << "[Rusp::Request.header_key(" << l[(open + 1)...j].to_s << ")]"
+        pos = j + 1
+      end
+      res << l[pos..].to_s
+      out << res
+    end
+    out
+  end
+
+  # A header name as Rusp::Request keys it (Rusp::Request.header_key at build time).
+  #: (String) -> String
+  def self.lower_header_key(n)
+    return n.delete_prefix("HTTP_").downcase.tr("_", "-") if n.start_with?("HTTP_")
+    return n.downcase.tr("_", "-") if n == "CONTENT_TYPE" || n == "CONTENT_LENGTH"
+    n.downcase
+  end
+end
+
+module RuspCLI
+  # `STATUSES.each { |s| define_method(:"#{s}?") { status == s } }` (and the
+  # do ... end form, a Hash's each with two names) over a literal constant
+  # of the same file (%w[...], %i[...], ["a", :b], { a: :b }): one def per
+  # element, with the element written in, which Spinel compiles. A loop of
+  # another shape is left as it is (the metaprogramming check lists it).
+  #: (String) -> String
+  def self.lower_define_method_loops(src)
+    return src unless (src.include?("define_method") || src.include?("define_singleton_method")) && src.include?(".each")
+    consts = { "" => [["", ""]] }
+    consts.delete("")
+    all = src.lines
+    all.each_with_index do |l, li|
+      code = gen_strip_comment(l.chomp)
+      m = code.match(/\A\s*([A-Z][A-Z0-9_]*)\s*=\s*(%[wi]\[[^\]]*\]|\[[^\]]*\]|\{[^}]*\})(?:\.freeze)?\s*\z/)
+      if m
+        vals = dm_literal_elements(m[2].to_s)
+        consts[m[1].to_s] = vals unless vals.nil?
+        next
+      end
+      # a Hash over several lines: its keys (the values are not read)
+      hm = code.match(/\A(\s*)([A-Z][A-Z0-9_]*)\s*=\s*\{\s*\z/)
+      next if hm.nil?
+      keys = [["", ""]].first(0)
+      k = li + 1
+      inner = hm[1].to_s + "  "
+      while k < all.size && !all[k].chomp.match?(/\A#{hm[1]}\}/)
+        t = all[k].chomp
+        if t.start_with?(inner) && !t.start_with?(inner + " ")
+          km = t.strip.match(/\A(?:"([^"#\\]+)"\s*=>|'([^'\\]+)'\s*=>|(\w+):\s|:(\w+)\s*=>)/)
+          if km
+            keys << (km[1] || km[2] ? [(km[1] || km[2]).to_s, "s", "", "?"] : [(km[3] || km[4]).to_s, "y", "", "?"])
+          end
+        end
+        k += 1
+      end
+      consts[hm[2].to_s] = keys unless keys.empty?
+    end
+    return src if consts.empty?
+    lines = src.lines
+    out = [""].first(0)
+    i = 0
+    while i < lines.size
+      line = lines[i]
+      code = gen_strip_comment(line.chomp)
+      hm = code.match(/\A(\s*)([A-Z][A-Z0-9_]*)\.each(?:_pair)?\s*(\{|do)\s*\|\s*(\w+)\s*(?:,\s*(\w+)\s*)?\|\s*(.*)\z/)
+      vals = hm.nil? ? nil : consts[hm[2].to_s]
+      if vals.nil?
+        out << line
+        i += 1
+        next
+      end
+      ind = hm[1].to_s
+      a = hm[4].to_s
+      b = hm[5].to_s
+      if hm[3].to_s == "{"
+        dm = hm[6].to_s.match(/\Adefine_(singleton_)?method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\}\s*\z/)
+        defs = dm.nil? ? nil : dm_defs(vals, a, b, dm[2].to_s, dm[3].to_s, [dm[4].to_s], !dm[1].nil?)
+        if defs.nil?
+          out << line
+        else
+          out << ind + defs.map { |d| d.join("; ") }.join("; ") + "\n"
+        end
+        i += 1
+        next
+      end
+      # CONST.each do |x| / define_method(NAME) do |params| (or { ... }) / ... / end / end
+      j = i + 1
+      j += 1 while j < lines.size && lines[j].strip.empty?
+      inner = j < lines.size ? gen_strip_comment(lines[j].chomp) : ""
+      one = inner.match(/\A(\s*)define_(?:singleton_)?method\(\s*(.+?)\s*\)\s*\{\s*(?:\|([^|]*)\|)?\s*(.*?)\s*\}\s*\z/)
+      blk = inner.match(/\A(\s*)define_(?:singleton_)?method\(\s*(.+?)\s*\)\s*do\s*(?:\|([^|]*)\|)?\s*\z/)
+      singleton = inner.include?("define_singleton_method")
+      body = [""].first(0)
+      k = -1
+      if one
+        k = j + 1
+        body << one[4].to_s
+        name_expr = one[2].to_s
+        params = one[3].to_s
+      elsif blk
+        dind = blk[1].to_s
+        k = j + 1
+        while k < lines.size && !(lines[k].chomp.start_with?(dind + "end") && lines[k].strip.match?(/\Aend\b/) && lines[k].length - lines[k].lstrip.length == dind.length)
+          body << lines[k].chomp.delete_prefix(dind + "  ")
+          k += 1
+        end
+        k += 1
+        name_expr = blk[2].to_s
+        params = blk[3].to_s
+      end
+      k += 1 while k >= 0 && k < lines.size && lines[k].strip.empty?
+      closes = k >= 0 && k < lines.size && lines[k].strip == "end" && lines[k].length - lines[k].lstrip.length == ind.length
+      defs = closes ? dm_defs(vals, a, b, name_expr.to_s, params.to_s, body, singleton) : nil
+      if defs.nil?
+        out << line
+        i += 1
+        next
+      end
+      defs.each do |d|
+        out << ind + d[0] + "\n"
+        d[1..-2].to_a.each { |bl| out << (bl.strip.empty? ? "\n" : ind + "  " + bl.strip + "\n") }
+        out << ind + "end\n"
+      end
+      i = k + 1
+    end
+    out.join
+  end
+
+  # The elements of a literal: [[text, kind]] ("s" a String, "y" a
+  # Symbol; a Hash: [[key, kind, value, kind]]), or nil for anything else.
+  #: (String) -> Array[Array[String]]?
+  def self.dm_literal_elements(lit)
+    if (m = lit.match(/\A%([wi])\[(.*)\]\z/))
+      return m[2].to_s.split.map { |w| [w, m[1].to_s == "w" ? "s" : "y"] }
+    end
+    inner = lit[1..-2].to_s.strip
+    return [] if inner.empty?
+    items = inner.split(",").map(&:strip)
+    if lit.start_with?("[")
+      out = [["", ""]].first(0)
+      items.each do |it|
+        e = dm_scalar(it)
+        return nil if e.nil?
+        out << e
+      end
+      return out
+    end
+    out = [["", ""]].first(0)
+    items.each do |it|
+      km = it.match(/\A(?::?(\w+):|:(\w+)\s*=>)\s*(.+)\z/)
+      return nil if km.nil?
+      v = dm_scalar(km[3].to_s)
+      return nil if v.nil?
+      out << [(km[1] || km[2]).to_s, "y", v[0].to_s, v[1].to_s]
+    end
+    out
+  end
+
+  #: (String) -> Array[String]?
+  def self.dm_scalar(t)
+    return [t[1..].to_s, "y"] if t.match?(/\A:\w+[?!]?\z/)
+    return [t[1..-2].to_s, "s"] if t.match?(/\A"[^"\\#]*"\z/) || t.match?(/\A'[^'\\]*'\z/)
+    nil
+  end
+
+  # One def per element: [["def name(params)", body lines..., "end"]], or
+  # nil when the name is not a literal's or the body is not plain.
+  #: (Array[Array[String]], String, String, String, String, Array[String], ?bool) -> Array[Array[String]]?
+  def self.dm_defs(vals, a, b, name_expr, params, body, singleton = false)
+    out = [[""]].first(0)
+    vals.each do |v|
+      subs = [[a, v[0].to_s, v[1].to_s]]
+      if !b.empty? && v[3].to_s == "?"
+        # (a Hash over several lines: its values are not known here)
+        return nil if name_expr.include?(b) || body.any? { |l| l.match?(/(?<![\w@$.:])#{b}(?![\w?!:])/) }
+      elsif !b.empty?
+        subs << [b, v[2].to_s, v[3].to_s]
+      end
+      name = ""
+      if subs.any? { |s| name_expr == s[0] }
+        name = subs.find { |s| name_expr == s[0] }.to_a[1].to_s
+      elsif (nm = name_expr.match(/\A:?"(.*)"\z/))
+        name = nm[1].to_s
+        subs.each { |s| name = name.gsub("\#{#{s[0]}}", s[1].to_s) }
+      end
+      return nil unless name.match?(/\A[a-z_]\w*[?!=]?\z/)
+      lines = body.map do |l|
+        t = l
+        subs.each do |s|
+          next if s[0].empty?
+          t = t.gsub("\#{#{s[0]}}", s[1].to_s)
+          lit = s[2] == "y" ? ":" + s[1].to_s : s[1].to_s.dump
+          t = t.gsub(/(?<![\w@$.:])#{s[0]}(?![\w?!:])/, lit)
+        end
+        t
+      end
+      head = (singleton ? "def self." : "def ") + (params.strip.empty? ? name : "#{name}(#{params.strip})")
+      out << [head] + lines + ["end"]
+    end
+    out
+  end
+end
+
+module RuspCLI
+  # `Turbo::Streams::TagBuilder.prepend(CustomActions)` (or include, or
+  # send(:include, ...)), as apps add their own stream actions: the
+  # module's methods join Rusp's stream builder (new actions, so include
+  # does what prepend does).
+  #: (String) -> String
+  def self.lower_turbo_tag_builder(src)
+    return src unless src.include?("TagBuilder")
+    src.gsub(/^(\s*)(?:::)?Turbo::Streams::TagBuilder\.(?:prepend|include|send\(\s*:include\s*,)\s*\(?\s*([A-Z][\w:]*)\s*\)?\s*$/) do
+      "#{$1}class Rusp::TurboStreams; include #{$2}; end"
+    end
+  end
+end
+
+module RuspCLI
+  # Rails.root.join(...).exist? / .read / .file? / .directory? / .readlines /
+  # .binread (a Pathname's methods): File.exist?(Rails.root.join(...)) and
+  # the others, the path being a String in Rusp.
+  PATHNAME_FILE_METHODS = %w[exist? read file? directory? readlines binread size]
+
+  #: (String) -> String
+  def self.lower_rails_root_path(src)
+    return src unless src.include?("Rails.root.join(")
+    out = +""
+    i = 0
+    while (j = src.index("Rails.root.join(", i))
+      k = j + "Rails.root.join(".length
+      depth = 1
+      quote = ""
+      while k < src.length && depth > 0
+        c = src[k]
+        if !quote.empty?
+          quote = "" if c == quote && src[k - 1] != "\\"
+        elsif c == "\"" || c == "'"
+          quote = c
+        elsif c == "("
+          depth += 1
+        elsif c == ")"
+          depth -= 1
+        end
+        k += 1
+      end
+      call = src[j...k].to_s
+      m = src[k..].to_s.match(/\A\.(exist\?|read|file\?|directory\?|readlines|binread|size)(?![\w?!])/)
+      out << src[i...j].to_s
+      if depth == 0 && m
+        out << "File.#{m[1]}(#{call})"
+        i = k + m[0].length
+      else
+        out << call
+        i = k
+      end
+    end
+    out << src[i..].to_s
     out
   end
 end

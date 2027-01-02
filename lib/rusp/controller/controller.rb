@@ -160,6 +160,26 @@ module Rusp
   class Controller
     attr_reader :request, :response, :action_name
 
+    # helper_method :current_user / helper PostsHelper / add_flash_types :success:
+    # a view renders with the controller as its context, so the
+    # controller's methods are already the view's, and every module of
+    # app/helpers is in every view (nothing to declare).
+    def self.helper_method(*names)
+      nil
+    end
+
+    def self.helper(*mods)
+      nil
+    end
+
+    def self.add_flash_types(*types)
+      nil
+    end
+
+    # "admin/posts" and "posts" for Admin::PostsController.
+    def controller_path; @controller_path.to_s; end
+    def controller_name; @controller_path.to_s.split("/").last.to_s; end
+
     # `sleep` in an action: a request running on a coroutine (RUSP_PARK=1,
     # or a parked database request) parks for that long and its worker
     # serves its other connections meanwhile; anywhere else it sleeps, as
@@ -1075,7 +1095,7 @@ module Rusp
     end
 
     def form_authenticity_token
-      t = session["_csrf_token"]
+      t = session.raw("_csrf_token")
       if t.nil?
         t = SecureRandom.urlsafe_base64(32)
         session["_csrf_token"] = t
@@ -1129,7 +1149,12 @@ module Rusp
     # link_to "Edit", edit_post_path(@post), class: "button"
     # link_to "Delete", @post, data: { turbo_method: :delete, turbo_confirm: "Sure?" }
     # method: :delete is data-turbo-method="delete" (Turbo sends that request).
-    def link_to(text, url, class: nil, method: nil, **attrs)
+    # link_to(url, class: "x") { "Text" }: a helper's block (its capture) is the text.
+    def link_to(text = nil, url = nil, class: nil, method: nil, **attrs, &blk)
+      unless blk.nil?
+        url = text
+        text = Rusp.capture(blk, [])
+      end
       href = Rusp.safe_href(url.is_a?(Record) ? Rusp.path_for(url) : url.to_s)
       css = binding.local_variable_get(:class)
       extra = css ? " class=\"#{Rusp.escape_html(css.to_s)}\"" : ""
@@ -1192,10 +1217,28 @@ module Rusp
       Rusp.raw("<meta name=\"csp-nonce\" content=\"#{Rusp.escape_html(content_security_policy_nonce)}\">")
     end
 
-    def content_tag(tag, content, class: nil)
+    # content_tag(:p, "x", class: "note", data: { id: 1 }) / content_tag(:div, class: "box") { ... }
+    def content_tag(tag, content = nil, class: nil, **attrs, &blk)
       css = binding.local_variable_get(:class)
-      attr = css ? " class=\"#{Rusp.escape_html(css.to_s)}\"" : ""
-      Rusp.raw("<#{tag}#{attr}>#{Rusp.out(content)}</#{tag}>")
+      attrs[:class] = css unless css.nil?
+      content = Rusp.capture(blk, []) unless blk.nil?
+      Rusp.content_tag_html(tag, content, attrs)
+    end
+
+    # safe_join([a, tag.span("b")], ", "): each part escaped unless safe, the separator too.
+    def safe_join(parts, sep = "")
+      Rusp.raw(parts.flatten.map { |x| Rusp.out(x) }.join(Rusp.out(sep)))
+    end
+
+    # capture { ... } / capture(item, &block) in a helper: what the block writes, as a SafeString.
+    def capture(*args, &blk)
+      Rusp.capture(blk, args)
+    end
+
+    # <% x = capture do %> in a template (the buffer is the template's).
+    def capture_block(__o, *args, &blk)
+      $rusp_view_out = __o
+      Rusp.capture(blk, args)
     end
 
     def pluralize(count, singular, plural = nil)
@@ -1383,41 +1426,27 @@ module Rusp
   end
 
   # "/posts/:post_id/comments/:id" + [post, comment] -> "/posts/1/comments/7"
-  # A last Hash: a segment by name (`post_path(id: 5)`),
-  # format: (`note_url(note, format: :json)` -> "/notes/1.json"), anchor:,
-  # and the other keys as the query (`posts_path(page: 2)` -> "/posts?page=2").
+  # A trailing Hash: its keys fill the
+  # segments of their name (post_path(id: 5)), format: and anchor: add
+  # ".json" and "#x", and the rest are the query string
+  # (edit_password_url(token: t) -> ...?token=t).
   def self.fill_route(pattern, args)
-    last = args.empty? ? nil : args[args.size - 1]
-    return Rusp.fill_route_opts(pattern, args, last) if last.is_a?(Hash)
+    opts = args.last.is_a?(Hash) ? args.last : nil
+    pos = opts.nil? ? args : args[0, args.size - 1]
+    used = [""].first(0)
     i = 0
-    segs = pattern.split("/").map do |seg|
-      if seg.start_with?(":") || seg.start_with?("*")
-        v = args[i]
-        i += 1
-        v.is_a?(Record) ? v.to_param : Params.escape(v.to_s)
-      else
-        seg
-      end
-    end
-    p = segs.join("/")
-    p.empty? ? "/" : p
-  end
-
-  #: (String, Array[untyped], Hash[untyped, untyped]) -> String
-  def self.fill_route_opts(pattern, args, opts)
-    npos = args.size - 1
-    i = 0
-    used = ["format", "anchor"]
     segs = pattern.split("/").map do |seg|
       if seg.start_with?(":") || seg.start_with?("*")
         name = seg[1..].to_s
         v = nil
-        if i < npos
-          v = args[i]
-          i += 1
-        else
-          opts.each { |k, x| v = x if k.to_s == name }
+        hit = false
+        # (the Hash's keys by name: a Symbol's name is its String, no to_sym)
+        opts.each { |k, x| (v = x; hit = true) if !hit && (k.is_a?(Symbol) ? k.name : k.to_s) == name } unless opts.nil?
+        if hit
           used << name
+        else
+          v = pos[i]
+          i += 1
         end
         v.is_a?(Record) ? v.to_param : Params.escape(v.to_s)
       else
@@ -1426,23 +1455,24 @@ module Rusp
     end
     p = segs.join("/")
     p = "/" if p.empty?
-    query = [""].first(0)
+    return p if opts.nil?
     fmt = ""
     anchor = ""
-    opts.each do |k, x|
-      key = k.to_s
-      if key == "format"
-        fmt = x.to_s
-      elsif key == "anchor"
-        anchor = x.to_s
-      elsif !used.include?(key) && !x.nil?
-        query << Params.escape(key) + "=" + Params.escape(x.to_s)
+    q = [""].first(0)
+    opts.each do |k, v|
+      ks = k.to_s
+      next if used.include?(ks) || v.nil?
+      if ks == "format"
+        fmt = "." + v.to_s
+      elsif ks == "anchor"
+        anchor = "#" + v.to_s
+      elsif v.is_a?(Array)
+        v.each { |x| q << Params.escape(ks) + "%5B%5D=" + Params.escape(x.to_s) }
+      else
+        q << Params.escape(ks) + "=" + Params.escape(v.is_a?(Record) ? v.to_param.to_s : v.to_s)
       end
     end
-    p = p + "." + fmt unless fmt.empty?
-    p = p + "?" + query.join("&") unless query.empty?
-    p = p + "#" + anchor unless anchor.empty?
-    p
+    p + fmt + (q.empty? ? "" : "?" + q.join("&")) + anchor
   end
 
   # A record's canonical path: Post 5 -> /posts/5

@@ -190,7 +190,8 @@ module RuspCLI
   BLOCK_HELPERS = {
     "render" => "view_render_block", "content_for" => "content_for_block", "cache" => "cache_block",
     "turbo_frame_tag" => "turbo_frame_tag_block", "link_to" => "link_to_block",
-    "content_tag" => "content_tag_block", "slot" => "slot_block", "button_tag" => "button_tag_block"
+    "content_tag" => "content_tag_block", "slot" => "slot_block", "button_tag" => "button_tag_block",
+    "capture" => "capture_block"
   }
   # Per model, what a streamed template loop may read (compile_attributes
   # fills it, stream_views reads it): "Model|col:slot:bool;...|assoc:Target;...".
@@ -289,6 +290,7 @@ module RuspCLI
   # do not escape.
   def self.compile_erb(src, path, kind = "view", scope = "", text = false, idents = [])
     out = +""
+    opened = [""].first(0) # the blocks the tags opened: "wrap" (an app's block helper) or "block"
     pos = 0
     n = src.length
     lineno = 1
@@ -309,31 +311,46 @@ module RuspCLI
       if tag.start_with?("#")
         # comment
       elsif tag.start_with?("==")
-        out << "    __o << (#{rewrite_code(tag[2..].to_s.strip, kind, scope, idents)}).to_s\n"
+        out << "    __o << (#{view_expr(rewrite_code(tag[2..].to_s.strip, kind, scope, idents))}).to_s\n"
       elsif tag.start_with?("=")
         code = tag[1..].to_s.strip
         block = compile_block_helper(code, kind, scope, idents, path, tag_line, false)
         if !block.empty?
-          out << block
+          opened << (block.start_with?(APP_BLOCK_HELPER) ? "wrap" : "block")
+          out << block.delete_prefix(APP_BLOCK_HELPER)
         elsif code == "yield" && kind == "layout"
           out << "    __o << __content\n"
         elsif text
-          out << "    __o << (#{rewrite_code(code, kind, scope, idents)}).to_s\n"
+          out << "    __o << (#{view_expr(rewrite_code(code, kind, scope, idents))}).to_s\n"
         else
           # (parenthesized: `f.label :name` is a command call, which Ruby
           # takes only as a call's sole argument)
-          out << "    Rusp.out_into(__o, (#{rewrite_code(code, kind, scope, idents)}))\n"
+          out << "    Rusp.out_into(__o, (#{view_expr(rewrite_code(code, kind, scope, idents))}))\n"
         end
       else
         code = (tag.start_with?("-") ? tag[1..].to_s : tag).strip
         block = compile_block_helper(code, kind, scope, idents, path, tag_line, true)
-        out << (block.empty? ? "    #{rewrite_code(code, kind, scope, idents)}\n" : block)
+        if code.match?(/\Aend\b/) && opened.pop == "wrap"
+          out << "    #{rewrite_code(code, kind, scope, idents).sub(/\Aend\b/, "end))")}\n" # (closes Rusp.out_into(__o, (helper(...) do)
+        else
+          opened << "block" if !block.empty? || erb_opens_block?(code)
+          out << "    $rusp_view_out = __o\n" if code.match?(/\bcapture\b/) # (x = capture do: the buffer it reads)
+          out << (block.empty? ? "    #{rewrite_code(code, kind, scope, idents)}\n" : block)
+        end
       end
       pos = close_at + 2
       pos += 1 if trim && src[pos] == "\n"
       pos += 2 if trim && src[pos, 2] == "\r\n"
     end
     out
+  end
+
+  # An output tag's expression for the wrapper around it: one that spans
+  # lines ends on a line of its own (a heredoc's terminator must stand
+  # alone: <%= markdown(<<~MD) %> ... MD).
+  #: (String) -> String
+  def self.view_expr(rc)
+    rc.include?("\n") ? rc + "\n    " : rc
   end
 
   # `helper args do |x|` / `recv.helper(args) do |x|` -> a call that gets the
@@ -357,11 +374,82 @@ module RuspCLI
       site = "#{path.delete_prefix("app/")}:#{line}"
       return "    cache_block(__o, #{site.dump}#{args.empty? ? "" : ", " + args}) do #{params}\n"
     end
+    if recv.empty? && !statement && !BLOCK_HELPERS.key?(name) && !buffer_helpers.include?(name)
+      # a helper of the app's own (it captures the block and
+      # answers the HTML): its answer is written, the buffer is the one its
+      # capture reads; compile_erb closes the call at the block's `end`
+      return "#{APP_BLOCK_HELPER}    $rusp_view_out = __o\n    Rusp.out_into(__o, (#{name}(#{args}) do #{params}\n"
+    end
     call = if recv == "tag" then "tag_block(__o, :#{name}#{args.empty? ? "" : ", " + args})"
            elsif !recv.empty? then "#{recv}.#{name}(__o#{args.empty? ? "" : ", " + args})"
            else "#{BLOCK_HELPERS[name] || name}(__o#{args.empty? ? "" : ", " + args})"
            end
     "    #{call} do #{params}\n"
+  end
+
+  # Marks compile_block_helper's answer for a block helper of the app's own.
+  APP_BLOCK_HELPER = "\u0001app-block-helper\u0001"
+
+  # The helpers that take the output buffer first (`def form_with(__o, ...)`):
+  # Rusp's own, and any an app writes that way.
+  $rusp_cli_buffer_helpers = [""].first(0)
+  $rusp_cli_buffer_helpers_read = ""
+
+  #: () -> Array[String]
+  def self.buffer_helpers
+    here = Dir.pwd
+    return $rusp_cli_buffer_helpers if $rusp_cli_buffer_helpers_read == here
+    $rusp_cli_buffer_helpers_read = here
+    names = [""].first(0)
+    (Dir.glob(File.join(RUSP_HOME, "{lib,gems}/**/*.rb")) + app_glob("app/helpers/**/*.rb") + Dir.glob("lib/**/*.rb")).each do |f|
+      File.read(f).scan(/\bdef\s+(?:self\.)?([a-z_]\w*[?!]?)\s*\(\s*__o\b/).each { |x| names << x[0].to_s }
+    end
+    $rusp_cli_buffer_helpers = names.uniq
+  end
+
+  # Does a template's code tag open a block its own `end` closes
+  # (`items.each do |i|`, `if x`)? (compile_erb matches the `end`s of the
+  # app's block helpers.)
+  #: (String) -> bool
+  def self.erb_opens_block?(code)
+    return false if code.match?(/\bend\b/)
+    code.match?(/\bdo\s*(\|[^|]*\|)?\z/) || code.match?(/\A(if|unless|case|while|until|for|begin)\b/)
+  end
+
+  # Every module of app/helpers (ApplicationHelper, PostsHelper, ...), in
+  # file name order (every helper module in every view).
+  #: () -> Array[String]
+  def self.app_helper_modules
+    out = [""].first(0)
+    ruby_files("app/helpers").sort_by { |f| app_rel(f) }.each do |f|
+      lower_constants(File.read(f).lines).each do |c|
+        n = c[0].to_s
+        out << n if n.end_with?("Helper") && !out.include?(n) && File.read(f).match?(/^\s*module\s+(::)?#{Regexp.escape(n.split("::").last.to_s)}\b/)
+      end
+    end
+    out
+  end
+
+  # ApplicationController's class line with every app/helpers module
+  # included (`class ApplicationController < ActionController::Base; include
+  # ApplicationHelper; include PostsHelper`): every view can
+  # call every helper, and an app's helper wins over a built-in one of the
+  # same name. Line for line.
+  #: (String) -> String
+  def self.include_app_helpers(src)
+    mods = app_helper_modules
+    return src if mods.empty?
+    done = false
+    out = +""
+    src.each_line do |line|
+      if !done && line.match?(/\A\s*class\s+ApplicationController\s*<\s*[\w:]+\s*(#.*)?\n?\z/)
+        out << line.sub(/\s*(#.*)?\n?\z/, "") << "; " << mods.map { |m| "include #{m}" }.join("; ") << "\n"
+        done = true
+      else
+        out << line
+      end
+    end
+    out
   end
 
   # Is "(...)" one group: the paren that opens it closes at the end
@@ -427,7 +515,18 @@ module RuspCLI
   # dispatch methods (`rusp_view`, `rusp_partial`, `rusp_layout`) as plain
   # `case` statements over the template names.
   def self.compile_views
-    files = app_glob("app/views/**/*.erb").sort
+    # folder by folder (the app's first): a template another folder has too
+    # (an integration's default view) is the app's
+    files = [""].first(0)
+    seen_views = [""].first(0)
+    app_roots.each do |r|
+      Dir.glob(File.join(r, "views/**/*.erb")).sort.each do |f|
+        rel_key = app_rel(f)
+        next if seen_views.include?(rel_key)
+        seen_views << rel_key
+        files << f
+      end
+    end
     keys = local_keys
     code = +"# Generated by `rusp build` from app/views. Do not edit.\n"
     code << "class Rusp::Controller\n"
@@ -454,9 +553,9 @@ module RuspCLI
       base = File.basename(rel)
       suffix = format == "html" ? "" : "." + format
       prefix = format == "html" ? "" : format == "text" ? "t" : "s"
-      src = File.read(f)
+      src = lower_try(File.read(f)) # user.try(:name) (cli/lowering.rb)
       text = format == "text"
-      if dir == "layouts"
+      if dir == "layouts" && !base.start_with?("_") # (layouts/_header is a partial: render "layouts/header")
         body = compile_erb(src, f, "layout", "layouts." + base, text)
         m = "__l#{prefix}_" + method_suffix(base)
         code << "  #: (String, String) -> String\n  def #{m}(__o, __content)\n    __s0 = Rusp.view_begin(__o, #{nslots})\n#{body}" \
@@ -466,6 +565,7 @@ module RuspCLI
         layouts << [base + suffix, m]
       elsif base.start_with?("_")
         local = method_suffix(base[1..].to_s)
+        local = "__rusp_object" unless local.match?(/\A[a-z_]\w*\z/) # (_404.html.erb: no local of that name)
         key = (dir == "." ? "" : dir + "/") + base[1..].to_s
         idents = []
         body = compile_erb(src, f, "partial", key.tr("/", "."), text, idents)
@@ -1035,7 +1135,7 @@ module RuspCLI
   # Class names and public methods of the classes in `dir`.
   #   [[class, parent, [[method, arity], ...], file], ...]
   def self.scan_classes(dir)
-    scan_class_files(Dir.glob("#{dir}/**/*.rb").sort)
+    scan_class_files(dir.start_with?("app/") ? app_glob("#{dir}/**/*.rb").sort : Dir.glob("#{dir}/**/*.rb").sort) # (every app folder's)
   end
 
   def self.scan_class_files(files)
@@ -1477,9 +1577,12 @@ module RuspCLI
       end
     end
     entries = files.map { |f| [f.delete_prefix("public"), f] } + builtin
+    compile_tailwind # app/assets/builds/tailwind.css (cli/tailwind.rb)
     # app/assets/<kind>/** (stylesheets, images, fonts...) at /assets/<path under the kind>
+    tw_src = tailwind_input[0].to_s # (the Tailwind stylesheet's source is not served: its build is)
     app_glob("app/assets/*/**/*").sort.each do |f|
       next if File.directory?(f) || File.basename(f) == ".keep"
+      next if !tw_src.empty? && (app_rel(f) == tw_src.delete_prefix("app/") || app_rel(f).start_with?("assets/tailwind/"))
       url = "/assets/" + app_rel(f).delete_prefix("assets/").split("/", 2)[1].to_s
       entries << [url, f] unless entries.any? { |e| e[0] == url }
     end
@@ -1742,13 +1845,27 @@ module RuspCLI
             out << [url, f] if File.file?(f) && !out.any? { |e| e[0] == url }
           end
         end
-        die("config/importmap.rb:#{ln + 1}: pin_all_from takes a directory under app/javascript or vendor/javascript (or another folder's app/javascript)") if root.nil?
+        prefix = ""
+        if root.nil?
+          # another folder of the app the asset paths include (Stimulus
+          # controllers beside view components: pin_all_from
+          # "app/components", under: "controllers", to: ""): its files are
+          # served under /assets/<to>/
+          die("config/importmap.rb:#{ln + 1}: pin_all_from takes a directory of the app") if dir.start_with?("/") || dir.split("/").include?("..")
+          root = dir
+          to = importmap_option(m[2].to_s, "to").delete_prefix("/").delete_suffix("/")
+          prefix = to.empty? ? "" : to + "/"
+          Dir.glob(File.join(dir, "**/*.{js,mjs}")).sort.each do |f|
+            url = "/assets/" + prefix + f.delete_prefix(dir + "/")
+            out << [url, f] if File.file?(f) && !out.any? { |e| e[0] == url }
+          end
+        end
         Dir.glob(File.join(dir, "**/*.{js,mjs}")).sort.each do |f|
           next unless File.file?(f)
           rel = f.delete_prefix(dir + "/").sub(/\.m?js\z/, "")
           name = rel.end_with?("index") && rel != "index" ? rel.delete_suffix("/index") : rel
           name = under.empty? ? name : (name == "index" ? under : under + "/" + name)
-          code << "Rusp.importmap_pin(#{name.dump}, #{("/assets/" + f.delete_prefix(root.to_s + "/")).dump}, #{preload})\n"
+          code << "Rusp.importmap_pin(#{name.dump}, #{("/assets/" + prefix + f.delete_prefix(root.to_s + "/")).dump}, #{preload})\n"
         end
       elsif (m = line.match(/\Apin\s+["']([^"']+)["'](.*)\z/))
         name = m[1].to_s
@@ -2128,7 +2245,12 @@ module RuspCLI
     else
       names = inner.scan(/\w+/).map { |x| x.to_s }
       names = inner.split(/[\s,]+/).map { |x| x.delete(":").delete("\"").delete("'") }.reject(&:empty?) if names.empty?
-      names.each_with_index { |n, idx| pairs << n + ":" + idx.to_s }
+      if opts.match?(/\A\s*\.(?:index_by|index_with)\s*\(\s*&:itself\s*\)|\A\s*\.to_h\s*\{\s*\|\s*(\w+)\s*\|\s*\[\s*\1\s*,\s*\1\s*\]\s*\}/)
+        # %w[draft ready].index_by(&:itself): each value is its own name, as a String
+        names.each { |n| pairs << n + ":" + n.dump }
+      else
+        names.each_with_index { |n, idx| pairs << n + ":" + idx.to_s }
+      end
     end
     prefix = ""
     suffix = ""
@@ -2188,7 +2310,8 @@ module RuspCLI
     errs = gen_strings
     files.each do |f|
       heredoc = ""
-      File.read(f).each_line.with_index do |raw, i|
+      # (a define_method loop the build writes out as defs is not reported)
+      File.read(f).then { |t| f.start_with?("app/") ? lower_define_method_loops(t) : t }.each_line.with_index do |raw, i|
         line = raw.chomp
         if !heredoc.empty?
           heredoc = "" if line.strip == heredoc
@@ -2405,12 +2528,22 @@ module RuspCLI
           k += 1
         end
         die("#{file}:#{i + 1}: no `end` for this block") if k >= lines.size
-        if ASSOC_DSLS.include?(dsl)
-          die("#{file}:#{i + 1}: an association extension block adds methods to a relation at run time, which Spinel cannot compile (write a scope or a class method)")
-        end
         block_body = body.join("\n")
         j = k
         stmt = head
+        if ASSOC_DSLS.include?(dsl)
+          # an association extension (has_many :memberships do def grant_to(users) ... end end):
+          # its methods become the association's relation methods (gen_assoc_extensions)
+          gen_assoc_extension(cls, head[/\A\s*\w+\s*\(?\s*:(\w+)/, 1].to_s, body, file, i + 1)
+          block_body = ""
+          has_do = false
+          if gen_find_lambdas(stmt).empty?
+            out[i] = indent + stmt.strip + "\n"
+            ((i + 1)..j).each { |x| out[x] = "\n" }
+            i = j + 1
+            next
+          end
+        end
       else
         stmt = code
         while gen_depth(stmt) > 0 || stmt.rstrip.end_with?(",") || stmt.rstrip.end_with?("\\")
@@ -2501,7 +2634,78 @@ module RuspCLI
     out.join
   end
 
-  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?)\b/
+  # The methods of association extensions: [model, association, method, params, body].
+  $rusp_cli_assoc_exts = [["", "", "", "", ""]].first(0)
+
+  # Records the methods of one extension block (def NAME(params) ... end at
+  # the block's first indent, or on one line).
+  #: (String, String, Array[String], String, Integer) -> void
+  def self.gen_assoc_extension(cls, assoc, body, file, line)
+    die("#{file}:#{line}: an association extension needs the association's name as a Symbol") if assoc.empty?
+    k = 0
+    while k < body.size
+      l = body[k].to_s
+      if (m = l.match(/\A(\s*)def\s+([a-z_]\w*[?!]?)\s*(?:\((.*)\))?\s*;(.*);\s*end\s*\z/))
+        $rusp_cli_assoc_exts << [cls, assoc, m[2].to_s, m[3].to_s, m[4].to_s]
+      elsif (m = l.match(/\A(\s*)def\s+([a-z_]\w*[?!]?)\s*(?:\(([^)]*)\))?\s*=\s*(\S.*)\z/)) # def names = pluck(:name)
+        $rusp_cli_assoc_exts << [cls, assoc, m[2].to_s, m[3].to_s, m[4].to_s]
+      elsif (m = l.match(/\A(\s*)def\s+([a-z_]\w*[?!]?)\s*(?:\((.*)\)|\s+(.*))?\s*\z/))
+        ind = m[1].to_s
+        lines = gen_strings
+        k += 1
+        while k < body.size && !(body[k].to_s.start_with?(ind + "end") && body[k].to_s.strip == "end" && body[k].to_s[/\A\s*/].to_s == ind)
+          lines << body[k].to_s
+          k += 1
+        end
+        die("#{file}:#{line}: no `end` for `def #{m[2]}` in the association extension") if k >= body.size
+        $rusp_cli_assoc_exts << [cls, assoc, m[2].to_s, (m[3] || m[4]).to_s, lines.join("\n")]
+      end
+      k += 1
+    end
+  end
+
+  # The extensions' methods on Rusp::Relation: each under its own name,
+  # and one method per name that picks it by the relation's association
+  # (post.comments: "Post.comments"), else the relation's own method.
+  #: () -> String
+  def self.gen_assoc_extensions_code
+    return "" if $rusp_cli_assoc_exts.empty?
+    code = +"class Rusp::Relation\n"
+    names = gen_strings
+    $rusp_cli_assoc_exts.each do |e|
+      own = "rusp_ext_#{e[0].gsub("::", "_")}_#{e[1]}_#{e[2].sub("?", "_p").sub("!", "_b")}"
+      code << "  def #{own}#{e[3].empty? ? "" : "(" + e[3] + ")"}\n#{e[4]}\n  end\n\n"
+      names << e[2] unless names.include?(e[2])
+    end
+    names.each do |n|
+      code << "  def #{n}(*a, **k, &b)\n    case rusp_assoc_key\n"
+      $rusp_cli_assoc_exts.each do |e|
+        next unless e[2] == n
+        own = "rusp_ext_#{e[0].gsub("::", "_")}_#{e[1]}_#{e[2].sub("?", "_p").sub("!", "_b")}"
+        code << "    when #{(e[0] + "." + e[1]).dump} then #{own}(*a, **k, &b)\n"
+      end
+      code << "    else super\n    end\n  end\n\n"
+    end
+    code << "end\n"
+  end
+
+  CORE_EXT_USE = /\.(blank\?|present\?|presence|squish|to_fs|to_formatted_s|html_safe\??|to_json)(?!\w)|\b\d+\.(seconds?|minutes?|hours?|days?|weeks?|(kilo|mega|giga|tera)?bytes?)\b/
+
+  TIME_EXT_USE = /\b(Time|Date)\.(current|zone|yesterday|tomorrow)\b|\.(ago|from_now|beginning_of_\w+|end_of_\w+)\b|\b\d+\.(months?|years?)\b/
+
+  AS_EXT_USE = /\.(to_sentence|index_by|index_with|many\?|excluding|without|including|second|third|exclude\?|in_groups_of|extract_options!|symbolize_keys|stringify_keys|deep_symbolize_keys|deep_stringify_keys|deep_merge|deep_dup|with_indifferent_access|to_query|humanize|titleize|parameterize|pluralize|singularize|underscore|camelize|dasherize|demodulize|classify|tableize|starts_with\?|ends_with\?|truncate_words|in\?|presence_in)(?![\w?!])/
+
+  def self.gen_uses_as_ext?
+    (Dir.glob("{lib,config,db}/**/*.rb") + app_glob("app/**/*.rb") + app_glob("app/**/*.erb") + Dir.glob("test/**/*.rb")).any? do |f|
+      File.read(f).each_line.any? { |l| AS_EXT_USE.match?(gen_strip_comment(l.chomp)) }
+    end
+  end
+
+  def self.gen_uses_time_ext?
+    (Dir.glob("{lib,config,db}/**/*.rb") + app_glob("app/**/*.rb") + app_glob("app/**/*.erb") + Dir.glob("test/**/*.rb")).any? do |f|
+      File.read(f).each_line.any? { |l| TIME_EXT_USE.match?(gen_strip_comment(l.chomp)) }
+    end
+  end
 
   def self.gen_uses_core_ext?
     (Dir.glob("{lib,config,db}/**/*.rb") + app_glob("app/**/*.rb") + app_glob("app/**/*.erb")).any? do |f|
@@ -2536,29 +2740,24 @@ module RuspCLI
     support = files.select { |f| !first.include?(f) && (sups[f].nil? || sups[f].none? { |e| models.include?(e.split("\t")[0].to_s) }) }
     # superclasses before subclasses (Car < Vehicle needs vehicle.rb first)
     rest = files - first - support
-    defined_in = gen_typed_table
-    rest.each { |f| (sups[f] || gen_strings).each { |e| (defined_in[e.split("\t")[1].to_s] ||= gen_strings) << f } }
-    placed = first + support
-    while placed.size < files.size
-      progress = false
-      rest.each do |f|
-        next if placed.include?(f)
-        needs = (sups[f] || gen_strings).map { |e| defined_in[e.split("\t")[0].to_s] }.compact.flatten - [f]
-        next unless needs.all? { |x| placed.include?(x) }
-        placed << f
-        progress = true
-      end
-      unless progress
-        rest.each { |f| placed << f unless placed.include?(f) }
-      end
+    # a plain class under a model's name (class CourseGeneration::Material
+    # beside the CourseGeneration model): after the models
+    nested = support.select do |f|
+      top = File.read(f)[/^\s*(?:class|module)\s+(?:::)?([A-Z]\w*)::[A-Z]/, 1].to_s
+      !top.empty? && models.include?(top)
     end
-    placed
+    support -= nested
+    # plain classes, then the models: each after what it inherits from,
+    # mixes in or reads as it loads (validates format: { with: Other::RE })
+    placed = first + superclass_order(support) + superclass_order(rest)
+    placed + superclass_order(nested)
   end
 
   # app/models -> build/models (rewritten); answers the generated methods.
   def self.gen_preprocess_models
     fns = [[""]]
     fns.clear
+    $rusp_cli_assoc_exts = [["", "", "", "", ""]].first(0)
     errs = gen_check_metaprogramming(app_glob("app/**/*.rb").sort + Dir.glob("lib/**/*.rb").sort)
     die(errs.join("\n")) unless errs.empty?
     Dir.glob("build/models/**/*.rb").each { |f| File.delete(f) }
@@ -2567,6 +2766,9 @@ module RuspCLI
       dest = File.join("build", app_rel(f))
       mkdir_p(File.dirname(dest))
       src = rt_rewrite(File.read(f), f) # run-time names as tables (cli/runtime_names.rb)
+      # a plain class with ActiveModel::Model: a model without a table (cli/lowering.rb)
+      src = lower_active_model(src, app_glob("app/models/application_record.rb").empty? ? "Rusp::Record" : "ApplicationRecord")
+      src = lower_rails_root_path(lower_try(lower_delegate(lower_define_method_loops(src)))) # define_method loops over a literal, delegate, x.try(:name), Rails.root.join(..).read (cli/lowering.rb)
       # class Current < ActiveSupport::CurrentAttributes: its attributes and delegates as methods (cli/lowering.rb)
       src = lower_current_attributes(src, $rusp_cli_app_current) if src.include?("ActiveSupport::CurrentAttributes")
       File.write(dest, gen_relation_sites(gen_rewrite_model(expand_model_macros(src), f, fns))) # macros: cli/features.rb
@@ -2928,6 +3130,8 @@ module RuspCLI
           (cm[1].to_s.start_with?("around_") ? arounds : names) << x[0].to_s
         end
       end
+      mm = integration_model_macros.find { |x| line.match?(/\A\s*#{x[0]}\b/) }
+      mm[2].to_s.split.each { |c| names << c } unless mm.nil? # (the conditions an integration's model DSL names)
       next unless line.match?(/\A\s*(before_|after_|around_|validate|validates|has_|belongs_to|accepts_nested|normalizes|attribute)/)
       line.scan(/\b(?:if|unless):\s*(:\w+[?!]?|\[[^\]]*\])/).each do |x|
         x[0].to_s.scan(/:(\w+[?!]?)/).each { |y| names << y[0].to_s }
@@ -2997,6 +3201,8 @@ module RuspCLI
       elsif (m = line.match(/\A\s*has_secure_password\b\s*:?(\w+)?/))
         a = m[1].nil? || m[1].to_s.empty? || m[1].to_s == "validations" || m[1].to_s == "reset_token" ? "password" : m[1].to_s
         writers << a << a + "_confirmation" << a + "_challenge"
+      elsif !(mm = integration_model_macros.find { |x| line.match?(/\A\s*#{x[0]}\b/) }).nil?
+        mm[1].to_s.split.each { |a| writers << a } # (an integration's model DSL: its virtual attributes)
       elsif (m = line.match(/\A\s*attribute\s+:(\w+)/))
         writers << m[1].to_s unless colnames.include?(m[1].to_s)
       elsif (m = line.match(/\A\s*alias_attribute\s+:(\w+)/))
@@ -3343,6 +3549,17 @@ module RuspCLI
       # The Attributes API, stores, aliases, secure tokens and passwords.
       vreaders = gen_strings
       clines.each do |line|
+        mm = integration_model_macros.find { |x| line.match?(/\A\s*#{x[0]}\b/) }
+        unless mm.nil?
+          # an integration's model DSL (sluggable :title):
+          # its virtual attributes, kept with the record's other extras
+          mm[1].to_s.split.each do |a|
+            vreaders << a
+            out << "  def #{a}; e = @extra; e.nil? ? nil : e[#{a.dump}]; end\n" unless own.include?(a)
+            out << "  def #{a}=(v); extra_table[#{a.dump}] = v; rusp_macro_assign(#{mm[0].to_s.dump}, #{a.dump}, v); end\n" unless own.include?(a + "=")
+          end
+          next
+        end
         if (m = line.match(/\A\s*attribute\s+:(\w+)/))
           n = m[1].to_s
           next if colnames.include?(n)
@@ -3464,22 +3681,22 @@ module RuspCLI
         calls1 << rm[1].to_s if rm && rm[1].to_s != "all_blank"
       end
       unless names0.empty?
-        out << "  def rusp_call(name)\n    case name\n"
+        out << "  def rusp_call(rusp_name)\n    case rusp_name\n" # (not `name`: a method of the model may be called name)
         names0.each { |c| out << "    when #{c.dump} then #{c}\n" }
         out << "    else super\n    end\n  end\n"
       end
       unless calls1.empty?
-        out << "  def rusp_call1(name, a)\n    case name\n"
+        out << "  def rusp_call1(rusp_name, a)\n    case rusp_name\n"
         calls1.uniq.each { |c| out << "    when #{c.dump} then #{c}(a)\n" }
         out << "    else super\n    end\n  end\n"
       end
       unless calls2.empty?
-        out << "  def rusp_call2(name, a, b)\n    case name\n"
+        out << "  def rusp_call2(rusp_name, a, b)\n    case rusp_name\n"
         calls2.each { |c| out << "    when #{c.dump} then #{c}(a, b)\n" }
         out << "    else super\n    end\n  end\n"
       end
       unless called[1].empty? && around_fns.empty?
-        out << "  def rusp_around(name, &blk)\n    case name\n"
+        out << "  def rusp_around(rusp_name, &blk)\n    case rusp_name\n"
         called[1].each { |c| out << "    when #{c.dump} then #{c} { blk.call }\n" }
         around_fns.each { |c| out << "    when #{c.dump} then #{c}(blk)\n" }
         out << "    else super\n    end\n  end\n"
@@ -3526,6 +3743,7 @@ module RuspCLI
       end
       rel << "    raise NoMethodError, \"undefined method '#{mname}' for a \" + model_name + \" relation\"\n  end\n"
     end
+    rel << gen_assoc_extensions_code.sub(/\Aclass Rusp::Relation\n/, "").sub(/end\n\z/, "") # (association extensions)
     rfns = fns.select { |fn| fn[2] == "rel" }
     rfns.each do |fn|
       d = gen_fn_def(fn)
@@ -4426,7 +4644,10 @@ module RuspCLI
   def self.route_helper_code(sources)
     defined = { "" => true }
     defined.delete("")
-    (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + sources).each do |f|
+    # an integration's own helpers (a new_session_path of its own) count only
+    # when the app uses that integration: an app of its own keeps them
+    gem_files = integrations_used.flat_map { |i| Dir.glob(File.join(i.dir, "*.rb")) }
+    (Dir.glob(File.join(RUSP_HOME, "lib/**/*.rb")) + gem_files + sources).each do |f|
       next unless f.end_with?(".rb")
       File.read(f).scan(/\bdef\s+(?:self\.)?(\w+)/).each { |x| defined[x[0].to_s] = true }
     end
@@ -4612,6 +4833,7 @@ module RuspCLI
     return $rusp_cli_app_roots + engine_roots if $rusp_cli_app_roots_dir == here
     $rusp_cli_app_roots_dir = here
     roots = ["app"]
+    $rusp_cli_app_roots = roots # (integration_app_roots reads the Gemfile, not app/)
     app_paths_of("app").each { |d| roots << d unless roots.include?(d) }
     globs = [""].first(0)
     Dir.glob("config/*.rb").sort.each do |f|
@@ -4627,6 +4849,9 @@ module RuspCLI
       Dir.glob(g).sort.each { |d| roots << d if File.directory?(d) && !roots.include?(d) && !d.start_with?("build/") }
     end
     gems_engine_roots_of_gemfile(".").each { |d| roots << d unless roots.include?(d) } # (a gem engine's: cli/gems.rb)
+    # an integration's own app folder (its `app` line: controllers, views,
+    # mailers of a provided gem), after the app's
+    integration_app_roots.each { |d| roots << d unless roots.include?(d) }
     $rusp_cli_app_roots = roots
     roots + engine_roots
   end
@@ -4660,6 +4885,113 @@ module RuspCLI
     rest = files - $rusp_cli_engine_first
     at = rest.index("app/controllers/application_controller.rb")
     at.nil? ? $rusp_cli_engine_first + rest : rest[0, at + 1] + $rusp_cli_engine_first + rest[(at + 1)..].to_a
+  end
+
+  # The namespaces the app's compact definitions assume (`class
+  # Api::V1::ChatsController`, `module Admin::PostsHelper`) and no file
+  # defines, as modules: the folders imply them. ""
+  # when there are none.
+  #: () -> String
+  def self.implicit_namespaces_code
+    files = (app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort
+    classes = gen_strings # names some file defines as a class: never declared as a module here
+    wanted = gen_strings
+    files.each do |f|
+      lines = File.read(f).lines
+      nest = lower_nesting(lines)
+      lines.each_with_index do |l, i|
+        cm = gen_strip_comment(l.chomp).match(/\A\s*class\s+((?:::)?[A-Z][\w:]*)/)
+        next if cm.nil?
+        n = cm[1].to_s
+        outer = n.start_with?("::") || nest[i].to_s.empty? ? "" : nest[i].to_s + "::"
+        classes << outer + n.delete_prefix("::")
+      end
+      lines.each_with_index do |l, i|
+        m = gen_strip_comment(l.chomp).match(/\A\s*(?:class|module)\s+((?:::)?[A-Z]\w*(?:::[A-Z]\w*)+)\b/)
+        next if m.nil?
+        full = m[1].to_s
+        outer = full.start_with?("::") ? "" : nest[i].to_s
+        parts = full.delete_prefix("::").split("::")
+        (1...parts.size).each do |k|
+          n = parts[0, k].join("::")
+          n = "#{outer}::#{n}" unless outer.empty?
+          wanted << n unless wanted.include?(n)
+        end
+      end
+    end
+    fw = %w[Rusp Rails ActiveRecord ActiveModel ActiveSupport ActiveJob ActionController ActionView ActionDispatch ActionMailer ActionCable]
+    # (a namespace a file defines as a module is declared too: a compact
+    # `module Authentication::SessionLookup` may load before authentication.rb)
+    missing = wanted.reject { |n| classes.include?(n) || fw.include?(n.split("::").first.to_s) }.sort_by { |n| n.count(":") }
+    return "" if missing.empty?
+    out = +"# Generated by `rusp build`: the namespaces the app's files assume. Do not edit.\n"
+    missing.each do |n|
+      segs = n.split("::")
+      out << segs.map { |x| "module #{x}" }.join("; ") << "; " << (["end"] * segs.size).join("; ") << "\n"
+    end
+    out
+  end
+
+  # Files in the order their classes can load: a file whose class's
+  # superclass, or a module it includes, another file of the list defines
+  # comes after that file (admin/posts_controller.rb after
+  # devise_controller.rb); otherwise the order is kept.
+  #: (Array[String]) -> Array[String]
+  def self.superclass_order(files)
+    defs = gen_typed_table # class name (full and last segment) -> files defining it
+    sups = gen_typed_table # file -> the superclasses it names
+    files.each do |f|
+      lines = File.read(f).lines
+      lower_constants(lines).each do |c|
+        n = c[0].to_s
+        (defs[n] ||= gen_strings) << f
+        (defs[n.split("::").last.to_s] ||= gen_strings) << f
+      end
+      in_def = -1 # (the indentation of the def being skipped)
+      lines.each do |l|
+        m = l.match(/\A\s*class\s+[A-Z][\w:]*\s*<\s*(?:::)?([A-Z][\w:]*)/)
+        m = l.match(/\A\s*(?:include|extend|prepend)\s+(?:::)?([A-Z][\w:]*)\s*(?:#.*)?\z/) if m.nil? # (a concern it mixes in)
+        (sups[f] ||= gen_strings) << m[1].to_s unless m.nil?
+        # constants the class body reads as it loads (GENERATORS = { ruby:
+        # RubyGenerator }), not those inside methods: their files first
+        code = gen_strip_comment(l.chomp)
+        ind = code.length - code.lstrip.length
+        if in_def >= 0
+          in_def = -1 if ind == in_def && code.strip.match?(/\Aend\b/)
+          next
+        end
+        if code.strip.match?(/\Adef\s/)
+          in_def = ind unless code.match?(/\bend\s*\z/) || code.include?(" = ")
+          next
+        end
+        next if code.strip.match?(/\A(class|module)\s/)
+        code.gsub(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/, "\"\"").scan(/(?<![\w:])([A-Z][A-Za-z0-9_]*(?:::[A-Z][A-Za-z0-9_]*)*)/) do |c|
+          (sups[f] ||= gen_strings) << c[0].to_s
+        end
+      end
+    end
+    placed = gen_strings
+    rest = files.dup
+    until rest.empty?
+      progress = false
+      rest.each do |f|
+        needs = (sups[f] || gen_strings).map { |x| defs[x] || defs[x.split("::").last.to_s] || gen_strings }.flatten.uniq - [f]
+        next unless needs.all? { |x| placed.include?(x) || !files.include?(x) }
+        placed << f
+        progress = true
+      end
+      rest -= placed
+      next if progress
+      placed << rest.shift.to_s # (a cycle: the first of them, then the rest in order again)
+    end
+    placed
+  end
+
+  # A file of an app folder as an absolute path (an integration's folder
+  # is absolute already).
+  #: (String, String) -> String
+  def self.app_abs(root, f)
+    f.start_with?("/") || f.match?(/\A[A-Za-z]:\//) ? f : File.join(root, f)
   end
 
   # Dir.glob of a pattern under app/ over every app folder (any other
@@ -4698,7 +5030,7 @@ module RuspCLI
 
   # Folders of an app folder that Rusp compiles by kind; any other folder
   # under app/ (services/, presenters/...) holds plain code.
-  APP_KINDS = %w[admin assets channels components controllers helpers jobs listeners live mailboxes mailers middleware
+  APP_KINDS = %w[admin assets avo channels components controllers helpers jobs listeners live mailboxes mailers middleware
                  models notifications policies resources validators views javascript frontend]
 
   # The Ruby files of plain code: the other folders of every app folder
@@ -4725,7 +5057,8 @@ module RuspCLI
         out << f unless out.include?(f)
       end
     end
-    out
+    # (a class after the classes it inherits from, mixes in, or reads as it loads)
+    superclass_order(out)
   end
 
   # Every migration of the primary database: db/migrate, the db/migrate
@@ -4817,8 +5150,14 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/support/environment").dump}\n"
     has_config = compile_environments
     # the settings object only for apps with config files (or the alias names, which reopen it)
-    m << "require_relative #{File.join(lib, "rusp/support/configuration").dump}\n" if has_config || compat_names_used?(".")
+    custom = custom_settings_code # config.x: the app's own settings (cli/environments.rb)
+    m << "require_relative #{File.join(lib, "rusp/support/configuration").dump}\n" if has_config || !custom.empty? || compat_names_used?(".")
     m << "require_relative #{File.join(lib, "rusp/support/tool_settings").dump}\n" if has_config && tool_settings_used? # config.admin... (cli/modules.rb)
+    unless custom.empty?
+      File.write("build/custom_settings.rb", custom)
+      m << "require_relative #{File.join(lib, "rusp/support/custom_settings").dump}\n"
+      m << "require_relative #{File.join(root, "build/custom_settings").dump}\n"
+    end
     m << "require_relative #{File.join(root, "build/environments").dump}\n" if has_config
     m << "require_relative #{File.join(lib, "rusp").dump}\n"
     m << "$LOAD_PATH.unshift(#{stdlib_root.dump})\n" unless compile # (spinel_compile: -I)
@@ -4838,11 +5177,23 @@ module RuspCLI
       ms = File.read(f)
       File.write(f, expand_auth_macro(ms)) if ms.match?(/^\s*devise[\s(]+:/)
     end
+    # (the db tasks resolve no gems, but load the controllers' concerns: an
+    # `extend ActiveSupport::Concern` there needs the provided part)
+    m << "require_relative #{File.join(lib, "rusp/provided/active_support").dump}\n" << gems_app_options_code(root) if db && gems_app_provided?(root)
+    # An app's `require "somegem/..."` (an initializer's) finds the gem Rusp
+    # provides on Fluxpinel too (a compiled build gets it from the gems' -I roots)
+    integrations.each { |i| m << "$LOAD_PATH.unshift(#{i.dir.dump})\n" if !i.provides.empty? && integration_in_gemfile?(i) } unless compile
     # while_preventing_writes in the app or its gems: the write path's check compiled in
     $rusp_cli_prevent_writes = (Dir.glob("{app,lib,config}/**/*.rb") + dispatch_gem_files).any? { |f| File.read(f).include?("while_preventing_writes") }
     m << "$LOAD_PATH.unshift(#{File.join(root, "lib").dump})\n" if !compile && app_lib_root?
     # The core extensions (blank?/present?/presence/squish, 5.minutes), only
     # when the app uses them (reopening core classes widens every dynamic call).
+    # The time conveniences (Time.current, 5.minutes.ago,
+    # beginning_of_month), only when the app uses them
+    # (Date and Time.parse from Spinel's library, then Rusp's conveniences over them)
+    m << "require \"date\"\nrequire \"time\"\nrequire_relative #{File.join(lib, "rusp/support/time_ext").dump}\n" if gen_uses_time_ext?
+    # The collection and string conveniences (to_sentence, index_by, humanize), when used
+    m << "require_relative #{File.join(lib, "rusp/support/active_support_ext").dump}\n" if gen_uses_as_ext?
     if gen_uses_core_ext?
       m << "require_relative #{File.join(lib, "rusp/support/core_ext").dump}\n"
     end
@@ -4882,14 +5233,21 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/mailer/mailer").dump}\n" if uses_db && (full || mailer_used? || tools.include?("mailbox"))
     model_src = app_glob("app/models/**/*.rb").map { |f| File.read(f) }.join
     m << "require_relative #{File.join(lib, "rusp/controller/tokens").dump}\n" if model_src.include?("HasApiTokens")
+    ns = implicit_namespaces_code # module Api; module V1; end; end (as Zeitwerk makes them from folders)
+    unless ns.empty?
+      File.write("build/namespaces.rb", ns)
+      m << "require_relative #{File.join(root, "build/namespaces").dump}\n"
+    end
     services_requires(m, lib, uses_db)
     tm_cfg = compile_telemetry(dashboard, uses_db)
     telemetry_requires(m, lib, root, uses_db, dashboard, tm_cfg)
-    integrations_requires(m, lib, uses_db) # lib/rusp/integrations/* the app uses (cli/integrations.rb)
     admin_requires(m, lib, db) if uses_db
     offline_requires(m, lib, root, uses_db) # Rusp.offline, app/views/pwa (cli/offline.rb)
     tools_requires(m, lib, tools, tools_auth) # the job monitor, the mail inbox, Rusp::Authorization (cli/modules.rb)
-    ruby_files("app/middleware").each { |f| m << "require_relative #{File.expand_path(f, root).dump}\n" } # Rusp.use (before config/app)
+    # lib/rusp/integrations/* and the provided gems the app uses (cli/integrations.rb),
+    # after the framework's libraries: a provided gem's current_user wins over their default hooks
+    integrations_requires(m, lib, uses_db, mode == "test")
+    ruby_files("app/middleware").each { |f| m << "require_relative #{app_abs(root, f).dump}\n" } # Rusp.use (before config/app)
     # config/cable.yml, cache.yml, queue.yml as Rusp calls; config/application.rb
     # (its settings moved to the prelude: compile_environments) or config/app.rb;
     # then config/initializers/*.rb (cli/environments.rb)
@@ -4916,14 +5274,14 @@ module RuspCLI
      ruby_files("app/mailers", "application_mailer.rb").reject { |f| base_only_file?(f) && !(uses_db && (full || mailer_used?)) } + ruby_files("app/mailboxes") +
      (db ? [""].first(0) : ruby_files("app/helpers") +
      compat_channel_files + # application_cable/* first (cli/compat.rb)
-     engine_controller_order(admin_controller_order(ruby_files("app/controllers", "application_controller.rb").reject { |f| tool_controller_file?(f) }, uses_db)) +
+     engine_controller_order(admin_controller_order(superclass_order(ruby_files("app/controllers", "application_controller.rb").reject { |f| tool_controller_file?(f) }), uses_db)) +
      ruby_files("app/components") + ruby_files("app/live"))).each do |f|
       ctrl = app_rel(f).start_with?("controllers/") # (app/controllers/, or another app folder's)
       if !f.start_with?("build/") && !ctrl && !File.read(f).match?(/require_relative|__dir__|__FILE__/)
         # run-time names (constantize, a computed send, to_sym) as tables: cli/runtime_names.rb
         # (a controller's below, with its blocks lowered)
         src = File.read(f)
-        out = rt_rewrite(lower_class_settings(src), f) # (a superclass named by a module setting: cli/lowering.rb)
+        out = lower_rails_root_path(lower_turbo_tag_builder(lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(rt_rewrite(lower_class_settings(src), f))))))) # request.headers["Accept"], define_method loops, delegate, try, stream actions, Rails.root.join(..).read (cli/lowering.rb)
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))
@@ -4937,7 +5295,8 @@ module RuspCLI
         src = File.read(f)
         low = lower_controller_blocks(lower_class_settings(src), cb_key(f)) # callbacks, handlers, etags given as blocks (cli/lowering.rb)
         out = uses_db ? gen_class_sites(rt_rewrite(low, f), model_src.scan(/^\s*class\s+([A-Z]\w*)\s*</).flatten.map(&:to_s)) : rt_rewrite(low, f)
-        out = gen_render_json(out)
+        out = lower_rails_root_path(lower_try(lower_delegate(lower_define_method_loops(lower_request_headers(gen_render_json(out))))))
+        out = include_app_helpers(out) if app_rel(f) == "controllers/application_controller.rb"
         if out != src
           dest = File.join("build", app_rel(f))
           mkdir_p(File.dirname(dest))
@@ -4945,9 +5304,11 @@ module RuspCLI
           f = dest
         end
       end
-      m << "require_relative #{File.expand_path(f, root).dump}\n"
+      m << "require_relative #{app_abs(root, f).dump}\n"
     end
     services_app(m, root, uses_db)
+    # (symbolize_keys, of the collection conveniences, turns keys into the program's Symbols)
+    $rusp_cli_rt_used[2] = true if gen_uses_as_ext?
     rtn = rt_generate((app_glob("app/**/*.rb") + Dir.glob("lib/**/*.rb")).sort)
     unless rtn.empty?
       File.write("build/runtime_names.rb", rtn)
@@ -4966,7 +5327,7 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/view/tool_live").dump}\n" if $rusp_cli_tool_live == true
     unless db
       # app/controllers/rusp_<tool>_controller.rb: after the tool's own controller
-      ruby_files("app/controllers").select { |f| tool_controller_file?(f) }.each { |f| m << "require_relative #{File.expand_path(f, root).dump}\n" }
+      ruby_files("app/controllers").select { |f| tool_controller_file?(f) }.each { |f| m << "require_relative #{app_abs(root, f).dump}\n" }
       compile_channels
       m << "require_relative #{File.join(root, "build/channels").dump}\n"
     end
@@ -5568,7 +5929,7 @@ module RuspCLI
       m << "require_relative #{f.dump}\n"
     end
     return unless uses_db
-    ruby_files("app/controllers/concerns").each { |f| m << "require_relative #{File.expand_path(f, Dir.pwd).dump}\n" }
+    superclass_order(ruby_files("app/controllers/concerns")).each { |f| m << "require_relative #{app_abs(Dir.pwd, f).dump}\n" }
   end
 
   # Build hook, after the controllers: listeners, notifications, policies,
@@ -5576,7 +5937,7 @@ module RuspCLI
   def self.services_app(m, root, uses_db)
     return unless uses_db
     (ruby_files("app/listeners") + ruby_files("app/notifications") + ruby_files("app/policies", "application_policy.rb")).each do |f|
-      m << "require_relative #{File.expand_path(f, root).dump}\n"
+      m << "require_relative #{app_abs(root, f).dump}\n"
     end
     compile_policies(m)
     m << "require_relative #{File.join(root, "build/services").dump}\n"
@@ -5671,6 +6032,8 @@ module RuspCLI
     # Symbol callbacks and policy queries, per class, from the class bodies.
     cbs = {}
     queries = {}
+    perform_kws = { "" => [""] } # job class -> the keyword parameters of its perform
+    perform_kws.delete("")
     order = []
     app_files.each do |f|
       cls = ""
@@ -5688,15 +6051,27 @@ module RuspCLI
         elsif !cls.empty? && !priv && (mm = line.match(/^\s*def\s+([a-z_]\w*\?)/))
           list = (queries[cls] ||= [])
           list << mm[1].to_s unless list.include?(mm[1].to_s)
+        elsif !cls.empty? && (mm = line.match(/^\s*def\s+perform\s*\((.*)\)/))
+          kws = mm[1].to_s.scan(/(?:\A|,)\s*([a-z_]\w*):/).map { |x| x[0].to_s }
+          perform_kws[cls] = kws unless kws.empty?
         end
       end
     end
     order.each do |cls|
       list = cbs[cls]
       next if list.nil? || !jobs.include?(cls)
-      code << "class #{cls}\n  def rusp_callback(name)\n    case name\n"
+      code << "class #{cls}\n  def rusp_callback(rusp_name)\n    case rusp_name\n"
       list.each { |a| code << "    when #{a.dump} then #{a}\n" }
       code << "    else super\n    end\n  end\nend\n\n"
+    end
+    # perform(post, note, notify: true): a job's keyword arguments, by
+    # their literal names (no Symbol made at run time: Jobs.aj_deserialize)
+    order.each do |cls|
+      kws = perform_kws[cls]
+      next if kws.nil? || !jobs.include?(cls)
+      code << "class #{cls}\n  def rusp_perform_aj(a, k)\n    kw = {}\n"
+      kws.each { |n| code << "    kw[:#{n}] = k[#{n.dump}] if k.key?(#{n.dump})\n" }
+      code << "    perform(*a, **kw)\n  end\nend\n\n"
     end
     if used.include?("events")
       listeners = classes.select { |c| descends_from?(supers, c[0], "Rusp::Listener") && !c[0].start_with?("Rusp::") }.map { |c| c[0] }.uniq
@@ -6788,8 +7163,9 @@ module RuspCLI
   def self.test_files
     files = Dir.glob("test/**/*_test.rb").sort
     # the tests beside each other app folder (packs/blog/test)
+    ints = integration_app_roots # (an integration's tests are its own, not the app's)
     app_roots.each do |r|
-      next if r == "app"
+      next if r == "app" || ints.include?(r)
       Dir.glob(File.join(File.dirname(r), "test/**/*_test.rb")).sort.each { |f| files << f unless f.include?("/test/fixtures/") }
     end
     files.reject { |f| f.start_with?("test/fixtures/") }
@@ -7125,7 +7501,7 @@ module RuspCLI
       erb.each { |table, stmts| code << "      erb_#{table}\n" unless stmts.empty? }
       code << "    end\n"
     end
-    code << "    Rusp::DB.execute(\"PRAGMA foreign_keys = OFF\")\n" unless sets.empty?
+    code << "    Rusp::TestDB.referential_integrity(false)\n" unless sets.empty?
     readers = +""
     sets.each do |table, rows|
       rows.each_with_index do |row, i|
@@ -7139,6 +7515,11 @@ module RuspCLI
           if idx && !k.end_with?("_id")
             cols << k + "_id"
             vals << (idx + 1).to_s.dump
+          elsif idx.nil? && v.is_a?(String) && !k.end_with?("_id") && fixture_belongs_to?(table, k) && v.match?(/\A\w+\z/)
+            # belongs_to by a label of a set there is no file for: the id
+            # the label's fixed id (ActiveRecord::FixtureSet.identify)
+            cols << k + "_id"
+            vals << (fixture_crc32(v) % (2**30 - 1)).to_s.dump
           else
             cols << k
             vals << (v.is_a?(String) ? v.dump : fixture_erb_value(v, offset[table].to_i))
@@ -7151,7 +7532,8 @@ module RuspCLI
         readers << "  def #{table}(label)\n    #{model}.find(Rusp::TestDB.fixture_id(#{table.dump}, label.to_s))\n  end\n\n"
       end
     end
-    code << "    Rusp::DB.execute(\"PRAGMA foreign_keys = ON\")\n" unless sets.empty?
+    code << "    Rusp::TestDB.referential_integrity(true)\n" unless sets.empty?
+    code << "    Rusp::TestDB.sync_ids(#{sets.keys.inspect})\n" unless sets.empty?
     code << "    nil\n  end\nend\n\nclass Rusp::TestCase\n" << readers << "end\n"
     File.write("build/test_fixtures.rb", code)
     sets.size
@@ -7163,6 +7545,24 @@ module RuspCLI
   def self.fixture_erb_value(v, offset)
     parts = v[1].map { |p| p.is_a?(Integer) ? "$rusp_fixture_erb[#{p + offset}]" : p.dump }
     parts.empty? ? "\"\"" : parts.join(" + ")
+  end
+
+  # CRC-32 (IEEE), the hash fixture ids are made from.
+  #: (String) -> Integer
+  def self.fixture_crc32(s)
+    c = 0xFFFFFFFF
+    s.each_byte do |b|
+      c ^= b
+      8.times { c = (c & 1) == 1 ? (c >> 1) ^ 0xEDB88320 : c >> 1 }
+    end
+    c ^ 0xFFFFFFFF
+  end
+
+  # Does the model of a fixture table say `belongs_to :name`?
+  #: (String, String) -> bool
+  def self.fixture_belongs_to?(table, name)
+    f = "app/models/#{singularize(table)}.rb"
+    File.file?(f) && File.read(f).match?(/^\s*belongs_to\s+:#{Regexp.escape(name)}\b/)
   end
 
   def self.parse_fixture_yaml(src, file, stmts = [])
@@ -8094,6 +8494,8 @@ module RuspCLI
     frontend_dev_env
     $rusp_cli_vite_pid = frontend_dev_start
     status("frontend", "Vite dev server at #{ENV["RUSP_VITE_DEV_SERVER"]} (pid #{$rusp_cli_vite_pid})") if $rusp_cli_vite_pid > 0
+    $rusp_cli_tailwind_pid = tailwind_watch_start # (cli/tailwind.rb)
+    status("tailwind", "watching #{tailwind_input[0]} (pid #{$rusp_cli_tailwind_pid})") if $rusp_cli_tailwind_pid > 0
   end
 
   # Restarts the frontend's dev server if it died (after a second).
@@ -8117,6 +8519,7 @@ module RuspCLI
     return unless $rusp_cli_stop
     say "\n    stopping  the app#{$rusp_cli_vite_pid > 0 ? " and the frontend's dev server" : ""}"
     stop_group($rusp_cli_vite_pid)
+    stop_group($rusp_cli_tailwind_pid)
     stop_child(app_pid)
     stop_child($rusp_cli_dev_check_pid) # (cli/devloop.rb)
     exit(0)
@@ -8542,6 +8945,7 @@ require_relative "../gems/rusp_auth/cli" # rusp generate authentication, the mou
 require_relative "features"
 require_relative "generators"
 require_relative "frontend"
+require_relative "tailwind"
 require_relative "environments"
 require_relative "gems"
 require_relative "lowering"

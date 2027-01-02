@@ -10,6 +10,7 @@ module Rusp
     # names a file (which is deleted first), with every migration applied
     # and the job queue's table created.
     def self.prepare
+      return prepare_remote if DB.kind > 0
       path = ENV["RUSP_TEST_DATABASE"].to_s
       if path.empty?
         path = ":memory:"
@@ -26,13 +27,95 @@ module Rusp
     # reset), so each test starts from the fixtures alone. A transaction
     # per test is not used: SQLite does not nest BEGIN, and the app's own
     # `transaction` blocks must keep working inside a test.
+    # PostgreSQL and MySQL: config/database.yml's test database, emptied and
+    # migrated for this run (db:test:prepare). Only a database whose name
+    # says it is one for tests is emptied.
+    def self.prepare_remote
+      name = DB.config.database.to_s
+      unless name.include?("test")
+        raise Error, "rusp test empties its database first: config/database.yml's test database is #{name.inspect}, " \
+                     "whose name does not say it is for tests (name it like app_test)"
+      end
+      if DB.kind == 1
+        DB.execute("DROP SCHEMA IF EXISTS public CASCADE")
+        DB.execute("CREATE SCHEMA public")
+      else
+        DB.execute("SET FOREIGN_KEY_CHECKS = 0")
+        DB.table_names.each { |t| DB.execute("DROP TABLE IF EXISTS " + DB.quote_name(t)) }
+        DB.execute("SET FOREIGN_KEY_CHECKS = 1")
+      end
+      migrate_from_schema
+      Jobs.setup!
+    end
+
+    # The test database: db/schema.rb when the build compiled
+    # one (with Rusp's own tables; the migrations up to its version count as
+    # run), then the migrations after it (a schema's migrations need not run
+    # from an empty database, and in real apps often do not).
+    def self.migrate_from_schema
+      s = Schema::DEFINITIONS.last
+      unless s.nil?
+        referential_integrity(false)
+        begin
+          s.run
+        ensure
+          referential_integrity(true)
+        end
+        Rusp.ensure_schema_migrations
+        done = DB.execute("SELECT version FROM schema_migrations").map { |r| r["version"].to_s }
+        MIGRATIONS.each do |m|
+          next if m.version > s.version || done.include?(m.version.to_s) # (the compiled schema has Rusp's own tables too)
+          DB.execute("INSERT INTO schema_migrations (version) VALUES (?)", [m.version])
+        end
+      end
+      Rusp.migrate!
+    end
+
+    # Foreign keys off while the fixtures go in (a row may name one inserted later).
+    def self.referential_integrity(on)
+      case DB.kind
+      when 0 then DB.execute(on ? "PRAGMA foreign_keys = ON" : "PRAGMA foreign_keys = OFF")
+      when 1 then DB.execute(on ? "SET session_replication_role = DEFAULT" : "SET session_replication_role = replica")
+      else DB.execute(on ? "SET FOREIGN_KEY_CHECKS = 1" : "SET FOREIGN_KEY_CHECKS = 0")
+      end
+      nil
+    end
+
     def self.reset
+      return reset_remote if DB.kind > 0
       tables = DB.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name <> 'schema_migrations'")
       DB.execute("PRAGMA foreign_keys = OFF")
       tables.each { |r| DB.execute("DELETE FROM " + DB.quote_name(r["name"].to_s)) }
       has_seq = !DB.execute("SELECT name FROM sqlite_master WHERE name = 'sqlite_sequence'").empty?
       DB.execute("DELETE FROM sqlite_sequence") if has_seq
       DB.execute("PRAGMA foreign_keys = ON")
+      Rusp::DELIVERIES.clear
+    end
+
+    # PostgreSQL: each fixture table's id sequence past the ids the
+    # fixtures took (an insert by the app would otherwise reuse id 1).
+    def self.sync_ids(tables)
+      return nil unless DB.kind == 1
+      tables.each do |t|
+        next unless DB.columns(t).include?("id")
+        q = DB.quote_name(t)
+        DB.execute("SELECT setval(pg_get_serial_sequence(?, 'id'), COALESCE(MAX(id), 0) + 1, false) FROM " + q, [q])
+      end
+      nil
+    end
+
+    # Every table emptied, ids from 1 again (TRUNCATE ... RESTART IDENTITY).
+    def self.reset_remote
+      ts = DB.table_names.reject { |t| t == "schema_migrations" || t == "ar_internal_metadata" }
+      unless ts.empty?
+        if DB.kind == 1
+          DB.execute("TRUNCATE TABLE " + ts.map { |t| DB.quote_name(t) }.join(", ") + " RESTART IDENTITY CASCADE")
+        else
+          DB.execute("SET FOREIGN_KEY_CHECKS = 0")
+          ts.each { |t| DB.execute("TRUNCATE TABLE " + DB.quote_name(t)) }
+          DB.execute("SET FOREIGN_KEY_CHECKS = 1")
+        end
+      end
       Rusp::DELIVERIES.clear
     end
 
@@ -67,6 +150,24 @@ module Rusp
       DB.execute("SELECT class_name, args FROM rusp_jobs WHERE status = 'ready' ORDER BY id").map do |r|
         [r["class_name"].to_s, r["args"].to_s]
       end
+    end
+
+    # Do a job's stored arguments (JSON) match what a test names: the same
+    # value, or a list of it (args: [user] for perform_later(user); a record
+    # matches by its id)?
+    def self.job_args_match?(stored, want)
+      got = JSON.parse(stored)
+      w = JSON.parse(JSON.generate(want))
+      return true if got == w
+      list = got.is_a?(Hash) && got.key?("_aj_args") ? got["_aj_args"] + (got["_aj_kw"].is_a?(Hash) ? [got["_aj_kw"]] : []) : (got.is_a?(Array) ? got : [got])
+      wl = w.is_a?(Array) ? w : [w]
+      return false unless list.size == wl.size
+      list.each_with_index.all? do |g, i|
+        x = wl[i]
+        g == x || (g.is_a?(Hash) && x.is_a?(Hash) && !g["_aj_globalid"].nil? && g["_aj_globalid"].to_s.end_with?("/" + x["id"].to_s))
+      end
+    rescue JSON::ParserError
+      false
     end
   end
 
@@ -115,6 +216,34 @@ module Rusp
     # [[class_name, args_json], ...]
     def enqueued_jobs
       TestDB.enqueued
+    end
+
+    # assert_enqueued_with(job: NotifyJob, args: [user], queue: "mail") { ... }:
+    # a job of that class (with those arguments) waiting now, or enqueued by the block.
+    def assert_enqueued_with(job: nil, args: nil, queue: nil, at: nil, priority: nil)
+      before = block_given? ? TestDB.enqueued.size : 0
+      r = block_given? ? yield : nil
+      list = TestDB.enqueued
+      list = list[before, list.size - before] || [] if before > 0
+      name = job.nil? ? "" : (job.is_a?(String) ? job : job.name.to_s)
+      found = list.any? { |j| (name.empty? || j[0] == name) && (args.nil? || Rusp::TestDB.job_args_match?(j[1], args)) }
+      what = name.empty? ? "a job" : name
+      assert(found, "No enqueued job found with #{what}#{args.nil? ? "" : " and arguments #{JSON.generate(args)}"}; enqueued: #{list.map { |j| j[0] + " " + j[1] }.inspect}")
+      r
+    end
+
+    # assert_performed_with(job: X, args: [...]) { ... }: the block's jobs are
+    # performed, and one of them was of that class (with those arguments).
+    def assert_performed_with(job: nil, args: nil, queue: nil, at: nil, &blk)
+      before = TestDB.enqueued.size
+      blk&.call
+      list = TestDB.enqueued
+      list = list[before, list.size - before] || []
+      name = job.nil? ? "" : (job.is_a?(String) ? job : job.name.to_s)
+      found = list.any? { |j| (name.empty? || j[0] == name) && (args.nil? || Rusp::TestDB.job_args_match?(j[1], args)) }
+      perform_enqueued_jobs
+      assert(found, "No performed job found with #{name.empty? ? "a job" : name}")
+      nil
     end
 
     # Runs every waiting job now (scheduled ones too), until the queue is
