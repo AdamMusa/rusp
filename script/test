@@ -6,6 +6,7 @@
 # (test/support/spinel_cache.rb), and prints a summary table.
 #
 #   script/test quick            static + Fluxpinel suites + cached compiled smoke apps
+#   script/test dev              the development server's suites (Fluxpinel, minutes each)
 #   script/test full             every suite (compiles what the cache lacks)
 #   script/test smoke            the compiled smoke apps (building them if needed)
 #   script/test NAME...          the named suites (views, test/http_feature_test.rb, ...)
@@ -58,11 +59,12 @@ while (a = args.shift)
 end
 names = ["quick"] if names.empty?
 
-mode = names.size == 1 && %w[quick full smoke].include?(names[0]) ? names[0] : "named"
+mode = names.size == 1 && %w[quick full smoke dev].include?(names[0]) ? names[0] : "named"
 suites = case mode
          when "quick" then RuspTiers.quick
          when "full" then RuspTiers.full
          when "smoke" then RuspTiers::SUITES.select { |s| s[:tier] == :smoke }
+         when "dev" then RuspTiers::SUITES.select { |s| s[:tier] == :dev }
          else names.map { |n| RuspTiers.find(n) || abort("script/test: no suite #{n} (script/test --list)") }
          end
 
@@ -83,7 +85,9 @@ spinel = cache == "0" ? real : SpinelShim.for(real)
 run_id = Time.now.strftime("%Y%m%d-%H%M%S")
 logs = File.join(ROOT, "tmp/test-logs", run_id)
 FileUtils.mkdir_p(logs)
-FileUtils.ln_sf(logs, File.join(ROOT, "tmp/test-logs/latest"))
+latest = File.join(ROOT, "tmp/test-logs/latest")
+FileUtils.rm_f(latest) # (ln over a link to a folder would link inside it)
+File.symlink(logs, latest)
 port0 = (ENV["RUSP_TEST_PORT"] || (20_000 + rand(700) * 50)).to_i
 
 base_env = {
@@ -184,7 +188,7 @@ if File.exist?(bl)
   end
 end
 
-rows = results.values.sort_by { |r, *| [%i[static flux smoke full].index(r[:tier]), r[:label]] }.map do |r, status, secs, log, _|
+rows = results.values.sort_by { |r, *| [%i[static flux smoke dev full].index(r[:tier]), r[:label]] }.map do |r, status, secs, log, _|
   text = File.read(log, encoding: "BINARY") rescue ""
   m = text.scan(/(\d+) runs, (\d+) assertions, (\d+) failures, (\d+) errors, (\d+) skips/).last
   cached_only = text.include?("spinel-cache: not cached")

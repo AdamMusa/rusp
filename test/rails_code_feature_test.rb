@@ -385,7 +385,7 @@ write("test/models/contact_test.rb", <<~RUBY)
 
     test "config.root is the app's directory" do
       assert_equal Dir.pwd, Rails.configuration.root.to_s
-      assert_equal File.join(Dir.pwd, "tmp/cache"), "#{Rails.configuration.root}/tmp/cache"
+      assert_equal File.join(Dir.pwd, "tmp/cache"), "\#{Rails.configuration.root}/tmp/cache"
       assert Rails.configuration.root.join("app").end_with?("/app")
     end
 

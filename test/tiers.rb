@@ -5,12 +5,15 @@
 #   static  never calls Spinel or Fluxpinel: source rules, docs, lint, the
 #           CLI with stand-in toolchains, JavaScript under node
 #   flux    runs on Fluxpinel, Spinel's interpreter: no binary is compiled
+#   dev     the development server and commands on Fluxpinel (rusp server,
+#           the checks, the footprint, the Rails-named commands): nothing
+#           compiled, but minutes each, so in full only
 #   smoke   compiled apps that prove the behaviour the flux suites check
 #           also compiles; quick runs them only from cached builds
 #   full    every other compiled suite
 #
 # quick = static + flux + smoke (cached builds only)
-# full  = every suite: all four tiers, the flux suites also compiled
+# full  = every suite: all five tiers, the flux suites also compiled
 #         (RUSP_TEST_ENGINE=compiled), the example builds run_all.sh did,
 #         the fuzzers
 #
@@ -56,18 +59,18 @@ module RuspTiers
     feature("unit_framework", :flux, engines: %w[flux compiled]),
     feature("minitest_compat", :flux),
     feature("compat", :flux),
-    feature("rails_commands", :flux, env: FRESH_CREDENTIALS),
-    feature("dev_footprint", :flux, env: RELEASE_OPT),
-    feature("devloop", :flux),
-    feature("dev_checks", :flux),
-    feature("dev_boot", :flux),
+    feature("rails_commands", :dev, env: FRESH_CREDENTIALS),
+    feature("dev_footprint", :dev, env: RELEASE_OPT),
+    feature("devloop", :dev),
+    feature("dev_checks", :dev),
+    feature("dev_boot", :dev),
     feature("rails_code", :flux),
     feature("views", :flux, engines: %w[flux compiled]),
     # ---- smoke (compiled; cached builds in quick)
     feature("integration", :smoke, needs: %w[blog], args: ["build/blog"]),
     # ---- full (compiled)
     feature("active_record_parity", :full),
-    feature("admin", :full),
+    feature("admin", :full, engines: %w[flux compiled]),
     feature("api_cable", :full, needs: %w[chat], args: ["examples/chat/bin/chat"]),
     feature("auth", :full),
     feature("check", :full),
@@ -88,34 +91,34 @@ module RuspTiers
     feature("gem_install", :full),
     feature("gems", :full, env: RELEASE_OPT),
     feature("gzip", :full),
-    feature("http", :full),
+    feature("http", :full, engines: %w[flux compiled]),
     feature("integrations", :full, env: RELEASE_OPT),
     feature("layout", :full),
     feature("lean_master", :full, needs: %w[notes], env: RELEASE_OPT),
     feature("listener", :full, needs: %w[ops]),
     feature("lsp", :full),
     feature("modules", :full, env: RELEASE_OPT),
-    feature("multidb", :full),
+    feature("multidb", :full, engines: %w[flux compiled]),
     feature("offline", :full),
     feature("on_demand", :full, needs: %w[ops]),
     feature("ops", :full, needs: %w[notes]),
     feature("park", :full),
-    feature("platform", :full),
+    feature("platform", :full, engines: %w[flux compiled]),
     feature("preempt", :full, env: RELEASE_OPT),
     feature("rack", :full, env: RELEASE_OPT),
     feature("rails_parity", :full),
-    feature("record", :full),
-    feature("request_log", :full),
+    feature("record", :full, engines: %w[flux compiled]),
+    feature("request_log", :full, engines: %w[flux compiled]),
     feature("runtime_names", :full),
     feature("security", :full, env: RELEASE_OPT),
-    feature("services", :full),
+    feature("services", :full, engines: %w[flux compiled]),
     feature("site", :full),
     feature("shared_connections", :full, needs: %w[ops]),
     feature("solo_database", :full, env: RELEASE_OPT),
     feature("solo_jobs", :full, env: RELEASE_OPT),
     feature("spinel_fork", :full),
     feature("spinel_lock", :full),
-    feature("storage_services", :full),
+    feature("storage_services", :full, engines: %w[flux compiled]),
     feature("supervision", :full, env: RELEASE_OPT),
     feature("telemetry", :full, needs: %w[ops]),
     feature("threads", :full, env: RELEASE_OPT),
@@ -125,7 +128,7 @@ module RuspTiers
     feature("upgrade", :full),
     feature("welcome", :full),
     feature("ws_placement", :full),
-    { name: "notes_app_tests", tier: :flux, cmd: ["sh", "-c", "cd examples/notes && ../../bin/rusp test"], needs: [] },
+    { name: "notes_app_tests", tier: :dev, cmd: ["sh", "-c", "cd examples/notes && ../../bin/rusp test"], needs: [] },
     { name: "fuzz_http", tier: :full, cmd: ["ruby", "test/fuzz/fuzz.rb", "examples/chat/bin/chat"], needs: %w[chat] },
     { name: "fuzz_parsers", tier: :full, cmd: ["ruby", "test/fuzz/parsers.rb"], needs: [] },
     { name: "fuzz_image", tier: :full, cmd: ["ruby", "test/fuzz/image.rb"], needs: [] },

@@ -51,7 +51,7 @@ module SpinelCache
   # Flags whose run writes something other than a binary, or reports on
   # the run itself: passed straight to Spinel.
   PASS = %w[-c -S -E -e -v --version -h --help --print-build --dump-load-graph --emit-rbs --emit-types
-            --emit-symbol-map --timing --profile --ext-init --ext-entry --ext-class --ext --decisions-log --force].freeze
+            --emit-symbol-map --profile --ext-init --ext-entry --ext-class --ext --decisions-log --force].freeze
   # The compiler's environment.
   ENV_KEYS = %w[CC CFLAGS CPPFLAGS LDFLAGS SDKROOT MACOSX_DEPLOYMENT_TARGET].freeze
   # A failed build whose output says the machine failed (the C compiler or
@@ -111,7 +111,9 @@ module SpinelCache
   end
 
   def cacheable?(args)
-    return false if ENV["RUSP_TEST_BUILD_CACHE"] == "0" || !ENV["SP_TIMING"].to_s.empty?
+    # (--timing, SP_TIMING: rusp build reads the phases from Spinel's timing
+    # lines; a cached build replays the ones its compile printed)
+    return false if ENV["RUSP_TEST_BUILD_CACHE"] == "0"
     return false unless args.include?("-o")
     return false if %w[run irb].include?(args.first)
 
@@ -164,7 +166,7 @@ module SpinelCache
     d << VERSION << "\0" << spinel_identity(real) << "\0"
     args.each { |a| d << fix.(a) << "\0" }
     ENV_KEYS.each { |k| d << k << "=" << ENV[k].to_s << "\0" }
-    ENV.each { |k, v| d << k << "=" << v << "\0" if k.start_with?("SP_") }
+    ENV.each { |k, v| d << k << "=" << v << "\0" if k.start_with?("SP_") && k != "SP_TIMING" }
     extra = []
     args.each_with_index do |a, i|
       extra << args[i + 1] if a == "--link" && File.file?(args[i + 1].to_s)

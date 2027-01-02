@@ -165,6 +165,11 @@ end
 class ResponseTest < Rusp::TestCase
   DATE = "Server: Rusp\r\nDate: Thu, 01 Jan 2026 00:00:00 GMT\r\n"
 
+  # (ParamsTest's helper: a parsed request)
+  def request(raw)
+    ParamsTest.new.request(raw)
+  end
+
   def wire(r, keep = true, head = false)
     out = +"".b
     r.write_to(out, DATE, keep, head)
