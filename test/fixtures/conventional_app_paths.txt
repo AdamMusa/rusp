@@ -43,7 +43,7 @@ bin/dev	kept	rusp server: rebuilds and reloads on every change
 bin/rails	renamed	bin/rusp: every command of the app is a rusp command
 bin/rake	replaced	rusp task NAME runs lib/tasks/*.rake
 bin/rubocop	replaced	rusp lint (gem rusp_linter)
-bin/setup	kept	checks the toolchain and prepares the database
+bin/setup	replaced	rusp check --fix installs the toolchain; then rusp db:migrate and bin/dev
 bin/thrust	left-out	the binary serves HTTP (and TLS) itself
 config.ru	left-out	the binary is the server
 config/application.rb	kept	the app's settings and boot code; rusp build reads it

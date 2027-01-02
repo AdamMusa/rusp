@@ -1,0 +1,9 @@
+# rusp_jobs: the job monitor for Rusp apps (mount Rusp::Jobs => "/jobs"), like Mission Control Jobs.
+# One of Rusp's tools, a first-party gem versioned with rusp (docs/modules.md):
+# `rusp new` puts `gem "rusp_jobs"` in the Gemfile. It has no `file` lines: `rusp build`
+# (cli/modules.rb) loads it, compiled in when config/routes.rb mounts Rusp::Jobs (monitor.rb); the job API
+# (Rusp::Job, ActiveJob::Base, lib/rusp/jobs) is Rusp's core.
+# Without the gem, nothing of it is compiled in.
+name jobs
+summary the job monitor for Rusp apps (mount Rusp::Jobs => "/jobs"), like Mission Control Jobs
+database no

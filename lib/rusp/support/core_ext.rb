@@ -4,6 +4,8 @@
 #
 #   5.minutes, 2.hours, 1.day, 30.seconds        # Integer seconds
 #   "".blank?, nil.present?, " x ".presence     # blank?/present?/presence
+#   "<b>x</b>".html_safe                         # a Rusp::SafeString: not escaped in a page
+#   { "a" => 1 }.to_json                         # Rusp::JSON.generate
 module Rusp
   CORE_EXT = true
 end
@@ -19,6 +21,17 @@ class Integer
   def day; self * 86_400; end
   def weeks; self * 604_800; end
   def week; self * 604_800; end
+  # 2.megabytes, 512.kilobytes: sizes in bytes
+  def bytes; self; end
+  def byte; self; end
+  def kilobytes; self * 1024; end
+  def kilobyte; self * 1024; end
+  def megabytes; self * 1_048_576; end
+  def megabyte; self * 1_048_576; end
+  def gigabytes; self * 1_073_741_824; end
+  def gigabyte; self * 1_073_741_824; end
+  def terabytes; self * 1_099_511_627_776; end
+  def terabyte; self * 1_099_511_627_776; end
   def blank?; false; end
   def present?; true; end
   def presence; self; end
@@ -65,6 +78,11 @@ class String
     byteslice(0, 19).to_s
   end
   alias to_formatted_s to_fs
+
+  # "<b>x</b>".html_safe: written into a page as it is (Rusp::SafeString,
+  # ); any other String is escaped.
+  def html_safe; Rusp::SafeString.new(self); end
+  def html_safe?; false; end
 end
 
 class Symbol
@@ -83,4 +101,42 @@ class Hash
   def blank?; empty?; end
   def present?; !empty?; end
   def presence; empty? ? nil : self; end
+end
+
+# { "a" => 1 }.to_json, [1, "x"].to_json, "s".to_json ... as the json gem
+# gives every core value (Rusp::JSON.generate writes them).
+class Hash
+  def to_json(*_a); Rusp::JSON.generate(self); end
+end
+
+class Array
+  def to_json(*_a); Rusp::JSON.generate(self); end
+end
+
+class String
+  def to_json(*_a); Rusp::JSON.generate(self); end
+end
+
+class Integer
+  def to_json(*_a); to_s; end
+end
+
+class Float
+  def to_json(*_a); Rusp::JSON.generate(self); end
+end
+
+class NilClass
+  def to_json(*_a); "null"; end
+end
+
+class TrueClass
+  def to_json(*_a); "true"; end
+end
+
+class FalseClass
+  def to_json(*_a); "false"; end
+end
+
+class Symbol
+  def to_json(*_a); Rusp::JSON.generate(name); end
 end

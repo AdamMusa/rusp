@@ -1,7 +1,7 @@
 # Telemetry, tracing and the operations dashboard
 
 Rusp has telemetry (events, handlers, metric definitions in
-`config/telemetry.rb`), request tracing with W3C `traceparent`, an
+`config/initializers/telemetry.rb`), request tracing with W3C `traceparent`, an
 operations dashboard at `/rusp/dashboard`, and a
 job monitor, all built in: no package, no agent, no
 external service, no CDN.
@@ -13,7 +13,7 @@ the dashboard reads and merges all of them.
 
 - [Turning it on](#turning-it-on)
 - [Events and handlers](#events-and-handlers)
-- [Metrics (`config/telemetry.rb`)](#metrics-configtelemetryrb)
+- [Metrics (`config/initializers/telemetry.rb`)](#metrics-configinitializerstelemetryrb)
 - [Tracing](#tracing)
 - [Time per gem](#time-per-gem)
 - [The dashboard](#the-dashboard)
@@ -37,11 +37,11 @@ mount line.
 |---|---|---|
 | `rusp server` (development build, `RUSP_ENV=development`) | on | on, no login for clients on this machine (others: as in production; `RUSP_DEV_NETWORKS`) |
 | release build (`rusp build`), no configuration | off | not compiled in |
-| `enabled true` in `config/telemetry.rb` | on | as below |
-| `dashboard true` in `config/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 (an app that mounts it: `authenticate ... do mount Rusp::Dashboard ... end` in its routes, docs/modules.md) |
+| `enabled true` in `config/initializers/telemetry.rb` | on | as below |
+| `dashboard true` in `config/initializers/telemetry.rb` | on when the dashboard is | compiled in; in production shown only to who `Rusp.dashboard` (or basic-auth credentials) allows, otherwise 404 (an app that mounts it: `authenticate ... do mount Rusp::Dashboard ... end` in its routes, docs/modules.md) |
 | `RUSP_TELEMETRY=1` / `RUSP_TELEMETRY=0` | forces on / off at run time | - |
 
-`config/telemetry.rb` (below) is written by the app when it has settings
+`config/initializers/telemetry.rb` (below) is written by the app when it has settings
 (`rusp new` writes none: its app mounts the dashboard in
 `config/routes.rb`, docs/modules.md). `rusp doctor` reports what
 is on.
@@ -90,10 +90,10 @@ Framework events (ids are fixed, `lib/rusp/telemetry/events.rb`):
 | `rusp.supervisor.group_failed` | restarts, within (s), cooldown (s) | group, reason; emitted in the master |
 | `rusp.supervisor.group_retry` | held | group, reason; emitted in the master |
 
-App events are declared in `config/telemetry.rb` (`event "orders.placed"`)
+App events are declared in `config/initializers/telemetry.rb` (`event "orders.placed"`)
 or created by the first `attach` that names them.
 
-## Metrics (`config/telemetry.rb`)
+## Metrics (`config/initializers/telemetry.rb`)
 
 ```ruby
 Rusp.telemetry do
@@ -116,7 +116,7 @@ end
 ```
 
 `rusp build` reads these lines (it does not run the file: Spinel has no
-`eval`) and writes `build/telemetry.rb`: the settings, the event and metric
+`eval`) and writes `tmp/rusp/telemetry.rb`: the settings, the event and metric
 tables, and one generated `case` per event that updates its metrics, for
 example
 
@@ -131,7 +131,7 @@ def self.rusp_metric_dispatch(id, m, meta)
 ```
 
 A line it cannot read, an unknown event or a bad tag fails the build with
-`config/telemetry.rb:LINE: ...`.
+`config/initializers/telemetry.rb:LINE: ...`.
 
 Kinds: `counter` (count of events), `sum`, `last_value` (newest across all
 processes), `summary` (count, sum, min, max, p50/p95/p99) and
@@ -203,7 +203,7 @@ Integrations count too: time in an integration's own classes is
 reported as `gem="rusp_NAME"` (`rusp_s3`, `rusp_redis`, a first-party
 gem's name), its reopenings of core classes and of `Rusp` left out.
 
-How: `rusp build` generates `build/gem_telemetry.rb`. For every class
+How: `rusp build` generates `tmp/rusp/gem_telemetry.rb`. For every class
 of a gem or integration that the manifest loads, a module of wrappers is prepended on
 it, one per public method (instance methods of the gem's classes,
 singleton methods of its classes and modules), each with the method's own
@@ -235,7 +235,7 @@ lines); time in those counts for the wrapped method that called them.
 
 When: in builds with telemetry compiled in (development builds; `enabled
 true`, `dashboard true` or `prometheus true`). `gems true` / `gems false`
-in `config/telemetry.rb` (or `RUSP_GEM_TELEMETRY=1` / `0`) decides
+in `config/initializers/telemetry.rb` (or `RUSP_GEM_TELEMETRY=1` / `0`) decides
 explicitly. A release build without telemetry, or an app without gems or integrations,
 has no wrappers: zero cost.
 

@@ -92,7 +92,7 @@ module Rusp
   end
 
   # Listener class name -> handle(event). `rusp build` writes the real
-  # table (build/services.rb) as a `case` over the app's listeners.
+  # table (tmp/rusp/services.rb) as a `case` over the app's listeners.
   def self.rusp_listener_handle(name, event)
     raise Error, "listener #{name} is not compiled into this binary (run rusp build)"
   end

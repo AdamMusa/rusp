@@ -32,6 +32,10 @@ Three differences apply to every guide:
   `ActionDispatch::IntegrationTest`/`SystemTestCase` and `Rails.application`,
   `Rails.env`, `Rails.root` and `Rails.logger` name Rusp's classes, so an
   app's files read as written. Mailboxes inherit from `Rusp::Mailbox`.
+* **Form objects.** A plain class with `include ActiveModel::Model` (or
+  `API`, `Validations`, `Attributes`) is a model without a table: `rusp
+  build` gives it ApplicationRecord as its superclass, so validations,
+  errors, callbacks and attribute assignment work as Rails' do.
 * **Gems are compiled in.** The Gemfile lists only gems Spinel can compile
   (`rusp gems:check` says which); the database adapters are Rusp's own gems,
   `rusp_sqlite`, `rusp_pg` and `rusp_mysql`.
@@ -43,10 +47,11 @@ Three differences apply to every guide:
 * Install Spinel and the `rusp` gem: [installation.md](installation.md).
 * `rusp new blog` (`--database=postgresql` or `mysql`; `--api`) writes the
   conventional layout, with only the files Rusp reads: `app/`,
-  `config/application.rb`, `config/routes.rb`, `bin/rusp`, `bin/dev`,
-  `bin/setup`, a Gemfile with the adapter gem, `public/`, `test/`.
-  `bin/rusp` is the app's command; there is no `bin/rails`.
-* `bin/setup`, `bin/rusp generate scaffold Post title:string body:text`,
+  `config/application.rb`, `config/routes.rb`, `bin/rusp`, `bin/dev`, a
+  Gemfile with the adapter gem, `public/`, `test/`. It downloads nothing.
+  `bin/rusp` is the app's command; there is no `bin/rails`, and no
+  `bin/setup`: `rusp check --fix` installs the toolchain, once.
+* `rusp check --fix`, `bin/rusp generate scaffold Post title:string body:text`,
   `bin/dev`: `rusp server` runs the app on Spinel's interpreter and reloads
   it on every change; `rusp db:migrate`, `test`, `console` and `runner` run
   on it too, so nothing is compiled until `rusp build`
@@ -146,7 +151,9 @@ Three differences apply to every guide:
   there are no Jbuilder, Builder, Haml or Slim templates.
 * Templates are compiled into the binary by `rusp build`.
 * View helpers shared by templates go on `Rusp::Controller` (a file in
-  `app/helpers` reopening it); `helper_method` is not supported.
+  `app/helpers` reopening it). `helper_method`, `helper` and
+  `add_flash_types` are accepted and do nothing: a view renders with its
+  controller as its context, and every module of `app/helpers` is in every view.
 * Rusp adds view components and live components: [views-and-frontend.md](views-and-frontend.md).
 
 ## Action View Form Helpers
@@ -208,9 +215,16 @@ Three differences apply to every guide:
 
 [Rails guide: Active Job Basics](https://guides.rubyonrails.org/active_job_basics.html). **Same, with differences.**
 
-* Jobs inherit from `ActiveJob::Base` (`Rusp::Job`), and `perform` takes one
-  Hash of arguments with String keys (they go through JSON):
-  `perform_later("user_id" => 1)`, then `args["user_id"]`.
+* Jobs inherit from `ActiveJob::Base` (`Rusp::Job`). `perform_later(user,
+  "note", notify: true)` hands `perform(user, note, notify: false)` the same
+  arguments, a record found again by its class and id, as Active Job does;
+  Symbols and Symbol keys inside them come back as Strings (they go through
+  JSON). A Hash given alone, `perform_later("user_id" => 1)`, reaches
+  `perform(args)` as that Hash (Rusp's own form).
+* Tests: `assert_enqueued_with(job:, args:)`, `assert_enqueued_jobs`,
+  `perform_enqueued_jobs`, `assert_performed_with`, and `travel_to`,
+  `travel`, `freeze_time` (Time.now is frozen there until `travel_back` or
+  the end of the test).
 * The queue is Rusp's own, in the app's database (or Redis with
   `Rusp.job_queue :redis`); there are no other queue adapters.
 * The job runner is a process the binary supervises; there is no separate worker to run.
@@ -428,6 +442,9 @@ And commands Rails does not have:
   `package.json`) is built once by `rusp build` with the machine's Node or
   Bun and embedded, so the server needs no Node; `vite_*` helpers, Inertia
   and single-page apps work on it ([views-and-frontend.md](views-and-frontend.md#a-vite-frontend)).
+* Tailwind CSS as tailwindcss-rails has it: `rusp build` runs the Tailwind
+  CLI into `app/assets/builds/tailwind.css` and `rusp server` its watcher
+  ([views-and-frontend.md](views-and-frontend.md#tailwind-css)).
 * Not supported: Sprockets, Sass, and jsbundling's esbuild or Bun scripts.
 * [views-and-frontend.md](views-and-frontend.md#assets).
 

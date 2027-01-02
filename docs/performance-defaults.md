@@ -53,7 +53,7 @@ thirteen settings that lib/ reads were missing from settings.md.
 | `RUSP_WS_IDLE_TIMEOUT_MS` | `60000` | security (a silent socket is pinged, then closed); runs in the once-a-second sweep, off the message path | fast |
 | `RUSP_SECURITY_HEADERS` | on | security; a few hundred bytes per response, never measured alone | kept (security) |
 | `RUSP_LOG` | off outside development | request logging is on only when `RUSP_ENV=development` or `RUSP_LOG=1`; a release binary run without `RUSP_ENV` logs nothing | fast |
-| `RUSP_TELEMETRY` | off in production (unless `config/telemetry.rb` says `enabled true`) | off: one predicted branch per hook, within noise of a build without telemetry; on: within noise unpipelined, +0.1-0.2 µs per request pipelined (+5-14% of a 1.6-2.6 µs request) ([telemetry-and-dashboard.md](telemetry-and-dashboard.md#overhead)) | fast |
+| `RUSP_TELEMETRY` | off in production (unless `config/initializers/telemetry.rb` says `enabled true`) | off: one predicted branch per hook, within noise of a build without telemetry; on: within noise unpipelined, +0.1-0.2 µs per request pipelined (+5-14% of a 1.6-2.6 µs request) ([telemetry-and-dashboard.md](telemetry-and-dashboard.md#overhead)) | fast |
 | gzip | level 6, page cache entries only | compressed once when a page is cached (CRC of later hits from precomputed pieces, commit d64fa14); no response is compressed per request | fast |
 | `RUSP_TLS12_REQUIRE_EMS`, `RUSP_BCRYPT_COST` (12) | | security; bcrypt's cost is per login, not per request | n/a |
 
@@ -79,7 +79,7 @@ thirteen settings that lib/ reads were missing from settings.md.
 
 ## What `rusp new` generates
 
-`config/app.rb` (no performance setting), `config/telemetry.rb` with every
+`config/app.rb` (no performance setting), `config/initializers/telemetry.rb` with every
 line commented (telemetry off in production), and a Dockerfile whose
 runtime stage sets `RUSP_ENV=production HOST=0.0.0.0 PORT=3000` and nothing
 else: every setting above stays at its default. Nothing for the user to set.

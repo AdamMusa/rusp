@@ -1,23 +1,30 @@
-# What the rusp command downloads, and when: only what a command needs,
-# the first time it needs it, each piece checked against the toolchain.json
-# of the installed gem (installer/toolchain.json; a clone's lists no assets,
-# so a clone downloads nothing and uses the Spinel cli/build.sh found).
+# What the rusp command downloads or builds, and when: only `rusp check
+# --fix` (and `--fix --all`) installs anything, each piece checked against
+# the toolchain.json of the installed gem (installer/toolchain.json; a
+# clone's lists no assets, so a clone downloads nothing and uses the Spinel
+# cli/build.sh found).
 #
-#   Spinel with Fluxpinel   commands that compile or run the app: build,
-#                           server, console, test, runner, routes, db:...,
-#                           (not new, generate, destroy, help, --version)
+#   Spinel with Fluxpinel   what build, server, console, test, runner,
+#                           routes and db:... compile or run the app with
+#   Rusp's C for Fluxpinel  the framework's C compiled once for that
+#                           interpreter (FLUXPINEL_CACHE, cli/rusp.rb)
 #   SQLite (prebuilt)       an app whose config/database.yml names a SQLite
-#                           database (the default); never for an app on
-#                           PostgreSQL or MySQL only, which links Rusp's
-#                           stand-in instead (vendor/sqlite/stub.c)
+#                           database (the default); an app on PostgreSQL or
+#                           MySQL only gets Rusp's stand-in instead
+#                           (vendor/sqlite/stub.c, compiled)
 #   the SQLite source       only where no prebuilt SQLite fits this machine
-#   rusp-lsp (prebuilt)     rusp lsp, the editor's language server (never
-#                           compiled on a user's machine: a clone compiles it)
+#   rusp-lsp (prebuilt)     the editor's language server, for an app whose
+#                           Gemfile has rusp_lsp (never compiled on a
+#                           user's machine: a clone compiles it)
 #   rusp_pg / rusp_mysql    the adapter gem the app's database needs, from
 #                           RubyGems, when it is not installed yet
 #
-# `rusp check --fix` installs, up front, everything the app in the current
-# directory needs (outside an app: Spinel); `rusp check --fix --all` every
+# Every other command -- new, generate, build, server, console, routes,
+# test, db:... -- downloads and builds none of these: a missing piece stops
+# it at once with one line, "Spinel 49eda357 is not installed: run `rusp
+# check --fix`" (toolchain_missing!), before any work. `rusp check --fix`
+# installs everything the app in the current directory needs (outside an
+# app: Spinel and the language server); `rusp check --fix --all` every
 # piece and adapter gem (CI images, offline use).
 module RuspCLI
   # The installer (installer/rusp_installer.rb beside the framework).
@@ -48,11 +55,26 @@ module RuspCLI
     ENV["RUSP_NO_DOWNLOAD"].to_s == "1"
   end
 
+  # True only while `rusp check --fix` installs (check_fix), and in the
+  # command it runs to compile Rusp's C for Fluxpinel (RUSP_TOOLCHAIN_FIX=1,
+  # fluxpinel_warm): no other command downloads, builds Spinel, compiles
+  # Rusp's C for Fluxpinel or builds SQLite.
+  $rusp_toolchain_fixing = ENV["RUSP_TOOLCHAIN_FIX"].to_s == "1"
+
+  # A piece of the toolchain is missing outside `rusp check --fix`: one
+  # line saying what, and the command stops (exit 1) before any work.
+  #: (String) -> void
+  def self.toolchain_missing!(what)
+    die("#{what} is not installed: run `rusp check --fix`")
+  end
+
   # Spinel and Fluxpinel for `why` (the command that needs them): the
   # revision the app's rusp.lock pins (outside an app, the one this Rusp is
-  # verified with), downloaded into ~/.cache/rusp/spinel/<rev>/ when it is
-  # not there. SPINEL, when set, wins and nothing is downloaded. A platform
-  # with no Spinel asset builds it from source (asked first on a terminal).
+  # verified with), in ~/.cache/rusp/spinel/<rev>/. Outside `rusp check
+  # --fix` a missing one stops the command (toolchain_missing!); --fix
+  # downloads it, or builds it from source on a platform with no Spinel
+  # asset (asked first on a terminal). SPINEL, when set, wins and nothing
+  # is installed.
   #: (String) -> void
   def self.need_spinel(why)
     return unless ENV["SPINEL"].to_s.empty?
@@ -63,6 +85,10 @@ module RuspCLI
     return if !have.empty? && File.exist?(exe(File.join(File.dirname(have), "bin/fluxpinel")))
     tc = toolchain
     return unless tc # a clone: the Spinel cli/build.sh found
+    unless $rusp_toolchain_fixing
+      toolchain_missing!("Spinel #{rev[0, 8]}") if have.empty?
+      return # (no Fluxpinel beside it: the command that runs the app says so, dev_runner)
+    end
     setup = toolchain_installer::Setup
     full, asset = tc.spinel_asset(rev, toolchain_installer.platform)
     if asset && have.empty? && !$rusp_build_spinel
@@ -168,13 +194,15 @@ module RuspCLI
   # SQLite's libraries in sqlite_dir for `why`: the prebuilt release asset
   # when the gem lists one for this machine (no compile); else compiled
   # from vendor/sqlite (its source downloaded first when the gem has none).
-  # Answers false when it cannot be had (said why).
+  # Outside `rusp check --fix` a missing one stops the command
+  # (toolchain_missing!). Answers false when it cannot be had (said why).
   #: (String) -> bool
   def self.need_sqlite(why)
     return true if File.exist?(File.join(sqlite_dir, "librusp_sqlite3.a")) # (before the installer is loaded: a third of a second)
     src = File.join(RUSP_HOME, "vendor/sqlite/sqlite3.c")
     tc = toolchain
     return true unless tc
+    toolchain_missing!("SQLite") unless $rusp_toolchain_fixing
     setup = toolchain_installer::Setup
     begin
       key, asset = tc.sqlite(toolchain_installer.platform)
@@ -320,35 +348,50 @@ module RuspCLI
   def self.need_database(fams, why)
     ok = true
     ok = need_sqlite(why) && ok if fams.include?("sqlite3")
-    need_adapter_gems(fams, why.start_with?("the new app") ? "the new app's" : "the app's") && ok
-  end
-
-  # `rusp new`: the new app's database adapter, once per Rusp version --
-  # SQLite's libraries for SQLite (the default), the rusp_pg or
-  # rusp_mysql gem for PostgreSQL or MySQL. Spinel waits for the first
-  # command that compiles or runs the app.
-  #: () -> void
-  def self.toolchain_new_app
-    fam = db_adapter_family($rusp_cli_new_database.to_s.empty? ? "sqlite3" : $rusp_cli_new_database.to_s)
-    label = { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[fam]
-    need_sqlite("the new app's database is #{label}") if fam == "sqlite3" && toolchain
-    # (an adapter gem is not installed here: the next steps say `bundle install`)
-    ADAPTER_GEM_FOR.each { |f, gem, _| $rusp_cli_new_missing_gem = gem if f == fam && !first_party_gem_present?(gem) }
+    need_adapter_gems(fams, "the app's") && ok
   end
 
   # `rusp check --fix [--all]`'s downloads, before its checks: in an app,
   # what the app needs (Spinel, then SQLite or its adapter gems, and the
-  # language server when its Gemfile has rusp_lsp); outside one, Spinel;
-  # with all, every piece and adapter gem.
+  # language server when its Gemfile has rusp_lsp); outside one, Spinel and
+  # the language server; with all, every piece and adapter gem.
   #: (bool) -> void
   def self.toolchain_fix(all)
     in_app = File.exist?("config/routes.rb")
     need_spinel(all ? "rusp check --fix --all" : "rusp check --fix")
-    if toolchain && (all || (in_app && gems_gemfile_names(Dir.pwd).include?("rusp_lsp")))
-      need_lsp(all ? "rusp check --fix --all" : "the Gemfile's rusp_lsp (the editor's language server)")
+    if toolchain && (all || !in_app || gems_gemfile_names(Dir.pwd).include?("rusp_lsp"))
+      need_lsp(all ? "rusp check --fix --all" : (in_app ? "the Gemfile's rusp_lsp (the editor's language server)" : "rusp check --fix"))
     end
     fams = all ? ["sqlite3", "postgresql", "mysql2"] : (in_app ? app_db_families : [""].first(0))
     why = all ? "rusp check --fix --all" : "the app's database is #{fams.map { |f| { "sqlite3" => "SQLite", "postgresql" => "PostgreSQL", "mysql2" => "MySQL" }[f] }.join(" and ")}"
     die("could not install what the app's database needs (see above)") unless need_database(fams, why)
+  end
+
+  # `rusp check --fix` in an app: Rusp's C compiled for Fluxpinel now, once
+  # per Rusp and Spinel version, so that no other command compiles it. The
+  # interpreter compiles each piece of the framework's C as the file that
+  # holds it loads: `rusp routes` loads the app's development program (the
+  # web side, the models, the database adapter) and prints the routes,
+  # changing nothing. Its failure is a note, not a stop: the checks that
+  # follow say what is wrong with the app, and the commands that run it
+  # are not locked out (the cache directory is made).
+  #: (Array[String]) -> void
+  def self.fluxpinel_warm(done)
+    return unless File.exist?("config/routes.rb") && ENV["FLUXPINEL_CACHE"].to_s.empty?
+    interp = dev_interpreter
+    return if interp.empty? || !RuspLoad.problem(interp).empty?
+    dir = fluxpinel_cache_dir(interp)
+    return if Dir.exist?(dir)
+    ENV["RUSP_TOOLCHAIN_FIX"] = "1"
+    out = with_spinner("Compiling Rusp's C for Fluxpinel, once per Rusp and Spinel version (a minute or more)") { capture(self_command + ["routes"]) }
+    ENV["RUSP_TOOLCHAIN_FIX"] = ""
+    if Dir.exist?(dir)
+      done << "Fluxpinel: Rusp's C compiled (#{dir})"
+    else
+      # (the app does not load yet: the directory is made anyway, so the
+      # command that shows why is not stopped here; it compiles what it loads)
+      FileUtils.mkdir_p(dir, mode: 0o700)
+      done << "Fluxpinel: Rusp's C not compiled ahead: `rusp routes` failed (#{out.lines.last.to_s.strip}); the next command that runs the app compiles it"
+    end
   end
 end

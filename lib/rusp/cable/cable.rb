@@ -19,7 +19,7 @@
 #                                               # a job, another worker
 #
 # Nothing is looked up at run time. `rusp build` reads app/channels and
-# writes plain Ruby (build/channels.rb): the registry of channel classes
+# writes plain Ruby (tmp/rusp/channels.rb): the registry of channel classes
 # (`Rusp.channels { |name| case name when "ChatChannel" then ChatChannel.new ... }`),
 # each channel's `rusp_perform_action` (a `case` over its public methods)
 # and the connection factory. A program compiled without `rusp build`
@@ -569,7 +569,7 @@ module Rusp
     end
 
     # `rusp build` generates the override: a `case` over the channel's
-    # public methods (build/channels.rb). Unknown actions land in receive.
+    # public methods (tmp/rusp/channels.rb). Unknown actions land in receive.
     def rusp_perform_action(action, data)
       receive(data)
     end

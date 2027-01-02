@@ -77,11 +77,11 @@ their feature (for instance `Rusp.json_time_format = :db`,
 |---|---|---|
 | `RUSP_LOG` | on in development | `1`: log every request, in Rails' shape ([tooling.md](tooling.md#request-logs)) |
 | `RUSP_LOG_LEVEL` | `debug` in development, `info` (`warn` under test) | `debug`, `info`, `warn`, `error` (SQL and template lines are debug lines) |
-| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
-| `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source) |
+| `RUSP_LOG_FORMAT` | text | `json`: one JSON object per line (request lines formatted in C and written ten times a second in a release build of an app with a database, and in any build that asked for JSON logs: `config.log_format = :json`, or `RUSP_LOG_FORMAT=json rusp build`) |
+| `RUSP_LOG_SQL` | on in development | `1`/`0`: log every SQL statement (in the request's log lines, with its source). A migration's statements only with `1`: its `-- create_table(...)` lines say what it ran |
 | `RUSP_LOG_COLOR` | on when the log is a terminal | `0`: SQL lines never in color; `1`: in color even when the log is not a terminal (`NO_COLOR` wins) |
 | `RUSP_FILTER_PARAMETERS` | Rails' list (`passw,email,secret,token,_key,crypt,salt,certificate,otp,ssn,cvv,cvc`) | comma-separated: parameters and bound columns whose name contains one are logged as `[FILTERED]` (`config.filter_parameters`) ([tooling.md](tooling.md#request-logs)) |
-| `RUSP_TELEMETRY` | as `config/telemetry.rb` says | `1`/`0` forces telemetry on or off |
+| `RUSP_TELEMETRY` | as `config/initializers/telemetry.rb` says | `1`/`0` forces telemetry on or off |
 | `RUSP_TELEMETRY_SAMPLE`, `RUSP_TELEMETRY_SLOW_MS` | | trace sample rate (0 to 1); requests slower than this are always traced |
 | `RUSP_TELEMETRY_CONSOLE` | | print a telemetry summary every N seconds (0 = off) |
 | `RUSP_OTLP_ENDPOINT` | | OTLP collector URL (`""` = off) |
@@ -127,7 +127,7 @@ has a `config.<tool>.*` setting that writes the variable.
 | `RUSP_CSRF_STRATEGY` | `token` | default CSRF strategy: `token`, `header_only`, `header_or_legacy_token` |
 | `RUSP_TRUST_PROXY`, `RUSP_PROXY_HOPS` | , `1` | use `X-Forwarded-For`/`-Proto` from a proxy you control |
 | `RUSP_TLD_LENGTH` | `1` | labels in the top-level domain, for `request.subdomain` |
-| `RUSP_BCRYPT_COST` | `12` | bcrypt cost of new password digests |
+| `RUSP_BCRYPT_COST` | `12` (`4` under `rusp test`) | bcrypt cost of new password digests |
 | `RUSP_CABLE_ORIGINS` | the app's own scheme and host | other WebSocket origins allowed (`*`: any); the scheme is https with `RUSP_FORCE_SSL=1` or an `X-Forwarded-Proto: https` |
 | `RUSP_CABLE_MAX_SUBSCRIPTIONS` | `100` | subscriptions per WebSocket connection |
 | `RUSP_HTTP_PUBLIC_ONLY`, `RUSP_HTTP_MAX_BODY` | , 64 MiB | outbound `Rusp::HTTP`: refuse private addresses; largest response body |
@@ -183,7 +183,7 @@ has a `config.<tool>.*` setting that writes the variable.
 | `RUSP_JOBS_REDIS_URL`, `RUSP_JOBS_NAMESPACE` | | Redis for jobs |
 | `RUSP_SCHEDULE_TZ` | `UTC` | time zone of `config/schedule.rb` |
 | `RUSP_MAIL_DELIVERY` | `log` (`inbox` in a development build that mounts `Rusp::Mailbox`) | `smtp`, `log`, `file`, `test`, `inbox`, or a provider |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS` | , , , , `auto` | SMTP delivery ([deploy.md](deploy.md#production-settings)) |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_TLS`, `SMTP_DOMAIN` | , , , , `auto`, `rusp` | SMTP delivery ([deploy.md](deploy.md#production-settings)); `SMTP_DOMAIN` is the name the client gives in EHLO (`smtp_settings` `domain:`) |
 | `RUSP_MAIL_HOST` | `RUSP_HOST` | host of URLs in mail |
 | `RUSP_MAIL_PREVIEWS` | on in development | `1`: serve `/rusp/mailers` |
 | `RUSP_MAILBOX_PASSWORD` | | password of the inbound mail relay ingress |
@@ -224,9 +224,10 @@ Read by `rusp build`, not by the app:
 | `RUSP_BUILD_JOBS` | `1` | `rusp build` (a release build) compiles the C as one unit: the smallest binary (hello 50 KB, page and CRUD 233 KB smaller than split), 1.1-3x the compile time; `N`: in N parts in parallel, `0`: split when the C is 4 MB or more. `rusp server`, development and test builds always compile in parallel, so the edit-reload loop is not slowed |
 | `RUSP_TASKS_BINARY` | unset: `1` for an app with `Rusp::DB.readonly = true`, else `0` | `1`: a database app's release build is two binaries, the server without migrations and `bin/<app>-tasks` with them and the `db:` commands ([deploy.md](deploy.md)) |
 | `RUSP_SKIP_SPINEL_CHECK` | `1`: no warning when Spinel is not the pinned revision |
+| `RUSP_GEMS_PROBE_TIMEOUT` | how long one gem's Spinel probe may run, in seconds (`rusp gems:check`, the first `rusp build` with the gem, `rusp convert`; default `1800`, `0`: no limit): a gem Spinel has not finished with by then is commented out (in `rusp convert`) or refused, as "did not finish", and probed again next time |
 | `RUSP_DB_ADAPTERS` | compile these database clients in (`postgresql,mysql2`) |
 | `RUSP_TLS` | `1`: compile TLS termination into the server (it loads the system's OpenSSL when started with `RUSP_TLS_CERT`) |
-| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
+| `RUSP_LOG_FORMAT` | `json`: compile the C formatter of JSON request logs in (as `config.log_format = :json` does; a release build of an app with a database always has it); without it `RUSP_LOG_FORMAT=json` at run time makes the same lines in Ruby |
 | `RUSP_FTS5`, `RUSP_JOBS`, `RUSP_MAILER`, `RUSP_WEBSOCKETS` | `1`: compile full-text search, the job queue, the mailer or WebSockets in even when the app does not seem to use them |
 | `RUSP_RELATION_RECORDS` | | `1`: compile a relation's Array methods (`posts[0]`, `posts.join`, `posts + others`, ...) in even when no code seems to call one on a relation; `0`: leave them out (docs/data-layer.md) |
 | `RUSP_TEMPLATES`, `RUSP_SESSIONS`, `RUSP_UPLOADS` | `1`: compile templates, cookies/session/flash/CSRF tokens or multipart uploads in even when detection finds no use of them (`rusp build --report` lists what it left out). Left out, a call raises `Rusp::Error` naming the setting, and a multipart request is a 400 |
@@ -241,8 +242,10 @@ Read by `rusp build`, not by the app:
 | `RUSP_VITE_PORT` | `rusp server`: the port of the frontend's Vite dev server (default: `config/vite.json`'s development `port` when the app has one, else 5173) |
 | `RUSP_INTERPRETER` | the Fluxpinel interpreter the development commands run the app on (`rusp server`, `console`, `test`, `runner`, `routes`, the db: tasks) |
 | `RUSP_LIVE_RELOAD` | `rusp server` sets it to `1`: development pages get the live-reload client, which hears each change over one WebSocket, pushed, and asks nothing while idle (stylesheets swapped, templates and Ruby morphed in with Turbo, Stimulus controllers registered again, live views rendered again with their state, errors shown and cleared without a refresh; [tooling.md](tooling.md#the-development-loop-in-the-browser)). `0` before `rusp server` turns it off. A release build has none of it |
-| `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script or method edit too, instead of loading the views and the edited methods in place and serving stylesheets and scripts from disk |
-| `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) at boot and on each change |
+| `RUSP_LIVE_TRACKING` | `0`: live views without change tracking: every slot outside loops is evaluated on every render and compared by its hash, as before change tracking ([views-and-frontend.md](views-and-frontend.md#change-tracking)) |
+| `RUSP_HOT_VIEWS` | `0`: `rusp server` reloads the whole app after a template, stylesheet, script, image, font or method edit too, instead of loading the views and the edited methods in place and serving stylesheets, scripts, images and the rest of `app/assets/` and `public/` from disk |
+| `RUSP_ISEQ_CACHE` | `0`: the `rusp` command compiles its own Ruby (cli/, lib/) on every run instead of reading it back from `<cache>/iseq/`, where the first run keeps it (about 60 ms less per command) |
+| `RUSP_DEV_CHECK` | `0`: `rusp server` doesn't run the language server's checks (undefined methods and constants, wrong arity...) once the app serves and on each change. While they find an error, every request gets their error page |
 | `RUSP_MAINTENANCE_FILE` | where `rusp down` writes the maintenance file |
 | `RUSP_TEST_DATABASE` | `rusp test`: a database file instead of memory |
 | `RUSP_NEW_CREDENTIALS` | `rusp new`: a directory whose `master.key` and `credentials.yml.enc` the new app gets instead of fresh ones, so apps generated alike are the same files (Rusp's own test suites set it: their builds then come from the test build cache, [tooling.md](tooling.md#tiers-and-the-build-cache)) |
@@ -259,14 +262,14 @@ marks and frames (✓ ✗ ╭─╮) need a UTF-8 locale (`LC_ALL`, `LC_CTYPE` o
 |---|---|
 | `NO_COLOR` | set (to anything but an empty value): no colour ([no-color.org](https://no-color.org)) |
 | `RUSP_NO_COLOR` | the same, for `rusp` alone |
-| `RUSP_TRACE` | `1` (or `--trace` on the command): an app error that stops a command (`rusp db:migrate`, `runner`, `routes`, `test`, `console`) shows Ruby's full backtrace, through the generated files in build/, instead of the message, the app file and line, the code around it and a hint |
+| `RUSP_TRACE` | `1` (or `--trace` on the command): an app error that stops a command (`rusp db:migrate`, `runner`, `routes`, `test`, `console`) shows Ruby's full backtrace, through the generated files in tmp/rusp/, instead of the message, the app file and line, the code around it and a hint |
 
 ## Installing and upgrading
 
-Read by every command that downloads (Spinel, SQLite and the adapter gems
-are downloaded the first time a command needs them), `rusp check --fix`,
-`rusp upgrade`, `rusp spinel:install` and the gem's launcher
-([tooling.md](tooling.md#installing-the-cli)):
+Read by `rusp check --fix`, the one command that downloads or builds the
+toolchain (Spinel, SQLite, the adapter gems, the language server, Rusp's C
+for Fluxpinel), by `rusp upgrade`, `rusp spinel:install` and the gem's
+launcher ([tooling.md](tooling.md#installing-the-cli)):
 
 | Variable | Default | |
 |---|---|---|
@@ -275,7 +278,8 @@ are downloaded the first time a command needs them), `rusp check --fix`,
 | `RUSP_DOWNLOAD_RATE` | | the most bytes a second a download takes (a shared link) |
 | `RUSP_SPINEL_CACHE` | `~/.cache/rusp/spinel` | where Spinel builds live, one directory per revision |
 | `XDG_CACHE_HOME` | `~/.cache` | the base of both caches |
-| `RUSP_NO_DOWNLOAD` | | `1`: download nothing; a command that needs Spinel, SQLite or an adapter gem it does not have stops and says which (install them first with `rusp check --fix`, or `--all`) |
+| `RUSP_NO_DOWNLOAD` | | `1`: `rusp check --fix` downloads nothing either, and stops saying what is missing (install from a directory instead: `rusp check --fix --from DIR`); every other command downloads nothing anyway |
+| `RUSP_TOOLCHAIN_FIX` | | set to `1` by `rusp check --fix` for the `rusp routes` it runs to compile Rusp's C for Fluxpinel (that command may then compile it); not meant to be set by hand |
 
 ## Editor support
 
@@ -314,6 +318,8 @@ check that the fork tags the pin, for an offline dry run) are read by the
 release scripts.
 `RUSP_DEV_CHECK_LOG` (set by `rusp server`): the file a reload's boot check
 writes its output to, which the development error page shows.
+`RUSP_TAILWIND_WATCHING` (set by `rusp server` while the Tailwind CLI's watcher
+runs: its builds leave `app/assets/builds/tailwind.css` to the watcher),
 `RUSP_GEMS_PROBE` and `RUSP_GEMS_PROBE_DIRS` (`rusp gems:check` probing a gem
 with Spinel), `RUSP_TZ_FROM_SYSTEM` (the time zone came from the system, not
 `TZ`), and `RUSP_VITE_MANIFEST`, `RUSP_VITE_ORIGIN`, `RUSP_VITE_OUT_DIR`,

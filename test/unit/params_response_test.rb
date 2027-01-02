@@ -221,6 +221,29 @@ class ResponseTest < Rusp::TestCase
     refute_match "\r\nContent-Type:", w # (X-Content-Type-Options is a different header)
   end
 
+  # cookies.signed.permanent[:id] = { value: 5, httponly: true, same_site: :lax }
+  # (what an authentication generator writes), cookies.permanent,
+  # and the Hash form through the signed and encrypted jars.
+  def test_permanent_and_hash_form_cookie_jars
+    r = Rusp::Response.new
+    c = Rusp::Cookies.new(request("GET / HTTP/1.1\r\n\r\n"), r)
+    c.signed.permanent[:session_id] = { value: 5, httponly: true, same_site: :lax }
+    c.permanent[:theme] = "dark"
+    c.permanent.signed[:who] = "ann"
+    c.encrypted[:token] = { value: "t0k", expires_in: 60, secure: true }
+    w = wire(r, false)
+    line = w[/Set-Cookie: session_id=[^\r]*/].to_s
+    assert_match "; Max-Age=#{20 * 365 * 86400}; HttpOnly", line
+    assert_match "SameSite=Lax", line
+    refute_match "value", line, "the value, not the Hash"
+    assert_match "Set-Cookie: theme=dark; Path=/; Max-Age=#{20 * 365 * 86400}; HttpOnly; SameSite=Lax\r\n", w
+    assert_match(/Set-Cookie: who=[^\r]*Max-Age=#{20 * 365 * 86400}/, w)
+    assert_match(/Set-Cookie: token=[^\r]*; Max-Age=60; HttpOnly; Secure; SameSite=Lax/, w)
+    assert_equal "5", c.signed[:session_id], "read back through the jar"
+    assert_equal "ann", c.signed[:who]
+    assert_equal "t0k", c.encrypted[:token]
+  end
+
   def test_status_lines_and_codes
     assert_equal "HTTP/1.1 422 Unprocessable Content\r\n", Rusp.status_line(422)
     assert_equal "HTTP/1.1 599 Unknown\r\n", Rusp.status_line(599)

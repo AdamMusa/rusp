@@ -102,7 +102,7 @@ module Rusp
       trace.split("\n").each do |line|
         l = line.start_with?(root) ? line[root.length..].to_s : line
         i = l.index("/lib/rusp/")
-        if i.nil? && !l.start_with?("build/")
+        if i.nil? && !l.start_with?("tmp/rusp/")
           out << "<span class=\"app\">#{h(l)}</span>\n"
         else
           l = "rusp/" + l[(i.to_i + 10)..].to_s unless i.nil?

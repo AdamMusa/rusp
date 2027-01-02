@@ -42,12 +42,17 @@ examples/campfire/**/*  /\/rails\/active_storage[\w\/]*/  -- the file URLs the o
 **/*  /\bActionMailer::Base\b/  -- alias of Rusp::Mailer (lib/rusp/mailer/mailer.rb)
 **/*  /\bActionCable(::(Connection|Channel)(::Base)?|\.server(\.broadcast)?)/  -- aliases of Rusp::CableConnection and Rusp::Channel, and ActionCable.server.broadcast (Rusp.broadcast)
 **/*  /\bActiveSupport::TestCase\b|\bActionDispatch::(IntegrationTest|SystemTestCase)\b/  -- aliases of Rusp::TestCase, Rusp::IntegrationTest and Rusp::SystemTest (lib/rusp/testing/test_case.rb)
+**/*  /\bActiveSupport::(Concern|CurrentAttributes|MessageVerifier::InvalidSignature)\b|\bActiveSupport\.on_load(\(:\w+\))?|\bActionDispatch::TestRequest(\.create)?/  -- the API names an app's own code and tests call, which Rusp provides (lib/rusp/provided/active_support.rb, lib/rusp/record/active_record.rb, lib/rusp/testing/test_case.rb)
+**/*  /\bActiveSupport::\w+(::\w+)*/  -- ActiveSupport::* constants (Concern, CurrentAttributes, KeyGenerator, TimeHelpers) are Rusp's alias API an app's code names
+**/*  /\b(ActiveJob|ActionMailer|ActionDispatch|ActionView|ActionCable)::\w+(::\w+)*/  -- the test, mailer and job base classes an app's code names, Rusp's alias API
 **/*  /\bX-Inertia[\w-]*/  -- the protocol's HTTP header names, which Rusp reads and writes
 **/*  /@inertiajs\/[\w-]+|\bInertia\b/  -- the name of the page protocol and its client adapters that Rusp implements (render inertia:); the feature cannot be documented without it
 
 # ---- rusp convert: converts an existing app of another framework (cli/convert.rb, docs/migrating.md)
 cli/{rusp,convert}.rb  /migrate-from-rails/  -- the alias name of rusp convert
 test/convert_feature_test.rb  /.*/  -- the expected result of converting such an app: its gem, file and command names
+cli/convert*.rb  /.*/  -- rusp convert reads and rewrites an app of another framework: its comments name the constructs it converts (gems, helpers, files)
+test/{convert_devise,rails_code,minitest_compat,tailwind}_feature_test.rb  /.*/  -- apps written as another framework's apps are, converted or run unchanged: their code and its comments are that framework's
 test/fixtures/rails_app/**/*  /.*/  -- the app rusp convert's test converts, comments as that framework's generator writes them
 
 # ---- encrypted credentials: the file format Rusp shares with that framework (lib/rusp/crypto/credentials.rb)

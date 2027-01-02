@@ -24,7 +24,7 @@
 # A denial raises Rusp::NotAuthorized, a Forbidden: 403, as JSON for API
 # clients. The user is `current_user` (override `authorization_user`).
 #
-# No reflection at run time: `rusp build` writes build/services.rb with
+# No reflection at run time: `rusp build` writes tmp/rusp/services.rb with
 # each policy's `rusp_query` (a `case` over its public `...?` methods)
 # and Rusp.rusp_policy_for (model class -> policy class), from
 # app/policies.

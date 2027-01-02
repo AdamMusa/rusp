@@ -1,0 +1,23 @@
+        gems  rusp_sqlite 0.1.0.alpha5
+     prepare  27 templates, 19 assets, 5 models, 7 migrations (5.0s)
+     compile  bin/blog (release, whole program)
+rusp: compiling SQLite 3.53.4 (once) -> build/sqlite/nofts/librusp_sqlite3.a
+              ✓ Analyzing app (Spinel)       39m 7s
+              ✗ Generating C                 10.1s
+
+[1;31merror[0m[1m:[0m [1mundefined (undefined method 'find_by_magic_link_token' for a Class: no class in the program defines a class method 'find_by_magic_link_token' (NoMethodError))[0m
+  [34m-->[0m app/controllers/magic_links_controller.rb:20
+    |
+20  |     if User.find_by_magic_link_token(@token).nil?
+    |     ^^
+    = fix: rewrite it in a form Spinel compiles (docs/limitations.md in Spinel lists them)
+
+error: undefined (undefined method 'configuration' for a Class: no class in the program defines a class method 'configuration' (NoMethodError))
+  --> build/migrate/20250101000000_create_things.rb:51
+    |
+51  |       config = Rails.configuration.generators
+    |       ^^^^^^
+    = fix: rewrite it in a form Spinel compiles (docs/limitations.md in Spinel lists them)
+
+Spinel refused 2 constructs (`rusp check` lists every problem; full log: log/build.log)
+rusp: compilation failed

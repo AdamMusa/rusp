@@ -1052,6 +1052,21 @@ module Rusp
       end
     end
 
+    # enable_extension "plpgsql" / "pgcrypto" (a PostgreSQL schema's first
+    # lines): CREATE EXTENSION on PostgreSQL, nothing on SQLite and MySQL.
+    def enable_extension(name, **_o)
+      return nil unless DB.kind == 1
+      n = name.to_s.split(".").last.to_s # ("pg_catalog.plpgsql" as a schema dump writes it)
+      DB.execute("CREATE EXTENSION IF NOT EXISTS \"#{n.gsub("\"", "")}\"")
+      nil
+    end
+
+    def disable_extension(name, **_o)
+      return nil unless DB.kind == 1
+      DB.execute("DROP EXTENSION IF EXISTS \"#{name.to_s.split(".").last.to_s.gsub("\"", "")}\"")
+      nil
+    end
+
     def exec_query(sql, *_a)
       irreversible("exec_query") if @recording
       Record.connection.exec_query(sql)
@@ -1462,7 +1477,8 @@ module Rusp
 
   def self.applied_versions
     ensure_schema_migrations
-    DB.execute("SELECT version FROM schema_migrations ORDER BY version").map { |r| r["version"].to_i }
+    # (sorted as numbers: a table another tool made keeps them as strings, where "7000100" > "20251124131658")
+    DB.execute("SELECT version FROM schema_migrations").map { |r| r["version"].to_i }.sort
   end
 
   def self.check_versions
@@ -1632,17 +1648,30 @@ module Rusp
   #   == 20261227015552 CreatePosts: migrated (0.0015s) ======================
   def self.run_announced(m, up)
     unless $rusp_migrate_say
-      run_migration(m, up)
+      run_migration_quiet(m, up)
       Rusp.log((up ? "migrated " : "rolled back ") + "#{m.version} #{m.name}")
       return
     end
     title = m.name.tr("_", " ").split(" ").map(&:capitalize).join # "create rusp_admin_audit" -> CreateRuspAdminAudit
     migration_banner("#{m.version} #{title}: #{up ? "migrating" : "reverting"}")
     t0 = Time.now.to_f
-    run_migration(m, up)
+    run_migration_quiet(m, up)
     migration_banner("#{m.version} #{title}: #{up ? "migrated" : "reverted"} (#{format("%.4f", Time.now.to_f - t0)}s)")
     puts ""
     $stdout.flush
+  end
+
+  # A migration without its statements' SQL log lines: the operation lines
+  # ("-- create_table(:posts)") and the migrated line say what it did.
+  # RUSP_LOG_SQL=1 logs them too.
+  def self.run_migration_quiet(m, up)
+    sql = $rusp_rl_sql
+    $rusp_rl_sql = false unless ENV["RUSP_LOG_SQL"].to_s == "1"
+    begin
+      run_migration(m, up)
+    ensure
+      $rusp_rl_sql = sql
+    end
   end
 
   # (Flushed: the statements' log lines go to standard error, unbuffered,

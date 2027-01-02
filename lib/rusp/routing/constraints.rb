@@ -34,12 +34,16 @@ module Rusp
     # @rbs @kind: String
     # @rbs @text: String
     # @rbs @re: Regexp?
+    # @rbs @desc: String
 
     #: (String, String, Regexp?) -> void
     def initialize(kind, text, re)
       @kind = kind
       @text = text
       @re = re
+      # (described here, where the Regexp is still typed: an inspect of the
+      # ivar would have every class's inspect as a candidate)
+      @desc = "#{kind}: #{re ? re.inspect : text.inspect}"
     end
 
     #: (Rusp::Request) -> bool
@@ -56,8 +60,7 @@ module Rusp
 
     #: () -> String
     def describe
-      re = @re
-      "#{@kind}: #{re ? re.inspect : @text.inspect}"
+      @desc
     end
   end
 

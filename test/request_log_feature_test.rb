@@ -26,7 +26,7 @@ APP = ENV["REQUEST_LOG_APP"] || File.join(WORK, "rlapp")
 Minitest.after_run { FileUtils.rm_rf(WORK) }
 
 SKIP_REASON = File.executable?(RUSP) ? nil : "bin/rusp is not built (cli/build.sh)"
-BIN = File.join(APP, "build/#{File.basename(APP)}-dev")
+BIN = File.join(APP, "tmp/rusp/#{File.basename(APP)}-dev")
 
 if SKIP_REASON.nil? && ENV["REQUEST_LOG_APP"].nil?
   FileUtils.cp_r(File.join(ROOT, "test/fixtures/request_log_app"), APP)

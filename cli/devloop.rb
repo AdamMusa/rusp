@@ -3,13 +3,17 @@
 #
 #   tmp/rusp_dev/build.txt   `rusp build --sources` failed: its output (the
 #                            previous version keeps serving)
+#   tmp/rusp_dev/sources.log the last good `rusp build --sources`'s output,
+#                            said again when `rusp server` starts on those
+#                            sources (dev_sources_fresh?)
 #   tmp/rusp_dev/boot.txt    the new code did not boot on a reload (written by
 #                            the app: lib/rusp/server/dev_loop.rb)
 #   tmp/rusp_dev/check.txt   the errors the language server's checks find
-#                            (Blog.ne: did you mean 'new'?), one per line;
+#                            (Blog.ne: did you mean 'new'?), one per line:
+#                            while there are any, every request gets them;
 #                            warnings.txt their warnings (the terminal only)
 #   tmp/rusp_dev/change.txt  "<n> <kind>": the last change, its kind "css",
-#                            "js", "view", "code" or "full" (dev_change_kind),
+#                            "asset", "js", "view", "code" or "full" (dev_change_kind),
 #                            so the page does no more than that change needs;
 #                            changed.txt its files, one per line
 #
@@ -25,16 +29,17 @@ module RuspCLI
   $rusp_cli_dev_changes = 0
   $rusp_cli_dev_texts = { "" => "" } # the app's Ruby files as the running app loaded them
   $rusp_cli_dev_texts.delete("")
-  $rusp_cli_dev_patched = [""].first(0) # files whose methods build/dev_patch.rb redefines
+  $rusp_cli_dev_patched = [""].first(0) # files whose methods tmp/rusp/dev_patch.rb redefines
   $rusp_cli_dev_views_failed = false # build.txt holds the views' error (`rusp build --views`), not the sources'
 
   # Folders whose classes a method edit can patch in place.
   DEV_PATCHABLE = %w[app/controllers/ app/helpers/ app/models/ app/jobs/ app/mailers/ app/channels/ app/components/ app/live/].freeze
 
-  # Templates a running app loads again (`rusp build --views`): the views,
-  # and the live views' and components' beside their classes.
+  # Templates a running app loads again (`rusp build --views`): the views
+  # (Jbuilder's too), and the live views' and components' beside their classes.
   #: (String) -> bool
   def self.dev_template?(f)
+    return true if f.end_with?(".json.jbuilder") && f.start_with?("app/views/")
     f.end_with?(".erb") && (f.start_with?("app/views/") || f.start_with?("app/live/") || f.start_with?("app/components/"))
   end
 
@@ -44,7 +49,7 @@ module RuspCLI
     $rusp_cli_dev_texts.clear
     $rusp_cli_dev_patched.clear
     Dir.glob("app/**/*.rb").each { |f| $rusp_cli_dev_texts[f] = File.read(f) }
-    p = File.join("build", "dev_patch.rb")
+    p = File.join(gen_dir, "dev_patch.rb")
     File.delete(p) if File.exist?(p)
   end
 
@@ -110,7 +115,7 @@ module RuspCLI
     names = b[1..].to_a.map { |x| x[3].to_s }
     a[1..].to_a.all? { |x| names.include?(x[3].to_s) }
   end
-  # build/dev_patch.rb: every method of the patched files, each in its
+  # tmp/rusp/dev_patch.rb: every method of the patched files, each in its
   # class or module, as the running app loads it.
   #: () -> void
   def self.dev_write_patch
@@ -124,8 +129,8 @@ module RuspCLI
         code << ("end\n" * nest.size)
       end
     end
-    File.write(File.join("build", "dev_patch.rb.tmp"), code)
-    File.rename(File.join("build", "dev_patch.rb.tmp"), File.join("build", "dev_patch.rb"))
+    File.write(File.join(gen_dir, "dev_patch.rb.tmp"), code)
+    File.rename(File.join(gen_dir, "dev_patch.rb.tmp"), File.join(gen_dir, "dev_patch.rb"))
   end
 
   #: (String) -> String
@@ -171,29 +176,147 @@ module RuspCLI
   end
 
   # `rusp build --sources`, its output shown as it was printed; on failure
-  # kept in build.txt for the browser. True when it succeeded.
-  #: (String) -> bool
+  # kept in build.txt for the browser. True when it succeeded. In a fork of
+  # this process where there is one (dev_in_fork: no Ruby to start, no CLI
+  # to load). A success records what the sources were written from
+  # (dev_sources_stamp), so the next `rusp server` starts on them as they are.
+  #: (Array[String]) -> bool
   def self.dev_build_sources(cli)
     mkdir_p(DEV_STATE)
     log = dev_state_path("build.log")
-    pid = Process.spawn(*cli, "build", "--sources", out: log, err: [:child, :out])
-    _, st = Process.wait2(pid)
-    ok = st.success?
+    stamp = dev_sources_stamp # (before the build: a file saved during it gives another stamp)
+    ok = dev_in_fork(cli, ["build", "--sources"], log) { build("app", true, false) }
     out = File.exist?(log) ? File.read(log) : ""
     print out
     $stdout.flush
     $rusp_cli_dev_views_failed = false
     if ok
       dev_state_clear("build.txt")
+      dev_state_write("sources.log", out) # (said again when the next `rusp server` starts on these sources)
+      File.write(DEV_SOURCES_STAMP, stamp)
     else
       dev_state_write("build.txt", out.empty? ? "rusp build --sources failed" : out)
     end
     ok
   end
 
+  # The sources written again beside the running app (nothing restarts):
+  # quiet unless it fails, when build.txt says why as after a save.
+  #: (Array[String]) -> void
+  def self.dev_refresh_sources(cli)
+    log = dev_state_path("build.log")
+    stamp = dev_sources_stamp
+    if dev_in_fork(cli, ["build", "--sources"], log) { build("app", true, false) }
+      dev_state_write("sources.log", File.exist?(log) ? File.read(log) : "")
+      File.write(DEV_SOURCES_STAMP, stamp)
+    else
+      out = File.exist?(log) ? File.read(log) : ""
+      print out
+      dev_state_write("build.txt", out.empty? ? "rusp build --sources failed" : out)
+    end
+  end
+
+  # What tmp/rusp/main.rb was last written from by `rusp server`; any other
+  # build (rusp build, test, console, the db: tasks' sources...) deletes it
+  # as it starts (build), as they write into tmp/rusp/ too.
+  DEV_SOURCES_STAMP = "#{GEN_DIR}/dev_sources.stamp"
+
+  # The inputs of `rusp build --sources` as a digest: the db: tasks' stamp
+  # (the app's files, Rusp's cli/ and lib/, the RUSP_ and DATABASE_
+  # settings) and the first-party gems and package.json the app's build
+  # also reads.
+  #: () -> String
+  def self.dev_sources_stamp
+    s = +"dev sources\n" + db_sources_stamp + "\n"
+    (Dir.glob(File.join(RUSP_HOME, "gems/*/**/*.{rb,erb,css,js}")) + Dir.glob("package.json")).sort.each do |f|
+      s << f << " " << File.mtime(f).to_f.to_s << "\n"
+    end
+    Rusp::Digest::SHA256.hexdigest(s).to_s
+  end
+
+  # Are the sources `rusp server` last wrote still those of the app as it
+  # is? Then it starts on them: no build before the first request.
+  #: () -> bool
+  def self.dev_sources_fresh?
+    return false unless File.exist?("#{gen_dir}/main.rb") && File.exist?(DEV_SOURCES_STAMP)
+    File.read(DEV_SOURCES_STAMP) == dev_sources_stamp
+  end
+
+  # Runs the block (a build step of this CLI) in a fork of this process,
+  # its output in `log`; true when it succeeded. Where there is no fork
+  # (Windows) the CLI runs again with `args` instead.
+  #: (Array[String], Array[String], String) { () -> void } -> bool
+  def self.dev_in_fork(cli, args, log)
+    unless Process.respond_to?(:fork) && !windows_host?
+      pid = Process.spawn(*cli, *args, out: log, err: [:child, :out])
+      _, st = Process.wait2(pid)
+      return st.success?
+    end
+    pid = fork do
+      code = 1
+      begin
+        $stdout.reopen(log, "w")
+        $stderr.reopen($stdout)
+        $rusp_nested = true # (as `rusp build` run by this command: it says nothing of its time)
+        $rusp_cli_cmd = "build"
+        $rusp_cli_build_memo = {} # (the app's files stay as they are while it builds: cli/rusp.rb app_glob)
+        yield
+        code = 0
+      rescue SystemExit => e
+        code = e.status
+      rescue Exception => e # (anything: the child reports it and ends)
+        $stderr.puts "#{e.class}: #{e.message}"
+        $stderr.puts e.backtrace.to_a.first(8).join("\n") if $rusp_cli_verbose
+      ensure
+        $stdout.flush
+        $stderr.flush
+        exit!(code) # (none of this process's at_exit handlers: they are the server's)
+      end
+    end
+    _, st = Process.wait2(pid)
+    st.success?
+  end
+
+  # Does the app answer HTTP yet? Its socket accepts connections before a
+  # worker serves them (the kernel queues them), so a connection is not
+  # enough: one GET /rusp/dev/live (quiet: no request log line) waits on
+  # the socket, checked without blocking, until its answer starts.
+  $rusp_cli_ready_probe = nil
+  #: (Integer) -> bool
+  def self.dev_app_serves?(port)
+    s = $rusp_cli_ready_probe
+    if s.nil?
+      host = ENV["HOST"].to_s
+      host = "127.0.0.1" if host.empty? || host == "0.0.0.0"
+      host = "::1" if host == "::"
+      s = Socket.tcp(host, port, connect_timeout: 0.05)
+      s.write("GET /rusp/dev/live HTTP/1.1\r\nHost: #{host.include?(":") ? "[#{host}]" : host}:#{port}\r\nAccept: application/json\r\nConnection: close\r\n\r\n")
+      $rusp_cli_ready_probe = s
+    end
+    return false if IO.select([s], nil, nil, 0).nil?
+    got = s.read_nonblock(64, exception: false)
+    return false if got == :wait_readable
+    dev_probe_close
+    got.is_a?(String) && !got.empty? # (nil: closed unanswered, a process that stopped; the next call connects again)
+  rescue SystemCallError, SocketError, IOError
+    dev_probe_close
+    false
+  end
+
+  #: () -> void
+  def self.dev_probe_close
+    s = $rusp_cli_ready_probe
+    $rusp_cli_ready_probe = nil
+    s.close unless s.nil? || s.closed?
+  rescue IOError
+    nil
+  end
+
   # What changed between two dev_stamp values: "css" when only stylesheets
-  # under app/assets were edited (the app serves them from disk in
-  # development: nothing to rebuild, the page swaps them), "js" when only
+  # under app/assets were edited or added (the app serves them from disk in
+  # development: nothing to rebuild, the page swaps them), "asset" when
+  # only other files the pages load were (images, fonts: dev_static_asset?;
+  # served from disk too, the page fetches them again), "js" when only
   # scripts under app/javascript were (served from disk too: the page
   # registers an edited Stimulus controller again), "view" when only
   # existing templates were (the views are written again and the running
@@ -211,10 +334,15 @@ module RuspCLI
     js = true
     view = true
     code = true
+    asset = true
     changed.each do |l|
       f = l.split(" ")[0].to_s
-      return "full" unless files_a.include?(f) && files_b.include?(f) # a new or deleted file
+      return "full" unless files_b.include?(f) # a deleted (or renamed) file: the assets are built again
+      new_file = !files_a.include?(f)
+      asset = false unless dev_static_asset?(f)
       css = false unless f.start_with?("app/assets/") && f.end_with?(".css")
+      next if new_file && (css || asset) # (a new stylesheet, image or font is served from disk as it is)
+      return "full" if new_file
       js = false unless f.start_with?("app/javascript/") && (f.end_with?(".js") || f.end_with?(".mjs"))
       view = false unless dev_template?(f)
       if code
@@ -223,10 +351,22 @@ module RuspCLI
       end
     end
     return "css" if css
+    return "asset" if asset
     return "js" if js
     return "view" if view
     return "code" if code
     "full"
+  end
+
+  # A file the pages load that the app serves from disk in development
+  # (lib/rusp/server/dev_reload.rb: DevReload.file): images, fonts, icons,
+  # media... under app/assets/ or public/; not stylesheets ("css") nor
+  # scripts.
+  #: (String) -> bool
+  def self.dev_static_asset?(f)
+    return false unless f.start_with?("app/assets/") || f.start_with?("public/")
+    ext = File.extname(f).downcase
+    !ext.empty? && ext != ".css" && ext != ".js" && ext != ".mjs"
   end
 
   # A stylesheet or template edit, answered without restarting the app;
@@ -274,8 +414,9 @@ module RuspCLI
       dev_write_patch
       dev_check_start
     end
+    dev_check_start if kind == "css" || kind == "js" || kind == "asset" # (the checks cover scripts, stylesheets and what they load too)
     dev_note_change(kind, dev_changed_files(before, after))
-    what = { "css" => "stylesheets (served from disk)", "js" => "scripts (served from disk)", "view" => "views (no restart)", "code" => "methods (no restart)" }[kind].to_s
+    what = { "css" => "stylesheets (served from disk)", "js" => "scripts (served from disk)", "asset" => "assets (served from disk)", "view" => "views (no restart)", "code" => "methods (no restart)" }[kind].to_s
     status("reloaded", "#{what} in #{((Time.now - t0) * 1000).round} ms")
     true
   end
@@ -286,30 +427,10 @@ module RuspCLI
   # milliseconds less between a save and the page.
   #: (Array[String], String) -> bool
   def self.dev_compile_views(cli, log)
-    unless Process.respond_to?(:fork) && !windows_host?
-      pid = Process.spawn(*cli, "build", "--views", out: log, err: [:child, :out])
-      _, st = Process.wait2(pid)
-      return st.success?
+    dev_in_fork(cli, ["build", "--views"], log) do
+      compile_views
+      compile_live(dashboard_compiled?("app", true)) if File.exist?("#{gen_dir}/live.rb")
     end
-    pid = fork do
-      code = 1
-      begin
-        $stdout.reopen(log, "w")
-        $stderr.reopen($stdout)
-        compile_views
-        compile_live(dashboard_compiled?("app", true)) if File.exist?("build/live.rb")
-        code = 0
-      rescue SystemExit => e
-        code = e.status
-      rescue Exception => e # (anything: the child reports it and ends)
-        $stderr.puts "#{e.class}: #{e.message}"
-      ensure
-        $stdout.flush
-        exit!(code) # (none of this process's at_exit handlers: they are the server's)
-      end
-    end
-    _, st = Process.wait2(pid)
-    st.success?
   end
 
   #: (String, String) -> Array[String]
@@ -456,6 +577,6 @@ module RuspCLI
       status("warn", m.nil? ? f : "#{m[1]}:#{m[2]}  #{m[3]}")
     end
     n = found.size + warned.size
-    status("check", "#{found.size} error#{found.size == 1 ? "" : "s"}, #{warned.size} warning#{warned.size == 1 ? "" : "s"}, found before any request reaches #{n == 1 ? "it" : "them"}#{found.empty? ? "" : " (the page shows the errors too)"}")
+    status("check", "#{found.size} error#{found.size == 1 ? "" : "s"}, #{warned.size} warning#{warned.size == 1 ? "" : "s"}, found before any request reaches #{n == 1 ? "it" : "them"}#{found.empty? ? "" : " (every request gets the error page until #{found.size == 1 ? "it is" : "they are"} fixed)"}")
   end
 end

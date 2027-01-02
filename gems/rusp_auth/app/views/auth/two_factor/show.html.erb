@@ -1,0 +1,20 @@
+<h1>Two-factor sign-in</h1>
+<% if @user.two_factor_enabled? %>
+  <p>Two-factor sign-in is <strong>on</strong>. You have <%= pluralize(@remaining, "recovery code") %> left.</p>
+  <%= button_to "Make new recovery codes", two_factor_recovery_codes_path %>
+  <h2>Turn it off</h2>
+  <%= form_with url: two_factor_path, method: :delete do |f| %>
+    <div class="field"><%= f.label :password, "Your password" %><%= f.password_field :password, required: "required", autocomplete: "current-password" %></div>
+    <div class="actions"><%= f.submit "Turn off two-factor sign-in" %></div>
+  <% end %>
+<% else %>
+  <p>Scan this code with an authenticator app (1Password, Google Authenticator, Authy...),
+     or enter the key by hand, then type the 6-digit code it shows.</p>
+  <div class="qr"><%== @qr %></div>
+  <p>Key: <code id="otp-secret"><%= @secret %></code></p>
+  <p><a href="<%= @uri %>">Open in an authenticator app</a></p>
+  <%= form_with url: two_factor_path do |f| %>
+    <div class="field"><%= f.label :code, "Code" %><%= f.text_field :code, required: "required", autocomplete: "one-time-code", inputmode: "numeric" %></div>
+    <div class="actions"><%= f.submit "Turn on two-factor sign-in" %></div>
+  <% end %>
+<% end %>

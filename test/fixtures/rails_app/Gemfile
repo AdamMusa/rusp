@@ -11,6 +11,8 @@ gem "sqlite3", ">= 2.1"
 gem "puma", ">= 5.0"
 # Use Active Model has_secure_password
 gem "bcrypt", "~> 3.1.7"
+# OpenStruct, a gem since Ruby 3.5
+gem "ostruct"
 # Shouts (pure Ruby)
 gem "shouty", "~> 1.2"
 # Fast parsing (a C extension)

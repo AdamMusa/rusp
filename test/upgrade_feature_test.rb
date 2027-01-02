@@ -143,7 +143,7 @@ class UpgradeTest < Minitest::Test
     out, st = Up.rusp("new", "shop", dir: Up::WORK)
     raise "new failed:\n#{out}" unless st.success?
     File.write(File.join(Up::APP, "Gemfile"), File.read(File.join(Up::APP, "Gemfile")) + "gem \"rusp\", \"#{V1}\"\n")
-    # (as bin/setup: what the app needs at this version, its language server
+    # (as after rusp new: what the app needs at this version, its language server
     # included, so going back to it later downloads nothing)
     out, st = Up.rusp("check", "--fix")
     raise "check --fix in the app failed:\n#{out}" unless st.success?

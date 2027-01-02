@@ -333,6 +333,18 @@ module Rusp
     def association_info;  @assoc; end
     def association_owner; @owner; end
 
+    # "Room.memberships" for room.memberships ("" for a plain relation): what
+    # an association extension's methods are picked by (rusp build writes them).
+    def rusp_assoc_key
+      a = @assoc
+      a.nil? ? "" : a.owner.to_s + "." + a.name.to_s
+    end
+
+    # transaction do ... end inside an extension or a relation chain: the model's.
+    def transaction(**_o, &blk)
+      Rusp::DB.transaction(&blk)
+    end
+
     # Keeps a loaded collection in step after create.
     def added(rec)
       l = @loaded

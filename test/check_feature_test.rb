@@ -61,7 +61,7 @@ class CheckTest < Minitest::Test
   end
 
   def binaries
-    Dir.glob(File.join(APP, "{bin/shop,build/shop*}")).reject { |f| f.end_with?(".rb") }
+    Dir.glob(File.join(APP, "{bin/shop,tmp/rusp/shop*}")).reject { |f| f.end_with?(".rb") }
   end
 
   def test_a_a_clean_app_passes

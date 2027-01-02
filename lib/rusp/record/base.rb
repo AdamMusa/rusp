@@ -15,7 +15,7 @@
 # Columns come from the table itself. `rusp build` reads the
 # migrations and the models and generates real methods for attributes,
 # associations, scopes and enums (Spinel cannot define methods at run
-# time), in build/attributes.rb.
+# time), in tmp/rusp/attributes.rb.
 #
 # The pieces live in:
 #   record.rb              connection, transactions, Errors, Record (persistence, dirty tracking)
@@ -1135,7 +1135,11 @@ module Rusp
     end
 
     def self.quote_name(n)
-      "\"" + n.to_s.gsub("\"", "\"\"") + "\""
+      # (a String as it is; anything else through interpolation, a String
+      # whatever n is: n.to_s on a value of no known class has every
+      # class's to_s as a candidate, and an untyped answer)
+      s = n.is_a?(String) ? n : "#{n}"
+      "\"" + s.gsub("\"", "\"\"") + "\""
     end
 
     # Routing between databases: rusp/record/multi_db replaces these.
@@ -1277,9 +1281,11 @@ module Rusp
       DB.table_xinfo(table).each do |r|
         hid = r["hidden"].to_i
         next if hid == 1
-        n = r["name"].to_s
+        # (interpolated: a String, where .to_s of the row's untyped value
+        # answered untyped and widened @columns, @names and every caller)
+        n = "#{r["name"]}"
         @generated << n if hid >= 2
-        t = r["type"].to_s.upcase
+        t = "#{r["type"]}".upcase
         s = @index[n] || add_slot(n)
         @columns << n
         @types[s] = t
@@ -2644,6 +2650,16 @@ module Rusp
       d.each { |pair| write_attribute(pair[0], pair[1]) } if d
     end
 
+    # The state a new record starts with, for a model without a table
+    # whose class defines its own initialize (a plain class with
+    # ActiveModel::Model: rusp build calls this first in it).
+    def rusp_model_setup
+      info = self.class.table_info
+      rusp_init(info)
+      rusp_defaults(info)
+      rusp_spec_defaults unless ATTR_SPECS.empty?
+    end
+
     # Every ivar a record has, nothing assigned (Record.rusp_blank and
     # initialize).
     #: (Rusp::TableInfo) -> void
@@ -3807,6 +3823,15 @@ module Rusp
       h
     end
 
+    # An attribute's value as JSON shows it: a datetime column in ISO 8601
+    # with milliseconds (as as_json), else `value`, what its reader
+    # returned. Jbuilder's extract! reads attributes through it.
+    def rusp_json_attribute(name, value)
+      s = @info.slot(name)
+      return value if s < 0 || !@info.time_at?(s)
+      Record.json_time(read_slot(s))
+    end
+
     # #<Post id: 1, title: "Hello", created_at: "2026-12-29 22:41:32.368044000 +0000">,
     # each attribute as the console shows it: a time to the nanosecond
     # with its zone, a String past 50 characters cut with "...".
@@ -4227,13 +4252,13 @@ module Rusp
     end
 
     def typed_key?(n); @typed.key?(n); end
-    def typed_get(n); b = @typed[n]; b.nil? ? nil : b.value; end
+    def typed_get(n); b = @typed[n]; b.is_a?(AttrBox) ? b.value : nil; end # (is_a?: no other class's #value a candidate)
     def typed_set(n, v); @typed[n] = AttrBox.new(v); v; end
     def typed_clear; @typed.clear; end
     def typed_empty?; @typed.empty?; end
     def typed_names; @typed.keys; end
     def orig_key?(n); @typed_orig.key?(n); end
-    def orig_get(n); b = @typed_orig[n]; b.nil? ? nil : b.value; end
+    def orig_get(n); b = @typed_orig[n]; b.is_a?(AttrBox) ? b.value : nil; end
     def orig_set(n, v); @typed_orig[n] = AttrBox.new(v); v; end
     def orig_delete(n); @typed_orig.delete(n); nil; end
     def orig_clear; @typed_orig.clear; end
@@ -4430,5 +4455,13 @@ module Rusp
 
   def self.write_batch_failed?
     DB.batch_take_failed
+  end
+
+  # A mailer call's arguments as text (a record as Class/id): what
+  # `UserMailer.welcome(user)` records on its message, for
+  # assert_enqueued_email_with's args: (tmp/rusp/mailers.rb).
+  #: (Array[untyped]) -> String
+  def self.mailer_args_key(list)
+    list.map { |a| a.is_a?(Record) ? a.class.name.to_s + "/" + a.id.to_s : a.to_s }.join("\u001f")
   end
 end

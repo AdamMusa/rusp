@@ -40,7 +40,7 @@ require_relative "../support/core_ext"
 require_relative "../support/as_notifications"
 
 module ActiveSupport
-  VERSION = "8.1.0"
+  VERSION = "8.1.4"
 
   def self.version
     VERSION
@@ -285,11 +285,11 @@ module ActiveSupport
     end
 
     def self.pluralize(word)
-      Rusp::Router.pluralize(word.to_s)
+      Rusp::Inflect.pluralize(word.to_s)
     end
 
     def self.singularize(word)
-      Rusp::Router.singularize(word.to_s)
+      Rusp::Inflect.singularize(word.to_s)
     end
 
     def self.tableize(class_name)
@@ -362,8 +362,6 @@ class String
     stop = truncate_to - omission.length
     "#{self[0, stop < 0 ? 0 : stop]}#{omission}"
   end
-  def html_safe = self
-  def html_safe? = false
   def first(limit = 1) = self[0, limit].to_s
   def last(limit = 1) = limit >= length ? self : self[(length - limit)..].to_s
   def to_param = self

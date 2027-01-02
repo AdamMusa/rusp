@@ -3,7 +3,8 @@
 # feature flags (resolvers, overrides, percentages, the features command),
 # routing (redirect routes, constraints, concerns, shallow nesting), the
 # OpenAPI document (GET /openapi.json and bin/<app> openapi), API resources,
-# app-wide middleware (Rusp.use).
+# app-wide middleware (Rusp.use), and no job runner process for an app
+# with no jobs whose telemetry is on.
 #
 #   ruby test/platform_feature_test.rb [examples/platform/bin/platform]
 #
@@ -244,6 +245,36 @@ class PlatformFeatureTest < Minitest::Test
     assert_equal "403", r.code
     assert_equal "blocked by middleware\n", r.body
     assert_equal "stamp", r["x-order"], "a before hook's answer goes back through the after hooks of those that ran"
+  end
+
+  # Telemetry ticks in the job runner too, but an app with no jobs (and
+  # nothing else for the runner to do) starts no runner for it: one
+  # process less (it was started at boot, ~3 MB).
+  def test_telemetry_starts_no_job_runner_without_jobs
+    log = File.join(DIR, "telemetry.log")
+    port = PORT + 40
+    pid = Process.spawn(ENV_VARS.merge("PORT" => port.to_s, "RUSP_WORKERS" => "2", "RUSP_TELEMETRY" => "1",
+                                       "DATABASE_PATH" => File.join(DIR, "telemetry.sqlite3")),
+                        [BIN, BIN], out: log, err: log, chdir: DIR)
+    begin
+      Timeout.timeout(15) do
+        begin
+          TCPSocket.new("127.0.0.1", port).close
+        rescue Errno::ECONNREFUSED
+          sleep 0.05
+          retry
+        end
+      end
+      sleep 1.0
+      assert_equal "200", Net::HTTP.get_response(URI("http://127.0.0.1:#{port}/up")).code
+      text = File.read(log)
+      assert_match(/worker 1 booted/, text)
+      refute_match(/job runner booted/, text)
+      assert_equal 2, `pgrep -P #{pid}`.split.size, "the two workers and no runner"
+    ensure
+      Process.kill("TERM", pid)
+      Timeout.timeout(15) { Process.wait(pid) }
+    end
   end
 
   def test_zz_maintenance_mode

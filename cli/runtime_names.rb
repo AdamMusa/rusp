@@ -1,5 +1,5 @@
 # Names the app computes at run time, compiled as tables of the names the
-# program has (build/runtime_names.rb), so no call site makes the whole
+# program has (tmp/rusp/runtime_names.rb), so no call site makes the whole
 # program dispatch by name:
 #
 #   "Admin::#{kind}Policy".constantize      -> String#rusp_constantize: a `case` over the app's classes
@@ -9,7 +9,7 @@
 #                                              the receiver's class has (generated per site)
 #   role.to_sym                             -> role.rusp_to_sym: a `case` over the program's Symbols
 #
-# Each app file that uses one is compiled from a rewritten copy (build/...),
+# Each app file that uses one is compiled from a rewritten copy (tmp/rusp/...),
 # line for line: only the method name changes. An unknown name raises
 # NameError or NoMethodError as the runtime lookup would; a String no
 # Symbol of the program spells raises ArgumentError from rusp_to_sym.
@@ -27,6 +27,7 @@ module RuspCLI
 
   $rusp_cli_rt_sites = [["", "", "", ""]].first(0) # [dispatcher, owner ("" = any object), side, file:line]
   $rusp_cli_rt_used = [false, false, false]        # constantize/const_get, send, to_sym
+  $rusp_cli_rt_ivars = [""].first(0)               # the classes whose code reads or writes an ivar by a computed name
 
   # The app's classes and modules: [full name, "class"/"module"], and the
   # methods each defines: name => [instance methods, class methods].
@@ -82,7 +83,7 @@ module RuspCLI
     false
   end
 
-  # The columns of each table in db/schema.rb (or build/schema.rb's source).
+  # The columns of each table in db/schema.rb (or tmp/rusp/schema.rb's source).
   #: () -> Hash[String, Array[String]]
   def self.rt_columns
     out = {} #: Hash[String, Array[String]]
@@ -159,7 +160,7 @@ module RuspCLI
   end
 
   def self.rt_rewrite(src, file)
-    return src unless src.match?(/constantize|const_get|public_send|\bsend\b|__send__|to_sym|\.intern\b/)
+    return src unless src.match?(/constantize|const_get|public_send|\bsend\b|__send__|to_sym|\.intern\b|instance_variable_[gs]et/)
     lines = src.lines
     nest = lower_nesting(lines)
     in_cdef = false
@@ -183,6 +184,14 @@ module RuspCLI
         line = line.gsub(/\.(to_sym|intern)\b(?![?!(])/, ".rusp_to_sym")
         code = code.gsub(/\.(to_sym|intern)\b(?![?!(])/, ".rusp_to_sym")
         $rusp_cli_rt_used[2] = true
+      end
+      # an instance variable by a computed name (instance_variable_get(:"@#{x}")):
+      # the class's table of its ivars, the rest in a Hash of its own
+      if code.match?(/(\A|[^\w.]|\bself\.)instance_variable_(get|set)\s*\(\s*(?!:@\w+\s*[,)])/)
+        line = line.gsub(/(\bself\.)?\binstance_variable_(get|set)\s*\((?!\s*:@\w+\s*[,)])/) { |mm| mm.include?("_get") ? "rusp_ivar_get(" : "rusp_ivar_set(" }
+        code = code.gsub(/(\bself\.)?\binstance_variable_(get|set)\s*\((?!\s*:@\w+\s*[,)])/) { |mm| mm.include?("_get") ? "rusp_ivar_get(" : "rusp_ivar_set(" }
+        owner = nest[i].to_s
+        $rusp_cli_rt_ivars << owner unless owner.empty? || $rusp_cli_rt_ivars.include?(owner)
       end
       # computed sends: the first argument is not a literal Symbol
       pos = 0
@@ -218,11 +227,11 @@ module RuspCLI
     out
   end
 
-  # build/runtime_names.rb: the tables the rewritten files call ("" when
+  # tmp/rusp/runtime_names.rb: the tables the rewritten files call ("" when
   # no app file computes a name).
   #: (Array[String]) -> String
   def self.rt_generate(files)
-    return "" unless $rusp_cli_rt_used.any? { |u| u }
+    return "" unless $rusp_cli_rt_used.any? { |u| u } || !$rusp_cli_rt_ivars.empty?
     idx = rt_index(files)
     kinds = idx[0]
     inst = idx[1]
@@ -302,6 +311,23 @@ module RuspCLI
           out << "class Rusp::Record\n  def #{name}(name, *args, &blk)\n#{rbody}    else\n#{attrs}#{raise_line}  end\nend\n\n"
         end
       end
+    end
+    $rusp_cli_rt_ivars.each do |owner|
+      # the ivars the class's files write by name
+      known = [""].first(0)
+      files.each do |f|
+        src = File.read(f)
+        last = owner.split("::").last.to_s
+        next unless src.each_line.any? { |l| (l.lstrip.start_with?("class #{last}") || l.lstrip.start_with?("class #{owner}")) }
+        src.scan(/@([a-z_]\w*)\s*(?:\|\|)?=(?!=)/).each { |m| known << m[0].to_s unless known.include?(m[0].to_s) || m[0].to_s.start_with?("rusp_") }
+      end
+      out << "# #{owner}: its instance variables by a computed name\n"
+      out << "class #{owner}\n  def rusp_ivar_get(name)\n    n = name.to_s\n    case n\n"
+      known.sort.each { |k| out << "    when \"@#{k}\" then @#{k}\n" }
+      out << "    else\n      h = @rusp_ivars\n      h.nil? ? nil : h[n]\n    end\n  end\n\n"
+      out << "  def rusp_ivar_set(name, v)\n    n = name.to_s\n    case n\n"
+      known.sort.each { |k| out << "    when \"@#{k}\" then @#{k} = v\n" }
+      out << "    else\n      h = @rusp_ivars\n      if h.nil?\n        h = {}\n        @rusp_ivars = h\n      end\n      h[n] = v\n    end\n  end\nend\n\n"
     end
     out
   end
