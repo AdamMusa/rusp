@@ -27,7 +27,7 @@ FileUtils.rm_f(Dir.glob(File.join(DIR, "seeds/*")))
 # The codec's C as Spinel compiles it: the heredoc's indentation removed and
 # its doubled backslashes undone.
 src = File.read(File.join(ROOT, "lib/rusp/storage/image.rb"))
-c = src[/ffi_source <<~C\n(.*?)\n    C\n/m, 1] or abort("image fuzz: no C fragment in image.rb")
+c = src[/ffi_source <<[~-]C\n(.*?)\n    C\n/m, 1] or abort("image fuzz: no C fragment in image.rb")
 File.write(File.join(DIR, "imgc.c"), "int sp_ffi_bin_len;\n" + c.gsub(/^      /, "").gsub("\\\\", "\\"))
 FileUtils.cp(File.join(__dir__, "image_harness.c"), DIR)
 

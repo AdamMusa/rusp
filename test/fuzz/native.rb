@@ -45,12 +45,13 @@ FileUtils.mkdir_p(DIR)
 
 # ---- the fragments, as Spinel compiles them ------------------------------------
 
-# The first `ffi_source` heredoc at or after `marker` in `file`: indentation
-# removed, and (an unquoted heredoc) its doubled backslashes undone.
+# The first `ffi_source` heredoc (<<-C or <<~C) at or after `marker` in
+# `file`: indentation removed, and (an unquoted heredoc) its doubled
+# backslashes undone.
 def fragment(file, marker = nil)
   src = File.read(File.join(ROOT, file))
   from = marker ? (src.index(marker) or abort("native fuzz: #{marker} not in #{file}")) : 0
-  m = src.match(/ffi_source <<~('?)C'?\n(.*?)\n    C\n/m, from) or abort("native fuzz: no C fragment in #{file}")
+  m = src.match(/ffi_source <<[~-]('?)C'?\n(.*?)\n    C\n/m, from) or abort("native fuzz: no C fragment in #{file}")
   c = m[2].gsub(/^      /, "")
   m[1] == "'" ? c : c.gsub("\\\\", "\\")
 end
