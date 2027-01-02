@@ -916,20 +916,45 @@ keyed by the Spinel binary too: another Spinel probes and builds again.
 
 ### The development loop in the browser
 
-`rusp server` watches app/, config/, db/, lib/ and public/; a saved
-change writes the sources again and reloads the app (above). Around that:
+`rusp server` watches app/, config/, db/, lib/, public/ and
+vendor/javascript/ (files of any kind, folders added after it started
+too); a saved change writes the sources again and reloads the app
+(above). It starts on the sources the previous `rusp server` wrote when
+nothing they come from changed (tmp/rusp/dev_sources.stamp: the app's files,
+Rusp's, the settings; any other build removes it), and writes them in a
+fork of itself otherwise. It says `ready in` once the app answers HTTP.
+Around that:
 
 * **Checks at boot and on every change.** The language server's checks
-  (rusp_lsp: undefined methods and constants, wrong arity, unknown
-  columns, missing views, routes to missing actions, deprecated APIs) run
-  over the app in the background and their errors and warnings are printed
-  at once, before any request:
+  (rusp_lsp: undefined methods and constants, a method called with no
+  receiver that the class doesn't have, wrong arity, unknown columns,
+  missing views, routes to missing actions, deprecated APIs, a credential
+  the credentials don't have) run over every file the app needs: its Ruby
+  (app/, lib/, config/**/*.rb, the migrations, db/seeds.rb, test/) and
+  templates (jbuilder too); its YAML under config/ (what would not load, a
+  misspelt database.yml setting); its scripts and stylesheets (a bracket,
+  string or comment left open; an image or font a stylesheet loads that is
+  not there); the import map's pins; and the images and Stimulus
+  controllers its templates use. Only files like the Gemfile, README,
+  Dockerfile and .gitignore are left out. They run once the app serves and
+  after each save (a save under test/ is checked and reloads nothing), in
+  the background, as `rusp lsp` does in the editor and `rusp lint` does
+  (one checker); their errors and warnings are printed at once:
 
   ```
          error  app/controllers/blogs_controller.rb:12  undefined method 'ne' for class Blog (a model); did you mean 'new'?
           warn  app/controllers/blogs_controller.rb:20  BlogsController#report has no view: app/views/blogs/report.html.erb doesn't exist, ...
-         check  1 error, 1 warning, found before any request reaches them (the page shows the errors too)
+         check  1 error, 1 warning, found before any request reaches them (every request gets the error page until it is fixed)
   ```
+
+  While they hold an error, the app runs no action, as a compile error
+  stops an app elsewhere: every request gets a 500 with the errors (each
+  one's file and line, its message and suggestion, the code around it;
+  text for a request that is not for a page), and the log says
+  `blocked  GET /posts: 1 check error, see above` instead of the
+  request's lines. Stylesheets, images, scripts and the live-reload
+  client still load, and saving the fix takes the page away. Warnings
+  block nothing.
 
   They use the server's binary when `rusp lsp` has installed it for this
   version (about 0.1 s on a scaffolded app), else its sources on Ruby
@@ -967,13 +992,15 @@ change writes the sources again and reloads the app (above). Around that:
   |---|---|
   | a stylesheet (app/assets) | each stylesheet loaded again beside the old one, which is switched off once the new one applies: no reload, nothing lost |
   | a template, partial or layout; a method body; any other Ruby (after the reload) | Turbo 8's page refresh with morphing (`Turbo.session.refresh`, as hotwire-spark refreshes a Rails page): the scroll position, the focus, an open `<details>`, and the text typed in fields (or a box ticked) the user changed are kept; a full reload on a page without Turbo, or when the page's tracked assets changed |
-  | a Stimulus controller (app/javascript/controllers) | its module imported again and registered again under its identifier (`window.Stimulus`, which a new app sets); a full reload for any other script |
+  | an image, font, icon or any other file under app/assets or public/, edited or new | fetched again by every element that points at it (`<img>` and `srcset`, `<source>`, `poster`, icon links, SVG `<image>` and `<use>`, inline `url()`), cache-busted, and the stylesheets loaded again for their `url()`s and `@font-face`: no reload, no restart. A deleted or renamed file rebuilds the assets (the whole reload) |
+  | a Stimulus controller (app/javascript/controllers) | its module imported again and registered again under its identifier (`window.Stimulus`, which a new app sets); a full reload for any other script, and after a reload that changed a script, the import map (config/importmap.rb) or vendor/javascript |
   | a live view's template or method (app/live) | the view renders again on the server with its state and sends only what changed over its socket (statics included): no request for the page, the count it holds and a value typed and not sent survive. A view that no longer renders loads its page again |
-  | an error (the sources don't build, the new code doesn't boot) | the error page at once; the next good build takes it away, without a reload by hand |
+  | an error (the sources don't build, the new code doesn't boot, the checks found one) | the error page at once; the next good build (or clean check) takes it away, without a reload by hand |
 
-  The stylesheets and scripts served from disk keep their plain URLs in
-  the pages under `rusp server` (`/assets/application.css`), so their
-  edits change nothing Turbo tracks. What the checks found shows in a
+  The files served from disk keep their plain URLs in the pages under
+  `rusp server` (`/assets/application.css`, `/assets/logo.png`), so their
+  edits change nothing Turbo tracks; a fingerprinted URL serves the file
+  as it is too. What the checks found shows in a
   panel at the bottom of the page (×  hides it). None of this writes a
   request log line. `RUSP_LIVE_RELOAD=0` turns it off. Only `rusp
   server`'s sources load it (lib/rusp/server/dev_loop.rb and

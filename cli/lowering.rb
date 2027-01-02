@@ -999,6 +999,7 @@ module RuspCLI
     return src unless src.match?(/_action\b|rescue_from|^\s*etag\b|^\s*rate_limit\b/)
     rl_names = [""].first(0) # the file's rate_limit with: handlers (rusp_rate_limit_with)
     words = CB_WORDS.join("|")
+    block_re = /\A\s*(#{words})\b\s*(?:\(\s*([^()]*?)\s*\)|([^{(]*?))\s*(do|\{)\s*(?:\|([^|]*)\|)?(.*)\z/ # (made once, not per line)
     n = 0
     out = +""
     body_of = -1     # inside a lowered do-block's body: the block's indentation
@@ -1017,7 +1018,7 @@ module RuspCLI
         out << line
         next
       end
-      if (m = code.match(/\A\s*(#{words})\b\s*(?:\(\s*([^()]*?)\s*\)|([^{(]*?))\s*(do|\{)\s*(?:\|([^|]*)\|)?(.*)\z/)) &&
+      if (m = code.match(block_re)) &&
          (m[4].to_s == "do" ? m[6].to_s.strip.empty? : m[6].to_s.rstrip.end_with?("}"))
         word = m[1].to_s
         o = cb_options((m[2].to_s.empty? ? m[3].to_s : m[2].to_s).strip.delete_suffix(","))

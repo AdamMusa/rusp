@@ -100,6 +100,31 @@ module Rusp
       end
       ""
     end
+
+    # Any other file the pages load (images, fonts, icons, media...), as it
+    # is on disk now: /assets/x.png (or its fingerprinted name,
+    # /assets/x-<digest>.png) -> app/assets/<kind>/x.png, /x.png ->
+    # public/x.png; "" when there is none. An edited, new or renamed file is
+    # served without a rebuild.
+    #: (String) -> String
+    def self.file(path)
+      return "" unless path.start_with?("/") && !path.include?("..") && !path.include?("\0")
+      return stylesheet(path) if path.end_with?(".css")
+      return script(path) if path.end_with?(".js") || path.end_with?(".mjs")
+      plain = path.sub(/-[0-9a-f]{16}(\.[A-Za-z0-9]+)\z/, "\\1")
+      [path, plain].each do |p|
+        if p.start_with?("/assets/")
+          name = p.delete_prefix("/assets/")
+          Dir.glob(File.join(Dir.pwd, "app/assets/*/")).sort.each do |d|
+            f = d + name
+            return f if File.file?(f)
+          end
+        end
+        f = File.join(Dir.pwd, "public" + p)
+        return f if File.file?(f)
+      end
+      ""
+    end
   end
 
   # The stylesheets and scripts served from disk keep their plain URL in
@@ -112,9 +137,11 @@ module Rusp
     path = "/" + n.delete_prefix("/")
     path += ext if !ext.empty? && File.extname(path).empty?
     plain = ASSET_PATHS.key?(path) ? path : "/assets" + path
-    if ASSET_PATHS.key?(plain) && (plain.end_with?(".css") ? !DevReload.stylesheet(plain).empty? : !DevReload.script(plain).empty?)
-      return Rusp.with_asset_host(plain)
-    end
+    # (a file on disk keeps its plain URL: served from disk as it is now,
+    # and the page swaps it by that URL when it changes; one added since the
+    # app booted has no fingerprint yet)
+    return Rusp.with_asset_host(plain) unless DevReload.file(plain).empty?
+    return Rusp.with_asset_host(path) if plain != path && !DevReload.file(path).empty?
     Rusp.with_asset_host(ASSET_PATHS[path] || ASSET_PATHS["/assets" + path] || path)
   end
 
@@ -124,18 +151,18 @@ module Rusp
     DevReload.methods
   end
 
+  # Stylesheets, scripts and every other file the pages load, from disk
+  # (DevReload.file): an edit shows on the next request, no rebuild. Like
+  # the embedded assets, they write no request log lines.
   def self.dev_hot(request)
     dev_hot_load
-    return nil unless request.request_method == "GET"
+    verb = request.request_method
+    return nil unless verb == "GET" || verb == "HEAD"
     path = request.path
-    if path.end_with?(".css")
-      file = DevReload.stylesheet(path)
-      return nil if file.empty?
-      return DevLoop.response(200, "text/css; charset=utf-8", File.read(file))
-    end
-    return nil unless path.end_with?(".js") || path.end_with?(".mjs")
-    file = DevReload.script(path)
+    return nil if File.extname(path).empty? || path.start_with?("/rusp/")
+    file = DevReload.file(path)
     return nil if file.empty?
-    DevLoop.response(200, "text/javascript; charset=utf-8", File.read(file))
+    RequestLog.quiet unless $rusp_rl.nil?
+    DevLoop.response(200, Rusp.mime_type(file), File.binread(file))
   end
 end

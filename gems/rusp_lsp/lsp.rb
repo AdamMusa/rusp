@@ -27,6 +27,7 @@ require_relative "lsp/index"
 require_relative "lsp/spans"
 require_relative "lsp/checks"
 require_relative "lsp/calls"
+require_relative "lsp/files"
 require_relative "lsp/complete"
 require_relative "lsp/navigate"
 require_relative "lsp/analysis"
@@ -56,8 +57,7 @@ module RuspLsp
     index.load_all
     t1 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     c1 = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
-    files = index.ruby_files + index.view_files
-    files << index.routes_file unless files.include?(index.routes_file)
+    files = index.check_files
     errors = 0
     count = 0
     slowest = 0.0

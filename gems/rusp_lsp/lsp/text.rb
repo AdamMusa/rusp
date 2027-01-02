@@ -92,7 +92,7 @@ module RuspLsp
     # so words inside strings are not taken for code; same length.
     #: (String) -> String
     def self.blank_strings(code)
-      return code unless code.include?("\"") || code.include?("'") || code.include?("%")
+      return code unless code.include?("\"") || code.include?("'") || code.include?("%") || code.include?("/")
       out = +""
       quote = 0
       i = 0
@@ -133,6 +133,23 @@ module RuspLsp
           run = i
           next
         end
+        if ch == 47 && regexp_start?(code, i) # /.../: blanked like a string (/\ANote/ names no constant)
+          k = regexp_end(code, i)
+          if k > i
+            out << code.byteslice(run, i + 1 - run).to_s
+            p = i + 1
+            while p < k
+              b = code.getbyte(p).to_i
+              l2 = b >= 192 ? utf8_len(b) : 1
+              out << (b < 128 ? " " : code.byteslice(p, l2).to_s)
+              p += l2
+            end
+            out << code.byteslice(k, 1).to_s
+            i = k + 1
+            run = i
+            next
+          end
+        end
         if ch == 37 # %w[...] %i[...] %q(...) %(...): blanked like a string
           k = percent_literal_at(code, i)
           if k > i
@@ -156,6 +173,48 @@ module RuspLsp
       end
       out << code.byteslice(run, n - run).to_s if run < n
       out
+    end
+
+    # Does the / at byte i start a regexp rather than divide? After an
+    # operator, an opening bracket, a comma or the start of the code, or
+    # after a word and a space when no space follows (`assert_match /x/`).
+    #: (String, Integer) -> bool
+    def self.regexp_start?(code, i)
+      j = i - 1
+      j -= 1 while j >= 0 && code.getbyte(j).to_i == 32
+      return true if j < 0
+      prev = code.byteslice(j, 1).to_s
+      return true if "(,=!~{[|&;:?<>+-*%^".include?(prev)
+      word = prev.match?(/\w/)
+      return false unless word && j < i - 1
+      nxt = code.byteslice(i + 1, 1).to_s
+      return false if nxt.empty? || nxt == " " || nxt == "="
+      w = code.byteslice(0, j + 1).to_s[/[A-Za-z_]\w*[?!]?\z/].to_s
+      !w.empty? && !w.match?(/\A[A-Z]/) # (a method name: `x /y/`; not a constant or number dividing)
+    end
+
+    # The byte index of the / that closes the regexp opened at byte i, or -1.
+    #: (String, Integer) -> Integer
+    def self.regexp_end(code, i)
+      n = code.bytesize
+      p = i + 1
+      cls = false
+      while p < n
+        b = code.getbyte(p).to_i
+        if b == 92
+          p += 2
+          next
+        end
+        if cls
+          cls = false if b == 93
+        elsif b == 91
+          cls = true
+        elsif b == 47
+          return p
+        end
+        p += 1
+      end
+      -1
     end
 
     #: (Integer) -> Integer

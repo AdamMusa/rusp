@@ -47,19 +47,45 @@ module Rusp
     end
 
     # What blocks the app's pages: the sources' build error, else the
-    # reload's boot error; "" when neither.
+    # reload's boot error, else the errors `rusp server`'s checks found
+    # (check.txt: errors only, warnings block nothing); "" when none.
     #: () -> String
     def self.blocking_kind
       return "build" if File.exist?(File.join(STATE, "build.txt"))
       return "boot" if File.exist?(File.join(STATE, "boot.txt"))
+      return "check" unless check_errors.empty?
       ""
+    end
+
+    # The checks' errors: [file, line, message] each.
+    #: () -> Array[Array[String]]
+    def self.check_errors
+      out = [[""]].first(0)
+      read("check.txt").each_line do |l|
+        m = l.chomp.match(/\A(.+?):(\d+):\d+: (.*) \[[^\]]+\]\z/)
+        next if m.nil?
+        e = [""].first(0)
+        e << m[1].to_s << m[2].to_s << m[3].to_s
+        out << e
+      end
+      out
+    end
+
+    # A request the checks' errors do not block: the files the pages load
+    # (so the error page has its styles), Rusp's own paths (the live-reload
+    # client and its socket among them).
+    #: (String) -> bool
+    def self.passes_checks?(path)
+      return true if path.start_with?("/rusp/") || path.start_with?("/assets/") || path == "/favicon.ico"
+      return true if !ASSETS.empty? && ASSETS.key?(path)
+      !File.extname(path).empty? && !DevReload.file(path).empty?
     end
 
     # Changes whenever an error appears, changes or goes away.
     #: () -> String
     def self.state
       s = +""
-      %w[build.txt boot.txt].each do |f|
+      %w[build.txt boot.txt check.txt].each do |f|
         p = File.join(STATE, f)
         s << f << ":" << File.size(p).to_s << ":" << File.mtime(p).to_f.to_s << ";" if File.exist?(p)
       end
@@ -242,6 +268,33 @@ module Rusp
       error_html(title, first, trace, "", kind == "build" ? "Output" : "Backtrace")
     end
 
+    # The page every request gets while the checks hold errors: each error
+    # with its file, line, message (the "did you mean" suggestion in it)
+    # and the lines around it.
+    #: () -> String
+    def self.check_page
+      errs = check_errors
+      n = errs.size
+      code = +""
+      errs.each do |e|
+        code << "\n" unless code.empty?
+        code << "<span class=\"l here\"><b>#{Escape.html_copy(e[0].to_s + ":" + e[1].to_s)}</b>  #{Escape.html_copy(e[2].to_s)}</span>\n"
+        code << excerpt(e[0].to_s, e[1].to_s.to_i) if File.file?(e[0].to_s)
+      end
+      first = errs.empty? ? ["", "0", ""] : errs[0]
+      title = n == 1 ? "The checks found an error" : "The checks found #{n} errors"
+      Rusp::DevErrors.debug_page(title, first[2].to_s, "#{first[0]}:#{first[1]}", code,
+                                 "Every request gets this page until the errors are fixed; save a fix and it reloads by itself.", [""].first(0), "")
+    end
+
+    # The same for a request that is not for a page (JSON, a script's fetch).
+    #: () -> String
+    def self.check_text
+      out = +"The app has #{check_errors.size} check error(s); every request gets this answer until they are fixed:\n"
+      check_errors.each { |e| out << "#{e[0]}:#{e[1]}: #{e[2]}\n" }
+      out
+    end
+
     # ---- the client ---------------------------------------------------------------------
 
     CLIENT_JS = <<~'JS'
@@ -323,6 +376,62 @@ module Rusp
             };
             (before.length ? before[before.length - 1] : l).after(n);
           });
+        }
+        // An image, font, icon or other file the page loads (served from disk):
+        // every element that points at it fetches it again, cache-busted (its
+        // fingerprinted name too: the server strips the fingerprint), and the
+        // stylesheets load again for their url()s and @font-face. A script
+        // reloads the page.
+        function assetUrls(files) {
+          var out = [];
+          files.forEach(function (f) {
+            var m = f.match(/^app\/assets\/[^\/]+\/(.+)$/);
+            if (m) out.push("/assets/" + m[1]);
+            else if (f.indexOf("public/") === 0) out.push(f.slice(6));
+          });
+          return out;
+        }
+        function bumpAssets(files) {
+          var urls = assetUrls(files), t = Date.now();
+          if (!urls.length) return reload();
+          urls.forEach(function (u) { try { fetch(u, { cache: "reload", credentials: "same-origin" }).catch(function () {}); } catch (e) {} });
+          function fresh(v) {
+            var x;
+            try { x = new URL(v, location.href); } catch (e) { return null; }
+            if (x.origin !== location.origin) return null;
+            if (urls.indexOf(x.pathname.replace(/-[0-9a-f]{16}(\.[A-Za-z0-9]+)$/, "$1")) < 0) return null;
+            x.searchParams.set("rusp_live", t);
+            return x.pathname + x.search + x.hash;
+          }
+          function attr(el, name) {
+            var v = el.getAttribute(name), n = v && fresh(v);
+            if (n) el.setAttribute(name, n);
+          }
+          function srcset(el) {
+            var v = el.getAttribute("srcset");
+            if (!v) return;
+            var hit = false, out = v.split(",").map(function (part) {
+              var bits = part.trim().split(/\s+/), n = bits[0] && fresh(bits[0]);
+              if (n) { hit = true; bits[0] = n; }
+              return bits.join(" ");
+            });
+            if (hit) el.setAttribute("srcset", out.join(", "));
+          }
+          document.querySelectorAll("img, source, video, audio, input[type=image]").forEach(function (el) { attr(el, "src"); attr(el, "poster"); srcset(el); });
+          document.querySelectorAll("link[href]:not([rel=stylesheet])").forEach(function (el) { attr(el, "href"); });
+          document.querySelectorAll("image, use").forEach(function (el) { attr(el, "href"); attr(el, "xlink:href"); });
+          document.querySelectorAll("[style*='url(']").forEach(function (el) {
+            var st = el.getAttribute("style"), hit = false;
+            st = st.replace(/url\((['"]?)([^'")]+)\1\)/g, function (all, q, u) { var n = fresh(u); if (!n) return all; hit = true; return "url(" + q + n + q + ")"; });
+            if (hit) el.setAttribute("style", st);
+          });
+          bumpStyles();
+        }
+        function scriptChange(files) {
+          for (var i = 0; i < files.length; i++) {
+            if (/\.(m?js|jsx|ts|tsx)$/.test(files[i]) || files[i] === "config/importmap.rb" || files[i].indexOf("vendor/javascript/") === 0) return true;
+          }
+          return false;
         }
         // A template or Ruby: Turbo 8's page refresh with morphing, the scroll
         // position kept; a full reload on a page without Turbo.
@@ -407,11 +516,12 @@ module Rusp
             if (!fresh && !awaiting) return reload();
             live.change = s.change; awaiting = false; badge("");
             if (kind === "css") bumpStyles();
-            return liveViews() ? reload() : refresh();
+            return liveViews() || scriptChange(files) ? reload() : refresh(); // (new scripts or import map: the page loads them again)
           }
           if (!fresh) return;
           live.change = s.change;
           if (kind === "css") bumpStyles();
+          else if (kind === "asset") bumpAssets(files);
           else if (kind === "js") scripts(files);
           else if (kind === "view" || kind === "code") { if (!liveViews()) refresh(); else if (!liveOnly(files)) reload(); }
           else if (kind === "full") { awaiting = true; badge("Rusp: reloading the app..."); }
@@ -767,9 +877,20 @@ module Rusp
         end
         return DevLoop.response(200, "text/javascript; charset=utf-8", DevLoop::CLIENT_JS) if path == "/rusp/dev/live.js"
       end
+      kind = DevLoop.blocking_kind
+      if kind == "check" && Rusp.dev_client?(request) && !DevLoop.passes_checks?(path)
+        # (as a compile error stops the app: no action runs while the checks
+        # hold an error; one line in the log instead of the request's)
+        RequestLog.silence unless $rusp_rl.nil?
+        n = DevLoop.check_errors.size
+        $stderr.write("     blocked  #{request.request_method} #{path}: #{n} check error#{n == 1 ? "" : "s"}, see above\n")
+        return DevLoop.response(500, "text/plain; charset=utf-8", DevLoop.check_text) unless DevLoop.html_request?(request)
+        r = DevLoop.response(500, "text/html; charset=utf-8", DevLoop.check_page)
+        DevLoop.add_client(r) if DevLoop.live?
+        return r
+      end
       if request.request_method == "GET" && DevLoop.html_request?(request) && !path.start_with?("/rusp/") && Rusp.dev_client?(request)
-        kind = DevLoop.blocking_kind
-        unless kind.empty? || (!ASSETS.empty? && ASSETS.key?(path))
+        unless kind.empty? || kind == "check" || (!ASSETS.empty? && ASSETS.key?(path))
           r = DevLoop.response(500, "text/html; charset=utf-8", DevLoop.blocking_page(kind))
           DevLoop.add_client(r) if DevLoop.live?
           return r

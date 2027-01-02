@@ -3,9 +3,12 @@
 #
 # * The checks report the typo in the terminal at boot, before any request
 #   (file:line and "did you mean 'new'?").
-# * The request that reaches it gets the development error page (HTML: the
-#   exception, the file and line with the code, the suggestion, the
-#   backtrace), with the live-reload client; JSON and curl get text.
+# * While the checks hold the error, every request gets their error page
+#   (HTML: the error, the file and line with the code, the suggestion),
+#   with the live-reload client; JSON and curl get text; the log has one
+#   "blocked" line per request; assets and the client still load. The
+#   checks cover every Ruby file of the app: a model, a mailer, a job, a
+#   helper, a concern and an initializer each block the pages the same way.
 # * /rusp/dev/live answers the client (boot, state, change, problems) and
 #   writes no log line; pages carry /rusp/dev/live.js with their CSP nonce;
 #   /rusp/dev/live?since=<sig> is held until the status changes.
@@ -17,7 +20,8 @@
 # * Fixing the file reloads the app (a new boot) and clears the problems;
 #   a view that doesn't build makes every page the build error, and the
 #   previous version keeps serving; a stylesheet-only change is a "css"
-#   change.
+#   change; an image (new or edited) or a public file is an "asset" change
+#   served from disk, no restart; a script is a "js" change.
 #
 #   ruby test/devloop_feature_test.rb
 require "minitest/autorun"
@@ -108,31 +112,42 @@ class DevLoopTest < Minitest::Test
     assert_equal [["app/controllers/blogs_controller.rb", 12]], p.map { |x| [x["file"], x["line"]] }
   end
 
-  def test_b_the_error_page
+  # While the checks hold an error, the app answers nothing else (as a
+  # compile error stops it): every request gets the check's error page,
+  # the action the typo is in and the others; assets and the live-reload
+  # client still load; one "blocked" line per request in the log.
+  def test_b_a_check_error_blocks_every_request
     r = get("/blogs/new")
     assert_equal "500", r.code
     assert_match "text/html", r["content-type"]
     b = r.body
-    assert_match "NoMethodError", b
-    assert_match "undefined method 'ne' for class Blog", b
+    assert_match "undefined method &#39;ne&#39; for class Blog", b
     assert_match "app/controllers/blogs_controller.rb:12", b
     assert_match "@blog = Blog.ne", b # the code around the line
-    assert_match "did you mean 'new'?", b # the checks' suggestion
-    assert_match "Backtrace", b
+    assert_match "did you mean &#39;new&#39;?", b # the checks' suggestion
     assert_match "/rusp/dev/live.js", b
-    t = get("/blogs/new", "*/*")
+    other = get("/blogs") # an action the typo is not in
+    assert_equal "500", other.code
+    assert_match "undefined method &#39;ne&#39;", other.body
+    t = get("/blogs", "*/*")
+    assert_equal "500", t.code
     assert_match "text/plain", t["content-type"]
-    assert_match "NoMethodError: undefined method 'ne'", t.body
+    assert_match "app/controllers/blogs_controller.rb:12: undefined method 'ne' for class Blog", t.body
+    assert_equal "200", get("/rusp/dev/live.js", "*/*").code
+    css = Dir.glob(File.join(APP, "app/assets/stylesheets/*.css")).first
+    assert_equal "200", get("/assets/#{File.basename(css)}", "text/css").code if css
+    assert_match(/blocked  GET \/blogs: 1 check error, see above/, File.read(LOG))
+    refute_match(/Started GET "\/blogs" for/, File.read(LOG), "no request log for a blocked request")
   end
 
   def test_c_pages_carry_the_client_and_the_endpoint_is_quiet
     r = get("/blogs")
-    assert_equal "200", r.code
+    assert_equal "500", r.code # (still the check's error page)
     assert_match(%r{<script id="rusp-live" data-turbo-permanent src="/rusp/dev/live.js"[^>]* data-boot="[^"]+"}, r.body)
     before = File.binread(LOG).scan("/rusp/dev/live").size
     s = live
     assert s["boot"].is_a?(String) && !s["boot"].empty?
-    assert_equal "", s["state"]
+    assert_match "check.txt", s["state"] # (pages reload when the checks' errors come or go)
     js = get("/rusp/dev/live.js", "*/*")
     assert_match "javascript", js["content-type"]
     assert_match "sessionStorage", js.body
@@ -148,6 +163,7 @@ class DevLoopTest < Minitest::Test
     File.write(CONTROLLER, GOOD)
     wait_for("the fix served") { get("/blogs/new").code == "200" }
     wait_for("the problems cleared", 120) { live["problems"].empty? }
+    assert_equal "200", get("/blogs").code # (nothing blocked once the check is clean)
     assert_match(/\A\d+ code\z/, live["change"])
     assert_equal s["boot"], live["boot"], "no restart"
     # a change to the class's shape (a new callback line) reloads the whole app
@@ -350,5 +366,92 @@ class DevLoopTest < Minitest::Test
     assert_includes r.body, "<h1>blogapp</h1>"
     refute_includes r.body, "main.rb"
     refute_includes r.body, ">Binary<"
+  end
+
+  # The checks look at every Ruby file of the app, not only controllers: a
+  # bad call saved in each kind of file is reported in the terminal and
+  # blocks the pages until the file is fixed.
+  def test_o_the_checks_cover_every_ruby_file
+    FileUtils.mkdir_p(File.join(APP, "app/helpers"))
+    FileUtils.mkdir_p(File.join(APP, "app/jobs"))
+    FileUtils.mkdir_p(File.join(APP, "config/initializers"))
+    cases = [
+      ["model", "app/models/blog.rb", "class Blog < ApplicationRecord\n", "  def devloop_model_probe\n    Blog.fnd_model(1)\n  end\n", "fnd_model"],
+      ["model method", "app/models/blog.rb", "class Blog < ApplicationRecord\n", "  def devloop_model_probe\n    titel_upcase(1)\n  end\n", "titel_upcase"],
+      ["mailer", "app/mailers/authentication_mailer.rb", nil, "  def devloop_mailer_probe\n    Blog.fnd_mailer(1)\n  end\n", "fnd_mailer"],
+      ["concern", "app/controllers/concerns/authentication.rb", "module Authentication\n", "  def devloop_concern_probe\n    Blog.fnd_concern(1)\n  end\n", "fnd_concern"],
+      ["helper", "app/helpers/devloop_probe_helper.rb", :new, "module DevloopProbeHelper\n  def devloop_helper_probe\n    Blog.fnd_helper(1)\n  end\nend\n", "fnd_helper"],
+      ["job", "app/jobs/devloop_probe_job.rb", :new, "class DevloopProbeJob < Rusp::Job\n  def perform\n    Blog.fnd_job(1)\n  end\nend\n", "fnd_job"],
+      ["initializer", "config/initializers/devloop_probe.rb", :new, "DEVLOOP_PROBE = 1\nBlog.fnd_init(1) if false\n", "fnd_init"]
+    ]
+    cases.each do |kind, rel, anchor, code, name|
+      path = File.join(APP, rel)
+      before = File.exist?(path) ? File.read(path) : nil
+      if anchor == :new
+        File.write(path, code)
+      else
+        head = anchor || before[/\Aclass [^\n]*\n/] || before.lines.find { |l| l.start_with?("class ") }
+        File.write(path, before.sub(head, head + code))
+      end
+      line = wait_for("the #{kind} check error", 180) { File.read(LOG).lines.find { |l| l.include?("undefined method '#{name}'") && l.include?(rel) } }
+      assert_match(/error  #{Regexp.escape(rel)}:\d+  undefined method '#{name}' for (class Blog|an instance of Blog)/, line, kind)
+      r = wait_for("the #{kind} error page", 60) { x = get("/blogs"); x.code == "500" && x.body.include?("#{name}") ? x : nil }
+      assert_match rel, r.body, kind
+      if before.nil?
+        File.delete(path)
+      else
+        File.write(path, before)
+      end
+      wait_for("the #{kind} fix serving", 180) { get("/blogs").code == "200" }
+    end
+  end
+
+  # An image and a public file: served from disk as they are, an "asset"
+  # change the page swaps in place (no restart); a new image is one too; a
+  # script is a "js" change.
+  def test_p_images_and_scripts_reload
+    sleep 1
+    s = wait_for("a settled app") { a = live; sleep 0.5; b = live; a == b ? b : nil }
+    dir = File.join(APP, "app/assets/images")
+    FileUtils.mkdir_p(dir)
+    img = File.join(dir, "devloop-probe.png")
+    File.binwrite(img, "\x89PNG\r\n\x1A\none".b)
+    st = wait_for("the new image") { x = live; x["change"].to_i > s["change"].to_i ? x : nil }
+    assert_match(/\A\d+ asset\z/, st["change"])
+    assert_equal ["app/assets/images/devloop-probe.png"], st["files"]
+    assert_equal s["boot"], st["boot"], "no restart"
+    r = get("/assets/devloop-probe.png", "image/*")
+    assert_equal "200", r.code
+    assert_equal "image/png", r["content-type"]
+    assert_equal "one", r.body.b[-3..]
+    File.binwrite(img, "\x89PNG\r\n\x1A\ntwo".b)
+    st2 = wait_for("the image edit") { x = live; x["change"].to_i > st["change"].to_i ? x : nil }
+    assert_match(/\A\d+ asset\z/, st2["change"])
+    assert_equal "two", get("/assets/devloop-probe.png", "image/*").body.b[-3..]
+    assert_equal "two", get("/assets/devloop-probe-0123456789abcdef.png", "image/*").body.b[-3..], "a fingerprinted URL serves the file as it is"
+    robots = File.join(APP, "public/robots.txt")
+    old_robots = File.exist?(robots) ? File.read(robots) : nil
+    File.write(robots, "# devloop probe\n")
+    st3 = wait_for("the public file edit") { x = live; x["change"].to_i > st2["change"].to_i ? x : nil }
+    assert_match(/\A\d+ asset\z/, st3["change"])
+    assert_match "devloop probe", get("/robots.txt", "*/*").body
+    js = Dir.glob(File.join(APP, "app/javascript/controllers/*_controller.js")).first || Dir.glob(File.join(APP, "app/javascript/**/*.js")).first
+    good_js = File.read(js)
+    File.write(js, good_js + "\n// devloop probe\n")
+    st4 = wait_for("the script edit") { x = live; x["change"].to_i > st3["change"].to_i ? x : nil }
+    assert_match(/\A\d+ js\z/, st4["change"])
+    assert_equal s["boot"], st4["boot"], "no restart"
+    js_client = get("/rusp/dev/live.js", "*/*").body
+    assert_match "bumpAssets", js_client # (the page swaps images, icons and backgrounds by URL)
+  ensure
+    File.write(js, good_js) if js && good_js
+    if robots
+      old_robots.nil? ? FileUtils.rm_f(robots) : File.write(robots, old_robots)
+    end
+    if img && File.exist?(img)
+      b = live["boot"]
+      File.delete(img) # (a deleted image: the whole reload builds the assets again)
+      wait_for("the reload without the image") { live["boot"] != b }
+    end
   end
 end
