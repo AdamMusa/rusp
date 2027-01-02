@@ -1,4 +1,5 @@
 class NotesController < ApplicationController
+  allow_unauthenticated_access
   before_action :set_note, only: %i[ show ]
 
   # GET /notes

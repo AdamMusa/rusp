@@ -754,11 +754,41 @@ module Rusp
     # A transaction statement on SQLite (c) or the remote server (c nil).
     #: (Rusp::SQLite::Database?, String) -> void
     def self.exec_on(c, sql)
+      t0 = $rusp_rl_sqlon ? Native.rusp_now_us : 0
       if c
         c.exec_cached(sql) # BEGIN IMMEDIATE, COMMIT, SAVEPOINT ...: parsed once
       else
         DB.remote.exec(sql)
       end
+      DB.tx_seen(sql, t0) if $rusp_rl_sqlon
+      nil
+    end
+
+    # ROLLBACK of the outermost transaction on SQLite (one SQLite has not
+    # rolled back already), seen in the log and the events.
+    #: (Rusp::SQLite::Database) -> void
+    def self.tx_rollback(c)
+      return nil if c.autocommit?
+      t0 = $rusp_rl_sqlon ? Native.rusp_now_us : 0
+      c.exec("ROLLBACK")
+      DB.tx_seen("ROLLBACK", t0) if $rusp_rl_sqlon
+      nil
+    end
+
+    # A transaction statement for the log and sql.active_record, in the
+    # words of the database's own driver: SQLite's BEGIN immediate
+    # TRANSACTION / COMMIT TRANSACTION, the server databases' BEGIN / COMMIT.
+    #: (String, Integer) -> void
+    def self.tx_seen(sql, t0)
+      text = sql
+      if DB.kind == 0
+        text = "BEGIN immediate TRANSACTION" if sql == "BEGIN IMMEDIATE"
+        text = "COMMIT TRANSACTION" if sql == "COMMIT"
+        text = "ROLLBACK TRANSACTION" if sql == "ROLLBACK"
+      elsif sql == "BEGIN IMMEDIATE"
+        text = "BEGIN"
+      end
+      RequestLog.sql(text, [], t0)
       nil
     end
 
@@ -768,7 +798,11 @@ module Rusp
       r = @@remote
       return nil if r.nil?
       begin
-        r.exec("ROLLBACK") unless r.autocommit?
+        unless r.autocommit?
+          t0 = $rusp_rl_sqlon ? Native.rusp_now_us : 0
+          r.exec("ROLLBACK")
+          DB.tx_seen("ROLLBACK", t0) if $rusp_rl_sqlon
+        end
       rescue ConnectionNotEstablished
         DB.disconnect_remote
       end
@@ -990,5 +1024,15 @@ module Rusp
   #: (Integer) -> void
   def self.park_fd_ready(fd)
     DB.remote_fd_ready(fd)
+  end
+end
+
+module Rusp
+  module RequestLog
+    # SQLite's statements are logged with their values written in.
+    #: () -> bool
+    def self.sql_inline?
+      DB.kind == 0
+    end
   end
 end

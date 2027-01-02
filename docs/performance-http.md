@@ -19,7 +19,7 @@ called actions, callbacks and `rescue_from` handlers with `send(symbol)`,
 checked actions with `public_method_defined?`, rendered templates with
 `send(view_method)` and answered `posts_path` through `method_missing`.
 
-Now `rusp build` generates all of it as plain code (`build/dispatch.rb`,
+Now `rusp build` generates all of it as plain code (`tmp/rusp/dispatch.rb`,
 or `<out>.dispatch.rb` for a single-file app):
 
 ```ruby

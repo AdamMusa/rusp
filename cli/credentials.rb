@@ -197,6 +197,20 @@ module RuspCLI
   # rusp new: config/master.key and config/credentials.yml.enc with a secret_key_base.
   #: () -> void
   def self.credentials_new_app
+    # RUSP_NEW_CREDENTIALS: a directory whose master.key and
+    # credentials.yml.enc every new app gets instead of fresh ones, so two
+    # apps generated alike are the same files (Rusp's test suites: their
+    # builds are then served from the test build cache)
+    fixed = ENV["RUSP_NEW_CREDENTIALS"].to_s
+    if !fixed.empty? && File.file?(File.join(fixed, "master.key")) && File.file?(File.join(fixed, "credentials.yml.enc"))
+      Dir.mkdir("config") unless Dir.exist?("config")
+      File.binwrite(Rusp::Credentials::MASTER_KEY, File.binread(File.join(fixed, "master.key")))
+      File.chmod(0o600, Rusp::Credentials::MASTER_KEY)
+      File.binwrite(Rusp::Credentials::MAIN, File.binread(File.join(fixed, "credentials.yml.enc")))
+      status("create", "config/master.key (keep it secret; it is in .gitignore)")
+      status("create", "config/credentials.yml.enc")
+      return
+    end
     key = credentials_key_value(Rusp::Credentials::MASTER_KEY)
     if key.empty?
       key = Rusp::Credentials.generate_key
@@ -575,7 +589,7 @@ module RuspCLI
     chains = [["", ""]]
     chains.pop
     # (and the tests, and the code `rusp runner` was given)
-    files = (Dir.glob("{app,config,lib,test}/**/*.rb") + Dir.glob("app/**/*.erb") + Dir.glob("build/runner_script.rb")).sort
+    files = (Dir.glob("{app,config,lib,test}/**/*.rb") + Dir.glob("app/**/*.erb") + Dir.glob("#{gen_dir}/runner_script.rb")).sort
     files.each do |f|
       src = File.read(f)
       next unless src.include?("credentials")
@@ -653,17 +667,17 @@ module RuspCLI
     end
   end
 
-  # build/credentials.rb: the encrypted files (the key comes from the
+  # tmp/rusp/credentials.rb: the encrypted files (the key comes from the
   # environment or the key files at run time) and the store's methods.
   # Answers whether the app reads credentials.
   #: () -> bool
-  # build/credentials_keys.txt: each path the credentials have and its
+  # tmp/rusp/credentials_keys.txt: each path the credentials have and its
   # kind ("aws.access_key_id str"), never a value: what the language
   # server's checks hold `Rusp.credentials.aws.acess_key_id` against. Left
   # out when a file could not be read (the checks then say nothing).
   #: (Array[Rusp::CredentialTree]) -> void
   def self.credentials_write_keys(trees)
-    path = "build/credentials_keys.txt"
+    path = "#{gen_dir}/credentials_keys.txt"
     unless $rusp_cli_cred_complete
       File.delete(path) if File.exist?(path)
       return
@@ -678,7 +692,7 @@ module RuspCLI
     main = File.exist?(Rusp::Credentials::MAIN)
     used = app_source_match?(/(?:\bRusp|\bRails\.application|\bApplication)\.credentials\b/)
     unless main || !envs.empty? || used
-      File.delete("build/credentials_keys.txt") if File.exist?("build/credentials_keys.txt")
+      File.delete("#{gen_dir}/credentials_keys.txt") if File.exist?("#{gen_dir}/credentials_keys.txt")
       return false
     end
     lib = File.join(RUSP_HOME, "lib")
@@ -708,7 +722,7 @@ module RuspCLI
       end
       code = code.chomp + "  end\nend\n"
     end
-    File.write("build/credentials.rb", code)
+    File.write("#{gen_dir}/credentials.rb", code)
     true
   end
 end

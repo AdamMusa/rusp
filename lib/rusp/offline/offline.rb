@@ -276,7 +276,7 @@ module Rusp
     # ---- the PWA files ---------------------------------------------------------------
 
     # app/javascript/offline_config.js (as a classic script) and
-    # app/views/pwa/service-worker.js, embedded by `rusp build` (build/offline.rb).
+    # app/views/pwa/service-worker.js, embedded by `rusp build` (tmp/rusp/offline.rb).
     #: (String, String) -> void
     def self.sources(config_js, sw_js)
       $rusp_offline_config_js = config_js

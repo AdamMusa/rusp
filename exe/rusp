@@ -6,17 +6,17 @@
 # The rusp command is plain Ruby: this launcher loads the CLI's sources
 # (cli/rusp.rb) beside it, with this Ruby, in this process. The gem holds
 # them, the framework (lib/), the installer and its toolchain.json; what is
-# compiled for a platform, or large, is downloaded the first time a command
-# needs it, each piece checked against toolchain.json (cli/toolchain.rb):
+# compiled for a platform, or large, is downloaded by `rusp check --fix`
+# alone, each piece checked against toolchain.json (cli/toolchain.rb):
 #
 #   ~/.cache/rusp/spinel/<rev>/     Spinel and Fluxpinel (rusp build, server, console, test, routes, db:...)
 #   ~/.cache/rusp/<version>/sqlite  SQLite, for an app whose database is SQLite
 #   rusp_pg, rusp_mysql             the adapter gem of an app on PostgreSQL or MySQL, from RubyGems
 #
 # ($RUSP_CACHE_DIR replaces ~/.cache/rusp/<version>, $RUSP_SPINEL_CACHE
-# ~/.cache/rusp/spinel, $XDG_CACHE_HOME ~/.cache.) `rusp new`, `generate`,
-# `--version` and `help` download nothing but the new app's database
-# adapter; `rusp check --fix` installs everything an app needs up front.
+# ~/.cache/rusp/spinel, $XDG_CACHE_HOME ~/.cache.) Every other command --
+# `rusp new` included -- downloads and builds nothing: a missing piece
+# stops it with one line saying to run `rusp check --fix`.
 #
 # An app pinned to another Rusp version (rusp.lock) runs on that version
 # when it is installed: its gem (`gem install rusp -v X`), or, for a version
@@ -175,7 +175,7 @@ module RuspLauncher
 
   # The Spinel to use when neither SPINEL nor the app's lock picks one that
   # is installed: the wanted revision's, else `spinel` on PATH, else ""
-  # (the command downloads it when it needs it: cli/toolchain.rb).
+  # (`rusp check --fix` installs it; other commands say so: cli/toolchain.rb).
   def self.default_spinel
     s = ENV["SPINEL"].to_s
     return File.expand_path(s) unless s.empty?
@@ -401,6 +401,7 @@ module RuspLauncher
         "#{$1}#{$2}#{$3}#{$2}, \"#{v}\""
       end
       new = dev_gems_edit(new, v)
+      new = tool_gems_edit(new, v)
       edits << ["Gemfile", old, new] if new != old
     end
     edits + turbo_edits(v)
@@ -458,6 +459,37 @@ module RuspLauncher
     group = text.match(/^group\s+:development\s+do[ \t]*\n/)
     return text.sub(group[0]) { group[0] + lines } if group
     text + (text.empty? || text.end_with?("\n") ? "" : "\n") + "\ngroup :development do\n#{lines}end\n"
+  end
+
+  # Rusp's tools are gems from TOOL_GEMS_SINCE on, and a build needs the gem
+  # of each tool config/routes.rb mounts (docs/modules.md). Moving an app
+  # there adds the gems of the tools its routes mount (rusp_mail to the
+  # development group) and rusp_auth when it has the generated
+  # authentication; moving it back before that removes them (that
+  # framework has the tools built in).
+  TOOL_GEMS = [["Rusp::Admin", "rusp_admin"], ["Rusp::Dashboard", "rusp_dashboard"], ["Rusp::Jobs", "rusp_jobs"], ["Rusp::Mailbox", "rusp_mail"]].freeze
+  TOOL_GEMS_SINCE = "0.1.0.alpha6"
+
+  def self.tool_gems_edit(text, v)
+    all = TOOL_GEMS.map { |t| t[1] } + ["rusp_auth"]
+    if Gem::Version.new(v) < Gem::Version.new(TOOL_GEMS_SINCE)
+      out = all.inject(text) { |t, g| t.gsub(/^\s*gem\s+(["'])#{g}\1[^\n]*\n?/, "") }
+      return out.sub(/\n?\n# Rusp's tools \(docs\/modules\.md in Rusp\), each mounted in config\/routes\.rb\n\z/, "\n")
+    end
+    routes =File.file?("config/routes.rb") ? File.read("config/routes.rb").lines.reject { |l| l.lstrip.start_with?("#") }.join : ""
+    want = TOOL_GEMS.select { |t| routes.match?(/^\s*mount\s+#{Regexp.escape(t[0])}\s*(=>|,)/) }.map { |t| t[1] }
+    want.unshift("rusp_auth") if File.file?("app/controllers/concerns/authentication.rb")
+    missing = want.reject { |g| text.match?(/^\s*gem\s+(["'])#{g}\1/) }
+    return text if missing.empty?
+    out = text
+    top = missing.reject { |g| g == "rusp_mail" }.map { |g| "gem \"#{g}\", \"#{v}\"\n" }.join
+    out = out + (out.empty? || out.end_with?("\n") ? "" : "\n") + "\n# Rusp's tools (docs/modules.md in Rusp), each mounted in config/routes.rb\n" + top unless top.empty?
+    if missing.include?("rusp_mail")
+      group = out.match(/^group\s+:development\s+do[ \t]*\n/)
+      line = "  gem \"rusp_mail\", \"#{v}\"\n"
+      out = group ? out.sub(group[0]) { group[0] + line } : out + "\ngroup :development do\n#{line}end\n"
+    end
+    out
   end
 
   def self.diff_lines(old, new)

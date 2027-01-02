@@ -5,7 +5,7 @@ as OTLP/HTTP JSON (`POST /v1/traces`, `POST /v1/metrics`, cumulative). The
 job runner sends them.
 
 ```ruby
-# config/telemetry.rb (the telemetry DSL)
+# config/initializers/telemetry.rb (the telemetry DSL)
 otlp "http://collector:4318", service: "shop", every: 10
 # or config/app.rb
 Rusp.telemetry_exporter :otlp, endpoint: "http://collector:4318", service: "shop", every: 10

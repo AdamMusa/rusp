@@ -181,7 +181,7 @@ module Rusp
     # ---- the page --------------------------------------------------------------------
 
     # An app file named in a backtrace line, relative to the app ("" when
-    # the line names Rusp's or a gem's file). The build's copies (build/x)
+    # the line names Rusp's or a gem's file). The build's copies (tmp/rusp/x)
     # keep the app's lines: they name app/x.
     #: (String) -> Array[String]
     def self.app_frame(line)
@@ -192,8 +192,8 @@ module Rusp
       path = m[1].to_s
       root = Dir.pwd + "/"
       rel = path.start_with?(root) ? path.delete_prefix(root) : path
-      rel = "app/" + rel.delete_prefix("build/") if rel.start_with?("build/controllers/", "build/models/", "build/helpers/", "build/jobs/", "build/mailers/")
-      return out if rel.start_with?("/") || rel.start_with?("build/") || !File.file?(rel)
+      rel = "app/" + rel.delete_prefix("tmp/rusp/") if rel.start_with?("tmp/rusp/controllers/", "tmp/rusp/models/", "tmp/rusp/helpers/", "tmp/rusp/jobs/", "tmp/rusp/mailers/")
+      return out if rel.start_with?("/") || rel.start_with?("tmp/rusp/") || !File.file?(rel)
       out << rel << m[2].to_s
       out
     end

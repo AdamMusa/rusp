@@ -11,7 +11,7 @@
 #
 # `rusp build` compiles the offline layer in only for an app that has those
 # files or calls Rusp.offline (offline_used?): lib/rusp/offline/*, the
-# manifest template and the service worker's sources (build/offline.rb).
+# manifest template and the service worker's sources (tmp/rusp/offline.rb).
 # Any other app's build is what it was without this file.
 module RuspCLI
   OFFLINE_SW = <<~'JS'
@@ -266,7 +266,7 @@ module RuspCLI
   end
 
   # The requires of the offline layer (before config/initializers, which
-  # call Rusp.offline) and build/offline.rb.
+  # call Rusp.offline) and tmp/rusp/offline.rb.
   #: (String, String, String, bool) -> void
   def self.offline_requires(m, lib, root, uses_db)
     return unless offline_used?
@@ -274,10 +274,10 @@ module RuspCLI
     m << "require_relative #{File.join(lib, "rusp/offline/pwa_controller").dump}\n"
     m << "require_relative #{File.join(lib, "rusp/offline/conflicts").dump}\n" if uses_db
     compile_offline
-    m << "require_relative #{File.join(root, "build/offline").dump}\n"
+    m << "require_relative #{File.join(root, "#{gen_dir}/offline").dump}\n"
   end
 
-  # build/offline.rb: the manifest template as a method, the service
+  # tmp/rusp/offline.rb: the manifest template as a method, the service
   # worker's sources (the config as a classic script, the app's file).
   def self.compile_offline
     mf = "app/views/pwa/manifest.json.erb"
@@ -301,6 +301,6 @@ module RuspCLI
     code << "    __o\n  end\nend\n\n"
     code << "Rusp::Offline.sources(#{csrc.dump}, #{swsrc.dump})\n"
     code << "Rusp::CONTROLLERS[\"Rails::PwaController\"] = Rusp::PwaController\n"
-    File.write("build/offline.rb", code)
+    File.write("#{gen_dir}/offline.rb", code)
   end
 end

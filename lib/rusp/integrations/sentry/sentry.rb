@@ -10,7 +10,7 @@
 #
 # Errors are the ones telemetry groups (Rusp.log_error: requests,
 # channels, the event loop; failed jobs), so turning it on turns telemetry
-# on (unless config/telemetry.rb says `enabled false`).
+# on (unless config/initializers/telemetry.rb says `enabled false`).
 # The job runner -- never a request worker -- reads the grouped errors
 # every `every` seconds and sends one event per group that occurred since
 # its last send (POST /api/<project>/envelope/, X-Sentry-Auth with the

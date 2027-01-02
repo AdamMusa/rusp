@@ -127,10 +127,12 @@ module Rusp
       @checks << "CONSTRAINT " + DB.quote_name(n) + " CHECK (" + expr.to_s + ")"
     end
 
-    # t.references :author                      author_id INTEGER NOT NULL REFERENCES authors ON DELETE CASCADE, indexed
+    # t.references :author                      author_id INTEGER, indexed (no constraint)
+    # t.references :author, null: false, foreign_key: true   ... NOT NULL REFERENCES authors (a parent
+    #                                            with children cannot be deleted: InvalidForeignKey)
     # t.references :commentable, polymorphic: true   commentable_id + commentable_type, indexed together
-    # t.references :editor, null: true, foreign_key: { to_table: :users }, on_delete: :nullify
-    def references(n, null: false, foreign_key: true, polymorphic: false, index: true, to_table: nil, on_delete: :cascade,
+    # t.references :editor, foreign_key: { to_table: :users, on_delete: :nullify }
+    def references(n, null: true, foreign_key: false, polymorphic: false, index: true, to_table: nil, on_delete: nil,
                    type: nil, default: :rusp_none, **_o)
       col = n.to_s + "_id"
       if polymorphic
@@ -169,7 +171,7 @@ module Rusp
     end
     alias belongs_to references
 
-    def timestamps(null: true, precision: nil, default: :rusp_none, **_o)
+    def timestamps(null: false, precision: nil, default: :rusp_none, **_o)
       d = default == :rusp_none || default.nil? ? "" : " DEFAULT " + TableBuilder.literal(default)
       dt = TableBuilder.sql_type(:datetime, nil, precision)
       @columns << "\"created_at\" " + dt + (null ? "" : " NOT NULL") + d
@@ -597,13 +599,11 @@ module Rusp
         raise Error, "table \"#{jt}\" already exists" if !if_not_exists && DB.table_exists?(jt)
         if DB.kind == 2
           DB.execute(create + DB.quote_name(jt) + " (" +
-                     DB.quote_name(ca) + " bigint NOT NULL, " + DB.quote_name(cb) + " bigint NOT NULL, " +
-                     "FOREIGN KEY (" + DB.quote_name(ca) + ")" + TableBuilder.references_sql(ta, :cascade) + ", " +
-                     "FOREIGN KEY (" + DB.quote_name(cb) + ")" + TableBuilder.references_sql(tb, :cascade) + ")")
+                     DB.quote_name(ca) + " bigint NOT NULL, " + DB.quote_name(cb) + " bigint NOT NULL)")
         else
           DB.execute(create + DB.quote_name(jt) + " (" +
-                     DB.quote_name(ca) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(ta, :cascade) + ", " +
-                     DB.quote_name(cb) + " " + DB.fk_type + " NOT NULL" + TableBuilder.references_sql(tb, :cascade) + ")")
+                     DB.quote_name(ca) + " " + DB.fk_type + " NOT NULL, " +
+                     DB.quote_name(cb) + " " + DB.fk_type + " NOT NULL)")
         end
         add_index(jt, [ca, cb], unique: true)
         add_index(jt, cb)
@@ -785,7 +785,8 @@ module Rusp
     end
 
     # add_reference :books, :publisher (publisher_id, indexed; foreign_key: true adds the constraint)
-    def add_reference(table, ref, polymorphic: false, index: true, foreign_key: false, null: true, to_table: nil, type: nil, **_o)
+    def add_reference(table, ref, polymorphic: false, index: true, foreign_key: false, null: true, to_table: nil, type: nil,
+                      on_delete: nil, **_o)
       return record(MigrationOp.new("remove_reference", table.to_s, ref.to_s, "", nil, polymorphic)) if @recording
       said = rusp_op_begin("add_reference(#{rusp_arg(table)}, #{rusp_arg(ref)})")
       begin
@@ -799,17 +800,26 @@ module Rusp
           sql += " NOT NULL DEFAULT 0" unless null
           if foreign_key
             target = to_table.nil? ? Inflect.pluralize(ref.to_s) : to_table.to_s
+            od = on_delete
             if foreign_key.is_a?(Hash)
               tt = foreign_key[:to_table]
               target = tt.to_s unless tt.nil?
+              oo = foreign_key[:on_delete]
+              od = oo unless oo.nil?
             end
             if DB.kind == 2
               DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql)
               sql = ""
               DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD CONSTRAINT " + DB.quote_name("fk_" + table.to_s + "_" + col) +
-                         " FOREIGN KEY (" + DB.quote_name(col) + ")" + TableBuilder.references_sql(target, null ? :nullify : :cascade))
+                         " FOREIGN KEY (" + DB.quote_name(col) + ")" + TableBuilder.references_sql(target, od))
+            elsif !null && DB.kind == 0
+              # SQLite adds no NOT NULL column with a REFERENCES clause: the
+              # column first, then the table rebuilt with its constraint
+              DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql)
+              sql = ""
+              add_foreign_key(table, target, column: col, on_delete: od)
             else
-              sql += TableBuilder.references_sql(target, null ? :nullify : :cascade)
+              sql += TableBuilder.references_sql(target, od)
             end
           end
           DB.execute("ALTER TABLE " + DB.quote_name(table) + " ADD COLUMN " + sql) unless sql.empty?
@@ -928,7 +938,7 @@ module Rusp
     def change_table_comment(_t, _comment = nil, **_o); nil; end
 
     # add_foreign_key :books, :authors  (column author_id; SQLite needs a table rebuild)
-    def add_foreign_key(from, to, column: nil, on_delete: :cascade, **_o)
+    def add_foreign_key(from, to, column: nil, on_delete: nil, **_o)
       col = column.nil? ? Inflect.singularize(to.to_s) + "_id" : column.to_s
       return record(MigrationOp.new("remove_foreign_key", from.to_s, col)) if @recording
       said = rusp_op_begin("add_foreign_key(#{rusp_arg(from)}, #{rusp_arg(to)})")
@@ -1040,6 +1050,21 @@ module Rusp
       ensure
         rusp_op_end(said)
       end
+    end
+
+    # enable_extension "plpgsql" / "pgcrypto" (a PostgreSQL schema's first
+    # lines): CREATE EXTENSION on PostgreSQL, nothing on SQLite and MySQL.
+    def enable_extension(name, **_o)
+      return nil unless DB.kind == 1
+      n = name.to_s.split(".").last.to_s # ("pg_catalog.plpgsql" as a schema dump writes it)
+      DB.execute("CREATE EXTENSION IF NOT EXISTS \"#{n.gsub("\"", "")}\"")
+      nil
+    end
+
+    def disable_extension(name, **_o)
+      return nil unless DB.kind == 1
+      DB.execute("DROP EXTENSION IF EXISTS \"#{name.to_s.split(".").last.to_s.gsub("\"", "")}\"")
+      nil
     end
 
     def exec_query(sql, *_a)
@@ -1394,7 +1419,8 @@ module Rusp
         next if !drop.empty? && sql.include?(drop)
         begin
           DB.execute(sql)
-        rescue SQLError
+        rescue SQLError => e
+          raise unless e.code == 1 # (a constraint or a busy database is not this)
           nil # an index on a column that no longer exists
         end
       end
@@ -1451,7 +1477,8 @@ module Rusp
 
   def self.applied_versions
     ensure_schema_migrations
-    DB.execute("SELECT version FROM schema_migrations ORDER BY version").map { |r| r["version"].to_i }
+    # (sorted as numbers: a table another tool made keeps them as strings, where "7000100" > "20251124131658")
+    DB.execute("SELECT version FROM schema_migrations").map { |r| r["version"].to_i }.sort
   end
 
   def self.check_versions

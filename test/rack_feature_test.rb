@@ -120,10 +120,27 @@ class RackTest < Minitest::Test
           [status, headers, body]
         end
       end
+
+      # configured by the block it is registered with
+      class ConfiguredMiddleware
+        attr_accessor :tag
+
+        def initialize(app)
+          @app = app
+          @tag = "unset"
+          yield self if block_given?
+        end
+
+        def call(env)
+          status, headers, body = @app.call(env)
+          headers["x-configured"] = @tag
+          [status, headers, body]
+        end
+      end
     RUBY
     app_rb = File.join(dir, "config/application.rb")
     src = File.read(app_rb)
-    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n#{l[/\A\s*/]}  config.middleware.use TeapotMiddleware\n#{l[/\A\s*/]}  config.middleware.use SessionMiddleware\n" })
+    File.write(app_rb, src.sub(/^(\s*)class Application\b.*\n/) { |l| l + "#{l[/\A\s*/]}  config.middleware.use StampMiddleware, \"x-stamp\"\n#{l[/\A\s*/]}  config.middleware.insert_before StampMiddleware, OuterMiddleware\n#{l[/\A\s*/]}  config.middleware.use TeapotMiddleware\n#{l[/\A\s*/]}  config.middleware.use SessionMiddleware\n#{l[/\A\s*/]}  config.middleware.use ConfiguredMiddleware do |m|\n#{l[/\A\s*/]}    m.tag = \"by its block\"\n#{l[/\A\s*/]}  end\n" })
     FileUtils.mkdir_p(File.join(dir, "config/environments"))
     File.write(File.join(dir, "config/environments/production.rb"), "Rusp.configure do |config|\n  config.middleware.use EnvMiddleware\nend\n")
     File.write(File.join(dir, "config/environments/staging.rb"), "Rusp.configure do |config|\n  config.middleware.use EnvMiddleware\nend\n")
@@ -148,7 +165,7 @@ class RackTest < Minitest::Test
     out, st = rusp("build", dir: dir)
     assert st.success?, out
     assert_match(/rack: provided by Rusp/, rusp("gems:check", "--fast", dir: dir)[0])
-    stack = File.read(File.join(dir, "build/rack_stack.rb"))
+    stack = File.read(File.join(dir, "tmp/rusp/rack_stack.rb"))
     assert_match "app = StampMiddleware.new(app, \"x-stamp\")", stack
     assert_operator stack.index("StampMiddleware.new").to_i, :<, stack.index("OuterMiddleware.new").to_i # (the innermost built first)
     assert_match "app = EnvMiddleware.new(app) if Rusp.env.name == \"production\"", stack
@@ -170,6 +187,7 @@ class RackTest < Minitest::Test
       r = Net::HTTP.start("127.0.0.1", PORT) { |h| h.get("/peek", { "Cookie" => cookie }) }
       assert_equal "set by the middleware / set by the controller / nil", r.body
       assert_equal "outer, then stamp", r["x-order"]
+      assert_equal "by its block", r["x-configured"]
       r = Net::HTTP.get_response(URI("http://127.0.0.1:#{PORT}/blocked"))
       assert_equal ["403", "blocked"], [r.code, r.body]
       assert_equal "text/plain", r["content-type"]
@@ -188,15 +206,16 @@ class RackTest < Minitest::Test
     dir = new_app("plainapp")
     out, st = rusp("build", dir: dir)
     assert st.success?, out
-    refute File.exist?(File.join(dir, "build/rack_stack.rb"))
-    main = File.read(File.join(dir, "build/main.rb"))
+    refute File.exist?(File.join(dir, "tmp/rusp/rack_stack.rb"))
+    main = File.read(File.join(dir, "tmp/rusp/main.rb"))
     %w[rusp/server/rack rusp/record/prevent_writes rusp/record/sanitize rusp/support/compact_blank rusp/provided rusp_entry].each do |f|
       refute_match f, main
     end
     bin = File.binread(File.join(dir, "bin/plainapp"))
     refute bin.include?("rack.url_scheme"), "the binary holds the Rack layer"
     first = Digest::SHA256.hexdigest(bin)
-    out, st = rusp("build", dir: dir)
+    # (compiled again, not served from script/test's build cache)
+    out, st = rusp("build", dir: dir, env: { "RUSP_TEST_BUILD_CACHE" => "0" })
     assert st.success?, out
     assert_equal first, Digest::SHA256.file(File.join(dir, "bin/plainapp")).hexdigest, "builds are reproducible"
   end

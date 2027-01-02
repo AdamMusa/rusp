@@ -1,0 +1,209 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# The merge gate: a branch goes into alpha6 only when the merged result
+# passes. Nothing is committed to alpha6 unless --apply is given and the
+# gate passed.
+#
+#   script/gate BRANCH            merge BRANCH into alpha6 in the gate's own
+#                                 worktree, run `script/test quick` and
+#                                 `script/budgets` there, print PASS or FAIL
+#   script/gate --base NAME BRANCH   another base than alpha6
+#   script/gate alpha6            the base itself (its baseline)
+#   script/gate BRANCH --apply    on PASS, fast-forward the base to the
+#                                 merge the gate tested (the orchestrator
+#                                 runs this; it refuses if the base moved)
+#
+# The worktree (.claude/worktrees/gate of the main checkout, or
+# RUSP_GATE_DIR) is reused, so its build cache and Fluxpinel's compiled C
+# stay warm; it is reset to the base before each run. One gate at a time.
+#
+# A suite's failure fails the gate unless every failing test in it is in
+# test/known_failures.txt as the base has it (failures alpha6 already had,
+# each with its owner; the list only shrinks). The budgets are the stricter
+# of the base's test/budgets.yml and the branch's, per metric: a branch
+# cannot raise its own.
+#
+# Environment: SPINEL, RUSP_TEST_BUILD_WRAP (as for script/test).
+require "fileutils"
+require "json"
+require "open3"
+require "yaml"
+ROOT = File.expand_path("..", __dir__)
+
+args = ARGV.dup
+apply = args.delete("--apply")
+base = "alpha6"
+if (i = args.index("--base"))
+  base = args[i + 1].to_s
+  args.slice!(i, 2)
+end
+branch = args.first or abort "usage: script/gate [--base NAME] BRANCH [--apply]"
+
+def git(*a, chdir: ROOT)
+  out, st = Open3.capture2e("git", *a, chdir: chdir)
+  [out.strip, st.success?]
+end
+
+def git!(*a, chdir: ROOT)
+  out, ok = git(*a, chdir: chdir)
+  abort "script/gate: git #{a.join(" ")} failed:\n#{out}" unless ok
+  out
+end
+
+common = File.expand_path(git!("rev-parse", "--git-common-dir"), ROOT)
+main_checkout = File.dirname(common)
+gate_dir = ENV["RUSP_GATE_DIR"].to_s.empty? ? File.join(main_checkout, ".claude/worktrees/gate") : File.expand_path(ENV["RUSP_GATE_DIR"])
+lock = File.open(File.join(common, "rusp-gate.lock"), File::RDWR | File::CREAT, 0o644)
+unless lock.flock(File::LOCK_EX | File::LOCK_NB)
+  warn "script/gate: another gate is running; waiting for it"
+  lock.flock(File::LOCK_EX)
+end
+
+base_sha = git!("rev-parse", "--verify", "#{base}^{commit}")
+branch_sha = git!("rev-parse", "--verify", "#{branch}^{commit}")
+reasons = []
+t0 = Time.now
+say = ->(s) { $stdout.puts(s); $stdout.flush }
+say.("gate: #{branch} (#{branch_sha[0, 10]}) into #{base} (#{base_sha[0, 10]}), in #{gate_dir}")
+
+# ---- the merged tree
+if File.exist?(File.join(gate_dir, ".git"))
+  git!("checkout", "--detach", "--force", base_sha, chdir: gate_dir)
+  git!("reset", "--hard", base_sha, chdir: gate_dir)
+  git!("clean", "-fd", "-q", chdir: gate_dir) # (ignored files stay: the caches under tmp/, bin/, build/)
+else
+  FileUtils.mkdir_p(File.dirname(gate_dir))
+  git!("worktree", "add", "--detach", gate_dir, base_sha)
+end
+merged_sha = base_sha
+if git("merge-base", "--is-ancestor", branch_sha, base_sha)[1]
+  say.("gate: #{branch} is already in #{base}: testing #{base} as it is")
+else
+  out, ok = git("merge", "--no-edit", "--no-ff", "-m", "Merge #{branch} into #{base} (script/gate)", branch_sha, chdir: gate_dir)
+  unless ok
+    conflicts = git("diff", "--name-only", "--diff-filter=U", chdir: gate_dir)[0].split("\n")
+    git("merge", "--abort", chdir: gate_dir)
+    say.("FAIL: #{branch} does not merge into #{base} cleanly")
+    conflicts.each { |f| say.("  conflict: #{f}") }
+    say.(out) if conflicts.empty?
+    exit 1
+  end
+  merged_sha = git!("rev-parse", "HEAD", chdir: gate_dir)
+end
+
+# ---- the gate's own tooling where the merged tree has none yet (a base
+# from before the gate: its files are copied in, untracked)
+%w[script/budgets script/test test/fixtures/budgets/app.rb test/budgets.yml test/known_failures.txt].each do |f|
+  dest = File.join(gate_dir, f)
+  next if File.exist?(dest) || !File.exist?(File.join(ROOT, f))
+
+  FileUtils.mkdir_p(File.dirname(dest))
+  FileUtils.cp(File.join(ROOT, f), dest)
+  say.("gate: #{f} from the gate's checkout (the merged tree has none)")
+end
+
+# ---- known failures: the base's list
+known = {}
+kf = git("show", "#{base_sha}:test/known_failures.txt")
+kf = [File.read(File.join(ROOT, "test/known_failures.txt")), true] if !kf[1] && File.exist?(File.join(ROOT, "test/known_failures.txt"))
+kf[0].each_line do |l|
+  l = l.strip
+  next if l.empty? || l.start_with?("#")
+
+  suite, test = l.split(/\s+/, 2)
+  (known[suite] ||= []) << test.to_s.strip
+end if kf[1]
+
+# ---- budgets: the stricter of the base's and the branch's
+budget_file = File.join(gate_dir, "tmp/gate-budgets.yml")
+FileUtils.mkdir_p(File.dirname(budget_file))
+shown = git("show", "#{base_sha}:test/budgets.yml")
+shown = [File.read(File.join(ROOT, "test/budgets.yml")), true] if !shown[1] && File.exist?(File.join(ROOT, "test/budgets.yml"))
+b_base = shown[1] ? (YAML.safe_load(shown[0]) rescue nil) : nil
+b_merged = YAML.safe_load(File.read(File.join(gate_dir, "test/budgets.yml"))) rescue nil
+strict = (b_base || {}).dup
+(b_merged || {}).each do |k, v|
+  strict[k] = v if strict[k].nil? || v["budget"].to_f < strict[k]["budget"].to_f
+end
+File.write(budget_file, strict.to_yaml)
+
+env = { "RUSP_TEST_BUILD_CACHE" => nil, "RUSP_BUDGETS_FILE" => budget_file }
+log_dir = File.join(gate_dir, "tmp/gate")
+FileUtils.mkdir_p(log_dir)
+
+# ---- the quick tier
+say.("gate: script/test quick ...")
+quick_log = File.join(log_dir, "quick.txt")
+# (--retry 1: a suite that fails once and then passes is flaky on this busy
+# machine, reported, not a failure of the branch)
+retry_args = File.read(File.join(gate_dir, "script/test")).include?('"--retry"') ? ["--retry", "1"] : []
+system(env, File.join(gate_dir, "script/test"), "quick", "-j", "6", *retry_args, chdir: gate_dir, out: quick_log, err: [:child, :out])
+quick = File.read(quick_log)
+rows = quick.lines.grep(/\A\| /).drop(2).map { |l| l.split("|").map(&:strip).reject(&:empty?) }
+logs = quick[%r{Logs: (\S+)/}, 1]
+rows.each do |r|
+  name, _tier, result = r
+  say.("  flaky: #{name} #{result}") if result.start_with?("ok (flaky")
+  next if result.start_with?("ok") || result == "not built"
+
+  log = logs && Dir.glob(File.join(gate_dir, logs, name.tr(" ()", "_") + ".log")).first
+  text = log ? File.read(log, encoding: "BINARY") : ""
+  failed = text.scan(/^\s+\d+\) (?:Failure|Error):\n(\S+?#\S+?)(?: \[|:|$)/).flatten.uniq
+  suite = name.sub(/ \(.*\)\z/, "")
+  unknown = failed - known.fetch(suite, [])
+  if result == "FAIL" && !failed.empty? && unknown.empty?
+    say.("  known failure(s) in #{name}: #{failed.join(", ")}")
+    next
+  end
+  reasons << "#{name}: #{result}#{unknown.empty? ? "" : " (#{unknown.join(", ")})"}"
+end
+reasons << "script/test quick produced no summary (#{quick_log})" if rows.empty?
+
+# ---- the budgets
+say.("gate: script/budgets ...")
+budgets_log = File.join(log_dir, "budgets.txt")
+system(env, File.join(gate_dir, "script/budgets"), chdir: gate_dir, out: budgets_log, err: [:child, :out])
+btext = File.read(budgets_log)
+btext.lines.grep(/\A\s+\S+: .* > .*%/).each { |l| reasons << "budget #{l.strip}" }
+reasons << "script/budgets did not finish (#{budgets_log})" unless btext.include?("budgets: ")
+
+# ---- verdict
+say.("")
+say.(quick.lines.grep(/\A\| /).join)
+say.(btext.lines.grep(/\A\|/).join)
+mins = ((Time.now - t0) / 60).round(1)
+if reasons.empty?
+  say.("PASS: #{branch} (#{branch_sha[0, 10]}) into #{base} (#{base_sha[0, 10]}) -> #{merged_sha[0, 10]}, #{mins} min")
+else
+  say.("FAIL: #{branch} (#{branch_sha[0, 10]}) into #{base} (#{base_sha[0, 10]}), #{mins} min")
+  reasons.each { |r| say.("  - #{r}") }
+  say.("  logs: #{quick_log}, #{budgets_log}")
+end
+File.write(File.join(log_dir, "last.json"), JSON.pretty_generate(
+  "branch" => branch, "branch_sha" => branch_sha, "base" => base, "base_sha" => base_sha,
+  "merged_sha" => merged_sha, "pass" => reasons.empty?, "reasons" => reasons, "minutes" => mins
+))
+exit 1 unless reasons.empty?
+
+# ---- --apply: fast-forward the base to what was tested
+exit 0 unless apply
+now = git!("rev-parse", "--verify", "#{base}^{commit}")
+abort "script/gate: #{base} moved (#{now[0, 10]}) since the gate started at #{base_sha[0, 10]}: run the gate again" unless now == base_sha
+holder = git!("worktree", "list", "--porcelain").split("\n\n").find { |w| w.include?("branch refs/heads/#{base}") }
+if holder
+  wt = holder[/^worktree (.+)$/, 1]
+  # A tracked file a build rewrites (one .gitignore names as build output,
+  # such as an example's rusp.lock) is put back; any other change stops it.
+  dirty = git!("status", "--porcelain", "--untracked-files=no", chdir: wt).split("\n").map { |l| l[3..].to_s.strip }
+  output, changed = dirty.partition { |f| git("check-ignore", "-q", "--no-index", f, chdir: wt)[1] }
+  abort "script/gate: #{base}'s worktree #{wt} has uncommitted changes (#{changed.join(", ")}): not applied" unless changed.empty?
+  unless output.empty?
+    git!("checkout", "--", *output, chdir: wt)
+    say.("restored in #{wt} (build output, #{output.join(", ")})")
+  end
+  git!("merge", "--ff-only", merged_sha, chdir: wt)
+else
+  git!("update-ref", "refs/heads/#{base}", merged_sha, base_sha)
+end
+say.("applied: #{base} is now #{merged_sha[0, 10]}")

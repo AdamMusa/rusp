@@ -410,7 +410,7 @@ module RuspLsp
                             include? has_key? values].freeze
 
     # Rusp.credentials.a.b (Rails.application.credentials too): a key the
-    # credentials don't have, held against build/credentials_keys.txt (the
+    # credentials don't have, held against tmp/rusp/credentials_keys.txt (the
     # paths and kinds the last build read, never a value; no file: quiet).
     #: (AppIndex, Array[Span], Array[Diag]) -> void
     def self.credential_reads(index, spans, out)

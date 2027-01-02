@@ -302,7 +302,7 @@ module Rusp
       parts.empty? ? "" : "{" + parts.join(",") + "}"
     end
 
-    # The app's metrics (config/telemetry.rb), by kind.
+    # The app's metrics (config/initializers/telemetry.rb), by kind.
     def self.app_metrics_prom(out)
       return if Telemetry::METRICS.empty?
       rows = metrics(true)
@@ -414,7 +414,7 @@ module Rusp
   $rusp_tm_console_next = 0
 
   # GET /rusp/metrics (Prometheus). Off unless `prometheus true` in
-  # config/telemetry.rb or RUSP_PROMETHEUS=1; RUSP_METRICS_TOKEN, when
+  # config/initializers/telemetry.rb or RUSP_PROMETHEUS=1; RUSP_METRICS_TOKEN, when
   # set, must come as `Authorization: Bearer <token>`.
   class MetricsController < Controller
     def self.rusp_action_id(name)

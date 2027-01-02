@@ -15,6 +15,19 @@ $stdout.sync = true
 ROOT = File.expand_path("..", __dir__)
 SPINEL = ENV["SPINEL"] || File.join(Dir.home, "spinel-src-dl/spinel/spinel")
 BUILD = File.join(ROOT, "build/unit")
+# Test classes Fluxpinel cannot run (RUSP_TEST_ENGINE=flux leaves them out;
+# the compiled run has them): HubRingTest maps the hub's shared ring and
+# hands its IO::Buffer to C, which the interpreter's FFI does not take.
+FLUX_SKIP = %w[HubRingTest].freeze
+# Tests that check the compiled program's C paths (Fluxpinel runs the Ruby
+# twin of each): the JSON body and forms decoded in C, the cable scanner's
+# C data view, escape_html handing back the same String, and the test
+# helper's cookie store; left out on Fluxpinel, run compiled.
+FLUX_SKIP_TESTS = %w[ParamsTest#test_c_decoded_reads_match_the_ruby_table
+                     ParamsTest#test_form_and_query_decoded_in_c_with_path_params
+                     CableScannerTest#test_the_data_view ViewSupportTest#test_escape_html_keeps_its_contract
+                     TestingHelpersTest#test_store_cookie].freeze
+FLUX = ENV["RUSP_TEST_ENGINE"] == "flux"
 ASSERT_CALL = /\A\s*(\w+\s*=\s*)?(assert\w*|refute\w*|flunk)[\s(]/
 
 Dir.mkdir(File.join(ROOT, "build")) unless Dir.exist?(File.join(ROOT, "build"))
@@ -28,7 +41,7 @@ main << "require_relative #{File.join(ROOT, "lib/rusp/testing/test_case").dump}\
 main << "require_relative #{File.join(ROOT, "lib/rusp/crypto/credentials").dump}\n"
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/tls").dump}\n" # X25519, X.509 (test/unit/crypto_test.rb)
 main << "require_relative #{File.join(ROOT, "lib/rusp/storage/image").dump}\n" # the variant codec (test/unit/image_test.rb)
-main << "require_relative #{File.join(ROOT, "lib/rusp/auth/totp").dump}\n" # test/unit/auth_test.rb
+main << "require_relative #{File.join(ROOT, "gems/rusp_auth/totp").dump}\n" # test/unit/auth_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/net/http_client").dump}\n" # (Rusp::S3 uses it)
 main << "require_relative #{File.join(ROOT, "lib/rusp/crypto/rsa").dump}\n" # test/unit/rsa_test.rb
 main << "require_relative #{File.join(ROOT, "lib/rusp/view/markdown").dump}\n" # test/unit/markdown_test.rb (and highlight, test/unit/highlight_test.rb)
@@ -50,7 +63,7 @@ end
   out = +""
   File.readlines(path, chomp: true, encoding: "UTF-8").each_with_index do |line, i|
     cls = Regexp.last_match(1) if line =~ /\A\s*class\s+([A-Z][\w:]*)/
-    tests << [cls, Regexp.last_match(1), rel, i + 1] if line =~ /\A\s*def\s+(test_\w+[?!]?)\s*\z/
+    tests << [cls, Regexp.last_match(1), rel, i + 1] if line =~ /\A\s*def\s+(test_\w+[?!]?)\s*\z/ && !(FLUX && (FLUX_SKIP.include?(cls) || FLUX_SKIP_TESTS.include?("#{cls}##{Regexp.last_match(1)}")))
     line = line.sub(/\A(\s*)/) { "#{Regexp.last_match(1)}$rusp_at = #{"#{rel}:#{i + 1}".dump}; " } if line.match?(ASSERT_CALL)
     out << line << "\n"
   end
@@ -73,6 +86,18 @@ main << "RuspUnitSuite.run_all(rusp_runner)\n"
 main << "exit(rusp_runner.finish)\n"
 src = File.join(BUILD, "main.rb")
 File.write(src, main)
+# RUSP_TEST_ENGINE=flux: the same program on Fluxpinel, Spinel's
+# interpreter, with nothing compiled (script/test quick); the full tier
+# runs it both ways.
+if FLUX
+  interp = [File.join(File.dirname(SPINEL), "bin/fluxpinel"), File.join(File.dirname(SPINEL), "fluxpinel/build/fluxpinel")].find { |f| File.exist?(f) }
+  abort "unit_framework_test: no Fluxpinel beside #{SPINEL}" unless interp
+  # (where Fluxpinel keeps the framework's C compiled: once per interpreter)
+  env = { "FLUXPINEL_CACHE" => ENV["FLUXPINEL_CACHE"] || File.join(BUILD, "fluxpinel-" + File.size(interp).to_s + "-" + File.mtime(interp).to_i.to_s) }
+  puts "running #{tests.size} unit tests on Fluxpinel (left out: #{FLUX_SKIP.size} class and #{FLUX_SKIP_TESTS.size} tests of the C paths, run compiled)"
+  system(env, interp, src, *ARGV)
+  exit($?.exitstatus || 1)
+end
 bin = File.join(BUILD, "unit_tests")
 t0 = Time.now
 log = File.join(BUILD, "compile.log")

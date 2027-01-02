@@ -159,7 +159,7 @@ that became `untyped`) per layer.
 | routing (`router`, `constraints`, `redirect_controller`) | 111,668 (5.2%) | 97,268 (1.5%) | 132,420 (2.1%) | 34 / 39 / 54 |
 | Spinel packages and builtins (`io/buffer`, `enumerable`, ...) | 44,552 (2.1%) | 140,828 (2.2%) | 140,340 (2.2%) | 12 / 70 / 70 |
 | Spinel-synthesized (constructors, `sp_user_*_dispatch`) | 47,184 (2.2%) | 130,924 (2.0%) | 129,800 (2.0%) | - |
-| the app and its generated files (`build/*.rb`, views, dispatch, attributes) | 17,384 (0.8%) | 116,576 (1.8%) | 78,880 (1.2%) | 3 / 67 / 50 |
+| the app and its generated files (`tmp/rusp/*.rb`, views, dispatch, attributes) | 17,384 (0.8%) | 116,576 (1.8%) | 78,880 (1.2%) | 3 / 67 / 50 |
 | support/json | 45,436 (2.1%) | 41,888 (0.7%) | 41,820 (0.7%) | 16 / 18 / 18 |
 | support (logging, maintenance, rails_compat, ...) | 24,360 (1.1%) | 59,872 (0.9%) | 60,856 (0.9%) | 2 / 6 / 6 |
 | telemetry | 38,460 (1.8%) | 33,368 (0.5%) | 33,440 (0.5%) | 13 / 16 / 16 |
@@ -352,7 +352,7 @@ so the move is:
   C rather than as copied records.
 * One Ruby loop, an instance method of `TableInfo` and not specialized per
   model, asks C for rows and calls one per-model entry point: the generated
-  `rusp_blank` plus `rusp_fill_cols(st)` from `build/attributes.rb`. That
+  `rusp_blank` plus `rusp_fill_cols(st)` from `tmp/rusp/attributes.rb`. That
   entry point is the only per-model code.
 
 Most of the size comes from de-specializing the loop, which plain Ruby can
@@ -585,7 +585,7 @@ with no inlining and no typing of the app's values, and Spinel refuses
   :messages`, `validates :title, presence: true`, `before_save`, a custom
   `validate :x` that calls `errors.add`, and `Room#latest_messages`, which
   returns a relation built from app code. The generated per-model files
-  (`build/attributes.rb`) are where typed slots live. C stores rows, but
+  (`tmp/rusp/attributes.rb`) are where typed slots live. C stores rows, but
   only the per-model Ruby can turn a row into the app's object.
 * **Views and helpers.** `<%= m.user.name %>` calls whatever the app's
   `User#name` is (an override, a delegate). `form_with` yields a builder

@@ -59,6 +59,35 @@ module RuspLsp
       (b >= 48 && b <= 57) || (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
     end
 
+    # The index of the `}` that closes an interpolation whose code starts
+    # at `from` (strings inside skipped), -1 when the line ends first.
+    #: (String, Integer) -> Integer
+    def self.interpolation_end(code, from)
+      depth = 1
+      q = 0
+      j = from
+      n = code.bytesize
+      while j < n
+        b = code.getbyte(j).to_i
+        if q != 0
+          if b == 92
+            j += 2
+            next
+          end
+          q = 0 if b == q
+        elsif b == 34 || b == 39
+          q = b
+        elsif b == 123
+          depth += 1
+        elsif b == 125
+          depth -= 1
+          return j if depth == 0
+        end
+        j += 1
+      end
+      -1
+    end
+
     # The code with the contents of string literals blanked (quotes kept),
     # so words inside strings are not taken for code; same length.
     #: (String) -> String
@@ -78,6 +107,16 @@ module RuspLsp
             run = i + 1
             i += 1
             next
+          end
+          if quote == 34 && ch == 35 && code.getbyte(i + 1).to_i == 123
+            # "a#{x ? " b" : c}": the interpolation is code, its own strings blanked
+            k = interpolation_end(code, i + 2)
+            if k > 0
+              out << "\#{" << blank_strings(code.byteslice(i + 2, k - i - 2).to_s) << "}"
+              i = k + 1
+              run = i
+              next
+            end
           end
           len = 1
           len = 2 if ch == 92 && i + 1 < n && code.getbyte(i + 1).to_i < 128

@@ -1,7 +1,7 @@
 # Files embedded in the binary are the bytes `rusp build` read when it
 # started: a scratch app embeds a file (Rusp.embed_files) and serves a
 # public/ file, both large enough to be assembled as blobs; once the build
-# has written build/assets.rb (and long before the C compiler runs the
+# has written tmp/rusp/assets.rb (and long before the C compiler runs the
 # assembler), the test rewrites both files with different, longer
 # contents. The binary must serve the originals, whole.
 #
@@ -40,8 +40,8 @@ write("public/big.css", ORIGINAL_CSS)
 
 LOG = File.join(TMP, "build.log")
 build = Process.spawn(RUSP, "build", chdir: APP, out: LOG, err: LOG)
-# Between the two phases: build/assets.rb is written, the compile is still running.
-assets = File.join(APP, "build/assets.rb")
+# Between the two phases: tmp/rusp/assets.rb is written, the compile is still running.
+assets = File.join(APP, "tmp/rusp/assets.rb")
 changed = false
 until changed
   if File.exist?(assets) && File.read(assets).include?("embed_blob")
@@ -49,7 +49,7 @@ until changed
     File.write(File.join(APP, "public/big.css"), ".changed { color: red }\n" * 900)
     changed = true
   elsif Process.wait(build, Process::WNOHANG)
-    abort("rusp build ended before writing build/assets.rb:\n" + File.read(LOG))
+    abort("rusp build ended before writing tmp/rusp/assets.rb:\n" + File.read(LOG))
   else
     sleep 0.05
   end
@@ -80,7 +80,7 @@ class EmbedSnapshotTest < Minitest::Test
   end
 
   def test_the_files_were_blobs_and_were_changed_mid_build
-    code = File.read(File.join(APP, "build/assets.rb"))
+    code = File.read(File.join(APP, "tmp/rusp/assets.rb"))
     assert_includes code, "Rusp.embed_blob(\"data/big.txt\""
     assert_includes code, "Rusp.asset_blob(\"/big.css\""
     refute_equal ORIGINAL_TXT, File.read(File.join(APP, "data/big.txt"))

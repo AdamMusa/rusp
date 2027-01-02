@@ -6,6 +6,7 @@
 #
 #   ruby test/multidb_feature_test.rb
 require "minitest/autorun"
+require_relative "support/engine"
 require "net/http"
 require "json"
 require "tmpdir"
@@ -18,7 +19,7 @@ ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/multidb")
 BIN = File.join(APP_DIR, "bin/multidb")
 srcs = Dir.glob(File.join(ROOT, "lib/**/*.rb")) + Dir.glob(File.join(APP_DIR, "{app,config,db}/**/*"))
-if !File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) }
+if RuspTestEngine.compile? && (!File.exist?(BIN) || srcs.any? { |f| File.mtime(f) > File.mtime(BIN) })
   warn "building #{APP_DIR} ..."
   system(File.join(ROOT, "bin/rusp"), "build", chdir: APP_DIR) || abort("build failed")
 end
@@ -35,13 +36,13 @@ ENVS = {
 Minitest.after_run { FileUtils.rm_rf(DIR) }
 
 def app_cmd(*args, env: {})
-  out, st = Open3.capture2e(ENVS.merge(env), BIN, *args, chdir: DIR)
+  out, st = Open3.capture2e(ENVS.merge(env), *RuspTestEngine.argv(APP_DIR, BIN), *args, chdir: DIR)
   [out, st]
 end
 
 def start_server(env = {})
-  pid = Process.spawn(ENVS.merge(env), [BIN, BIN], out: File.join(DIR, "server.log"), err: File.join(DIR, "server.log"), chdir: DIR)
-  Timeout.timeout(15) do
+  pid = Process.spawn(ENVS.merge(env), *RuspTestEngine.command(APP_DIR, BIN), out: File.join(DIR, "server.log"), err: File.join(DIR, "server.log"), chdir: DIR)
+  Timeout.timeout(RuspTestEngine.boot_timeout(15)) do
     begin
       TCPSocket.new("127.0.0.1", PORT).close
     rescue Errno::ECONNREFUSED

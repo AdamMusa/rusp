@@ -6,7 +6,7 @@
 #   4.7 s before on a loaded machine; the budgets leave room for one, and
 #   catch a return to seconds). "ready in" is said once the app answers
 #   HTTP, not when its socket first accepts.
-# * The second start writes no sources: build/main.rb is as the first
+# * The second start writes no sources: tmp/rusp/main.rb is as the first
 #   start left it (it writes them again once serving when its boot changed
 #   their inputs: the schema the migrations dumped). A change to the app,
 #   or any other build, makes the next start write them again.
@@ -68,7 +68,7 @@ def boot(tag)
   # (once it serves, the server writes the sources again if its boot changed
   # what they come from -- db/schema.rb after the pending migrations -- so the
   # next start finds them current: a server left running a moment)
-  stamp = File.join(APP, "build/dev_sources.stamp")
+  stamp = File.join(APP, "tmp/rusp/dev_sources.stamp")
   t1 = now
   sleep 0.1 until File.exist?(stamp) || now - t1 > 30
   begin
@@ -83,7 +83,7 @@ def boot(tag)
   [first, text]
 end
 
-MAIN = File.join(APP, "build/main.rb")
+MAIN = File.join(APP, "tmp/rusp/main.rb")
 COLD = boot("cold")
 MAIN_AFTER_COLD = File.mtime(MAIN)
 sleep 1.1 # (a rewrite would show in the file's time)
@@ -130,7 +130,7 @@ class DevBootTest < Minitest::Test
     sleep 1.1
     o, s = Open3.capture2e(ENVS, RUSP, "build", "--sources", chdir: APP) # (another build: no stamp left)
     assert s.success?, o
-    refute File.exist?(File.join(APP, "build/dev_sources.stamp"))
+    refute File.exist?(File.join(APP, "tmp/rusp/dev_sources.stamp"))
     rebuilt = File.mtime(MAIN)
     sleep 1.1
     boot("after-build")

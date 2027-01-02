@@ -547,8 +547,10 @@ module Rusp
         e.queries += 1 unless tx
       end
       if $rusp_rl_events && RequestLog.listening?("sql.active_record")
-        RequestLog.publish("sql.active_record", { "sql" => sql, "name" => RequestLog.sql_name(sql, model),
-                                                  "cached" => false, "binds" => RequestLog.binds_text(sql, binds) }, d)
+        inl = RequestLog.sql_inline?
+        RequestLog.publish("sql.active_record", { "sql" => inl ? RequestLog.inline_sql(sql, binds) : sql,
+                                                  "name" => RequestLog.sql_name(sql, model), "cached" => false,
+                                                  "binds" => inl ? [] : binds }, d)
       end
       RequestLog.sql_line(sql, binds, model, d, false) if $rusp_rl_sql
       nil
@@ -564,8 +566,10 @@ module Rusp
         e.cached += 1
       end
       if $rusp_rl_events && RequestLog.listening?("sql.active_record")
-        RequestLog.publish("sql.active_record", { "sql" => sql, "name" => RequestLog.sql_name(sql, model),
-                                                  "cached" => true, "binds" => RequestLog.binds_text(sql, binds) }, 0)
+        inl = RequestLog.sql_inline?
+        RequestLog.publish("sql.active_record", { "sql" => inl ? RequestLog.inline_sql(sql, binds) : sql,
+                                                  "name" => RequestLog.sql_name(sql, model), "cached" => true,
+                                                  "binds" => inl ? [] : binds }, 0)
       end
       RequestLog.sql_line(sql, binds, model, 0, true) if $rusp_rl_sql
       nil
@@ -576,8 +580,11 @@ module Rusp
       return nil if sql.match?(INTERNAL)
       name = "#{RequestLog.sql_name(sql, model)} (#{ms1(d)}ms)"
       name = "CACHE " + name if cached
-      text = sql.gsub(/\s+/, " ").strip
-      b = RequestLog.binds_text(sql, binds)
+      # (SQLite's statements with their values written in; a server
+      # database's with the binds after them)
+      inl = RequestLog.sql_inline?
+      text = (inl ? RequestLog.inline_sql(sql, binds) : sql).gsub(/\s+/, " ").strip
+      b = inl ? "" : RequestLog.binds_text(sql, binds)
       if $rusp_rl_color
         nc = name.start_with?("SQL ") || name.start_with?("CACHE SQL ") ? MAGENTA : CYAN
         name = BOLD + nc + name + CLEAR
@@ -695,6 +702,43 @@ module Rusp
         i += 1
       end
       "[#{parts.join(", ")}]"
+    end
+
+    # The statement with its values in place of the ?s, as SQLite's
+    # statements are logged: 'text' (quotes doubled), 12, 2.5, TRUE, FALSE, NULL;
+    # a filtered column's value is '[FILTERED]'.
+    #: (String, Array[untyped]) -> String
+    def self.inline_sql(sql, binds)
+      return sql if binds.empty?
+      names = RequestLog.bind_names(sql, binds.size)
+      out = +""
+      quote = ""
+      bi = 0
+      sql.each_char do |ch|
+        if !quote.empty?
+          out << ch
+          quote = "" if ch == quote
+        elsif ch == "'" || ch == "\""
+          quote = ch
+          out << ch
+        elsif ch == "?" && bi < binds.size
+          n = bi < names.size ? names[bi] : ""
+          out << (RequestLog.filtered?(n) ? "'[FILTERED]'" : RequestLog.sql_literal(binds[bi]))
+          bi += 1
+        else
+          out << ch
+        end
+      end
+      out
+    end
+
+    #: (untyped) -> String
+    def self.sql_literal(v)
+      return "NULL" if v.nil?
+      return "TRUE" if v == true
+      return "FALSE" if v == false
+      return "'" + v.gsub("'", "''") + "'" if v.is_a?(String)
+      v.to_s
     end
 
     # The names placeholders stand for, in order: INSERT's column list, or
@@ -1004,6 +1048,13 @@ module Rusp
     #: (String, Hash[String, untyped], Integer) -> void
     def self.bus_publish(name, payload, d)
       nil
+    end
+
+    # Are statements logged with their values written in (SQLite)? The
+    # database layer redefines this.
+    #: () -> bool
+    def self.sql_inline?
+      false
     end
 
     #: (String) -> bool

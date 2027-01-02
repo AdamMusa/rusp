@@ -2,7 +2,7 @@
 # `constantize`, `safe_constantize` and `Object.const_get` of a String, a
 # `public_send`/`send` whose name is computed, and `to_sym` of a run-time
 # String compile as tables of the names the program has, generated into
-# build/runtime_names.rb, with the app file compiled from a line-for-line
+# tmp/rusp/runtime_names.rb, with the app file compiled from a line-for-line
 # rewrite. An unknown name raises as Ruby would (NameError,
 # NoMethodError; ArgumentError from to_sym for a Symbol the program never
 # spells). A model's attributes answer a computed send by name, with
@@ -40,6 +40,7 @@ class RuntimeNamesTest < Minitest::Test
         get "/call/:m", to: "names#call"
         get "/sym/:s", to: "names#sym"
         get "/attr/:field", to: "names#attr"
+        get "/ivar/:n", to: "names#ivar"
       end
     RUBY
     File.write(File.join(APP, "app/models/widget.rb"), <<~RUBY)
@@ -105,6 +106,12 @@ class RuntimeNamesTest < Minitest::Test
           render plain: "unknown symbol", status: 404
         end
 
+        def ivar
+          @known = "known"
+          instance_variable_set(:"@\#{params[:n]}", "set")
+          render plain: "\#{instance_variable_get(:"@\#{params[:n]}")} \#{instance_variable_get(:"@other").inspect} \#{instance_variable_get(:"@known")}"
+        end
+
         def attr
           w = Widget.create!(name: "w1", size: 3)
           render plain: "\#{w.raw(params[:field])} \#{w.public_send(params[:field])} \#{w.label}"
@@ -117,18 +124,18 @@ class RuntimeNamesTest < Minitest::Test
     out, st = rusp("build")
     assert st.success?, out
     refute_match "runtime metaprogramming", out
-    names = File.read(File.join(APP, "build/runtime_names.rb"))
+    names = File.read(File.join(APP, "tmp/rusp/runtime_names.rb"))
     assert_match "def self.rusp_const_lookup(name)", names
     assert_match "when \"Greeter\" then Greeter", names
     assert_match "def rusp_to_sym", names
     assert_match "when \"hello\" then :hello", names
-    ctrl = File.read(File.join(APP, "build/controllers/names_controller.rb"))
+    ctrl = File.read(File.join(APP, "tmp/rusp/controllers/names_controller.rb"))
     assert_match "Rusp.rusp_const_lookup(params[:name])", ctrl
     assert_match ".rusp_safe_constantize", ctrl
     assert_match ".rusp_to_sym", ctrl
     assert_match(/\.rusp_dyn_\d+\(params\[:m\]\)/, ctrl)
     assert_equal File.read(File.join(APP, "app/controllers/names_controller.rb")).lines.size, ctrl.lines.size
-    model = File.read(File.join(APP, "build/models/widget.rb"))
+    model = File.read(File.join(APP, "tmp/rusp/models/widget.rb"))
     assert_match(/rusp_dyn_\d+\("\#\{field\}_before_type_cast"\)/, model)
 
     rusp("db:migrate", env: { "RUSP_ENV" => "production" })
@@ -148,6 +155,8 @@ class RuntimeNamesTest < Minitest::Test
       assert_equal ["200", "the hello symbol"], get.("/sym/hello")
       assert_equal ["404", "unknown symbol"], get.("/sym/never_spelled_anywhere")
       assert_equal ["200", "w1 w1 widget w1"], get.("/attr/name")
+      # an instance variable by a computed name
+      assert_equal ["200", "set nil known"], get.("/ivar/user")
     ensure
       Process.kill("TERM", pid)
       Process.wait(pid)

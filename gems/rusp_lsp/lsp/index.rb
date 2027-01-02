@@ -798,13 +798,13 @@ module RuspLsp
     end
 
     # The credentials' paths and kinds ("aws" => "map", "aws.key" => "str")
-    # as the last build read them (build/credentials_keys.txt); empty when
+    # as the last build read them (tmp/rusp/credentials_keys.txt); empty when
     # there is no such file.
     #: () -> Hash[String, String]
     def credential_kinds
       out = { "" => "" }
       out.delete("")
-      p = File.join(@root, "build/credentials_keys.txt")
+      p = File.join(@root, "tmp/rusp/credentials_keys.txt")
       return out unless File.file?(p)
       File.read(p).each_line do |l|
         parts = l.strip.split(" ")
@@ -1010,7 +1010,40 @@ module RuspLsp
       elsif mc.name == "scope"
         n = Text.literal_names(first)
         mi.class_defs << n[0] unless n.empty?
+      else
+        gem_macro_defs(mc.name, mi)
       end
+    end
+
+    # A model macro a gem declares (`macro NAME FILE` in its
+    # integration.rusp): the methods FILE defines, since the build puts its
+    # lines in the class in the macro's place.
+    #: (String, RuspLsp::ModelInfo) -> void
+    def gem_macro_defs(name, mi)
+      file = gem_macro_file(name)
+      return if file.empty?
+      File.read(file).each_line do |l|
+        if (m = l.match(/\Adef self\.([a-z_]\w*[?!=]?)/))
+          mi.class_defs << m[1].to_s
+        elsif (m = l.match(/\Adef ([a-z_]\w*[?!=]?)/))
+          mi.defs << m[1].to_s
+        elsif (m = l.match(/\Ahas_many :(\w+)/))
+          mi.defs << m[1].to_s
+        end
+      end
+    end
+
+    # The file of the gem macro NAME ("" when no gem declares one).
+    #: (String) -> String
+    def gem_macro_file(name)
+      found = ""
+      Dir.glob(File.join(@rusp_home, "gems/*/integration.rusp")).sort.each do |f|
+        File.read(f).each_line do |l|
+          m = l.match(/\Amacro\s+(\w+)\s+(\S+)/)
+          found = File.join(File.dirname(f), m[2].to_s) if found.empty? && m && m[1].to_s == name
+        end
+      end
+      found
     end
 
     # A keyword argument's value as written ("" when absent).

@@ -12,7 +12,7 @@
 #   parameters, binary rows decoded by column type); statements without
 #   binds: COM_QUERY and the text protocol;
 # * column definitions -> SQLite type codes per cell (as gems/rusp_pg/postgresql.rb);
-# * ERR packets -> Rusp's error classes (Rusp::RecordNotUnique, ...) by error number.
+# * ERR packets -> Rusp's error classes (ActiveRecord::RecordNotUnique, ...) by error number.
 #
 # The session runs with sql_mode ANSI_QUOTES (double-quoted identifiers,
 # as SQLite and PostgreSQL), PIPES_AS_CONCAT, NO_BACKSLASH_ESCAPES and
@@ -369,7 +369,7 @@ module Rusp
                "ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION"
 
     # The Rusp exception for an ERR packet.
-    #: (Integer, String, String) -> Rusp::SQLiteError
+    #: (Integer, String, String) -> ActiveRecord::StatementInvalid
     def self.error_for(code, state, msg)
       e = case code
           when 1062, 1586, 1022 then RecordNotUnique.new(msg, code)
@@ -575,7 +575,7 @@ module Rusp
         nil
       end
 
-      #: () -> Rusp::SQLiteError
+      #: () -> ActiveRecord::StatementInvalid
       def err_packet
         pk = @pkt
         code = Wire.u16le(pk, 1)

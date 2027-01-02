@@ -29,16 +29,17 @@ module RuspCLI
   $rusp_cli_dev_changes = 0
   $rusp_cli_dev_texts = { "" => "" } # the app's Ruby files as the running app loaded them
   $rusp_cli_dev_texts.delete("")
-  $rusp_cli_dev_patched = [""].first(0) # files whose methods build/dev_patch.rb redefines
+  $rusp_cli_dev_patched = [""].first(0) # files whose methods tmp/rusp/dev_patch.rb redefines
   $rusp_cli_dev_views_failed = false # build.txt holds the views' error (`rusp build --views`), not the sources'
 
   # Folders whose classes a method edit can patch in place.
   DEV_PATCHABLE = %w[app/controllers/ app/helpers/ app/models/ app/jobs/ app/mailers/ app/channels/ app/components/ app/live/].freeze
 
-  # Templates a running app loads again (`rusp build --views`): the views,
-  # and the live views' and components' beside their classes.
+  # Templates a running app loads again (`rusp build --views`): the views
+  # (Jbuilder's too), and the live views' and components' beside their classes.
   #: (String) -> bool
   def self.dev_template?(f)
+    return true if f.end_with?(".json.jbuilder") && f.start_with?("app/views/")
     f.end_with?(".erb") && (f.start_with?("app/views/") || f.start_with?("app/live/") || f.start_with?("app/components/"))
   end
 
@@ -48,7 +49,7 @@ module RuspCLI
     $rusp_cli_dev_texts.clear
     $rusp_cli_dev_patched.clear
     Dir.glob("app/**/*.rb").each { |f| $rusp_cli_dev_texts[f] = File.read(f) }
-    p = File.join("build", "dev_patch.rb")
+    p = File.join(gen_dir, "dev_patch.rb")
     File.delete(p) if File.exist?(p)
   end
 
@@ -114,7 +115,7 @@ module RuspCLI
     names = b[1..].to_a.map { |x| x[3].to_s }
     a[1..].to_a.all? { |x| names.include?(x[3].to_s) }
   end
-  # build/dev_patch.rb: every method of the patched files, each in its
+  # tmp/rusp/dev_patch.rb: every method of the patched files, each in its
   # class or module, as the running app loads it.
   #: () -> void
   def self.dev_write_patch
@@ -128,8 +129,8 @@ module RuspCLI
         code << ("end\n" * nest.size)
       end
     end
-    File.write(File.join("build", "dev_patch.rb.tmp"), code)
-    File.rename(File.join("build", "dev_patch.rb.tmp"), File.join("build", "dev_patch.rb"))
+    File.write(File.join(gen_dir, "dev_patch.rb.tmp"), code)
+    File.rename(File.join(gen_dir, "dev_patch.rb.tmp"), File.join(gen_dir, "dev_patch.rb"))
   end
 
   #: (String) -> String
@@ -215,10 +216,10 @@ module RuspCLI
     end
   end
 
-  # What build/main.rb was last written from by `rusp server`; any other
+  # What tmp/rusp/main.rb was last written from by `rusp server`; any other
   # build (rusp build, test, console, the db: tasks' sources...) deletes it
-  # as it starts (build), as they write into build/ too.
-  DEV_SOURCES_STAMP = "build/dev_sources.stamp"
+  # as it starts (build), as they write into tmp/rusp/ too.
+  DEV_SOURCES_STAMP = "#{GEN_DIR}/dev_sources.stamp"
 
   # The inputs of `rusp build --sources` as a digest: the db: tasks' stamp
   # (the app's files, Rusp's cli/ and lib/, the RUSP_ and DATABASE_
@@ -237,7 +238,7 @@ module RuspCLI
   # is? Then it starts on them: no build before the first request.
   #: () -> bool
   def self.dev_sources_fresh?
-    return false unless File.exist?("build/main.rb") && File.exist?(DEV_SOURCES_STAMP)
+    return false unless File.exist?("#{gen_dir}/main.rb") && File.exist?(DEV_SOURCES_STAMP)
     File.read(DEV_SOURCES_STAMP) == dev_sources_stamp
   end
 
@@ -428,7 +429,7 @@ module RuspCLI
   def self.dev_compile_views(cli, log)
     dev_in_fork(cli, ["build", "--views"], log) do
       compile_views
-      compile_live(dashboard_compiled?("app", true)) if File.exist?("build/live.rb")
+      compile_live(dashboard_compiled?("app", true)) if File.exist?("#{gen_dir}/live.rb")
     end
   end
 

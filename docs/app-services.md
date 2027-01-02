@@ -9,7 +9,7 @@ All of them are plain Ruby compiled by Spinel; none uses reflection at run
 time. Where behaviour depends on the app's own classes (which job class a
 queued row names, which policy method an action asks, which listener an
 event reaches), `rusp build` writes the dispatch as ordinary code into
-`build/services.rb` (a `case` over class names).
+`tmp/rusp/services.rb` (a `case` over class names).
 
 `rusp build` loads each service only when the app uses it (it reads the
 sources: `config/schedule.rb`, `app/listeners`, `Rusp::Notifiable`,
@@ -43,6 +43,11 @@ WelcomeEmailJob.set(wait: 60).perform_later(...)
 WelcomeEmailJob.set(wait_until: Time.now + 3600, queue: :low, priority: -5).perform_later(...)
 WelcomeEmailJob.perform_now(...)                                # here, with callbacks
 ```
+
+Active Job's forms work too: `StampJob.perform_later(post, "x", upcase:
+true)` calls `perform(post, suffix, upcase: false)` with the record found
+again by its class and id (stored as `{"_aj_globalid" => "gid://rusp/Post/1"}`);
+Symbols and Symbol keys come back as Strings.
 
 * `wait:` of `retry_on` is seconds, or `:exponentially_longer` /
   `:polynomially_longer` (attempts⁴ + 2 s). Default 3 s for
@@ -712,7 +717,7 @@ Adds an `identities` table (`user`, `provider`, `uid`, `email`; unique on
 provider + uid) and `Identity` model, `has_many :identities` on `User`,
 `OauthController` with `GET /auth/:provider` and
 `GET /auth/:provider/callback`, "Sign in with ..." buttons on the sign-in
-page, and one line per provider in `config/application.rb`:
+page, and one line per provider in `config/initializers/auth.rb`:
 
 ```ruby
 Rusp::OAuth.provider :github, client_id: ENV["GITHUB_CLIENT_ID"].to_s, client_secret: ENV["GITHUB_CLIENT_SECRET"].to_s

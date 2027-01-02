@@ -22,32 +22,52 @@
 #
 # Handles (sqlite3 *, sqlite3_stmt *) cross into Ruby as Integers, so they
 # can live in ordinary ivars and Hashes (the statement cache).
-module Rusp
-  # Errors from SQLite, by primary result code.
-  class SQLiteError < Error
+# Errors from the database, defined as ActiveRecord::StatementInvalid and
+# its kinds (the names error pages, logs and `e.class.name` show):
+# Rusp::SQLiteError is the same class.
+module ActiveRecord
+  class StatementInvalid < Rusp::Error
     attr_reader :code
     # The SQLSTATE of a PostgreSQL error ("23505"), the SQL state of a
     # MySQL one, "" for SQLite.
     attr_accessor :sql_state
+    # where in the statement SQLite found the error (a statement that does
+    # not prepare; -1: unknown)
+    attr_accessor :sql_offset
     def initialize(msg = "SQLite error", code = 1)
       super(msg)
       @code = code
       @sql_state = ""
+      @sql_offset = -1
     end
   end
+end
+
+module Rusp
+  SQLiteError = ::ActiveRecord::StatementInvalid
+  # A statement SQLite cannot prepare (a syntax error, an unknown table or
+  # column; primary result code 1) is a StatementInvalid itself.
+  SQLError = ::ActiveRecord::StatementInvalid
   # UNIQUE / NOT NULL / CHECK / FOREIGN KEY violations (SQLITE_CONSTRAINT).
   class ConstraintError < SQLiteError; end
-  # The kinds of constraint violation, by extended result code (Active
-  # Record's names: ActiveRecord::RecordNotUnique is Rusp::RecordNotUnique).
-  class RecordNotUnique < ConstraintError; end
-  class NotNullViolation < ConstraintError; end
-  class InvalidForeignKey < ConstraintError; end
-  class CheckViolation < ConstraintError; end
+end
+
+# The kinds of constraint violation, by extended result code.
+module ActiveRecord
+  class RecordNotUnique < Rusp::ConstraintError; end
+  class NotNullViolation < Rusp::ConstraintError; end
+  class InvalidForeignKey < Rusp::ConstraintError; end
+  class CheckViolation < Rusp::ConstraintError; end
+end
+
+module Rusp
+  RecordNotUnique = ::ActiveRecord::RecordNotUnique
+  NotNullViolation = ::ActiveRecord::NotNullViolation
+  InvalidForeignKey = ::ActiveRecord::InvalidForeignKey
+  CheckViolation = ::ActiveRecord::CheckViolation
   # The database is locked by another connection (SQLITE_BUSY / SQLITE_LOCKED)
   # for longer than the busy timeout.
   class BusyError < SQLiteError; end
-  # A statement SQLite cannot prepare: a syntax error, an unknown table or column.
-  class SQLError < SQLiteError; end
   # A database file that cannot be opened (SQLITE_CANTOPEN), or is not one.
   class CantOpenError < SQLiteError; end
 
@@ -97,6 +117,8 @@ module Rusp
       extern int sqlite3_errcode(sqlite3 *);
       extern int sqlite3_extended_errcode(sqlite3 *);
       extern const char *sqlite3_errmsg(sqlite3 *);
+      /* weak: SQLite 3.38+; an older one linked in (the interpreter's) has none */
+      extern int sqlite3_error_offset(sqlite3 *) __attribute__((weak));
       extern int sqlite3_get_autocommit(sqlite3 *);
       extern const char *sqlite3_libversion(void);
       extern int sqlite3_threadsafe(void);
@@ -138,6 +160,8 @@ module Rusp
       intptr_t rusp_sq_exec(intptr_t db, const char *sql) { return sqlite3_exec(RUSP_SQ_DB(db), sql, NULL, NULL, NULL); }
       intptr_t rusp_sq_errcode(intptr_t db) { return sqlite3_extended_errcode(RUSP_SQ_DB(db)); }
       const char *rusp_sq_errmsg(intptr_t db) { return sqlite3_errmsg(RUSP_SQ_DB(db)); }
+      /* where in the statement the last error is (-1: unknown) */
+      intptr_t rusp_sq_error_offset(intptr_t db) { return sqlite3_error_offset ? sqlite3_error_offset(RUSP_SQ_DB(db)) : -1; }
       intptr_t rusp_sq_changes(intptr_t db) { return sqlite3_changes(RUSP_SQ_DB(db)); }
       /* The writers' queue (DB.transaction, RUSP_WRITE_QUEUE=1): a FIFO
          ticket lock in a small shared file beside the database (PATH,
@@ -969,6 +993,7 @@ module Rusp
     ffi_func :rusp_sq_exec, [:long, :str], :long
     ffi_func :rusp_sq_errcode, [:long], :long
     ffi_func :rusp_sq_errmsg, [:long], :str
+    ffi_func :rusp_sq_error_offset, [:long], :long
     ffi_func :rusp_sq_changes, [:long], :long
     ffi_func :rusp_sq_wlock, [:str, :long], :long
     ffi_func :rusp_sq_wticket, [:str], :long
@@ -1052,7 +1077,7 @@ module Rusp
     end
 
     # The Rusp exception for a result code (primary code = low byte).
-    #: (Integer, String) -> Rusp::SQLiteError
+    #: (Integer, String) -> ActiveRecord::StatementInvalid
     def self.error_for(code, msg)
       case code & 0xff
       when 19
@@ -1178,7 +1203,7 @@ module Rusp
       end
 
       # Advances to the next row: true for a row, false when done; raises
-      # the mapped Rusp::SQLiteError on failure (the statement is reset).
+      # the mapped ActiveRecord::StatementInvalid on failure (the statement is reset).
       #: () -> bool
       def step
         return remote_step if @remote
@@ -1709,7 +1734,11 @@ module Rusp
       def prepare_handle(sql)
         raise SQLiteError.new("database is closed", 21) if @handle == 0
         h = SQLite.rusp_sq_prepare(@handle, sql, sql.bytesize)
-        raise error(SQLite.rusp_sq_errcode(@handle)) if h == 0
+        if h == 0
+          e = error(SQLite.rusp_sq_errcode(@handle))
+          e.sql_offset = SQLite.rusp_sq_error_offset(@handle)
+          raise e
+        end
         h
       end
 
@@ -1742,7 +1771,7 @@ module Rusp
       end
 
       # The SQLite exception for `rc` with this connection's message.
-      #: (Integer) -> Rusp::SQLiteError
+      #: (Integer) -> ActiveRecord::StatementInvalid
       def error(rc)
         code = SQLite.rusp_sq_errcode(@handle)
         code = rc if code == 0

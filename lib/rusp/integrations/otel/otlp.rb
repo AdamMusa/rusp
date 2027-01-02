@@ -1,6 +1,6 @@
 # OpenTelemetry export: OTLP over HTTP with JSON bodies, to a collector:
 #
-#   # config/telemetry.rb (the telemetry DSL)
+#   # config/initializers/telemetry.rb (the telemetry DSL)
 #   otlp "http://127.0.0.1:4318", service: "notes", every: 10
 #   # or config/app.rb
 #   Rusp.telemetry_exporter :otlp, endpoint: "http://127.0.0.1:4318", service: "notes", every: 10

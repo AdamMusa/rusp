@@ -1,6 +1,6 @@
 Rusp.migration 20261222213157, "create sessions" do
   create_table :sessions do |t|
-    t.references :user
+    t.references :user, null: false, foreign_key: { on_delete: :cascade }
     t.string :token, null: false
     t.string :ip_address
     t.string :user_agent

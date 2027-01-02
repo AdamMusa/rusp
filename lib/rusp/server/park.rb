@@ -517,21 +517,31 @@ module Rusp
 
     # The retry form (SQLite writes): the request runs to the end; a write
     # that meets the lock waits for it at most what $rusp_park_wait_ms
-    # allows -- nothing for the first 2 ms, then a slice that grows with the
-    # time the request has waited (2 ms, plus 1 ms per 200 ms waited, up
-    # to 5 ms: the loop's other connections wait while it does), so a
-    # write that keeps losing the lock to other workers waits for it in
-    # SQLite's busy handler as it frees -- and, if it still could not
-    # write, the request unwinds (App::PARKED, nothing written) and is set
-    # aside on a 1 ms timer, behind the requests set aside before it. At
-    # the 5 s busy timeout the last attempt (-2) fails as before; a draining
-    # loop does not park (-1). Answers the response, or nil when parked.
+    # allows -- on its first attempt up to WRITE_WAIT_MS (100 ms) in
+    # SQLite's busy handler, which takes the lock as it frees, as a
+    # blocking writer does; after that a slice that grows with the time the
+    # request has waited (2 ms, plus 1 ms per 200 ms waited, up to 5 ms: the
+    # loop's other connections wait while it does) -- and, if it still could
+    # not write, the request unwinds (App::PARKED, nothing written) and is
+    # set aside on a 1 ms timer, behind the requests set aside before it, so
+    # a lock held for long (another program's transaction) does not hold up
+    # the loop's other connections. At the 5 s busy timeout the last
+    # attempt (-2) fails as before; a draining loop does not park (-1).
+    # Answers the response, or nil when parked.
+    #
+    # (A first attempt that did not wait at all unwound every write that met
+    # another worker's lock, held tens of microseconds, and ran the request
+    # again a millisecond or more later, behind writers that had not waited:
+    # CRUD mix, load 260-380, write p99 138-215 ms at 64 connections,
+    # 289-406 at 256, 568-696 at 1,024, against 69-113, 175-212 and
+    # 332-412 waiting in the busy handler, and 4-7% more instructions per
+    # request.)
     #: (Rusp::Connection, Rusp::Request, bool, Rusp::ParkedRequest?) -> Rusp::Response?
     def park_try(c, req, keep, pr)
       now = Native.rusp_now_ms
       waited = pr.nil? ? 0 : now - pr.start_ms
-      w = waited < 2 ? 0 : 2 + waited / 200
-      w = 5 if w > 5
+      w = pr.nil? ? WRITE_WAIT_MS : 2 + waited / 200
+      w = 5 if w > 5 && !pr.nil?
       w = -2 if waited >= 5000
       w = -1 unless @accepting
       $rusp_park_wait_ms = w
@@ -564,6 +574,10 @@ module Rusp
       park_timer(pr)
       nil
     end
+
+    # How long a write's first attempt waits for another worker's lock
+    # before its request is set aside (RUSP_PARK_WRITE_WAIT_MS; park_try).
+    WRITE_WAIT_MS = (ENV["RUSP_PARK_WRITE_WAIT_MS"] || "100").to_i
 
     # Runs the request until it finishes (state RUNNING afterwards) or
     # parks again.
@@ -743,7 +757,13 @@ module Rusp
       pending = c.inbuf
       if c.closing || pending.empty? || c.paused
         flush(c)
-      else
+      elsif @el_shed > 0 && el_pass_busy(c, pending)
+        # (handed on with its pipelined requests: over this worker's share)
+      elsif live?(c) # (el_pass_busy's flush may have closed it)
+        # A large body written apart from its head (write_response) joins
+        # the output first: process begins with none pending, and the
+        # answers pipelined behind it go after it.
+        body_join(out) unless @body_pend.empty?
         c.inbuf = Connection::NO_INPUT
         process(c, pending)
       end

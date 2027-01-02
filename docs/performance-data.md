@@ -119,7 +119,7 @@ one-in-flight page and 141 ms on CRUD at 256 connections, against Rust's
 
 * **Compiled streamed rows.** `rusp build` writes each run of a streamed
   loop's literals and cells as one C function (`RuspRows.rusp_row_N`
-  in build/views.rb: the literals are C constants, each cell is read and
+  in tmp/rusp/views.rb: the literals are C constants, each cell is read and
   escaped in place). A FLOAT or BLOB cell, a missing association or a
   slice it cannot take in place abandons the row before anything counts
   (the buffer's length moves only at the end) and the generic code writes
@@ -181,7 +181,7 @@ rather than in the record layer.
   is built once per worker and Integer argument, then copied per owner with
   the owner's key as its one bind; a controller line
   `x = Model.<builders>.limit(e).offset(e)` gets the same for its fixed
-  prefix (such a controller is compiled from build/controllers). The copies
+  prefix (such a controller is compiled from tmp/rusp/controllers). The copies
   share a `StreamMemo`: the joined associations and the SQL of a streamed
   read are worked out once. A template is kept only when nothing could
   build the chain differently for another call (no scoping block, default
@@ -472,7 +472,7 @@ class that could answer it. Two things made that expensive:
   names (`notes_path`, `edit_note_path`, `root_url`, ...) are now
   generated as plain methods and the `method_missing` is gone (the
   generated C of the chat app halved). This branch did it in the view
-  generator; the HTTP core did the same in `build/dispatch.rb`, and the
+  generator; the HTTP core did the same in `tmp/rusp/dispatch.rb`, and the
   merge keeps theirs.
 * Records in untyped containers. `Relation#to_a` answers a list of
   `Rusp::Record`s and the preload works on such lists, so calls on them

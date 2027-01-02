@@ -165,7 +165,7 @@ jobs:
         with:
           name: release
           path: release
-      - name: "gem install; rusp new with postgresql, mysql and sqlite, each downloading only its own pieces; scaffold, db:migrate (downloads Spinel), rusp console (1 expression, 1 query, bcrypt), rusp server (serves, reloads an edited view), build, serve; the PostgreSQL app built without SQLite"
+      - name: "gem install; rusp new with postgresql, mysql and sqlite, downloading nothing; scaffold; db:migrate stops until rusp check --fix (Spinel, SQLite); rusp console (1 expression, 1 query, bcrypt), rusp server (serves, reloads an edited view), build, serve; the PostgreSQL app built without SQLite"
         run: |
           v="${TAG#v}"
           sh script/install_test.sh "release/rusp-$v.gem" release 3999
@@ -281,10 +281,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release edit "$TAG" --draft=false
-      - name: "gem push: rusp first (the rusp_* gems require it), then the rest; a version already on RubyGems is skipped"
+      - name: "gem push: rusp first (the rusp_* gems require it), then the rest (rusp_auth before rusp_admin, which requires it); a version already on RubyGems is skipped"
         run: |
           v="${TAG#v}"
-          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp rusp_linter rusp_console; do
+          for g in rusp rusp_sqlite rusp_pg rusp_mysql rusp_lsp rusp_linter rusp_console rusp_auth rusp_admin rusp_dashboard rusp_jobs rusp_mail; do
             f="release/$g-$v.gem"
             [ -f "$f" ] || { echo "missing $f"; exit 1; }
             if gem list --remote --exact --all --prerelease "$g" | grep -q "[( ,]$v[,)]"; then
