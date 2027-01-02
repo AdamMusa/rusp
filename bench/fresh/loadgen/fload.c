@@ -201,8 +201,9 @@ static int http_send(conn_t *c) {
   return write_all(c, req, (size_t)rl);
 }
 
-/* Length of the first complete response in buf, 0 if incomplete, -1 if malformed. *status set. */
-static long http_complete(const char *buf, size_t len, int *status) {
+/* Length of the first complete response in buf, 0 if incomplete, -1 if malformed. *status set;
+   *closes set when the server said it closes the connection after it (Connection: close). */
+static long http_complete(const char *buf, size_t len, int *status, int *closes) {
   const char *e = memmem(buf, len, "\r\n\r\n", 4);
   if (!e) return 0;
   size_t hl = (size_t)(e - buf) + 4;
@@ -215,6 +216,7 @@ static long http_complete(const char *buf, size_t len, int *status) {
     nl++;
     if (!strncasecmp(p, "content-length:", 15)) clen = atol(p + 15);
     else if (!strncasecmp(p, "transfer-encoding:", 18) && memmem(p, (size_t)(nl - p), "chunked", 7)) chunked = 1;
+    else if (!strncasecmp(p, "connection:", 11) && (memmem(p, (size_t)(nl - p), "close", 5) || memmem(p, (size_t)(nl - p), "Close", 5))) *closes = 1;
     p = nl;
   }
   if (chunked) {
@@ -369,8 +371,8 @@ static void on_readable(conn_t *c) {
   }
   if (mode == M_HTTP) {
     for (;;) {
-      int st = 0;
-      long n = http_complete(c->in, c->len, &st);
+      int st = 0, closes = 0;
+      long n = http_complete(c->in, c->len, &st, &closes);
       if (n < 0) goto dead;
       if (n == 0) break;
       uint64_t now = now_ns();
@@ -381,6 +383,14 @@ static void on_readable(conn_t *c) {
       }
       memmove(c->in, c->in + n, c->len - (size_t)n); c->len -= (size_t)n;
       c->sent = 0;
+      if (closes) {
+        /* The server ends the connection here (a keep-alive request limit,
+           as Puma's after 999): a new one, as a browser would, not an error. */
+        conn_close(c);
+        t->reconnects++;
+        if (ph < 3) start_connect(c);
+        return;
+      }
       if (ph < 3 && http_send(c) < 0) goto dead;
     }
     return;
