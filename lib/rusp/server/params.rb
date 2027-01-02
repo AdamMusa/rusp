@@ -1020,16 +1020,20 @@ module Rusp
       table[Params.key_s(key)] = value
     end
 
+    # params.fetch(:contact, {}) : the nested params when
+    # the request has contact[...] (a value for a plain key), else the
+    # default, a Hash default as Params (so .permit works on it).
     def fetch(key, default = nil)
       k = Params.key_s(key)
       v = lookup(k)
-      if v
-        v == NULL ? nil : v
-      elsif default.nil?
-        raise ParameterMissing, "param is missing or the value is empty: #{k}"
-      else
-        default
+      return (v == NULL ? nil : v) if v
+      begin
+        return require_key(key)
+      rescue ParameterMissing
+        nil
       end
+      raise ParameterMissing, "param is missing or the value is empty: #{k}" if default.nil?
+      default.is_a?(Hash) ? Params.wrap(default) : default
     end
 
     #: (untyped) -> bool
@@ -1304,6 +1308,9 @@ module Rusp
     # arrays stay JSON text.
     #: (untyped, String, Hash[String, String]) -> void
     def self.flatten_json(h, prefix, table)
+      # (narrowed here: `each` on a value of no known class has every
+      # program `each` as a candidate)
+      return nil unless h.is_a?(Hash)
       h.each do |k, v|
         key = prefix.empty? ? "#{k}" : "#{prefix}[#{k}]"
         raise BadRequest, "too many parameters (limit #{MAX_PARAMS}; RUSP_MAX_PARAMS)" if table.size >= MAX_PARAMS
@@ -1336,17 +1343,24 @@ module Rusp
       out.clear
       r = @request
       if r.nil?
-        v = self[k + "[]"] || self[k]
-        out << v unless v.nil?
+        Params.push_strings(out, self[k + "[]"] || self[k])
         return out
       end
       Params.collect_values(r.body, k, out) if r.content_type == "application/x-www-form-urlencoded" && !r.body.empty?
-      if r.content_type == "multipart/form-data" && out.empty?
-        v = self[k + "[]"] || self[k]
-        out << v unless v.nil?
-      end
+      Params.push_strings(out, self[k + "[]"] || self[k]) if r.content_type == "multipart/form-data" && out.empty?
       Params.collect_values(r.query_string, k, out) unless r.query_string.empty?
       out
+    end
+
+    # The String values of a param (one, or a list's) onto out: out stays an
+    # Array[String] whatever else the table holds.
+    #: (Array[String], untyped) -> void
+    def self.push_strings(out, v)
+      if v.is_a?(String)
+        out << v
+      elsif v.is_a?(Array)
+        v.each { |x| out << x if x.is_a?(String) }
+      end
     end
 
     #: (String, String, Array[String]) -> void

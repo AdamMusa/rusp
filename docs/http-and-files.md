@@ -112,7 +112,7 @@ user.photos.each { |blob| blob.url }
   also generates `save` and `destroy` overrides, which attach files given
   to a new record once it has an id and purge files when the record is
   destroyed. This happens in `compile_attachments` in `cli/rusp.rb`,
-  output in `build/attachments.rb`.
+  output in `tmp/rusp/attachments.rb`.
 * The files live under `RUSP_STORAGE_PATH` (default `storage/`), keyed
   by the SHA-256 of their bytes, so identical uploads share one file.
   The rows live in `storage_blobs` and `storage_attachments`, which a
@@ -436,7 +436,7 @@ config.middleware.insert_before StampMiddleware, OuterMiddleware
 config/app.rb, config/environments/<env>.rb (each kept for its
 environment: the binary builds that middleware in only when `RUSP_ENV`
 names it), config/initializers/*.rb and the Gemfile's gems, and
-compiles the chain once (build/rack_stack.rb, literal `Klass.new(app,
+compiles the chain once (tmp/rusp/rack_stack.rb, literal `Klass.new(app,
 args)` calls, the first registered outermost; an anchor that is not in the
 chain, one of the framework's own middleware names, places the class
 outermost). The env is read from the request Rusp already parsed:
@@ -446,8 +446,10 @@ outermost). The env is read from the request Rusp already parsed:
 only keys a middleware writes are stored. The innermost app answers
 Rusp's response as the triple without a copy (its status, its headers
 table, a body that writes its bytes); a middleware's own triple becomes a
-new response. A registration with a block, or of a class named by an
-expression, is reported and left out.
+new response. A registration with a block (`config.app_middleware.use
+Warden::Manager do |config| ... end`) passes the block to the
+middleware's constructor; one of a class named by an expression is
+reported and left out.
 
 `env["rack.session"]` is the request's session, the controller's own:
 opened when first used, read from the cookie when a key is read

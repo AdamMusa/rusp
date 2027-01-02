@@ -43,7 +43,7 @@ mail_api         helpers shared by the mail API delivery methods (loaded by mail
 | `mail_api` | a dependency of the `mail_*` integrations | nothing (shared helpers) | net/http_client |
 | `webhooks` | `Rusp::Webhook.verify_stripe` / `verify_github` / `verify_hmac` | nothing (a library) | |
 | `sentry` | `Rusp.error_reporter :sentry` | telemetry exporter `sentry` | net/http_client, telemetry/report |
-| `otel` | `otlp "..."` in config/telemetry.rb, or `Rusp.telemetry_exporter :otlp` | telemetry exporter `otlp` | net/http_client, telemetry/report |
+| `otel` | `otlp "..."` in config/initializers/telemetry.rb, or `Rusp.telemetry_exporter :otlp` | telemetry exporter `otlp` | net/http_client, telemetry/report |
 
 Each integration's `README.md` covers its configuration, and so do the
 guides: storage in [http-and-files.md](http-and-files.md), Redis and
@@ -126,6 +126,27 @@ An integration that `provides` a gem is loaded only when the Gemfile
 names that gem (it needs no `use` line), so apps without it are built
 exactly as before.
 
+A provided gem that brings controllers, views and a mailer, or a model
+DSL, has three more:
+
+```
+app app                                           # a folder laid out like app/ (controllers, views, mailers,
+                                                  # helpers): one more app folder of the build when the Gemfile
+                                                  # turns the integration on; the app's own files win (a view
+                                                  # of the same name, a subclass of a controller)
+model_macro sluggable slug_source ? slug_needed?
+                                                  # a model DSL the integration defines (a class method of
+                                                  # Rusp::Record): a model that calls it gets these virtual
+                                                  # attributes (readers, and writers that also call
+                                                  # rusp_macro_assign(macro, attr, value)), assignable with the
+                                                  # others, and after `?` the condition methods its
+                                                  # validations and callbacks name
+test_file test_helpers.rb                         # loaded by `rusp test` only (the gem's test helpers)
+```
+
+The integrations load after the framework's own libraries, so a provided
+gem's methods win over the framework's default hooks of the same name.
+
 A database adapter's manifest adds `adapter postgresql` (the
 `config/database.yml` family it serves, as in `gems/rusp_pg`): its
 `needs` and `file` lines are loaded with the database setup, before the
@@ -161,7 +182,7 @@ end
 ```
 
 * The app's code is matched without its comment lines:
-  `app/**/*.rb` and `config/*.rb`, `config/telemetry.rb` included.
+  `app/**/*.rb` and `config/*.rb`, `config/initializers/telemetry.rb` included.
 * Integration files are loaded after the core's services and telemetry,
   and before `config/application.rb`, so the configuration call finds the
   registration.

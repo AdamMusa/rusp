@@ -1,0 +1,5 @@
+<h1>Sign in with a link</h1>
+<%= form_with url: Rusp::Auth.path("/magic_links") do |f| %>
+  <div class="field"><%= f.label :email, "Email address" %><%= f.email_field :email, required: "required", autocomplete: "username" %></div>
+  <div class="actions"><%= f.submit "Email me a sign-in link" %></div>
+<% end %>

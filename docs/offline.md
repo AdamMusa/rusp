@@ -54,7 +54,7 @@ and give the index the row to show until the server has the post:
 <template id="post_pending"><tr><td>{{title}}</td><td>{{body}}</td><td>waiting to sync</td></tr></template>
 ```
 
-Build and run it (`bin/setup`, then `bin/rusp server`, or `bin/rusp build`
+Build and run it (`rusp check --fix`, then `bin/rusp server`, or `bin/rusp build`
 and `bin/blog`), open <http://localhost:3000/posts>, and open
 `/posts/new` once so the service worker has both pages. Then:
 

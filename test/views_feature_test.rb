@@ -16,6 +16,8 @@ require "digest"
 require "tmpdir"
 require "timeout"
 require "uri"
+require "open3"
+require_relative "support/engine"
 
 ROOT = File.expand_path("..", __dir__)
 APP_DIR = File.join(ROOT, "examples/ui")
@@ -29,12 +31,14 @@ def stale?(bin)
   srcs.any? { |f| File.file?(f) && File.mtime(f) > t }
 end
 
-if BIN == File.join(APP_DIR, "bin/ui") && stale?(BIN)
+if RuspTestEngine.compile? && BIN == File.join(APP_DIR, "bin/ui") && stale?(BIN)
   rusp = File.join(ROOT, "bin/rusp")
   system(File.join(ROOT, "cli/build.sh")) || abort("cannot build bin/rusp") unless File.exist?(rusp)
   system(rusp, "build", chdir: APP_DIR) || abort("rusp build failed in examples/ui")
 end
 
+# the binary, or the release program on Fluxpinel (RUSP_TEST_ENGINE=flux)
+CMD = RuspTestEngine.command(APP_DIR, BIN)
 PORT = (ENV["RUSP_TEST_PORT"] || (8330 + rand(60))).to_i
 DIR = Dir.mktmpdir("rusp-ui")
 LOG = File.join(DIR, "server.log")
@@ -46,8 +50,8 @@ MASTER = Process.spawn({ "PORT" => PORT.to_s, "RUSP_WORKERS" => "2", "DATABASE_P
                          "RUSP_ENV" => "production", "SECRET_KEY_BASE" => "z" * 64, "RUSP_MAIL_DELIVERY" => "file",
                          "RUSP_MAIL_PREVIEWS" => "1", "RUSP_HOST" => "ui.example.com", "RUSP_ELASTIC" => "0",
                          "RUSP_SHARED_CONNECTIONS" => "0" },
-                       [BIN, BIN], out: LOG, err: LOG, chdir: DIR)
-Timeout.timeout(10) do
+                       *CMD, out: LOG, err: LOG, chdir: DIR)
+Timeout.timeout(RuspTestEngine.boot_timeout(10)) do
   begin
     TCPSocket.new("127.0.0.1", PORT).close
   rescue Errno::ECONNREFUSED
@@ -1006,6 +1010,116 @@ class LiveRouteTest < Minitest::Test
     m = ws.live(id, action: "nav", u: "http://ui.example.com/helpers")
     assert_equal "http://ui.example.com/helpers", m["redirect"], "not a live route: loaded"
     ws.close
+  end
+end
+
+# `live "/live/parity", ParityLive`: the encoding of every JS command,
+# change tracking (an event that changes @a does not evaluate a slot that
+# reads only @b), exec_js, push_event and reply over the socket; then the
+# commands and bindings in a real browser (test/browser/live_js.mjs).
+class LiveParityTest < Minitest::Test
+  URL = "http://ui.example.com/live/parity"
+  ENCODED = [
+    '[["show",{"to":"#x","transition":["a","b","c"],"time":100,"display":"flex"}]]',
+    '[["hide",{"to":{"inner":".y"},"transition":["fade","",""],"blocking":false}]]',
+    '[["toggle",{"to":{"closest":".z"},"in":["i","i0","i1"],"out":["o","",""],"display":"grid"}]]',
+    '[["add_class",{"to":"#x","transition":["r","s","t"],"time":50,"names":"p q"}]]',
+    '[["remove_class",{"names":"p q"}]]',
+    '[["toggle_class",{"to":"#x","names":"on"}]]',
+    '[["transition",{"to":"#x","transition":["shake","",""],"time":300}]]',
+    '[["set_attr",{"attr":["aria-busy","true"]}]]',
+    '[["remove_attr",{"to":"#x","attr":"disabled"}]]',
+    '[["toggle_attr",{"attr":["open","true"]}]]',
+    '[["ignore_attrs",{"to":"details","attrs":["open","data-*"]}]]',
+    '[["focus",{"to":"#x"}],["focus_first",{"to":{"inner":"form"}}],["push_focus",{}],["pop_focus",{}]]',
+    '[["dispatch",{"to":"#x","event":"click","bubbles":false,"blocking":true}]]',
+    '[["push",{"event":"save","value":{"id":5},"target":"#form","loading":".spin","page_loading":true}]]',
+    '[["exec",{"to":{"closest":".modal"},"attr":"data-confirm"}]]',
+    '[["navigate",{"href":"/a","replace":true}],["patch",{"href":"/b"}]]',
+    "[]",
+  ].freeze
+
+  def unescape(s)
+    s.gsub("&quot;", "\"").gsub("&#39;", "'").gsub("&lt;", "<").gsub("&gt;", ">").gsub("&amp;", "&")
+  end
+
+  def join(ws)
+    html = get("/live/parity").body
+    token = html[/rusp-live="ParityLive" rusp-token="([^"]+)"/, 1]
+    refute_nil token, html[0, 800]
+    id, first = ws.live_join(token, URL)
+    [id, LiveDoc.new.apply(first)]
+  end
+
+  def test_js_command_encodings
+    got = get("/live/parity").body.scan(%r{<li data-js="([^"]*)"></li>}).map { |m| unescape(m[0]) }
+    assert_equal ENCODED, got
+    ENCODED.each { |e| JSON.parse(e) }
+  end
+
+  def test_change_tracking_skips_what_the_event_did_not_change
+    ws = WSClient.new
+    id, doc = join(ws)
+    assert_includes doc.html, '<output id="b">b=0</output>'
+    assert_includes doc.apply(ws.live(id, action: "e", e: "touch_b")).html, '<output id="b">b=1</output>'
+    3.times do |i|
+      m = ws.live(id, action: "e", e: "touch_a")
+      assert_equal 1, m.keys.size, "only the slot reading @a: #{m.inspect}"
+      assert_includes doc.apply(m).html, %(<output id="a">#{i + 1}</output>)
+    end
+    # the join and touch_b evaluated the slot reading @b (and @probe); the
+    # three touch_a did not
+    m = ws.live(id, action: "e", e: "report")
+    assert_includes doc.apply(m).html, '<output id="report">2</output>'
+    m = ws.live(id, action: "e", e: "patch_all")
+    assert_includes doc.apply(m).html, 'data-tick="1"'
+    refute_includes m.values.join, "b=", "a slot reading @b is not sent: #{m.inspect}"
+    ws.close
+  end
+
+  # A loop whose items are slots alone keeps each item's values: an event
+  # that changes one item sends that item, and an item changed in place
+  # (the same String), dropped or moved still comes out right.
+  def test_loop_items_kept_by_their_values
+    ws = WSClient.new
+    id, doc = join(ws)
+    assert_includes doc.html, '<li id="it-3">item 3: 0</li>'
+    loop_diff = lambda do |m|
+      m.values.find { |v| v.is_a?(Hash) && v.key?("k") }
+    end
+    m = ws.live(id, action: "e", e: "bump_item", v: { i: "2" })
+    assert_equal ["2"], loop_diff.call(m)["k"].keys, "only the changed item: #{m.inspect}"
+    assert_includes doc.apply(m).html, '<li id="it-3">item 3: 1</li>'
+    assert_includes doc.html, '<li id="it-2">item 2: 0</li>'
+    m = ws.live(id, action: "e", e: "rename_item", v: { i: "1" })
+    assert_equal ["1"], loop_diff.call(m)["k"].keys, "the String changed in place: #{m.inspect}"
+    assert_includes doc.apply(m).html, '<li id="it-2">item 2!: 0</li>'
+    m = ws.live(id, action: "e", e: "drop_first")
+    html = doc.apply(m).html
+    refute_includes html, 'id="it-1"'
+    assert_includes html, '<li id="it-2">item 2!: 0</li><li id="it-3">item 3: 1</li><li id="it-4">item 4: 0</li><li id="it-5">item 5: 0</li></ul>'
+    m = ws.live(id, action: "e", e: "bump_item", v: { i: "3" })
+    assert_equal ["3"], loop_diff.call(m)["k"].keys, m.inspect
+    assert_includes doc.apply(m).html, '<li id="it-5">item 5: 1</li>'
+    ws.close
+  end
+
+  def test_exec_js_push_event_and_reply
+    ws = WSClient.new
+    id, = join(ws)
+    m = ws.live(id, action: "e", e: "server_js")
+    assert_equal [["\u0001#srv", [["add_class", { "names" => "from-server" }]]], ["hello", { "n" => 1 }]], m["e"]
+    assert_equal({ "r" => '{"pong":"7"}' }, ws.live(id, action: "e", e: "ping", v: { n: "7" }))
+    ws.close
+  end
+
+  def test_in_a_browser
+    node = `command -v node`.strip
+    skip "no node on this machine" if node.empty?
+    out, st = Open3.capture2e(node, File.join(ROOT, "test/browser/live_js.mjs"), "--url", "http://127.0.0.1:#{PORT}")
+    skip out.lines.last.to_s if st.exitstatus == 2
+    assert st.success?, out
+    assert_includes out, "PASS"
   end
 end
 

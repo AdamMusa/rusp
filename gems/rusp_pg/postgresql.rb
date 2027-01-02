@@ -228,7 +228,7 @@ module Rusp
     end
 
     # The Rusp exception for an ErrorResponse.
-    #: (String, String, String) -> Rusp::SQLiteError
+    #: (String, String, String) -> ActiveRecord::StatementInvalid
     def self.error_for(state, msg, detail)
       full = detail.empty? ? msg : msg + "\nDETAIL:  " + detail
       e = case state
@@ -571,7 +571,7 @@ module Rusp
       end
 
       # Reads until ReadyForQuery; answers the first error seen (or nil).
-      #: () -> Rusp::SQLiteError?
+      #: () -> ActiveRecord::StatementInvalid?
       def drain
         err = nil
         while true
@@ -585,7 +585,7 @@ module Rusp
         end
       end
 
-      #: () -> Rusp::SQLiteError
+      #: () -> ActiveRecord::StatementInvalid
       def error_from_msg
         f = PG.fields(@msg)
         PG.error_for(f["C"] || "XX000", f["M"] || "error", f["D"] || "")
@@ -862,7 +862,7 @@ module Rusp
       # decoded into `st`'s result store by PGNative (in C, in place in the
       # input buffer); the other messages read here. Answers the error, if
       # the server sent one.
-      #: (Rusp::SQLite::Statement) -> Rusp::SQLiteError?
+      #: (Rusp::SQLite::Statement) -> ActiveRecord::StatementInvalid?
       def read_rows(st)
         err = nil
         sock = @sock

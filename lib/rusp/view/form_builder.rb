@@ -26,7 +26,7 @@ module Rusp
     def value_of(attr)
       o = @object
       return "" if o.nil?
-      v = o.read_attribute(attr.to_s)
+      v = o.rusp_value_of(attr.to_s) # (a column, a virtual attribute, or an attr_accessor's reader)
       v.nil? ? "" : v.to_s
     end
 
@@ -52,12 +52,23 @@ module Rusp
       Rusp.raw("<label for=\"#{field_id(attr)}\"#{extra_attrs(opts)}>#{Rusp.escape_html(text || Record.humanize(attr.to_s))}</label>")
     end
 
+    # The options as the tag helpers write them (data: { x: 1 } ->
+    # data-x="1", required: true -> required); value: replaces the
+    # object's value, id: and name: the field's own.
     def input(type, attr, opts = {})
-      extra = opts.map { |k, v| " #{k}=\"#{Rusp.escape_html(v.to_s)}\"" }.join
-      val = type == "password" || type == "file" ? "" : value_of(attr)
+      o = {}
+      opts.each { |k, v| o[k] = v unless k.to_s == "value" || k.to_s == "id" || k.to_s == "name" }
+      val = opts.key?(:value) ? opts[:value].to_s : (type == "password" || type == "file" ? "" : value_of(attr))
       vattr = type == "file" ? "" : " value=\"#{Rusp.escape_html(val)}\""
-      Rusp.raw("<input type=\"#{type}\" id=\"#{field_id(attr)}\" name=\"#{field_name(attr)}\"#{vattr}#{invalid_attr(attr)}#{extra}>")
+      id = opts.key?(:id) ? opts[:id].to_s : field_id(attr)
+      name = opts.key?(:name) ? opts[:name].to_s : field_name(attr)
+      own = o[:aria].is_a?(Hash) && o[:aria].key?(:invalid) # (aria: { invalid: ... } given: not twice)
+      Rusp.raw("<input type=\"#{type}\" id=\"#{Rusp.escape_html(id)}\" name=\"#{Rusp.escape_html(name)}\"#{vattr}#{own ? "" : invalid_attr(attr)}#{extra_attrs(o)}>")
     end
+
+    # The object and its param name.
+    def object; @object; end
+    def object_name; @scope; end
 
     def text_field(attr, **o);           input("text", attr, o); end
     def email_field(attr, **o);          input("email", attr, o); end
@@ -116,19 +127,48 @@ module Rusp
       Rusp.raw("<textarea id=\"#{field_id(attr)}\" name=\"#{field_name(attr)}\" rows=\"#{rows}\"#{invalid_attr(attr)}#{extra_attrs(opts)}>#{Rusp.escape_html(value_of(attr))}</textarea>")
     end
 
-    def check_box(attr)
-      checked = Record.truthy?(@object.nil? ? nil : @object.read_attribute(attr.to_s)) ? " checked" : ""
-      Rusp.raw("<input type=\"hidden\" name=\"#{field_name(attr)}\" value=\"0\">" \
-                "<input type=\"checkbox\" id=\"#{field_id(attr)}\" name=\"#{field_name(attr)}\" value=\"1\"#{checked}>")
+    # check_box(:done, { class: "x" }, "yes", "no"): the hidden unchecked value
+    # first (include_hidden: false leaves it out).
+    def check_box(attr, options = {}, checked_value = "1", unchecked_value = "0")
+      o = {}
+      options.each { |k, v| o[k] = v unless %w[checked include_hidden].include?(k.to_s) }
+      cur = @object.nil? ? nil : @object.read_attribute(attr.to_s)
+      on = options.key?(:checked) ? options[:checked] : (checked_value.to_s == "1" ? Record.truthy?(cur) : cur.to_s == checked_value.to_s)
+      hidden = options[:include_hidden] == false ? "" : "<input type=\"hidden\" name=\"#{field_name(attr)}\" value=\"#{Rusp.escape_html(unchecked_value.to_s)}\" autocomplete=\"off\">"
+      Rusp.raw("#{hidden}<input type=\"checkbox\" id=\"#{field_id(attr)}\" name=\"#{field_name(attr)}\" value=\"#{Rusp.escape_html(checked_value.to_s)}\"#{on ? " checked" : ""}#{extra_attrs(o)}>")
     end
+
+    # f.button / f.button "Save", class: "x" / <%= f.button do %>...<% end %>
+    # (a block's call gets the page's buffer first, as Rusp's block helpers do)
+    def button(value = nil, **opts, &blk)
+      o = { name: "button", type: "submit" }
+      opts.each { |k, v| o[k] = v }
+      unless blk.nil?
+        buf = value.to_s
+        buf << "<button" << Rusp.tag_attributes(o) << ">"
+        blk.call
+        buf << "</button>"
+        return ""
+      end
+      t = value
+      if t.nil?
+        ob = @object
+        model = ob ? ob.class.name.to_s.split("::").last.to_s : ""
+        t = Rusp::I18n.t(ob && ob.persisted? ? "helpers.submit.update" : "helpers.submit.create", model: model).strip
+      end
+      Rusp.raw("<button#{Rusp.tag_attributes(o)}>#{Rusp.out(t)}</button>")
+    end
+
+    def datetime_local_field(attr, **o); datetime_field(attr, **o); end
+    def phone_field(attr, **o);          telephone_field(attr, **o); end
 
     # form.textarea / form.checkbox: the same fields under their shorter names.
     def textarea(attr, rows: 6, **opts)
       text_area(attr, rows: rows, **opts)
     end
 
-    def checkbox(attr)
-      check_box(attr)
+    def checkbox(attr, options = {}, checked_value = "1", unchecked_value = "0")
+      check_box(attr, options, checked_value, unchecked_value)
     end
 
     def radio_button(attr, value, **opts)
@@ -138,13 +178,28 @@ module Rusp
       Rusp.raw("<input type=\"radio\" id=\"#{rid}\" name=\"#{field_name(attr)}\" value=\"#{Rusp.escape_html(v)}\"#{checked}#{extra_attrs(opts)}>")
     end
 
-    # choices: ["a", "b"] | [["Label", "value"], ...] | { "Label" => "value" }
-    def select(attr, choices, selected: nil, include_blank: false, prompt: nil, **opts)
+    # choices: ["a", "b"] | [["Label", "value"], ...] | { "Label" => "value" } | 1..10 |
+    # options_for_select(...)'s HTML; then two Hashes, the select's
+    # options (selected:, include_blank:, prompt:) and the tag's attributes:
+    #   f.select :kind, [["Buyer", "buyer"]], { include_blank: true }, class: "input"
+    def select(attr, choices = nil, options = nil, html_options = nil, selected: nil, include_blank: false, prompt: nil, **opts)
+      if options.is_a?(Hash)
+        selected = options[:selected] if options.key?(:selected)
+        include_blank = options[:include_blank] if options.key?(:include_blank)
+        prompt = options[:prompt] if options.key?(:prompt)
+      end
+      html_options&.each { |k, v| opts[k] = v }
       cur = selected.nil? ? value_of(attr) : selected.to_s
       html = +""
       html << "<option value=\"\">#{Rusp.escape_html(prompt_text(prompt))}</option>" if prompt && prompt != false
       html << "<option value=\"\">#{include_blank.is_a?(String) ? Rusp.escape_html(include_blank) : ""}</option>" if include_blank && include_blank != false
-      if choices.is_a?(Hash)
+      if choices.is_a?(Rusp::SafeString) || choices.is_a?(String)
+        html << choices.to_s # (options_for_select's <option> tags)
+      elsif choices.is_a?(Range)
+        choices.to_a.each { |c| html << option_tag(c.to_s, c.to_s, cur) }
+      elsif choices.nil?
+        nil
+      elsif choices.is_a?(Hash)
         choices.each { |label, val| html << option_tag(label.to_s, val.to_s, cur) }
       else
         choices.each do |c|
@@ -184,7 +239,7 @@ module Rusp
         model = o ? o.class.name.to_s.split("::").last.to_s : ""
         t = Rusp::I18n.t(o && o.persisted? ? "helpers.submit.update" : "helpers.submit.create", model: model).strip
       end
-      Rusp.raw("<button type=\"submit\"#{extra_attrs(opts)}>#{Rusp.escape_html(t.to_s)}</button>")
+      Rusp.submit_input(t.to_s, opts)
     end
 
     def errors

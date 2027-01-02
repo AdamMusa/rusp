@@ -95,6 +95,9 @@ module Rusp
   class Message
     attr_reader :from, :to, :subject, :body, :content_type, :html_body, :text_body, :cc, :bcc, :reply_to,
                 :attachments
+    # The mailer action that made it ("PasswordsMailer#reset") and its
+    # arguments as text (Rusp.mailer_args_key), for assert_enqueued_email_with.
+    attr_accessor :rusp_mailer, :rusp_mailer_args
 
     def initialize(from, to, subject, body, content_type, html_body: "", text_body: "", cc: "", bcc: "", reply_to: "",
                    attachments: nil)
@@ -109,6 +112,8 @@ module Rusp
       @bcc = bcc
       @reply_to = reply_to
       @attachments = attachments || MailAttachments.new
+      @rusp_mailer = ""
+      @rusp_mailer_args = ""
       # Header and SMTP injection: these become header lines and SMTP
       # commands (RCPT TO:<...>), so a line break in one -- an address or
       # subject taken from a form -- would add recipients, headers or a
@@ -208,7 +213,8 @@ module Rusp
       MailDeliveryJob.perform_later("from" => @from, "to" => @to, "subject" => @subject,
                                     "body" => @body, "content_type" => @content_type,
                                     "html" => @html_body, "text" => @text_body, "cc" => @cc, "bcc" => @bcc,
-                                    "reply_to" => @reply_to, "attachments" => @attachments.to_json)
+                                    "reply_to" => @reply_to, "attachments" => @attachments.to_json,
+                                    "mailer" => @rusp_mailer.to_s, "mailer_args" => @rusp_mailer_args.to_s)
       self
     end
   end
@@ -275,7 +281,51 @@ module Rusp
   # Mailers are controllers without a request: their templates see every
   # view helper (t, l, link_to, number_to_currency, named routes...).
   class Mailer < Controller
-    attr_accessor :rusp_mailer_action
+    # ActionMailer::Base.deliveries: the mail delivered so far (test delivery).
+    def self.deliveries
+      Rusp::DELIVERIES
+    end
+
+    # ActionMailer::Base.logger: Rusp's logger (mail is logged with the
+    # rest); `logger = nil` (silencing the mailer's own lines) changes nothing.
+    def self.logger
+      Rusp.logger
+    end
+
+    def self.logger=(_logger)
+      nil
+    end
+
+    # ActionMailer::Base.delivery_method = :smtp / .smtp_settings = { ... }
+    # in an initializer: the settings config.action_mailer takes (an
+    # environment variable set outside the app still wins).
+    def self.delivery_method=(v)
+      Mailer.rusp_setting("RUSP_MAIL_DELIVERY", v.to_s)
+    end
+
+    def self.smtp_settings=(h)
+      h.each do |k, v|
+        case k.to_s
+        when "address", "host" then Mailer.rusp_setting("SMTP_HOST", v.to_s)
+        when "port" then Mailer.rusp_setting("SMTP_PORT", v.to_s)
+        when "user_name", "user" then Mailer.rusp_setting("SMTP_USER", v.to_s)
+        when "password" then Mailer.rusp_setting("SMTP_PASSWORD", v.to_s)
+        when "domain" then Mailer.rusp_setting("SMTP_DOMAIN", v.to_s)
+        when "tls", "ssl" then Mailer.rusp_setting("SMTP_TLS", "tls") if v == true
+        when "enable_starttls" then Mailer.rusp_setting("SMTP_TLS", "starttls") if v == true
+        when "enable_starttls_auto" then Mailer.rusp_setting("SMTP_TLS", "off") if v == false && ENV["SMTP_TLS"].to_s.empty?
+        when "authentication", "openssl_verify_mode", "open_timeout", "read_timeout" then nil
+        else raise ArgumentError, "unknown smtp setting #{k} (address, port, user_name, password, domain, tls)"
+        end
+      end
+    end
+
+    #: (String, String) -> void
+    def self.rusp_setting(var, value)
+      ENV[var] = value if ENV[var].to_s.empty? && !value.empty?
+    end
+
+    attr_accessor :rusp_mailer_action, :rusp_mailer_args
 
     def self.default(from: nil, reply_to: nil)
       MAILER_DEFAULTS[name.to_s] = from.to_s unless from.nil?
@@ -297,6 +347,14 @@ module Rusp
 
     def mail(to:, subject:, body: nil, html: nil, from: nil, cc: nil, bcc: nil, reply_to: nil, template: nil,
              layout: nil)
+      msg = rusp_mail_message(to, subject, body, html, from, cc, bcc, reply_to, template, layout)
+      msg.rusp_mailer = self.class.name.to_s + "#" + @rusp_mailer_action.to_s
+      msg.rusp_mailer_args = @rusp_mailer_args.to_s
+      msg
+    end
+
+    #: (untyped, untyped, untyped, untyped, untyped, untyped, untyped, untyped, untyped, untyped) -> Rusp::Message
+    def rusp_mail_message(to, subject, body, html, from, cc, bcc, reply_to, template, layout)
       cname = self.class.name.to_s
       sender = from || MAILER_DEFAULTS[cname] || MAILER_DEFAULTS["Rusp::Mailer"] || "noreply@localhost"
       rto = reply_to || MAILER_DEFAULTS[cname + "/reply_to"] || ""
@@ -425,7 +483,8 @@ module Rusp
     # EHLO; answers the extension keywords the server lists (upcased).
     #: (Rusp::SMTPConnection) -> Array[String]
     def self.ehlo(s)
-      s.write("EHLO rusp\r\n")
+      helo = ENV["SMTP_DOMAIN"].to_s
+      s.write("EHLO #{helo.empty? ? "rusp" : helo}\r\n")
       out = [""]
       out.clear
       while true
@@ -631,7 +690,7 @@ end
 module Rusp
   # A mailer inherits `default from:`/`reply_to:` and `layout` from its
   # superclass (an ApplicationMailer's): `rusp build` calls this, parents
-  # first, for each mailer class whose superclass is the app's (build/mailers.rb),
+  # first, for each mailer class whose superclass is the app's (tmp/rusp/mailers.rb),
   # so delivering a mail looks its class's name up once, as before.
   #: (String, String) -> void
   def self.mailer_inherit(child, parent)

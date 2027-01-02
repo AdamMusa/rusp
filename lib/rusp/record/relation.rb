@@ -7,7 +7,18 @@
 #
 # Every builder returns a new Relation; nothing runs until the records are
 # needed (each/to_a/first/count/...).
+#
+# The class is defined as ActiveRecord::Relation (the name its inspect, a
+# NoMethodError's message and `rel.class.name` show); Rusp::Relation is the
+# same class.
+module ActiveRecord
+  class Relation
+  end
+end
+
 module Rusp
+  Relation = ::ActiveRecord::Relation
+
   # SQL the app vouches for: Arel.sql("LOWER(title)") / Rusp.sql(...).
   # `order` and `pluck` take a plain String only when it is column names
   # (with ASC/DESC/NULLS FIRST|LAST): anything else
@@ -26,8 +37,6 @@ module Rusp
     end
   end
 
-  class UnknownAttributeReference < Error; end
-
   def self.sql(s)
     SqlFragment.new(s.to_s)
   end
@@ -44,9 +53,17 @@ module Rusp
 
   # The rarely used parts of a relation.
   class RelationMore
-    attr_accessor :none, :flags, :prefix, :from, :pre_binds, :annotation, :create_with, :lock_sql
+    attr_accessor :none, :flags, :prefix, :from, :pre_binds, :annotation, :create_with, :lock_sql,
+                  :eager, :preloads, :refs
+
+    # (eager_load's and preload's paths and the tables references() named:
+    # never changed in place, replaced by a new list)
+    EMPTY = [""].first(0)
 
     def initialize
+      @eager = EMPTY
+      @preloads = EMPTY
+      @refs = EMPTY
       @none = false
       @flags = 0
       @prefix = ""
@@ -58,6 +75,9 @@ module Rusp
     end
 
     def copy(o)
+      @eager = o.eager
+      @preloads = o.preloads
+      @refs = o.refs
       @none = o.none
       @flags = o.flags
       @prefix = o.prefix
@@ -74,8 +94,28 @@ module Rusp
     # relation has this inspect from the moment one can exist (defined
     # later, every relation would carry the order its variables were set
     # in, for the default inspect, the whole run).
+    #
+    # #<ActiveRecord::Relation [#<Post id: 1, ...>, ...]>: at most ten
+    # records and "..." past them. A relation not loaded reads
+    # eleven (one LIMIT query, annotated "loading for inspect") and stays
+    # not loaded; an association's is a CollectionProxy.
     def inspect
-      "#<#{model_name}::ActiveRecord_Relation #{to_a.inspect}>"
+      l = @loaded
+      if l.nil?
+        n = @limit
+        r = limit(n < 0 || n > 11 ? 11 : n)
+        r.set_annotation(annotation + " /* loading for inspect */")
+        l = r.to_a
+      end
+      out = @owner.nil? ? +"#<ActiveRecord::Relation [" : +"#<ActiveRecord::Associations::CollectionProxy ["
+      i = 0
+      while i < l.size && i < 10
+        out << ", " if i > 0
+        out << l[i].inspect
+        i += 1
+      end
+      out << ", ..." if l.size > 10
+      out << "]>"
     end
 
     include Enumerable
@@ -177,13 +217,28 @@ module Rusp
       self
     end
 
-    # where.not(title: nil) / where.not(id: [1, 2]) / where.not(a: 1, b: 2)
-    # (NOT (a = 1 AND b = 2))
+    # where.not(title: nil) -> IS NOT NULL, where.not(id: [1, 2]) -> NOT IN,
+    # where.not(published: true) -> != TRUE; several conditions (a: 1, b: 2)
+    # -> NOT (a = 1 AND b = 2); a String -> NOT (its SQL).
     def not(cond = nil, *binds, **kw)
       tmp = Relation.new(@klass)
       tmp.where!(cond, binds, kw)
       r = spawn
       return r if tmp.wheres.empty?
+      if tmp.wheres.size == 1 && binds.empty?
+        h = cond.is_a?(Hash) ? cond : kw
+        if (cond.nil? || cond.is_a?(Hash)) && (cond.is_a?(Hash) ? kw.empty? : true) && h.size == 1
+          k = h.keys[0].to_s
+          v = h.values[0]
+          unless v.is_a?(Hash)
+            r.add_hash_cond(k, v, true)
+            return r
+          end
+        end
+        w = tmp.wheres[0]
+        r.add_where(cond.is_a?(String) || cond.is_a?(Array) ? "NOT " + w : "NOT (" + w + ")", tmp.binds)
+        return r
+      end
       r.add_where("NOT (" + tmp.wheres.join(" AND ") + ")", tmp.binds)
       r
     end
@@ -218,13 +273,13 @@ module Rusp
       r
     end
 
-    # Post.where(a: 1).or(Post.where(b: 2))  ->  WHERE (a = 1) OR (b = 2)
+    # Post.where(a: 1).or(Post.where(b: 2))  ->  WHERE (a = 1 OR b = 2)
     def or(other)
       r = spawn
       left = @wheres.empty? ? "1=1" : @wheres.join(" AND ")
       right = other.wheres.empty? ? "1=1" : other.wheres.join(" AND ")
       b = @binds + other.binds
-      r.replace_wheres(["((" + left + ") OR (" + right + "))"], b)
+      r.replace_wheres(["(" + left + " OR " + right + ")"], b)
       r
     end
 
@@ -598,8 +653,54 @@ module Rusp
       raise NotSupported, "extending adds methods to a relation at run time, which Spinel cannot compile (write a scope or class method)"
     end
 
-    def references(*_t)
-      spawn
+    # references(:authors): an includes of that table's association is
+    # loaded with a LEFT OUTER JOIN (as when a where names the table).
+    def references(*tables)
+      r = spawn
+      tables.each { |t| r.add_ref(t.to_s) }
+      r
+    end
+
+    def eager_paths;   m = @more; m.nil? ? RelationMore::EMPTY : m.eager; end
+    def preload_paths; m = @more; m.nil? ? RelationMore::EMPTY : m.preloads; end
+    def ref_tables;    m = @more; m.nil? ? RelationMore::EMPTY : m.refs; end
+
+    def add_ref(t)
+      return if ref_tables.include?(t)
+      m = more_w
+      m.refs = m.refs + [t]
+    end
+
+    def add_eager(p)
+      return if eager_paths.include?(p)
+      m = more_w
+      m.eager = m.eager + [p]
+    end
+
+    def add_preload(p)
+      return if preload_paths.include?(p)
+      m = more_w
+      m.preloads = m.preloads + [p]
+    end
+
+    # The associations to load in the records' own query (eager_load's,
+    # and an includes' whose table a where or references() names: its
+    # conditions need the table joined), one per name.
+    def eager_heads
+      heads = Record.association_list
+      return heads if @includes.empty?
+      eg = eager_paths
+      refs = ref_tables
+      pre = preload_paths
+      return heads if eg.empty? && refs.empty?
+      @includes.each do |p|
+        d = p.index(".")
+        h = d ? p[0, d].to_s : p
+        a = Record.association_for!(@klass, h)
+        next if heads.include?(a) || a.polymorphic || !a.through.to_s.empty? || a.kind == "habtm"
+        heads << a if eg.include?(p) || (!pre.include?(p) && refs.include?(a.target.table_name))
+      end
+      heads
     end
 
     def optimizer_hints(*_h)
@@ -628,12 +729,20 @@ module Rusp
         @loaded = out
         return out
       end
-      heads = @includes.empty? ? Record.association_list : join_includes
-      if heads.empty?
-        out = Record.rusp_load_records_of(@klass, build_sql(select_clause), query_binds)
-        Record.preload(out, @includes) unless @includes.empty?
+      heads = @includes.empty? ? Record.association_list : eager_heads
+      if !heads.empty?
+        out = Record.load_eager(self, heads)
       else
-        out = Record.load_joined(self, heads)
+        # (an includes' plain belongs_to comes in the records' own query
+        # when nothing can read differently with its table joined: the
+        # same records as a second query, in one)
+        heads = join_includes unless @includes.empty?
+        if heads.empty?
+          out = Record.rusp_load_records_of(@klass, build_sql(select_clause), query_binds)
+          Record.rusp_preload(out, @includes) unless @includes.empty?
+        else
+          out = Record.load_joined(self, heads)
+        end
       end
       fl = flags
       if fl != 0
@@ -659,7 +768,7 @@ module Rusp
 
     # The includes this relation loads in its own query (Record.load_joined:
     # one LEFT OUTER JOIN per association, as hand-written SQL would):
-    # plain belongs_to associations, and only when nothing in the relation
+    # plain belongs_to associations not named by preload, and only when nothing in the relation
     # could read differently with another table joined (a select list,
     # GROUP BY, joins, FROM, a condition or ordering that names a column
     # without its table). Empty: preload every include, as before.
@@ -677,13 +786,23 @@ module Rusp
         i += 1
       end
       cols = @klass.table_info.columns
+      pre = preload_paths
       @includes.each do |p|
         d = p.index(".")
         h = d ? p[0, d].to_s : p
+        next if pre.include?(h)
         a = Record.association_for!(@klass, h)
         heads << a if Record.joinable?(a, cols) && !heads.include?(a)
       end
       heads
+    end
+
+    # [offset, limit] of the rows this relation reads (limit -1: all of
+    # them; page(n) counts as its offset and per).
+    #: () -> Array[Integer]
+    def rusp_window
+      return [(@page - 1) * @per, @per] if @page > 0
+      [@offset < 0 ? 0 : @offset, @limit]
     end
 
     SQL_WORDS = ["AND", "OR", "NOT", "IN", "IS", "NULL", "BETWEEN", "LIKE", "GLOB", "ESCAPE", "ASC", "DESC",
@@ -813,9 +932,17 @@ module Rusp
       r.limit(1).to_a.first
     end
 
+    # The message of a finder! that found nothing: "Couldn't find Post
+    # with [WHERE "posts"."title" = ?]" (the conditions, placeholders kept).
+    def not_found_message
+      w = @wheres
+      return "Couldn't find " + model_name if w.empty?
+      "Couldn't find " + model_name + " with [WHERE " + w.join(" AND ") + "]"
+    end
+
     def first!
       rec = first_record
-      raise RecordNotFound, "Couldn't find #{model_name}" if rec.nil?
+      raise RecordNotFound, not_found_message if rec.nil?
       rec
     end
 
@@ -837,7 +964,7 @@ module Rusp
 
     def second!
       rec = nth(1)
-      raise RecordNotFound, "Couldn't find #{model_name}" if rec.nil?
+      raise RecordNotFound, not_found_message if rec.nil?
       rec
     end
 
@@ -868,7 +995,7 @@ module Rusp
 
     def take!
       rec = take_record
-      raise RecordNotFound, "Couldn't find #{model_name}" if rec.nil?
+      raise RecordNotFound, not_found_message if rec.nil?
       rec
     end
 
@@ -891,7 +1018,7 @@ module Rusp
 
     def last!
       rec = last_record
-      raise RecordNotFound, "Couldn't find #{model_name}" if rec.nil?
+      raise RecordNotFound, not_found_message if rec.nil?
       rec
     end
 
@@ -899,7 +1026,7 @@ module Rusp
     # Rusp::SoleRecordExceeded when more than one.
     def sole
       found = limit(2).to_a
-      raise RecordNotFound, "Couldn't find #{model_name}" if found.empty?
+      raise RecordNotFound, not_found_message if found.empty?
       raise SoleRecordExceeded, "Wanted only one #{model_name}" if found.size > 1
       found[0]
     end
@@ -933,8 +1060,9 @@ module Rusp
     end
 
     def find_by!(cond = nil, *binds, **kw)
-      rec = find_by(cond, *binds, **kw)
-      raise RecordNotFound, "Couldn't find #{model_name}" if rec.nil?
+      r = where(cond, *binds, **kw)
+      rec = r.take_record
+      raise RecordNotFound, r.not_found_message if rec.nil?
       rec
     end
 
@@ -951,10 +1079,10 @@ module Rusp
         expr = "DISTINCT " + (@select.empty? ? qcol("id") : @select)
       end
       v = if @limit >= 0 || @offset >= 0 || @page > 0
-            inner = build_sql(@distinct ? "DISTINCT " + (@select.empty? ? qcol("id") : @select) : "1", false)
-            DB.value(prefix_sql + "SELECT COUNT(*) AS n FROM (" + inner.delete_prefix(prefix_sql) + ") AS rusp_count", query_binds)
+            inner = build_sql(@distinct ? "DISTINCT " + (@select.empty? ? qcol("id") : @select) : "1 AS one", false)
+            DB.value(prefix_sql + "SELECT COUNT(*) FROM (" + inner.delete_prefix(prefix_sql) + ") AS subquery_for_count", query_binds)
           else
-            DB.value(build_sql("COUNT(" + expr + ") AS n", false, false), query_binds)
+            DB.value(build_sql("COUNT(" + expr + ")", false, false), query_binds)
           end
       v.to_i
     end
@@ -1030,7 +1158,13 @@ module Rusp
     end
 
     def average(col)
-      v = aggregate("AVG", col)
+      Relation.average_value(aggregate("AVG", col))
+    end
+
+    # An average as average answers it: a BigDecimal (0.925e1) when the app
+    # calls average (lib/rusp/record/average.rb, which `rusp build` adds
+    # then); a Float otherwise.
+    def self.average_value(v)
       v.nil? ? nil : v.to_f
     end
 
@@ -1041,7 +1175,7 @@ module Rusp
       return nil if none_flag
       e = col.is_a?(Symbol) ? qcol(Record.resolve_alias(@klass, col.to_s)) : col.to_s
       e = "DISTINCT " + e if @distinct
-      DB.value(build_sql(fn + "(" + e + ") AS v", false, false), query_binds)
+      DB.value(build_sql(fn + "(" + e + ")", false, false), query_binds)
     end
 
     # pluck(:title) -> ["a", "b"];  pluck(:id, :title) -> [[1, "a"], [2, "b"]]
@@ -1055,21 +1189,21 @@ module Rusp
           raise UnknownAttributeReference, "Dangerous query method (pluck) called with non-attribute argument(s): " \
                                            "#{c[0, 100].inspect}; wrap known-safe SQL in Arel.sql()"
         end
-        exprs << e + " AS __p" + exprs.size.to_s
+        exprs << e
       end
       sel = (@distinct ? "DISTINCT " : "") + exprs.join(", ")
-      rows = DB.execute(build_sql(sel, true, true, -1, false), query_binds)
+      rows = DB.value_rows(build_sql(sel, true, true, -1, false), query_binds)
       enums = cols.map { |c| c.is_a?(Symbol) ? Record.enum_for(@klass, c.to_s) : nil }
       specs = cols.map { |c| c.is_a?(Symbol) ? Record.attr_spec_for(@klass, c.to_s) : nil }
       if cols.size == 1
         e = enums[0]
         sp = specs[0]
-        rows.map { |row| Record.plucked(@klass, e, sp, row["__p0"]) }
+        rows.map { |row| Record.plucked(@klass, e, sp, row[0]) }
       else
         rows.map do |row|
           vals = []
           cols.each_index do |i|
-            vals << Record.plucked(@klass, enums[i], specs[i], row["__p" + i.to_s])
+            vals << Record.plucked(@klass, enums[i], specs[i], row[i])
           end
           vals
         end
@@ -1130,6 +1264,7 @@ module Rusp
     end
 
     def update_value(c, v)
+      return v if v == true || v == false # (bound as they are: the log shows TRUE and FALSE)
       x = map_enum(c, v)
       s = Record.attr_spec_for(@klass, c)
       x = Record.serialize_spec(@klass, s, Record.cast_spec(s, x)) if s && s.save_hook?
@@ -1262,13 +1397,13 @@ module Rusp
     def find_in_batches(batch_size: 1000, start: nil, finish: nil, order: :asc)
       desc = order.to_s == "desc"
       base = desc ? reorder(id: :desc) : reorder(id: :asc)
-      base = base.where(qcol("id") + (desc ? " <= ?" : " >= ?"), start) unless start.nil?
-      base = base.where(qcol("id") + (desc ? " >= ?" : " <= ?"), finish) unless finish.nil?
+      base = base.rusp_where_sql(qcol("id") + (desc ? " <= ?" : " >= ?"), start) unless start.nil?
+      base = base.rusp_where_sql(qcol("id") + (desc ? " >= ?" : " <= ?"), finish) unless finish.nil?
       base = base.limit(batch_size)
       last_id = 0
       started = false
       loop do
-        rel = started ? base.where(qcol("id") + (desc ? " < ?" : " > ?"), last_id) : base
+        rel = started ? base.rusp_where_sql(qcol("id") + (desc ? " < ?" : " > ?"), last_id) : base
         recs = rel.to_a
         break if recs.empty?
         yield recs
@@ -1279,6 +1414,21 @@ module Rusp
       nil
     end
 
+    # A condition the framework writes ("posts"."id" > ?), kept as it is
+    # (a String from the app's where() is wrapped in parentheses).
+    def rusp_where_sql(sql, bind)
+      r = spawn
+      r.add_where(sql, [bind])
+      r
+    end
+
+    # ... col IN (?, ?, ...) with these values, kept as it is.
+    def rusp_where_in(col, vals)
+      r = spawn
+      r.add_where(col + " IN (" + vals.map { "?" }.join(", ") + ")", vals)
+      r
+    end
+
     def find_each(batch_size: 1000, start: nil, finish: nil, order: :asc)
       find_in_batches(batch_size: batch_size, start: start, finish: finish, order: order) { |recs| recs.each { |r| yield r } }
     end
@@ -1287,13 +1437,13 @@ module Rusp
     def in_batches(of: 1000, start: nil, finish: nil, order: :asc)
       desc = order.to_s == "desc"
       base = desc ? reorder(id: :desc) : reorder(id: :asc)
-      base = base.where(qcol("id") + (desc ? " <= ?" : " >= ?"), start) unless start.nil?
-      base = base.where(qcol("id") + (desc ? " >= ?" : " <= ?"), finish) unless finish.nil?
+      base = base.rusp_where_sql(qcol("id") + (desc ? " <= ?" : " >= ?"), start) unless start.nil?
+      base = base.rusp_where_sql(qcol("id") + (desc ? " >= ?" : " <= ?"), finish) unless finish.nil?
       base = base.limit(of)
       last_id = 0
       started = false
       loop do
-        rel = started ? base.where(qcol("id") + (desc ? " < ?" : " > ?"), last_id) : base
+        rel = started ? base.rusp_where_sql(qcol("id") + (desc ? " < ?" : " > ?"), last_id) : base
         batch_ids = rel.pluck(:id)
         break if batch_ids.empty?
         yield @klass.unscoped.where(id: batch_ids)
@@ -1375,7 +1525,6 @@ module Rusp
     def as_json(only: nil, except: nil, include: nil, methods: nil, **_o)
       to_a.map { |r| r.as_json(only: only, except: except, include: include, methods: methods) }
     end
-
 
     # The SELECT this relation runs, with its values inlined (for logs and tests).
     def to_sql
@@ -1589,7 +1738,7 @@ module Rusp
     def add_where(sql, binds)
       own_wheres
       @wheres << sql
-      binds.each { |b| @binds << Record.to_db(b) }
+      binds.each { |b| @binds << Relation.cond_bind(b) }
     end
 
     def add_having(sql, binds)
@@ -1628,6 +1777,7 @@ module Rusp
       if v.is_a?(Hash)
         # where(authors: { name: "Ann" }): a joined table, by association or table name.
         table = Record.table_for_reference(@klass, key)
+        add_ref(table)
         v.each { |k, x| add_cond(DB.quote_name(table) + "." + DB.quote_name(k.to_s), x, negate, "") }
         return
       end
@@ -1672,35 +1822,56 @@ module Rusp
         if vals.empty?
           @wheres << (has_nil ? c + (negate ? " IS NOT NULL" : " IS NULL") : (negate ? "1=1" : "1=0"))
         else
-          sql = c + (negate ? " NOT IN (" : " IN (") + vals.map { "?" }.join(", ") + ")"
-          sql = "(" + sql + (negate ? " AND " + c + " IS NOT NULL)" : " OR " + c + " IS NULL)") if has_nil
-          @wheres << sql
-          vals.each { |x| @binds << Record.to_db(x) }
+          one = vals.size == 1
+          if has_nil
+            # (c = 1 OR c IS NULL), NOT (... OR c IS NULL)
+            sql = "(" + c + (one ? " = ?" : " IN (" + vals.map { "?" }.join(", ") + ")") + " OR " + c + " IS NULL)"
+            @wheres << (negate ? "NOT " + sql : sql)
+          elsif one
+            @wheres << c + (negate ? " != ?" : " = ?")
+          else
+            @wheres << c + (negate ? " NOT IN (" : " IN (") + vals.map { "?" }.join(", ") + ")"
+          end
+          vals.each { |x| @binds << Relation.cond_bind(x) }
         end
       elsif v.is_a?(Range)
         lo = v.begin
         hi = v.end
-        parts = [""]
-        parts.clear
-        unless lo.nil?
-          parts << c + " >= ?"
+        sql = ""
+        if !lo.nil? && !hi.nil? && !v.exclude_end?
+          sql = c + " BETWEEN ? AND ?"
           @binds << Record.to_db(lo)
-        end
-        unless hi.nil?
-          parts << c + (v.exclude_end? ? " < ?" : " <= ?")
           @binds << Record.to_db(hi)
+        else
+          parts = [""]
+          parts.clear
+          unless lo.nil?
+            parts << c + " >= ?"
+            @binds << Record.to_db(lo)
+          end
+          unless hi.nil?
+            parts << c + (v.exclude_end? ? " < ?" : " <= ?")
+            @binds << Record.to_db(hi)
+          end
+          sql = parts.empty? ? "1=1" : parts.join(" AND ")
         end
-        sql = parts.empty? ? "1=1" : parts.join(" AND ")
         @wheres << (negate ? "NOT (" + sql + ")" : sql)
       elsif v.is_a?(Relation)
         sub = v.subquery_sql
         @wheres << c + (negate ? " NOT IN (" : " IN (") + sub + ")"
         v.query_binds.each { |x| @binds << x }
       else
-        @wheres << c + (negate ? " <> ?" : " = ?")
-        @binds << Record.to_db(v)
+        @wheres << c + (negate ? " != ?" : " = ?")
+        @binds << Relation.cond_bind(v)
         add_eq_default(plain, v) if !negate && !plain.empty?
       end
+    end
+
+    # A condition's value as bound: true and false as they are (the
+    # drivers bind them; the log shows TRUE and FALSE), the rest as stored.
+    def self.cond_bind(v)
+      return v if v == true || v == false
+      Record.to_db(v)
     end
 
     def subquery_sql
@@ -1753,7 +1924,7 @@ module Rusp
     def select_clause
       s = @select
       if s.empty?
-        s = @joins.empty? && from_sql.empty? ? "*" : @klass.quoted_table + ".*"
+        s = @klass.quoted_table + ".*"
       end
       @distinct ? "DISTINCT " + s : s
     end
@@ -1783,6 +1954,7 @@ module Rusp
         sql << " GROUP BY " << @group unless @group.empty?
         sql << " HAVING " << @havings.join(" AND ") unless @havings.empty?
       end
+      sql << m.annotation unless m.nil? || m.annotation.empty? # (before ORDER BY and LIMIT)
       if with_order
         o = @order.empty? ? @rank : @order
         sql << " ORDER BY " << o unless o.empty?
@@ -1799,7 +1971,6 @@ module Rusp
         end
       end
       sql << m.lock_sql if with_order && !m.nil? && !m.lock_sql.empty?
-      sql << m.annotation unless m.nil? || m.annotation.empty?
       sql
     end
   end
@@ -1955,8 +2126,9 @@ module Rusp
 
     def count(col = nil)
       return calc("COUNT", "*", "count_all") if col.nil? || col.to_s == "all"
-      e = col.is_a?(Symbol) ? @rel.qcol(col.to_s) : col.to_s
-      calc("COUNT", (@rel.distinct? ? "DISTINCT " : "") + e, "count_" + Relation.alias_part(col.to_s))
+      c = col.to_s
+      e = col.is_a?(Symbol) || c.match?(/\A\w+\.\w+\z/) ? @rel.qcol(c) : c
+      calc("COUNT", (@rel.distinct? ? "DISTINCT " : "") + e, "count_" + Relation.alias_part(c))
     end
 
     def sum(col);     calc("SUM", @rel.qcol(col.to_s), "sum_" + Relation.alias_part(col.to_s)); end
@@ -1991,26 +2163,26 @@ module Rusp
     def size;   count; end
     def to_sql; @rel.to_sql; end
 
+    # COUNT(*) AS "count_all", "posts"."author_id" AS "posts_author_id"
+    # ... GROUP BY: the aggregate first, then each grouped expression.
     def calc(fn, expr, alias_name)
-      parts = [""]
-      parts.clear
-      @exprs.each { |e| parts << e + " AS __g" + parts.size.to_s }
-      sel = parts.join(", ") + ", " + fn + "(" + expr + ") AS " + alias_name
-      rows = DB.execute(@rel.build_sql(sel), @rel.query_binds)
+      sel = fn + "(" + expr + ") AS \"" + alias_name + "\""
+      @exprs.each { |e| sel += ", " + e + " AS \"" + Relation.alias_part(e.delete("\"")) + "\"" }
+      rows = DB.value_rows(@rel.build_sql(sel), @rel.query_binds)
       enums = @names.map { |n| Record.enum_for(@rel.klass, n) }
       out = {}
       rows.each do |row|
-        v = row[alias_name]
-        v = v.to_f if fn == "AVG" && !v.nil?
+        v = row[0]
+        v = Relation.average_value(v) if fn == "AVG"
         if @exprs.size == 1
           e = enums[0]
-          k = row["__g0"]
+          k = row[1]
           out[e ? e.label_for(k) : k] = v
         else
           key = []
           @exprs.each_index do |i|
             e = enums[i]
-            k = row["__g" + i.to_s]
+            k = row[i + 1]
             key << (e ? e.label_for(k) : k)
           end
           out[key] = v

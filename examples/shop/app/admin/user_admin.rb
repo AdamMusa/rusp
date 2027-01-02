@@ -10,7 +10,7 @@ class UserAdmin < Rusp::Admin::Resource
 
   field :password, help: "Leave blank to keep the current password."
 
-  # Only admins reach the panel at all (config/admin.rb); on top of that,
+  # Only admins reach the panel at all (config/initializers/admin.rb); on top of that,
   # nobody deletes their own account from here.
   def authorize?(user, action, record)
     action != "destroy" || user.nil? || record.id != user.id

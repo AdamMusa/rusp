@@ -248,8 +248,9 @@ module Rusp
       anc.any? { |a| css_match_at(steps, k - 1, a) }
     end
 
-    # Does `tag` match a simple selector: tag, #id, .class, [attr] or
-    # [attr="v"], combined (input.big[name="q"]); no combinators.
+    # Does `tag` match a simple selector: tag, #id, .class, [attr],
+    # [attr="v"] and [attr*= ^= $= ~= |= "v"], combined (input.big[name="q"]);
+    # no combinators.
     #: (Rusp::HTMLTag, String) -> bool
     def self.matches?(tag, sel)
       s = sel.strip
@@ -290,11 +291,23 @@ module Rusp
           inner = s[i + 1, e - i - 1].to_s
           eq = inner.index("=")
           if eq.nil?
-            return false unless tag.has?(inner.strip)
+            return false unless tag.has?(inner.strip.downcase)
           else
-            k = inner[0, eq].to_s.strip
-            v = inner[(eq + 1)..].to_s.strip.delete("\"'")
-            return false unless tag[k] == v
+            op = eq > 0 && "*^$~|".include?(inner[eq - 1].to_s) ? inner[eq - 1].to_s : ""
+            k = inner[0, op.empty? ? eq : eq - 1].to_s.strip.downcase # (HTML attribute names: any case, as the parser keeps them lower)
+            v = inner[(eq + 1)..].to_s.strip
+            v = v[1, v.length - 2].to_s if v.length >= 2 && (v[0] == "\"" || v[0] == "'") && v[-1] == v[0]
+            return false unless tag.has?(k)
+            a = tag[k].to_s
+            ok = case op
+                 when "*" then a.include?(v)
+                 when "^" then a.start_with?(v)
+                 when "$" then a.end_with?(v)
+                 when "~" then a.split(" ").include?(v)
+                 when "|" then a == v || a.start_with?(v + "-")
+                 else a == v
+                 end
+            return false unless ok
           end
           i = e + 1
         else

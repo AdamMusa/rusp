@@ -62,7 +62,8 @@ class ViewSupportTest < Rusp::TestCase
     assert_equal "post[comments][0][body]", nested.field_name(:body)
     top = Rusp::FormBuilder.new(nil, nil, "")
     assert_equal "q", top.field_id(:q)
-    assert_equal "<button type=\"submit\">Save</button>", top.submit("Save").to_s
+    assert_equal "<input type=\"submit\" name=\"commit\" value=\"Save\">", top.submit("Save").to_s
+    assert_equal "<input type=\"submit\" value=\"Go &amp; see\" class=\"btn\">", top.submit("Go & see", name: nil, class: "btn").to_s
   end
 
   def test_escape_html_keeps_its_contract

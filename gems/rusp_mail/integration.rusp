@@ -1,0 +1,9 @@
+# rusp_mail: the development mailbox for Rusp apps (mount Rusp::Mailbox => "/mail"), like letter_opener_web.
+# One of Rusp's tools, a first-party gem versioned with rusp (docs/modules.md):
+# `rusp new` puts `gem "rusp_mail"` in the Gemfile. It has no `file` lines: `rusp build`
+# (cli/modules.rb) loads it, compiled into development builds when config/routes.rb mounts Rusp::Mailbox (inbox.rb);
+# sending mail (Rusp::Mailer, ActionMailer::Base, lib/rusp/mailer) is Rusp's core.
+# Without the gem, nothing of it is compiled in.
+name mail
+summary the development mailbox for Rusp apps (mount Rusp::Mailbox => "/mail"), like letter_opener_web
+database no

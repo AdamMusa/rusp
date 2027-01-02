@@ -460,8 +460,8 @@ module RuspLsp
       if scope == AppIndex::SCOPE_VIEWS
         @index.view_files.each { |f| files << f }
       else
-        @index.ruby_files.each { |f| files << f }
-        @index.view_files.each { |f| files << f }
+        @index.ruby_files.each { |f| files << f } # (the workspace's Ruby and templates in the background; the other files
+        @index.view_files.each { |f| files << f } #  the checks cover are checked when open, and by `rusp lsp --check`)
       end
       files << @index.routes_file
       fresh = Text.strs

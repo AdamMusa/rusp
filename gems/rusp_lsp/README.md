@@ -18,8 +18,8 @@ rusp lsp --check .          # every file's diagnostics, one per line (exit 1 on 
 ```
 
 The server is a Spinel program, compiled when Rusp is released for each
-platform: `rusp lsp` downloads it (sha256-checked) into the per-user cache
-once per version, and `rusp check --fix` and bin/setup install it ahead. A
+platform: `rusp check --fix` downloads it (sha256-checked) into the
+per-user cache once per version (`rusp lsp` itself downloads nothing). A
 clone of Rusp compiles it instead. Editor setup (VS Code, Neovim, Zed, Helix) and the
 list of diagnostics: Rusp's docs/tooling.md, "Editor support".
 

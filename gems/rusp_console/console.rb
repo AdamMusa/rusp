@@ -9,7 +9,7 @@
 # the JSON escaper -- run in it as their C, so a query in the console is
 # the query the app makes.
 #
-# This file is loaded only by the console (build/console.rb), never
+# This file is loaded only by the console (tmp/rusp/console.rb), never
 # compiled into an app.
 module Rusp
   module Console
@@ -61,6 +61,23 @@ module Rusp
           nil
         end
       end
+    end
+  end
+
+  # A relation answers its query methods and the Array methods it gives
+  # from its records; another name (Post.all.title) raises the
+  # NoMethodError IRB shows as
+  #   (irb):1:in '<main>': undefined method 'title' for an instance of ActiveRecord::Relation (NoMethodError)
+  # at the line that called it.
+  class Relation
+    def method_missing(name, *args)
+      e = NoMethodError.new("undefined method '#{name}' for an instance of #{self.class.name}", name, args, receiver: self)
+      e.set_backtrace(caller)
+      raise e
+    end
+
+    def respond_to_missing?(_name, _include_private = false)
+      false
     end
   end
 

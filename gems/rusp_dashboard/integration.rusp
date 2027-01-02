@@ -1,0 +1,9 @@
+# rusp_dashboard: the live dashboard for Rusp apps (mount Rusp::Dashboard => "/dashboard"), like Phoenix LiveDashboard.
+# One of Rusp's tools, a first-party gem versioned with rusp (docs/modules.md):
+# `rusp new` puts `gem "rusp_dashboard"` in the Gemfile. It has no `file` lines: `rusp build`
+# (cli/modules.rb) loads it, compiled in when config/routes.rb mounts Rusp::Dashboard (dashboard.rb; dashboard_db.rb
+# in an app with a database), on top of Rusp's telemetry (lib/rusp/telemetry).
+# Without the gem, nothing of it is compiled in.
+name dashboard
+summary the live dashboard for Rusp apps (mount Rusp::Dashboard => "/dashboard"), like Phoenix LiveDashboard
+database no

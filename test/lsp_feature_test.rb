@@ -851,10 +851,10 @@ class LspTest < Minitest::Test
   end
 
   # Spinel's results on save, mapped back to the app: a stand-in for spinel
-  # (--spinel) answers as `spinel build/main.rb --emit-types` does, about
-  # the copy the server analyzes (build/lsp/<app>/): a refusal in a
+  # (--spinel) answers as `spinel tmp/rusp/main.rb --emit-types` does, about
+  # the copy the server analyzes (tmp/rusp/lsp/<app>/): a refusal in a
   # controller (placed at the name it quotes), one in a compiled template
-  # (build/views.rb, placed in the template), a warning on stderr, a
+  # (tmp/rusp/views.rb, placed in the template), a warning on stderr, a
   # widened slot (a hint) and inferred types (hover).
   def test_m_spinel_results_mapped
     dir = File.join(WORK, "mapped_app")
@@ -862,23 +862,23 @@ class LspTest < Minitest::Test
     fake = File.join(WORK, "fake_spinel")
     File.write(fake, <<~'SH')
       #!/usr/bin/env ruby
-      # spinel build/main.rb --emit-types, in the server's copy of the app
+      # spinel tmp/rusp/main.rb --emit-types, in the server's copy of the app
       require "json"
       root = Dir.pwd
       ctrl = File.join(root, "app/controllers/pages_controller.rb")
       line = File.readlines(ctrl).index { |l| l.include?("def about") } + 1
-      views = File.readlines(File.join(root, "build/views.rb"))
+      views = File.readlines(File.join(root, "tmp/rusp/views.rb"))
       vline = views.index { |l| l.start_with?("  def __v_posts_show(") } + 3
       diags = [
         { "file" => ctrl, "line" => line + 1, "col" => 0, "severity" => "error", "message" => "undefined method 'lenght' for an instance of String (NoMethodError)" },
-        { "file" => File.join(root, "build/views.rb"), "line" => vline, "col" => 0, "severity" => "error", "message" => "undefined method 'bodyy' for an instance of Post (NoMethodError)" },
+        { "file" => File.join(root, "tmp/rusp/views.rb"), "line" => vline, "col" => 0, "severity" => "error", "message" => "undefined method 'bodyy' for an instance of Post (NoMethodError)" },
         { "file" => ctrl, "line" => line, "col" => 2, "end_line" => line, "end_col" => 11, "severity" => "warning", "method" => "about", "slot" => "return", "message" => "Spinel: the return of `about` widened to untyped (boxed poly slow path)" }
       ]
       types = [
         { "file" => ctrl, "line" => line + 1, "col" => 4, "end_line" => line + 1, "end_col" => 28, "kind" => "InstanceVariableWriteNode", "name" => "@size", "type" => "int", "rbs" => "Integer", "nullable" => false },
         { "file" => "/elsewhere/lib/rusp/x.rb", "line" => 1, "col" => 0, "end_line" => 1, "end_col" => 3, "kind" => "CallNode", "name" => "x", "rbs" => "String" }
       ]
-      File.open(File.join(root, "build/main.types.json"), "w") do |f|
+      File.open(File.join(root, "tmp/rusp/main.types.json"), "w") do |f|
         f.puts "{"
         f.puts "  \"types\": ["
         f.puts types.map { |t| "    " + JSON.generate(t) }.join(",\n")
@@ -890,7 +890,7 @@ class LspTest < Minitest::Test
         f.puts "}"
       end
       warn "spinel: #{ctrl}:#{line + 2}: warning: uninitialized constant Sidebar: defined nowhere in the program (raises NameError when reached)"
-      warn "Wrote build/main.types.json"
+      warn "Wrote tmp/rusp/main.types.json"
       exit 1
     SH
     File.chmod(0o755, fake)

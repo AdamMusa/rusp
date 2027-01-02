@@ -1,0 +1,11 @@
+# Failures the base (alpha6) already has: script/gate lets a suite whose
+# failing tests are all listed here pass, so a branch is judged on what it
+# changes. One line per test: SUITE Class#test_name, with who owns the fix.
+# This list only shrinks: a fix removes its line; nothing is added to let
+# a branch through.
+
+# rusp routes --unused prints the route's prefix name (alpha6 431d236c; convert-any)
+rails_commands RailsCommandsTest#test_i_routes_and_boot
+# uninitialized constant ApplicationController::Authentication (alpha6 431d236c; tool-gems)
+compat CompatTest#test_b_the_alias_shapes_compile_and_run
+compat CompatTest#test_c_rake_tasks

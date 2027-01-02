@@ -218,13 +218,13 @@ class GemsTest < Minitest::Test
     out, st = rusp(dir, "gems:check", "--fast")
     assert st.success?, out
     assert_match(/ok\s+railsy 0\.1\.0: vendor\/gems\/railsy-0\.1\.0 \(5 files scanned\)/, out)
-    assert_match "ok       railties (for railsy): provided by Rusp (its 8.1.0 API): Rails::Railtie / Rails::Engine", out
-    assert_match "ok       activesupport (for railsy): provided by Rusp (its 8.1.0 API): ActiveSupport::Concern", out
+    assert_match "ok       railties (for railsy): provided by Rusp (its 8.1.4 API): Rails::Railtie / Rails::Engine", out
+    assert_match "ok       activesupport (for railsy): provided by Rusp (its 8.1.4 API): ActiveSupport::Concern", out
     refute_match(/concurrent-ruby|zeitwerk|i18n|MISSING/, out)
     dir = app("tooold", "gem \"oldrails\"\n", %w[oldrails-0.1.0])
     out, st = rusp(dir, "gems:check", "--fast")
     refute st.success?
-    assert_match "CONFLICT  activesupport: oldrails needs < 7; Rusp provides its 8.1.0 API", out
+    assert_match "CONFLICT  activesupport: oldrails needs < 7; Rusp provides its 8.1.4 API", out
   end
 
   # The real build: the gem's `require "active_support"`, `require
@@ -255,7 +255,7 @@ class GemsTest < Minitest::Test
     RUBY
     out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
     assert st.success?, out
-    assert File.exist?(File.join(dir, "build/provided/active_support/core_ext/object/blank.rb")), "the generated feature file"
+    assert File.exist?(File.join(dir, "tmp/rusp/provided/active_support/core_ext/object/blank.rb")), "the generated feature file"
     out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
     assert st.success?, out
     assert_match "initializer ran, hook ran on the controller base", out
@@ -312,7 +312,7 @@ class GemsTest < Minitest::Test
 
   # Load hooks that mix a module into a framework class, and Zeitwerk
   # loaders, are resolved by the build from the gem's source: it compiles a
-  # lowered copy (build/gems_lowered/), line for line, where the hook's
+  # lowered copy (tmp/rusp/gems_lowered/), line for line, where the hook's
   # mixin line is `nil` and the loader's setup requires a generated file of
   # the loader's files (ignored ones left out, superclasses first, the
   # namespace a directory stands for made a module).
@@ -322,14 +322,14 @@ class GemsTest < Minitest::Test
     assert st.success?, out
     assert_match "ok       zeitwerk (for zeity): provided by Rusp (its 2.7.0 API)", out
     refute_match "tasks/release.rb", out
-    railtie = File.read(File.join(dir, "build/gems_lowered/hooky-0.1.0/lib/hooky/railtie.rb"))
+    railtie = File.read(File.join(dir, "tmp/rusp/gems_lowered/hooky-0.1.0/lib/hooky/railtie.rb"))
     assert_match "nil # placed by rusp build: ActionController::Base.include", railtie
     assert_equal File.read(File.join(dir, "vendor/gems/hooky-0.1.0/lib/hooky/railtie.rb")).lines.size, railtie.lines.size
-    gen = File.read(File.join(dir, "build/gems_lowered/zeity-0.1.0/lib/rusp_zeitwerk_zeity.rb"))
+    gen = File.read(File.join(dir, "tmp/rusp/gems_lowered/zeity-0.1.0/lib/rusp_zeitwerk_zeity.rb"))
     assert_match "module Zeity; module Shapes; end; end", gen
     assert_operator gen.index("require \"zeity/shapes/base\"").to_i, :<, gen.index("require \"zeity/shapes/square\"").to_i
     refute_match "tasks", gen
-    assert_match "require \"rusp_zeitwerk_zeity\" # loader.setup", File.read(File.join(dir, "build/gems_lowered/zeity-0.1.0/lib/zeity.rb"))
+    assert_match "require \"rusp_zeitwerk_zeity\" # loader.setup", File.read(File.join(dir, "tmp/rusp/gems_lowered/zeity-0.1.0/lib/zeity.rb"))
   end
 
   def test_build_runs_lowered_hooks_and_zeitwerk_gems
@@ -372,6 +372,215 @@ class GemsTest < Minitest::Test
       Process.kill("TERM", pid)
       Process.wait(pid)
     end
+  end
+
+  # mattr_accessor / mattr_reader in a gem: lowered at build time into the
+  # class variables and their readers and writers (cli/lowering.rb).
+  def test_module_attributes
+    need_spinel
+    dir = app("mattrbuild", "gem \"mattry\"\n", %w[mattry-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+
+      if ARGV[0] == "routes"
+        puts Mattry.text
+        Mattry.greeting = "hello"
+        puts Mattry.text
+      end
+      Rusp.routes do
+      end
+      Rusp.run
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    out, st = Open3.capture2e(File.join(dir, "build/app"), "routes", chdir: dir)
+    assert st.success?, out
+    assert_match "hi from mattry\nhello from mattry", out
+  end
+
+  # `.compare_by_identity` on a Hash the gem's file shows is keyed by
+  # classes (built from a literal list of constants, looked up by `x.class`):
+  # dropped, the lookups unchanged. On one keyed by Strings: left, and
+  # Spinel refuses it at its line (equal strings would collapse otherwise).
+  def test_identity_hash_keyed_by_classes_is_lowered
+    need_spinel
+    dir = app("identyok", "gem \"identy\"\n", %w[identy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+      require "identy/classes"
+
+      puts [Identy.plain?("x"), Identy.plain?(1), Identy.plain?(nil), Identy.plain?(1.5)].inspect if ARGV[0] == "check"
+      Rusp.routes do
+      end
+      Rusp.run unless ARGV[0] == "check"
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    run, st = Open3.capture2e(File.join(dir, "build/app"), "check", chdir: dir)
+    assert st.success?, run
+    assert_match "[true, true, true, false]", run
+  end
+
+  def test_identity_hash_keyed_by_strings_is_refused_at_its_line
+    need_spinel
+    dir = app("identyno", "gem \"identy\"\n", %w[identy-0.1.0])
+    File.write(File.join(dir, "app.rb"), <<~RUBY)
+      require_relative #{File.join(ROOT, "lib/rusp").dump}
+      require "identy/strings"
+
+      puts Identy.seen("a").inspect if ARGV[0] == "check"
+      Rusp.routes do
+      end
+      Rusp.run unless ARGV[0] == "check"
+    RUBY
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    refute st.success?, out
+    assert_match(/identy\/strings\.rb:2.*compare_by_identity/, out)
+  end
+
+  # ---- bcrypt: provided by Rusp, compatible with bcrypt-ruby 3.1 -------------
+  #
+  # `gem "bcrypt"` resolves to lib/rusp/provided/bcrypt.rb (no C-extension
+  # build). Its hashes are bcrypt-ruby's both ways: the binary reads hashes
+  # bcrypt-ruby 3.1.22 made (test/fixtures/bcrypt_ruby_vectors.rb), and
+  # bcrypt-ruby reads the binary's (checked when the gem loads here).
+  BCRYPT_VECTORS = File.join(ROOT, "test/fixtures/bcrypt_ruby_vectors.rb")
+  $bcrypt_run = nil
+
+  # The binary's report, built once: "READ <ok> <version> <cost> <kind>" per
+  # bcrypt-ruby hash, "MADE <version> <cost> <kind> <secret dump> <hash>"
+  # per hash it makes, then the API's answers.
+  def bcrypt_report
+    return $bcrypt_run if $bcrypt_run
+    need_spinel
+    dir = app("bcryptprov", "gem \"bcrypt\"\n", [])
+    FileUtils.cp(BCRYPT_VECTORS, File.join(dir, "vectors.rb"))
+    File.write(File.join(dir, "app.rb"), <<~'RUBY')
+      require_relative "RUSP_LIB"
+      require "bcrypt"
+      require_relative "vectors"
+
+      def kind(s)
+        s.empty? ? "empty" : (s.bytesize > 72 ? "long" : (s.bytesize == 72 ? "max" : "plain"))
+      end
+
+      if ARGV[0] == "check"
+        VECTORS.each do |s, h|
+          pw = BCrypt::Password.new(h)
+          # (past 72 bytes nothing counts: a longer secret with the same first 72 matches)
+          ok = pw == s && pw.is_password?(s) && (s.bytesize >= 72 ? pw == s + "x" : !(pw == s + "x")) && BCrypt::Engine.hash_secret(s, pw.salt) == h
+          ok = !(pw == s[0, s.size - 1].to_s) if ok && s.bytesize <= 72 && !s.empty?
+          puts "READ #{ok} #{pw.version} #{pw.cost} #{kind(s)}"
+          made = BCrypt::Engine.hash_secret(s, BCrypt::Engine.generate_salt(pw.cost).sub("$2a$", "$#{pw.version}$"))
+          puts "MADE #{pw.version} #{pw.cost} #{kind(s)} #{s.dump} #{made}"
+        end
+        p1 = BCrypt::Password.create("password", cost: 4)
+        puts "CREATE #{p1.cost} #{p1.version} #{p1.salt.size} #{p1.checksum.size} #{p1 == "password"} #{p1.is_password?("nope")} #{p1.to_str.is_a?(String)} #{p1.to_s.size} #{p1.to_s == p1.salt + p1.checksum}"
+        puts "CONSTS #{BCrypt::Engine::DEFAULT_COST} #{BCrypt::Engine::MIN_COST} #{BCrypt::Engine::MAX_COST} #{BCrypt::Engine.cost}"
+        BCrypt::Engine.cost = 5
+        puts "COSTSET #{BCrypt::Engine.cost} #{BCrypt::Password.create("a").cost}"
+        BCrypt::Engine.cost = nil
+        puts "SALT #{BCrypt::Engine.generate_salt(3)[0, 7]} #{BCrypt::Engine.generate_salt(4).size} #{BCrypt::Engine.valid_salt?("$2a$04$" + "a" * 22)} #{BCrypt::Engine.valid_salt?("$2a$4$abc")} #{BCrypt::Engine.valid_salt?("$2a$04$" + "a" * 21)} #{BCrypt::Password.valid_hash?("plain")}"
+        begin
+          BCrypt::Password.new("bad")
+        rescue BCrypt::Errors::InvalidHash => e
+          puts "ERR InvalidHash #{e.message} #{e.is_a?(BCrypt::Error)}"
+        end
+        begin
+          BCrypt::Engine.hash_secret("x", "bad")
+        rescue BCrypt::Errors::InvalidSalt => e
+          puts "ERR InvalidSalt #{e.message}"
+        end
+        begin
+          BCrypt::Engine.generate_salt(0)
+        rescue BCrypt::Errors::InvalidCost => e
+          puts "ERR InvalidCost #{e.message}"
+        end
+        begin
+          BCrypt::Password.create("x", cost: 32)
+        rescue ArgumentError
+          puts "ERR ArgumentError"
+        end
+      end
+      Rusp.routes do
+      end
+      Rusp.run unless ARGV[0] == "check"
+    RUBY
+    File.write(File.join(dir, "app.rb"), File.read(File.join(dir, "app.rb")).sub("RUSP_LIB", File.join(ROOT, "lib/rusp")))
+    out, st = rusp(dir, "build", "app.rb", "-o", "build/app")
+    assert st.success?, out
+    run, st = Open3.capture2e(File.join(dir, "build/app"), "check", chdir: dir)
+    assert st.success?, run
+    $bcrypt_run = [out, run]
+  end
+
+  def bcrypt_read(pattern)
+    lines = bcrypt_report[1].lines.grep(/\AREAD /).select { |l| l.match?(pattern) }
+    refute_empty lines
+    lines.each { |l| assert l.start_with?("READ true "), l }
+  end
+
+  # bcrypt-ruby, when it loads here: it reads the binary's hashes.
+  def bcrypt_made(pattern)
+    lines = bcrypt_report[1].lines.grep(/\AMADE /).select { |l| l.match?(pattern) }
+    refute_empty lines
+    begin
+      require "bcrypt"
+    rescue LoadError
+      skip "the bcrypt gem is not installed here: bcrypt-ruby's side unchecked"
+    end
+    lines.each do |l|
+      m = l.chomp.match(/\AMADE \S+ \S+ \S+ (".*") (\S+)\z/)
+      secret = m[1].undump
+      assert ::BCrypt::Password.new(m[2]) == secret, l
+      assert_equal secret.bytesize < 72, !(::BCrypt::Password.new(m[2]) == secret + "x"), l
+    end
+  end
+
+  def test_bcrypt_provided_resolves_without_a_c_extension
+    out = bcrypt_report[0]
+    assert_match(/gems\s+bcrypt\n/, out)
+    refute_match(/C extension|REFUSED/, out)
+  end
+
+  def test_bcrypt_2a_hashes_both_ways
+    bcrypt_read(/ 2a /)
+    bcrypt_made(/\AMADE 2a /)
+  end
+
+  def test_bcrypt_2b_hashes_both_ways
+    bcrypt_read(/ 2b /)
+    bcrypt_made(/\AMADE 2b /)
+  end
+
+  def test_bcrypt_costs_4_to_12_both_ways
+    (4..12).each do |c|
+      bcrypt_read(/ #{c} \w+\n\z/)
+      bcrypt_made(/\AMADE \S+ #{c} /)
+    end
+  end
+
+  def test_bcrypt_secret_longer_than_72_bytes
+    bcrypt_read(/ long\n\z/)
+    bcrypt_read(/ max\n\z/)
+    bcrypt_made(/ long /)
+  end
+
+  def test_bcrypt_empty_secret
+    bcrypt_read(/ empty\n\z/)
+    bcrypt_made(/ empty /)
+  end
+
+  def test_bcrypt_api
+    run = bcrypt_report[1]
+    assert_match "CREATE 4 2a 29 31 true false true 60 true", run
+    assert_match "CONSTS 12 4 31 12", run
+    assert_match "COSTSET 5 5", run
+    assert_match "SALT $2a$04$ 29 true false false false", run
+    assert_match "ERR InvalidHash invalid hash true", run
+    assert_match "ERR InvalidSalt invalid salt", run
+    assert_match "ERR InvalidCost cost must be numeric and > 0", run
+    assert_match "ERR ArgumentError", run
   end
 
   # A gem's settings on the application's configuration, read and written
@@ -738,8 +947,9 @@ class GemsTest < Minitest::Test
     dir = File.join(work, "tmshop")
     FileUtils.mkdir_p(File.join(dir, "vendor/gems"))
     %w[shouty-1.2.0 tinydep-0.3.0].each { |f| FileUtils.cp_r(File.join(FIXTURES, f), File.join(dir, "vendor/gems")) }
-    File.write(File.join(dir, "Gemfile"), "gem \"shouty\"\ngem \"rusp_hello\"\n")
-    File.write(File.join(dir, "config/telemetry.rb"), "Rusp.telemetry do\n  enabled true\n  prometheus true\nend\n")
+    File.write(File.join(dir, "Gemfile"), "gem \"shouty\"\ngem \"rusp_hello\"\ngem \"rusp_auth\" # (the User model's auth line)\n")
+    FileUtils.mkdir_p(File.join(dir, "config/initializers"))
+    File.write(File.join(dir, "config/initializers/telemetry.rb"), "Rusp.telemetry do\n  enabled true\n  prometheus true\nend\n")
     File.write(File.join(dir, "app/controllers/gems_controller.rb"),
                "class GemsController < ApplicationController\n  def index\n" \
                "    render plain: Shouty.shout(\"hi\") + \" \" + Rusp::Hello::Greeter.new(\"!\").greet(\"Ada\")\n  end\nend\n")

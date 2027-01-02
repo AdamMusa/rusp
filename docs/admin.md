@@ -15,7 +15,7 @@ black-box suite is `test/admin_feature_test.rb`.
 
 ```
 $ rusp generate authentication            # optional: users and sign-in
-$ rusp generate admin                     # app/admin/<model>_admin.rb for every model, config/admin.rb,
+$ rusp generate admin                     # app/admin/<model>_admin.rb for every model, config/initializers/admin.rb,
                                           # app/controllers/admin/application_controller.rb
 $ rusp build && bin/app                   # then open http://localhost:3000/admin
 ```
@@ -23,7 +23,7 @@ $ rusp build && bin/app                   # then open http://localhost:3000/admi
 An app made by `rusp new` already has it: authentication, `mount
 Rusp::Admin => "/admin"` in `config/routes.rb`,
 `app/controllers/admin/application_controller.rb` (who may use the panel
-and how its login signs in), `config/admin.rb` (the panel's settings) and
+and how its login signs in), `config/initializers/admin.rb` (the panel's settings) and
 `app/admin/user_admin.rb`. Make the first admin with
 `bin/rusp admin:create you@example.com`, then log in at `/admin/login`.
 Mounted, the admin has its own login page, a Groups page (roles and their
@@ -130,6 +130,22 @@ bracket, with literal arguments: symbols, strings, numbers, `true`/`false`,
 the build with `file:line`. Methods (`def ...`) are yours: actions,
 computed columns, `authorize?`.
 
+### Avo resources
+
+An app that has an Avo admin keeps its resources: each file of
+`app/avo/resources` (`class Avo::Resources::Post < Avo::BaseResource` with
+`def fields; field :title, as: :text; ...; end`) is read by `rusp build`
+as a resource of the same model (`self.model_class` when it names
+another): its fields are the list's columns, the form and the show page
+(`as: :textarea` and `as: :code` as text areas), its `has_many` fields the
+associated lists, `self.title` the title field. Fields with no column or
+association of their own (computed ones) are left out, and so are Avo's
+actions and filters. `mount_avo` (with or without `at:`) and `mount
+Avo::Engine, at:` in config/routes.rb mount the panel there (at
+`config.root_path` of config/initializers/avo.rb, else `/avo`, when they
+name no path). A resource of `app/admin` wins over an Avo one for the same
+model.
+
 ## Pages
 
 Mounted at `/admin` (the mount line in `config/routes.rb`, or
@@ -174,7 +190,7 @@ replaces the cell (without JavaScript the same form redirects back).
 ### Dashboard widgets
 
 ```ruby
-# config/admin.rb
+# config/initializers/admin.rb
 Rusp::Admin.metric("Published products") { Product.published.count }
 Rusp::Admin.list("Low stock") do
   Product.where("stock < ?", 5).order(:stock).limit(5).map { |p| ["#{p.name} (#{p.stock})", "/admin/products/#{p.id}"] }
@@ -250,14 +266,14 @@ end
 * `rusp generate admin` fits `authorize_admin` to the app: `user.admin?`
   when `users` has an `admin` column, a list of emails in
   `RUSP_ADMIN_EMAILS` when it has `email`. Without users it writes
-  `Rusp::Admin.http_basic` in `config/admin.rb` (HTTP Basic with
+  `Rusp::Admin.http_basic` in `config/initializers/admin.rb` (HTTP Basic with
   `RUSP_ADMIN_PASSWORD`; without a password the panel stays locked).
 
-`config/admin.rb` holds the panel's settings only (the brand, the
+`config/initializers/admin.rb` holds the panel's settings only (the brand, the
 dashboard's widgets, `Rusp::Admin.http_basic`); an app with none needs no
 file (`rusp check --fix` deletes one it emptied).
 
-**Older apps.** Hooks in `config/admin.rb` still work, deprecated:
+**Older apps.** Hooks in `config/initializers/admin.rb` still work, deprecated:
 
 ```ruby
 Rusp::Admin.sign_in_with { |controller, email, password| ... }   # the user, or nil
@@ -315,7 +331,7 @@ what the action's last `save` changed (`previous_changes`).
 
 | | |
 |---|---|
-| `rusp generate admin [Model]` | resources for every model except `Session` (or one model), and, if missing, `config/admin.rb` and `app/controllers/admin/application_controller.rb` (with users); existing files are left alone |
+| `rusp generate admin [Model]` | resources for every model except `Session` (or one model), and, if missing, `config/initializers/admin.rb` and `app/controllers/admin/application_controller.rb` (with users); existing files are left alone |
 | `rusp destroy admin Model` | removes `app/admin/<model>_admin.rb` |
 | `rusp build` | compiles `app/admin` (see below); unknown declarations and fields fail here |
 | `rusp routes` | includes the admin's routes |
@@ -326,10 +342,10 @@ what the action's last `save` changed (`previous_changes`).
 Spinel compiles the whole program ahead of time; there is no `eval`,
 `define_method` or `send` with a computed name at run time, and the admin
 uses none of them (`test/admin_feature_test.rb` checks the sources).
-`rusp build` (`cli/admin.rb`) reads `app/admin/*.rb` as text, together
+`rusp build` (gem rusp_admin's `cli.rb`) reads `app/admin/*.rb` as text, together
 with the schema (`db/migrate`), the models (associations, enums,
 attachments, `searchable`, presence validations, scopes) and
-`app/policies`, and writes `build/admin.rb`:
+`app/policies`, and writes `tmp/rusp/admin.rb`:
 
 ```ruby
 class Product                                   # per model: fields by name
@@ -374,7 +390,7 @@ Rusp.routes do
 ```
 
 At run time the class-body calls (`columns :id, ...`) are no-ops; the
-library (`lib/rusp/admin/admin.rb`, `admin_views.rb`, `admin_controller.rb`)
+library (gem rusp_admin: `admin.rb`, `views.rb`, `controller.rb`, `access.rb`)
 works only with that data and those methods, and with the public Record
 API (relations, `where`/`reorder`/`limit`/`offset`/`count`, `search`,
 `save`, `destroy`, `errors`, `changes`, `previous_changes`). Pages are
