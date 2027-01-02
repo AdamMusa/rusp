@@ -356,7 +356,7 @@ class TelemetryTest < Minitest::Test
     assert_includes t, "ops#work"
     assert_includes t, parent, "parent span recorded"
     assert_includes t, "req-#{tid[0, 8]}", "the client's X-Request-Id is the request id"
-    assert_match(/db SELECT COUNT\(\*\) AS n FROM "notes" WHERE "notes"."title" = \?/, t, "SQL span, fingerprinted")
+    assert_match(/db SELECT COUNT\(\*\) FROM "notes" WHERE "notes"."title" = \?/, t, "SQL span, fingerprinted")
     assert_includes t, "span crunch numbers"
     assert_includes t, "cache miss ops:#{tid[0, 6]}"
     assert_includes t, "cache hit ops:#{tid[0, 6]}"
