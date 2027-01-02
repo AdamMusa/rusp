@@ -138,11 +138,28 @@ prep_done = {} # example => true (built) / false (failed)
 # the longest first, by the last run's times
 times_file = File.join(ROOT, "tmp/test-logs/times.json")
 times = File.exist?(times_file) ? (JSON.parse(File.read(times_file)) rescue {}) : {}
-queue = preps + runs.sort_by { |r| -(times[r[:label]] || 600).to_f }
+queue = runs.sort_by { |r| -(times[r[:label]] || 600).to_f }
 results = {}
 mutex = Mutex.new
 pids = {}
-trap("INT") { pids.each_key { |p| Process.kill("TERM", -p) rescue nil }; exit 130 }
+# ^C or a TERM stops the suites too (each runs in a process group of its own)
+%w[INT TERM].each { |sig| trap(sig) { pids.each_key { |p| Process.kill("TERM", -p) rescue nil }; exit 130 } }
+
+# The example builds run beside the pool (they mostly wait for a build
+# slot), each in a thread of its own.
+prep_threads = preps.map do |r|
+  Thread.new do
+    t0 = Time.now
+    env = base_env.merge("RUSP_TEST_SUITE" => "prep:#{r[:prep]}")
+    ok = system(env, *r[:cmd], chdir: ROOT, out: [prep_log, "a"], err: [prep_log, "a"])
+    mutex.synchronize { prep_done[r[:prep]] = ok }
+    word = if ok then "built"
+           elsif base_env["RUSP_TEST_CACHED_ONLY"] == "1" then "not cached"
+           else "FAILED"
+           end
+    $stderr.puts format("%-34s %-8s %6.1fs", r[:label], word, Time.now - t0)
+  end
+end
 
 # the next job whose builds are done (nil: none yet, :empty: no job left)
 take = lambda do
@@ -161,10 +178,9 @@ workers = Array.new([jobs, queue.size].min) do |w|
         next
       end
 
-      log = r[:prep] ? prep_log : File.join(logs, r[:label].tr(" ()", "_") + ".log")
+      log = File.join(logs, r[:label].tr(" ()", "_") + ".log")
       work = File.join(Dir.tmpdir, "rusp-t-" + Digest::SHA256.hexdigest("#{ROOT} #{r[:label]}")[0, 8])
-      env = base_env.merge("RUSP_TEST_SUITE" => r[:prep] ? "prep:#{r[:prep]}" : r[:label],
-                           "RUSP_TEST_PORT" => (port0 + w * 50).to_s, "RUSP_TEST_WORK" => work)
+      env = base_env.merge("RUSP_TEST_SUITE" => r[:label], "RUSP_TEST_PORT" => (port0 + w * 50).to_s, "RUSP_TEST_WORK" => work)
       env.merge!(r[:env] || {})
       env["RUSP_TEST_ENGINE"] = r[:engine] if r[:engine]
       t0 = Time.now
@@ -190,21 +206,13 @@ workers = Array.new([jobs, queue.size].min) do |w|
         # (quick compiles nothing: an example not in the cache yet is not built, not broken)
         status = :not_built if base_env["RUSP_TEST_CACHED_ONLY"] == "1"
       end
-      if r[:prep]
-        mutex.synchronize { prep_done[r[:prep]] = status == 0 }
-        word = if status == 0 then "built"
-               elsif base_env["RUSP_TEST_CACHED_ONLY"] == "1" then "not cached"
-               else "FAILED"
-               end
-        $stderr.puts format("%-34s %-8s %6.1fs", r[:label], word, Time.now - t0)
-        next
-      end
       mutex.synchronize { results[r[:label]] = [r, status, Time.now - t0, log, t0] }
       $stderr.puts format("%-34s %-8s %6.1fs", r[:label], status == 0 ? "ok" : status, Time.now - t0)
     end
   end
 end
 workers.each(&:join)
+prep_threads.each(&:join)
 
 # the build log: hits, misses and compile seconds per suite
 builds = Hash.new { |h, k| h[k] = [0, 0, 0.0] }
