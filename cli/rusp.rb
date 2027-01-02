@@ -8286,6 +8286,7 @@ module RuspCLI
         end
         if ready
           say_ready
+          RuspPreloadServer.serves(port) # (a second plain `rusp server` says where it serves: cli/preload_server.rb)
           RuspPreload.start_after_server # (cli/preload.rb)
         end
       end

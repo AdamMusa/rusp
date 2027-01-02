@@ -13,6 +13,7 @@
 # * RUSP_PRELOAD=0 runs a command without it; CI set starts none.
 # * `rusp server` a second time starts on the app loaded ahead of time and
 #   serves the app as it is: an edited page shows the edit.
+# * A plain `rusp server` while its server runs says where to open it.
 # * `rusp stop` stops it, and the commands run without it again.
 #
 #   ruby test/preload_feature_test.rb
@@ -191,6 +192,18 @@ class PreloadTest < Minitest::Test
     third = serve("server-3")
     assert third[0], third[2][-2000..]
     assert_match "preload probe page", third[1], third[2][-2000..]
+  end
+
+  def test_f2_a_second_plain_server_says_where_the_app_is_served
+    pid = Process.spawn(ENVS, RUSP, "server", "-p", PORT.to_s, chdir: APP, out: File.join(WORK, "f2.log"), err: [:child, :out], pgroup: true)
+    assert wait_for(120) { answers? }, File.read(File.join(WORK, "f2.log"))[-2000..]
+    sleep 0.5 # ("ready": the port it serves on is noted)
+    o, e, s = rusp("server")
+    assert s.success?, o + e
+    assert_match(/already served at http:\/\/localhost:#{PORT}/, o)
+  ensure
+    Process.kill("INT", -pid) rescue nil
+    Process.wait(pid) rescue nil
   end
 
   def test_g_rusp_stop_stops_it

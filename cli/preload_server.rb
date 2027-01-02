@@ -21,6 +21,7 @@
 # idle) and a new one is made.
 module RuspPreloadServer
   HELD = "rusp:held" # the line the waiting app prints (Rusp.hold)
+  SERVING = "tmp/rusp_preload/serving" # the preloader's `rusp server`: its pid, port and host
   @spare = nil # {pid:, sock:, app:, db:, env:, ready:}
   @server = 0 # the preloader's running `rusp server`, if any
   @wanted = false
@@ -95,6 +96,7 @@ module RuspPreloadServer
     argv = req.argv
     return false unless %w[server s].include?(argv[0].to_s)
     @wanted = true
+    return serving(conn, ios) if @server != 0 && argv.size == 1 && File.exist?(SERVING)
     s = @spare
     return false if s.nil? || @server != 0
     poll(false)
@@ -106,6 +108,30 @@ module RuspPreloadServer
     @server = s[:pid]
     RuspPreload.hand(s[:pid], s[:sock], conn, ios, req)
     true
+  end
+
+  # A plain `rusp server` while the preloader's one serves this app: where
+  # to open it, instead of a second server on the next port.
+  #: (UNIXSocket, Array[IO]) -> bool
+  def self.serving(conn, ios)
+    pid, port, host = File.read(SERVING).split
+    return false unless pid.to_i == @server
+    host = "localhost" if host.to_s.empty? || host == "127.0.0.1" || host == "0.0.0.0"
+    ios[1].write("=> This app is already served at http://#{host}:#{port} (`rusp server`, pid #{pid}): open it there.\n" \
+                 "   `rusp server -p PORT` starts another one.\n")
+    RuspPreload.reply(conn, ios, "X0\n")
+    true
+  rescue SystemCallError, IOError
+    false
+  end
+
+  # Said by the preloader's `rusp server` once its app serves (RuspCLI.dev_server_interpreted).
+  #: (Integer) -> void
+  def self.serves(port)
+    return if ENV["RUSP_PRELOADED"].to_s.empty?
+    File.write(SERVING, "#{Process.pid} #{port} #{ENV["HOST"]}\n")
+  rescue SystemCallError
+    nil
   end
 
   # Options a waiting app can take: the port and the host.
@@ -133,7 +159,9 @@ module RuspPreloadServer
 
   #: (Integer) -> void
   def self.ended(pid)
-    @server = 0 if pid == @server
+    return unless pid == @server
+    @server = 0
+    File.delete(SERVING) if File.exist?(SERVING)
   end
 
   # The socket of a fork still making its app (ready: it says so on it).
